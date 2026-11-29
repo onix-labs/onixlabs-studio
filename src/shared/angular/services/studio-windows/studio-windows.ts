@@ -1,6 +1,7 @@
 import {
   ApplicationRef,
   ComponentRef,
+  computed,
   createComponent,
   effect,
   EnvironmentInjector,
@@ -9,6 +10,7 @@ import {
   Service,
   Signal,
   signal,
+  untracked,
   WritableSignal,
 } from '@angular/core';
 import {
@@ -27,6 +29,7 @@ import { Log } from '@shared/angular/services/log/log';
 import { Settings } from '@shared/angular/services/settings/settings';
 import { TabCloser } from '@shared/angular/services/tab-closer/tab-closer';
 import { AppChannel } from '@shared/api/app-channels';
+import { WindowChannel } from '@shared/api/window-channels';
 import { Bridge } from '@shared/api/bridge';
 import { Tab, TabType } from '@shared/angular/services/tabs/tab';
 import { MAIN_WINDOW_ID, Tabs } from '@shared/angular/services/tabs/tabs';
@@ -54,6 +57,27 @@ const MOVABLE_TAB_TYPES: ReadonlySet<TabType> = new Set<TabType>([
 /**
  * Describes a Studio window other than the first.
  */
+/**
+ * Describes a Studio window as a menu names it (#1587).
+ */
+export interface StudioWindowEntry {
+  /**
+   * Gets the window's identifier.
+   */
+  readonly id: string;
+
+  /**
+   * Gets the window's number: its place among the windows on screen, the first window first, closing
+   * up when one closes.
+   */
+  readonly number: number;
+
+  /**
+   * Gets the title of the window's active tab, which names it beside its number.
+   */
+  readonly title: string;
+}
+
 interface OpenWindow {
   /**
    * Gets the native window.
@@ -193,6 +217,31 @@ export class StudioWindows {
         }
       }
     });
+    // Each window is named by its active tab, in the system's window list and menus as in Studio's.
+    effect((): void => {
+      for (const entry of this.list()) {
+        const document: Document | undefined = this.windows.get(entry.id)?.window.contentHost
+          .ownerDocument;
+        if (document !== undefined && entry.title !== '') {
+          document.title = entry.title;
+        }
+      }
+    });
+    // The window Studio means is the one in front: asking for a tab that is already open in another
+    // window (a file, a folder, a tool there is one of) brings that window forward.
+    effect((): void => {
+      const windowId: string = this.tabs.focusedWindow();
+      untracked((): void => {
+        if (windowId === MAIN_WINDOW_ID) {
+          // Through the main process, which may raise it; and only while it has tabs to show.
+          if (this.tabs.tabsIn(MAIN_WINDOW_ID)().length > 0 && this.openIds().size > 0) {
+            this.bridge?.send(WindowChannel.Focus);
+          }
+        } else {
+          this.windows.get(windowId)?.window.focus();
+        }
+      });
+    });
     // While other windows are open, closing the first one closes its tabs instead of quitting.
     effect((): void => {
       this.bridge?.send(AppChannel.StudioWindowCount, this.openIds().size);
@@ -262,17 +311,74 @@ export class StudioWindows {
     this.closing.add(windowId);
     try {
       const closer: TabCloser = this.injector.get(TabCloser);
-      for (const tab of this.tabs.tabsIn(windowId)()) {
+      // The window's tabs as they are at each step, not as they were when it began: while one is
+      // asked about, another may move in or out.
+      for (let tab: Tab | undefined = this.tabs.tabsIn(windowId)()[0]; tab !== undefined;) {
         await closer.close(tab.id);
-        if (this.tabs.get(tab.id) !== undefined) {
+        if (this.tabs.get(tab.id) !== undefined && this.tabs.windowOf(tab.id) === windowId) {
           this.log.info('StudioWindows', `Closing window ${windowId} stopped at tab ${tab.id}`);
           return;
         }
+        tab = this.tabs
+          .tabsIn(windowId)()
+          .find((each: Tab): boolean => each.id !== tab?.id);
       }
       this.log.info('StudioWindows', `Closed the tabs of window ${windowId}`);
     } finally {
       this.closing.delete(windowId);
     }
+  }
+
+  /**
+   * Gets the windows on screen, numbered in order — the first window first while it has tabs, then the
+   * others in the order they opened — each named by its active tab, for the menus that move a tab
+   * between them (#1587).
+   */
+  public readonly list: Signal<readonly StudioWindowEntry[]> = computed(
+    (): readonly StudioWindowEntry[] => {
+      const ids: string[] = [
+        ...(this.tabs.tabsIn(MAIN_WINDOW_ID)().length > 0 ? [MAIN_WINDOW_ID] : []),
+        ...this.openIds(),
+      ];
+      return ids.map((id: string, index: number): StudioWindowEntry => ({
+        id,
+        number: index + 1,
+        title: this.tabs.get(this.tabs.activeTabIdIn(id)() ?? '')?.title ?? '',
+      }));
+    },
+  );
+
+  /**
+   * Determines whether a tab can move into another window that is already open: its kind keeps its
+   * state through a move, and it is not there already. A window's only tab may leave it, and the
+   * window closes behind it.
+   * @param tabId The tab's identifier.
+   * @param windowId The window it would move to.
+   * @returns Returns true when it can.
+   */
+  public canMoveTo(tabId: string, windowId: string): boolean {
+    const tab: Tab | undefined = this.tabs.get(tabId);
+    return (
+      tab !== undefined &&
+      MOVABLE_TAB_TYPES.has(tab.type) &&
+      this.tabs.windowOf(tabId) !== windowId &&
+      !this.closing.has(windowId) &&
+      !this.releasing.has(windowId) &&
+      this.list().some((entry: StudioWindowEntry): boolean => entry.id === windowId)
+    );
+  }
+
+  /**
+   * Moves a tab into another window that is already open, and brings that window forward.
+   * @param tabId The tab's identifier.
+   * @param windowId The window it moves to.
+   */
+  public moveTabToWindow(tabId: string, windowId: string): void {
+    if (!this.canMoveTo(tabId, windowId)) {
+      return;
+    }
+    this.log.info('StudioWindows', `Moving tab ${tabId} to window ${windowId}`);
+    this.move(tabId, windowId);
   }
 
   /**

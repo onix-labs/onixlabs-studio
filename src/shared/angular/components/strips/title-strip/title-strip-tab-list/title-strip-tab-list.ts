@@ -19,7 +19,10 @@ import { MenuSubject } from '@shared/angular/components/menu/menu-subject';
 import { Keybindings } from '@shared/angular/services/keybindings/keybindings';
 import { Tab } from '@shared/angular/services/tabs/tab';
 import { Settings } from '@shared/angular/services/settings/settings';
-import { StudioWindows } from '@shared/angular/services/studio-windows/studio-windows';
+import {
+  StudioWindowEntry,
+  StudioWindows,
+} from '@shared/angular/services/studio-windows/studio-windows';
 import { TabCloser } from '@shared/angular/services/tab-closer/tab-closer';
 import { isPinnedTabType, SHELL_WINDOW, Tabs } from '@shared/angular/services/tabs/tabs';
 import { TitleStripTab } from '../title-strip-tab/title-strip-tab';
@@ -35,6 +38,11 @@ const CLOSE: string = 'tab.close';
  * Identifies Open Tab in New Window on a tab's menu.
  */
 const NEW_WINDOW: string = 'tab.new-window';
+
+/**
+ * Prefixes the id of Move Tab to Window N on a tab's menu, before the window's identifier.
+ */
+const MOVE_TO_WINDOW: string = 'tab.move-to-window:';
 
 /**
  * Represents the list of open tabs in the title strip, supporting drag-to-reorder and roving
@@ -165,7 +173,8 @@ export class TitleStripTabList {
   }
 
   /**
-   * Builds a tab's context menu: move it to either end of the strip, or close it (#1592). A fixed
+   * Builds a tab's context menu: move it to a window of its own or another open window (#1587), to
+   * either end of the strip, or close it (#1592). A fixed
    * tab (Settings, Mission Control) holds its place, so it offers Close alone; a move that would
    * change nothing is shown but disabled. Bound as a value, because the menu calls it as its item
    * factory with the tab's id.
@@ -201,6 +210,16 @@ export class TitleStripTabList {
             icon: Icon.POP_OUT,
             disabled: !this.studioWindows.canMove(tabs[index].id),
           },
+          // One for each other window, named by its number and its active tab.
+          ...this.studioWindows
+            .list()
+            .filter((entry: StudioWindowEntry): boolean => entry.id !== this.windowId)
+            .map((entry: StudioWindowEntry): MenuItem => ({
+              id: `${MOVE_TO_WINDOW}${entry.id}`,
+              label: `Move Tab to Window ${entry.number}${entry.title === '' ? '' : ` — ${entry.title}`}`,
+              icon: Icon.POP_OUT,
+              disabled: !this.studioWindows.canMoveTo(tabs[index].id, entry.id),
+            })),
           { id: 'tab.sep-window', label: '', separator: true },
         ]
       : [];
@@ -271,6 +290,12 @@ export class TitleStripTabList {
         this.studioWindows.openTabInNewWindow(tabs[index].id);
         return;
       default:
+        if (choice.id.startsWith(MOVE_TO_WINDOW)) {
+          this.studioWindows.moveTabToWindow(
+            tabs[index].id,
+            choice.id.slice(MOVE_TO_WINDOW.length),
+          );
+        }
         return;
     }
   }

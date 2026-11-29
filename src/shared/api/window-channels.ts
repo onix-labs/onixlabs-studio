@@ -51,6 +51,12 @@ export enum WindowChannel {
   Hide = 'window:hide',
 
   /**
+   * Brings the first window to the front, when it is on screen (renderer→main, send): Studio's other
+   * windows' pages run in its renderer, which cannot raise its own window over them (#1587).
+   */
+  Focus = 'window:focus',
+
+  /**
    * Sets the colour of the system caption-button glyphs that Windows draws over every window, so
    * they follow the application's theme rather than the system's (renderer→main, send). Ignored on
    * other platforms.

@@ -1176,6 +1176,14 @@ class Program {
       }
     });
 
+    ipcMain.on(WindowChannel.Focus, (event: IpcMainEvent): void => {
+      const window: BrowserWindow | null = BrowserWindow.fromWebContents(event.sender);
+      // Never a hidden window: raising it would show an empty first window, or wake a parked one.
+      if (window !== null && !window.isDestroyed() && window.isVisible() && !window.isFocused()) {
+        window.focus();
+      }
+    });
+
     ipcMain.on(WindowChannel.Hide, (event: IpcMainEvent): void => {
       this.windows.claimMainPresence();
       const window: BrowserWindow | null = BrowserWindow.fromWebContents(event.sender);
