@@ -348,6 +348,18 @@ class Program {
   private pendingPark: ((proceed: boolean) => void) | null = null;
 
   /**
+   * Holds how many Studio windows are open besides the first, as the renderer last reported (#1587).
+   * While there are any, closing the first window closes its tabs and hides it, rather than quitting.
+   */
+  private studioWindowCount: number = 0;
+
+  /**
+   * Holds whether the renderer last asked for its window to be hidden rather than shown, so a hide
+   * held back while the window leaves full screen does not undo a show asked for meanwhile.
+   */
+  private mainWantsHidden: boolean = false;
+
+  /**
    * Holds a value indicating whether the quit in progress was asked for as a relaunch, so Studio
    * starts again once it is confirmed (and not when it is cancelled).
    */
@@ -734,7 +746,10 @@ class Program {
   /**
    * Exports the current document to a PDF on behalf of the renderer's editors.
    */
-  private readonly printManager: PrintManager = new PrintManager();
+  private readonly printManager: PrintManager = new PrintManager(
+    (sender: WebContents, name: unknown): BrowserWindow | null =>
+      this.windows.targetWindow(sender, name),
+  );
 
   /**
    * Applies the spell-checking settings to the session every window shares.
@@ -1154,6 +1169,7 @@ class Program {
 
     ipcMain.on(WindowChannel.Show, (event: IpcMainEvent): void => {
       this.windows.claimMainPresence();
+      this.mainWantsHidden = false;
       const targetWindow: BrowserWindow | null = BrowserWindow.fromWebContents(event.sender);
       if (targetWindow !== null) {
         this.windows.showWindow(targetWindow);
@@ -1162,7 +1178,22 @@ class Program {
 
     ipcMain.on(WindowChannel.Hide, (event: IpcMainEvent): void => {
       this.windows.claimMainPresence();
-      BrowserWindow.fromWebContents(event.sender)?.hide();
+      const window: BrowserWindow | null = BrowserWindow.fromWebContents(event.sender);
+      // A full-screen window hidden in place leaves an empty space behind (the first window hides
+      // whenever its last tab goes while other Studio windows are open, #1587): it leaves full
+      // screen first.
+      this.mainWantsHidden = true;
+      if (window?.isFullScreen() === true) {
+        // Unless the renderer asked to show it again meanwhile (a tab arrived while it left).
+        window.once('leave-full-screen', (): void => {
+          if (this.mainWantsHidden) {
+            window.hide();
+          }
+        });
+        window.setFullScreen(false);
+        return;
+      }
+      window?.hide();
     });
 
     ipcMain.on(WindowChannel.SetMovable, (event: IpcMainEvent, movable: unknown): void => {
@@ -1205,6 +1236,23 @@ class Program {
 
     ipcMain.on(AppChannel.ConfirmClose, (_event: IpcMainEvent, proceed: unknown): void => {
       this.resolveClose(proceed === true);
+    });
+
+    ipcMain.on(AppChannel.StudioWindowCount, (_event: IpcMainEvent, count: unknown): void => {
+      if (typeof count !== 'number' || !Number.isInteger(count) || count < 0) {
+        return;
+      }
+      this.studioWindowCount = count;
+      // The other windows' pages run in the first window's renderer, timers and all: while there are
+      // any, the first window must not be slowed down for being hidden or behind them.
+      const main: BrowserWindow | null = this.windows.main();
+      if (main !== null && !main.isDestroyed()) {
+        main.webContents.setBackgroundThrottling(count === 0);
+      }
+    });
+
+    ipcMain.on(AppChannel.CloseLastWindow, (): void => {
+      this.closeLastWindow();
     });
 
     ipcMain.on(AppChannel.ConfirmPark, (_event: IpcMainEvent, proceed: unknown): void => {
@@ -1852,6 +1900,21 @@ class Program {
       return;
     }
     event.preventDefault();
+    // Other Studio windows carry on (#1587): the first window's tabs close, and with none left the
+    // window hides, its renderer still running the others.
+    if (this.studioWindowCount > 0) {
+      this.logger.info('lifecycle', 'First window closed; Studio carries on in its other windows');
+      this.windows.main()?.webContents.send(AppChannel.RequestCloseWindow);
+      return;
+    }
+    this.closeLastWindow();
+  }
+
+  /**
+   * Closes Studio's last window: quits, or on macOS keeps Studio running in the Dock when the user
+   * chose that.
+   */
+  private closeLastWindow(): void {
     if (
       process.platform === 'darwin' &&
       this.startupSettings.quitWhenLastWindowCloses === 'keep-running'
@@ -1957,6 +2020,10 @@ class Program {
     this.confirming = false;
     if (proceed) {
       this.quitConfirmed = true;
+      // The other windows go without being asked: a Studio window asks about its tabs as it closes
+      // (#1587), and a renderer that ran out of time to answer has not let them go, so their asking
+      // would stop the quit.
+      this.windows.closeAllSecondaryWindows();
       if (this.relaunchOnQuit) {
         app.relaunch();
       }

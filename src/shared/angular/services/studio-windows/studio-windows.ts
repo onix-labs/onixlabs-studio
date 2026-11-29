@@ -22,7 +22,12 @@ import {
 } from '@shared/angular/services/auxiliary-windows/auxiliary-windows';
 import { EditingChords } from '@shared/angular/services/editing-chords/editing-chords';
 import { Keybindings } from '@shared/angular/services/keybindings/keybindings';
+import { AppFocus } from '@shared/angular/services/app-focus/app-focus';
 import { Log } from '@shared/angular/services/log/log';
+import { Settings } from '@shared/angular/services/settings/settings';
+import { TabCloser } from '@shared/angular/services/tab-closer/tab-closer';
+import { AppChannel } from '@shared/api/app-channels';
+import { Bridge } from '@shared/api/bridge';
 import { Tab, TabType } from '@shared/angular/services/tabs/tab';
 import { MAIN_WINDOW_ID, Tabs } from '@shared/angular/services/tabs/tabs';
 
@@ -150,6 +155,27 @@ export class StudioWindows {
   public readonly moving: Signal<ReadonlySet<string>> = this.movingSignal.asReadonly();
 
   /**
+   * Holds the windows being let go: closed by Studio itself, once their last tab has gone, rather than
+   * by the user, so their close is not held to ask about their tabs.
+   */
+  private readonly releasing: Set<string> = new Set<string>();
+
+  /**
+   * Holds whether every window is being let go, as Studio quits, sleeps in the Dock or reloads.
+   */
+  private releasingAll: boolean = false;
+
+  /**
+   * Holds the windows whose tabs are being asked about as the user closes them.
+   */
+  private readonly closing: Set<string> = new Set<string>();
+
+  /**
+   * Holds the generic transport, which tells the main process how many windows are open.
+   */
+  private readonly bridge: Bridge | undefined = window.bridge;
+
+  /**
    * Initializes a new instance of the {@link StudioWindows} class: the first window coming to the
    * front makes it the window in front, and a window whose last tab leaves closes.
    */
@@ -160,10 +186,93 @@ export class StudioWindows {
         if (this.tabs.tabsIn(windowId)().length === 0) {
           // After this pass of change detection, not during it: closing brings the window's tabs
           // home through a change detection of its own.
-          queueMicrotask((): void => this.windows.get(windowId)?.window.close());
+          queueMicrotask((): void => {
+            this.releasing.add(windowId);
+            this.windows.get(windowId)?.window.close();
+          });
         }
       }
     });
+    // While other windows are open, closing the first one closes its tabs instead of quitting.
+    effect((): void => {
+      this.bridge?.send(AppChannel.StudioWindowCount, this.openIds().size);
+    });
+    this.bridge?.on(AppChannel.RequestCloseWindow, (): void => {
+      void this.closeWindow(MAIN_WINDOW_ID);
+    });
+  }
+
+  /**
+   * Gets the Studio window of its own the user is in, with its page and the name it was opened by, so
+   * what acts on "this window" (printing) acts on it; null while the user is in the first window.
+   * @returns Returns the window's page and name, or null for the first window.
+   */
+  public frontWindow(): { readonly document: Document; readonly name: string } | null {
+    const open: OpenWindow | undefined = this.windows.get(this.tabs.focusedWindow());
+    const document: Document | undefined = open?.window.contentHost.ownerDocument;
+    const name: string | undefined = document?.defaultView?.name;
+    return document === undefined || name === undefined ? null : { document, name };
+  }
+
+  /**
+   * Lets every window go without asking about their tabs: Studio is quitting, going to sleep in the
+   * Dock or reloading, and has already asked about everything.
+   */
+  public releaseAll(): void {
+    this.releasingAll = true;
+  }
+
+  /**
+   * Closes a window as the user asked: each of its tabs closes as its own close button would, asking
+   * about unsaved work, a running program or a working agent first, and the window goes with its last
+   * tab. A tab the user keeps keeps the window open. Closing the last window on screen is closing
+   * Studio's last window, which quits or keeps Studio in the Dock, as the main process decides.
+   * @param windowId The window's identifier.
+   * @returns Returns a promise that resolves once its tabs have been asked about.
+   */
+  public async closeWindow(windowId: string): Promise<void> {
+    // Asked again while it is still asking (the close button pressed twice): the first answer stands.
+    if (this.closing.has(windowId)) {
+      return;
+    }
+    // Moving its tabs home instead, as the user may choose: the window lets go, and closed() brings
+    // them to the first window, which shows again to hold them.
+    if (
+      windowId !== MAIN_WINDOW_ID &&
+      this.injector.get(Settings).get('application.whenAWindowCloses') === 'move-tabs'
+    ) {
+      this.log.info(
+        'StudioWindows',
+        `Closing window ${windowId}; its tabs move to the first window`,
+      );
+      this.releasing.add(windowId);
+      // Once the close that asked has been held back: a close asked for while it is being held back
+      // is held back with it.
+      setTimeout((): void => this.windows.get(windowId)?.window.close(), 0);
+      return;
+    }
+    const others: boolean =
+      [...this.openIds()].some((other: string): boolean => other !== windowId) ||
+      (windowId !== MAIN_WINDOW_ID && this.tabs.tabsIn(MAIN_WINDOW_ID)().length > 0);
+    if (!others) {
+      this.log.info('StudioWindows', `The last window ${windowId} is closing`);
+      this.bridge?.send(AppChannel.CloseLastWindow);
+      return;
+    }
+    this.closing.add(windowId);
+    try {
+      const closer: TabCloser = this.injector.get(TabCloser);
+      for (const tab of this.tabs.tabsIn(windowId)()) {
+        await closer.close(tab.id);
+        if (this.tabs.get(tab.id) !== undefined) {
+          this.log.info('StudioWindows', `Closing window ${windowId} stopped at tab ${tab.id}`);
+          return;
+        }
+      }
+      this.log.info('StudioWindows', `Closed the tabs of window ${windowId}`);
+    } finally {
+      this.closing.delete(windowId);
+    }
   }
 
   /**
@@ -220,6 +329,19 @@ export class StudioWindows {
       }
     });
     view?.addEventListener('focus', (): void => this.tabs.focusWindow(windowId));
+    const stopWatchingFocus: (() => void) | undefined =
+      view === null ? undefined : this.injector.get(AppFocus).watch(view);
+    window.onClosed((): void => stopWatchingFocus?.());
+    // The user closing the window (its close button, the keyboard, the menu) closes its tabs, asking
+    // about each, rather than losing them; the window goes with its last tab.
+    view?.addEventListener('beforeunload', (event: BeforeUnloadEvent): void => {
+      if (this.releasingAll || this.releasing.has(windowId)) {
+        return;
+      }
+      event.preventDefault();
+      event.returnValue = false;
+      void this.closeWindow(windowId);
+    });
     window.onClosed((): void => this.closed(windowId));
 
     this.move(tabId, windowId);
@@ -250,7 +372,8 @@ export class StudioWindows {
   }
 
   /**
-   * Brings a closed window's tabs back to the first window, and lets the window go.
+   * Lets a closed window go, bringing back to the first window any tabs it still held: a window closes
+   * with its last tab, so these are only ever those of a window the system closed itself.
    * @param windowId The window's identifier.
    */
   private closed(windowId: string): void {
@@ -259,6 +382,7 @@ export class StudioWindows {
       return;
     }
     this.windows.delete(windowId);
+    this.releasing.delete(windowId);
     const ids: Set<string> = new Set<string>(this.openIds());
     ids.delete(windowId);
     this.openIds.set(ids);
@@ -275,7 +399,16 @@ export class StudioWindows {
       for (const tabId of returning) {
         this.tabs.moveToWindow(tabId, MAIN_WINDOW_ID);
       }
-      this.tabs.focusWindow(MAIN_WINDOW_ID);
+      // The window in front stays in front: only when the closed one was, does another take its
+      // place — the first window when it has tabs to show, else another open window, never a hidden
+      // first window that toasts and printing would then follow.
+      if (this.tabs.focusedWindow() === windowId || returning.length > 0) {
+        this.tabs.focusWindow(
+          this.tabs.tabsIn(MAIN_WINDOW_ID)().length > 0
+            ? MAIN_WINDOW_ID
+            : ([...this.openIds()].at(-1) ?? MAIN_WINDOW_ID),
+        );
+      }
       this.applicationRef.tick();
     } finally {
       this.setMoving(returning, false);

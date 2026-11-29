@@ -7,7 +7,13 @@ import {
 } from '@features/markdown/angular/markdown-reader/reader-types';
 import { buildReadModel, ReadModel } from '@features/markdown/angular/markdown-reader/read-model';
 import { ReadWord } from '@features/markdown/angular/markdown-reader/read-tokenize';
-import { REVEAL_CENTRE_DIVISOR, supportsHighlight, WORD_STEP } from './highlight-support';
+import {
+  clearHighlight,
+  REVEAL_CENTRE_DIVISOR,
+  setHighlight,
+  supportsHighlight,
+  WORD_STEP,
+} from './highlight-support';
 
 /**
  * CSS Custom Highlight registry name for the read-along spoken word.
@@ -156,14 +162,11 @@ export class ReadAlongHighlighter {
       return;
     }
     if (mode === 'sentence') {
-      CSS.highlights.set(
-        READ_HIGHLIGHT_SENTENCE,
-        new Highlight(this.sentenceRange(wordIndex, word.sentenceIndex)),
-      );
-      CSS.highlights.delete(READ_HIGHLIGHT_WORD);
+      setHighlight(READ_HIGHLIGHT_SENTENCE, this.sentenceRange(wordIndex, word.sentenceIndex));
+      clearHighlight(READ_HIGHLIGHT_WORD);
     } else {
-      CSS.highlights.set(READ_HIGHLIGHT_WORD, new Highlight(wordRange));
-      CSS.highlights.delete(READ_HIGHLIGHT_SENTENCE);
+      setHighlight(READ_HIGHLIGHT_WORD, wordRange);
+      clearHighlight(READ_HIGHLIGHT_SENTENCE);
     }
   }
 
@@ -190,7 +193,8 @@ export class ReadAlongHighlighter {
     }
     const startRange: Range = this.readWordRanges[start];
     const endRange: Range = this.readWordRanges[end];
-    const range: Range = document.createRange();
+    // In the document the words are drawn in, which may be another window's (#1587).
+    const range: Range = (startRange.startContainer.ownerDocument ?? document).createRange();
     range.setStart(startRange.startContainer, startRange.startOffset);
     range.setEnd(endRange.endContainer, endRange.endOffset);
     return range;
@@ -203,8 +207,8 @@ export class ReadAlongHighlighter {
     if (!supportsHighlight()) {
       return;
     }
-    CSS.highlights.delete(READ_HIGHLIGHT_WORD);
-    CSS.highlights.delete(READ_HIGHLIGHT_SENTENCE);
+    clearHighlight(READ_HIGHLIGHT_WORD);
+    clearHighlight(READ_HIGHLIGHT_SENTENCE);
   }
 
   /**

@@ -551,7 +551,11 @@ export class WindowManager {
     // Raised from a window that is hidden — the main window, while the welcome screen stands in for it
     // — the modal belongs to the modal window the user is looking at instead: centred over it and
     // moving with it, rather than placed over a window they cannot see.
-    const standIn: BrowserWindow | null = unparented ? null : this.visibleStandIn(opener);
+    // Raised for a window of Studio's own (#1587) — whose pages run in the main window's renderer, so
+    // the opener is the main window — the modal belongs to the window the user is in.
+    const standIn: BrowserWindow | null = unparented
+      ? null
+      : (this.focusedPopout(opener) ?? this.visibleStandIn(opener));
     this.pendingModalParent = unparented ? null : (standIn ?? opener);
     // A modal may state its own resize bounds; otherwise it may shrink to the size of a short
     // confirmation and has no ceiling but the display.
@@ -654,6 +658,48 @@ export class WindowManager {
         ? { frame: false }
         : this.chrome()),
     };
+  }
+
+  /**
+   * Finds the window of Studio's own (or pop-out, or a modal over one) the user is in, for a modal
+   * raised from the main window's renderer on its behalf (#1587); with no Studio window focused and the
+   * main window hidden, the newest one on screen.
+   * @param opener The window the modal was raised from.
+   * @returns Returns that window, or null when the main window is the right parent.
+   */
+  private focusedPopout(opener: BrowserWindow | null): BrowserWindow | null {
+    if (opener === null || opener !== this.main()) {
+      return null;
+    }
+    const shown: (window: BrowserWindow) => boolean = (window: BrowserWindow): boolean =>
+      !window.isDestroyed() && window.isVisible();
+    const focused: BrowserWindow | null = BrowserWindow.getFocusedWindow();
+    if (focused !== null && focused !== opener && shown(focused)) {
+      // A pop-out, a Studio window, or a modal over one of them: wherever the user is.
+      return this.registry
+        .all()
+        .some(
+          (entry: RegisteredWindow<BrowserWindow>): boolean =>
+            (entry.kind === 'popout' || entry.kind === 'modal') && entry.window === focused,
+        )
+        ? focused
+        : null;
+    }
+    if (focused !== null || shown(opener)) {
+      return null;
+    }
+    // No Studio window has focus (the user is in another application) and the main window is hidden:
+    // the newest window on screen, rather than one nobody can see.
+    return (
+      this.registry
+        .all()
+        .filter(
+          (entry: RegisteredWindow<BrowserWindow>): boolean =>
+            entry.kind === 'popout' && shown(entry.window),
+        )
+        .map((entry: RegisteredWindow<BrowserWindow>): BrowserWindow => entry.window)
+        .at(-1) ?? null
+    );
   }
 
   /**
@@ -1095,13 +1141,18 @@ export class WindowManager {
   /**
    * Closes every secondary window — pop-outs and modals alike. Called when the main window reloads:
    * both kinds share the main renderer's JS context, so a reload leaves them dead — they cannot
-   * outlive it.
+   * outlive it. They are destroyed rather than asked to close: a Studio window asks about its tabs as
+   * it closes (#1587), and the page that would answer is the one going away.
    */
   public closeAllSecondaryWindows(): void {
     logger.info('WindowManager.closeAllSecondaryWindows', 'closing all pop-out and modal windows');
     for (const entry of this.registry.all()) {
       if (entry.kind !== 'main' && !entry.window.isDestroyed()) {
-        entry.window.close();
+        // Saved here, as a close would have: a destroyed window emits no close event.
+        if (entry.kind === 'popout') {
+          this.saveBounds('popout', entry.window);
+        }
+        entry.window.destroy();
       }
     }
   }

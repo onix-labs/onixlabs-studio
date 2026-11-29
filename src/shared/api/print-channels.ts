@@ -57,6 +57,11 @@ export interface PrintRequest {
    * Gets the page the document is printed on.
    */
   readonly page: PrintPage;
+
+  /**
+   * Gets the name of the Studio window the document is in, or undefined for the first window (#1587).
+   */
+  readonly window?: string;
 }
 
 /**
@@ -90,6 +95,11 @@ export interface ExportPdfRequest {
    * backgrounds, header or footer.
    */
   readonly page?: PrintPage;
+
+  /**
+   * Gets the name of the Studio window the document is in, or undefined for the first window (#1587).
+   */
+  readonly window?: string;
 
   /**
    * Gets a value indicating whether the finished PDF is opened in the default PDF viewer. Absent, it

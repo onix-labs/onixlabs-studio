@@ -653,7 +653,10 @@ describe('Documents, with files on disk (#1236)', () => {
     expect(written).toEqual(['first edit']);
 
     documents.setContent(second.id, 'second edit');
+    // Studio losing focus, not a move between its own windows (#1587): no window of it has focus after.
+    vi.spyOn(document, 'hasFocus').mockReturnValue(false);
     window.dispatchEvent(new Event('blur'));
+    await new Promise<void>((resolve: () => void): void => void setTimeout(resolve, 0));
     await Promise.resolve();
     expect(written).toEqual(['first edit', 'second edit']);
   });

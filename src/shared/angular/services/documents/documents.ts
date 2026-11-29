@@ -10,6 +10,7 @@ import {
   untracked,
   WritableSignal,
 } from '@angular/core';
+import { AppFocus } from '@shared/angular/services/app-focus/app-focus';
 import { FileInfo, FileWriteResult } from '@shared/api/file-channels';
 import type {
   EditorConfigCharset,
@@ -413,7 +414,8 @@ export class Documents implements UnsavedWorkSource {
         }
       }
     };
-    window.addEventListener('blur', onBlur);
+    // Studio losing focus, not the first window: moving to another of its windows is not leaving it.
+    const stopBlur: () => void = inject(AppFocus).onBlur(onBlur);
     let honoured: boolean | undefined;
     effect((): void => {
       const honour: boolean = this.settings.value('textEditor.honourEditorConfig')();
@@ -436,7 +438,7 @@ export class Documents implements UnsavedWorkSource {
       }
     });
     inject(DestroyRef).onDestroy((): void => {
-      window.removeEventListener('blur', onBlur);
+      stopBlur();
       for (const timer of this.autoSaveTimers.values()) {
         clearTimeout(timer);
       }

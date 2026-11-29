@@ -107,6 +107,12 @@ export type TileScrollMode = 'into-view' | 'absolute-left';
 export type ConfirmBeforeQuitting = 'always' | 'when-working' | 'never';
 
 /**
+ * What closing a Studio window of its own does with its tabs (#1587): close them, asking about unsaved
+ * work first, or move them to the first window.
+ */
+export type WhenAWindowCloses = 'close-tabs' | 'move-tabs';
+
+/**
  * Whether the setup wizard opens after an update that brings something new to it, or never does
  * (it stays reachable from Help).
  */
@@ -559,6 +565,7 @@ export interface SettingsValues {
   readonly 'application.windowSizeOnLaunch': WindowSizeOnLaunch;
   readonly 'application.restoreFullScreen': boolean;
   readonly 'application.tabWindows': boolean;
+  readonly 'application.whenAWindowCloses': WhenAWindowCloses;
   readonly 'application.quitWhenLastWindowCloses': QuitWhenLastWindowCloses;
   readonly 'application.confirmBeforeQuitting': ConfirmBeforeQuitting;
   readonly 'application.runSetupAfterUpdates': RunSetupAfterUpdates;
@@ -1193,11 +1200,27 @@ export const SETTINGS_REGISTRY: readonly SectionDef[] = [
         key: 'application.tabWindows',
         title: 'Open Tabs in New Windows (Experimental)',
         description:
-          'Offer Open Tab in New Window on a tab\u2019s menu: a whole Studio window for one tab. ' +
-          'Still being built (#1587): a workspace starts again in its new window, and closing the ' +
-          'window brings its tabs back.',
+          'Offer Open Tab in New Window and Move Tab to Window on a tab\u2019s menu: whole Studio ' +
+          'windows of their own, each with its own tabs. Closing the first window while others are ' +
+          'open closes its tabs, and Studio carries on in the others. Still being finished (#1587).',
         control: { kind: 'toggle' },
         default: false,
+      },
+      {
+        key: 'application.whenAWindowCloses',
+        title: 'When a Window Closes',
+        description:
+          'What closing a Studio window of its own does with its tabs: close them, asking about ' +
+          'unsaved work first, or move them to the first window. Closing the first window always ' +
+          'closes its tabs.',
+        control: {
+          kind: 'select',
+          options: [
+            { value: 'close-tabs', label: 'Close Its Tabs' },
+            { value: 'move-tabs', label: 'Move Its Tabs to the First Window' },
+          ],
+        },
+        default: 'close-tabs',
       },
       {
         key: 'application.quitWhenLastWindowCloses',

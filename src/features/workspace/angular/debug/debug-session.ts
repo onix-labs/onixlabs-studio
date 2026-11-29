@@ -9,6 +9,7 @@ import {
   Signal,
   WritableSignal,
 } from '@angular/core';
+import { AppFocus } from '@shared/angular/services/app-focus/app-focus';
 import type { DebugProtocol } from '@vscode/debugprotocol';
 import { Bridge } from '@shared/api/bridge';
 import { Log } from '@shared/angular/services/log/log';
@@ -235,6 +236,11 @@ export class DebugSession implements DebugHandler, OnDestroy {
    * Holds the logging client for surfacing debug-session failures to the audit.
    */
   private readonly log: Log = inject(Log);
+
+  /**
+   * Holds whether one of Studio's windows has focus (#1587).
+   */
+  private readonly appFocus: AppFocus = inject(AppFocus);
 
   /**
    * Holds the workspace's `.studio` configuration, which remembers the exceptions to break on.
@@ -817,7 +823,7 @@ export class DebugSession implements DebugHandler, OnDestroy {
    * @param reason Why the program stopped, as the adapter put it.
    */
   private announcePause(reason: string | undefined): void {
-    if (reason === undefined || !PAUSES_WORTH_TELLING.has(reason) || document.hasFocus()) {
+    if (reason === undefined || !PAUSES_WORTH_TELLING.has(reason) || this.appFocus.hasFocus()) {
       return;
     }
     const name: string =

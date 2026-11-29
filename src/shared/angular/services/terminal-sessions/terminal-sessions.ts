@@ -7,6 +7,7 @@ import {
   Signal,
   WritableSignal,
 } from '@angular/core';
+import { AppFocus } from '@shared/angular/services/app-focus/app-focus';
 import { RunPresentation } from '@shared/api/studio';
 import { TerminalCreateResult, TerminalKind } from '@shared/api/terminal-channels';
 import { DockReveal } from '@shared/angular/services/dock-layout/dock-reveal';
@@ -232,6 +233,11 @@ export class TerminalSessions implements OnDestroy {
    * Holds the structured logger.
    */
   private readonly log: Log = inject(Log);
+
+  /**
+   * Holds whether one of Studio's windows has focus (#1587).
+   */
+  private readonly appFocus: AppFocus = inject(AppFocus);
 
   /**
    * Holds the settings, read for whether a shell's exit closes its terminal.
@@ -623,7 +629,7 @@ export class TerminalSessions implements OnDestroy {
    * @returns Returns true when it is.
    */
   private inView(id: string): boolean {
-    return this.active() === id && this.visibility.visible() && document.hasFocus();
+    return this.active() === id && this.visibility.visible() && this.appFocus.hasFocus();
   }
 
   /**

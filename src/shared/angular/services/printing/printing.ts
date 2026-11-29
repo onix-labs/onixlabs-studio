@@ -1,4 +1,4 @@
-import { DOCUMENT, inject, Service } from '@angular/core';
+import { DOCUMENT, inject, Injector, Service } from '@angular/core';
 import { Bridge } from '@shared/api/bridge';
 import {
   ExportPdfRequest,
@@ -10,6 +10,7 @@ import {
 } from '@shared/api/print-channels';
 import { Log } from '@shared/angular/services/log/log';
 import { Settings } from '@shared/angular/services/settings/settings';
+import { StudioWindows } from '@shared/angular/services/studio-windows/studio-windows';
 import type { PrintMargin } from '@shared/angular/services/settings/settings';
 import { resolvePageSize } from './print-page';
 
@@ -69,22 +70,22 @@ export class Printing {
   private readonly document: Document = inject(DOCUMENT);
 
   /**
-   * Holds the style element carrying the `@page` rule.
+   * Holds the `@page` rule of each window's page printed from, made the first time it is printed.
    */
-  private readonly styleElement: HTMLStyleElement = this.document.createElement('style');
+  private readonly styleElements: Map<Document, HTMLStyleElement> = new Map<
+    Document,
+    HTMLStyleElement
+  >();
+
+  /**
+   * Holds the injector, which reaches the windows when a print starts (#1587).
+   */
+  private readonly injector: Injector = inject(Injector);
 
   /**
    * Holds the steps that ready documents for a print.
    */
   private readonly preparers: Set<PrintPreparer> = new Set<PrintPreparer>();
-
-  /**
-   * Initialises the service, placing the `@page` style element the page rule is written into.
-   */
-  public constructor() {
-    this.styleElement.dataset['printMargin'] = '';
-    this.document.head.appendChild(this.styleElement);
-  }
 
   /**
    * Registers a step that readies a document before each print or export.
@@ -107,14 +108,15 @@ export class Printing {
    */
   public async print(documentName: string, margin: PrintMargin): Promise<PrintResult> {
     this.log.info('Printing', 'Printing active document', margin);
-    const page: PrintPage = this.applyPage(documentName, margin);
+    const target: { readonly document: Document; readonly name?: string } = this.target();
+    const page: PrintPage = this.applyPage(target.document, documentName, margin);
     const release: () => void = this.prepare();
     try {
       if (this.bridge === undefined) {
-        this.document.defaultView?.print();
+        target.document.defaultView?.print();
         return { success: true };
       }
-      const request: PrintRequest = { page };
+      const request: PrintRequest = { page, window: target.name };
       const result: PrintResult = await this.bridge.invoke<PrintResult>(
         PrintChannel.Print,
         request,
@@ -136,9 +138,11 @@ export class Printing {
    * @returns Returns the outcome describing success, cancellation, or failure.
    */
   public async exportPdf(documentName: string, margin: PrintMargin): Promise<ExportPdfResult> {
-    const page: PrintPage = this.applyPage(documentName, margin);
+    const target: { readonly document: Document; readonly name?: string } = this.target();
+    const page: PrintPage = this.applyPage(target.document, documentName, margin);
     const request: ExportPdfRequest = {
       defaultFileName: this.toPdfFileName(documentName),
+      window: target.name,
       page,
       openAfterExport: this.settings.get('printing.openPdfAfterExport'),
     };
@@ -160,17 +164,43 @@ export class Printing {
   }
 
   /**
+   * Gets the page to print: that of the Studio window the user is in (#1587), whose tab is the one
+   * printed, or the first window's.
+   * @returns Returns the page, and the window's name when it is not the first.
+   */
+  private target(): { readonly document: Document; readonly name?: string } {
+    return this.injector.get(StudioWindows).frontWindow() ?? { document: this.document };
+  }
+
+  /**
+   * Gets the element holding a page's `@page` rule, adding it the first time.
+   * @param document The page.
+   * @returns Returns the element.
+   */
+  private styleFor(document: Document): HTMLStyleElement {
+    let element: HTMLStyleElement | undefined = this.styleElements.get(document);
+    if (!element?.isConnected) {
+      element = document.createElement('style');
+      element.dataset['printMargin'] = '';
+      document.head.appendChild(element);
+      this.styleElements.set(document, element);
+    }
+    return element;
+  }
+
+  /**
    * Writes the `@page` rule and the print flags for the print about to happen, and describes the page
    * for the main process.
+   * @param document The page printed.
    * @param documentName The document's name, printed in the page header.
    * @param margin The page margin.
    * @returns Returns the page the document is printed on.
    */
-  private applyPage(documentName: string, margin: PrintMargin): PrintPage {
+  private applyPage(document: Document, documentName: string, margin: PrintMargin): PrintPage {
     const page: PrintPage = {
       pageSize: resolvePageSize(
         this.settings.get('printing.paperSize'),
-        this.document.defaultView?.navigator.language ?? 'en-GB',
+        document.defaultView?.navigator.language ?? 'en-GB',
       ),
       landscape: this.settings.get('printing.orientation') === 'landscape',
       printBackground: this.settings.get('printing.backgroundColours'),
@@ -179,11 +209,12 @@ export class Printing {
         : undefined,
     };
     const orientation: string = page.landscape ? 'landscape' : 'portrait';
-    this.styleElement.textContent = `@page { size: ${page.pageSize} ${orientation}; margin: ${PRINT_MARGINS[margin]}; }`;
+    this.styleFor(document).textContent =
+      `@page { size: ${page.pageSize} ${orientation}; margin: ${PRINT_MARGINS[margin]}; }`;
 
     // The print stylesheet reads these: whether to keep backgrounds and syntax colours, and the size
     // and family printed code is set in (the family is Code's own).
-    const root: HTMLElement = this.document.documentElement;
+    const root: HTMLElement = document.documentElement;
     root.toggleAttribute('data-print-backgrounds', page.printBackground);
     root.toggleAttribute('data-print-syntax', this.settings.get('printing.syntaxColours'));
     root.style.setProperty('--print-code-font-size', `${this.settings.get('printing.fontSize')}pt`);

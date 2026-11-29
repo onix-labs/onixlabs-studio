@@ -9,6 +9,8 @@ import {
   editorLines,
   explorerRow,
   isModalWindow,
+  answerMessageBoxWith,
+  messageBoxesAsked,
   modalWindow,
   MOD,
   openFolderFromWelcome,
@@ -20,14 +22,22 @@ import { adoptFakeHarnessConnection, seedFakeHarness } from './seeded-installs';
  * Turns on Open Tabs in New Windows (#1587) and reloads, so the welcome screen opens again under it.
  * @param app The launched application.
  * @param page The main application window.
+ * @param also Other settings to set at the same time.
  */
-async function withTabWindows(app: ElectronApplication, page: Page): Promise<void> {
-  await page.evaluate((): void => {
+async function withTabWindows(
+  app: ElectronApplication,
+  page: Page,
+  also: Record<string, unknown> = {},
+): Promise<void> {
+  await page.evaluate((extra: Record<string, unknown>): void => {
     const stored: Record<string, unknown> = JSON.parse(
       localStorage.getItem('settings') ?? '{}',
     ) as Record<string, unknown>;
-    localStorage.setItem('settings', JSON.stringify({ ...stored, 'application.tabWindows': true }));
-  });
+    localStorage.setItem(
+      'settings',
+      JSON.stringify({ ...stored, 'application.tabWindows': true, ...extra }),
+    );
+  }, also);
   const stale: readonly Page[] = app.windows().filter(isModalWindow);
   await page.reload();
   await modalWindow(app, stale);
@@ -200,6 +210,139 @@ async function runIn(window: Page, command: string): Promise<void> {
   await window.keyboard.type(command);
   await window.keyboard.press('Enter');
 }
+
+/**
+ * Closes a window as the user does, through the window itself rather than by taking it away: a Studio
+ * window asks about its tabs as it closes.
+ * @param app The launched application.
+ * @param which The first window, or the newest Studio window of its own.
+ */
+async function closeAsTheUserDoes(
+  app: ElectronApplication,
+  which: 'first' | 'newest',
+): Promise<void> {
+  await app.evaluate(({ BrowserWindow }, target: 'first' | 'newest'): void => {
+    const windows: Electron.BrowserWindow[] = BrowserWindow.getAllWindows().sort(
+      (a: Electron.BrowserWindow, b: Electron.BrowserWindow): number => a.id - b.id,
+    );
+    const window: Electron.BrowserWindow | undefined =
+      target === 'first'
+        ? windows[0]
+        : windows
+            .filter((candidate: Electron.BrowserWindow): boolean =>
+              candidate.webContents.getURL().includes('studio-panel'),
+            )
+            .at(-1);
+    window?.close();
+  }, which);
+}
+
+/**
+ * Reads whether the first window is on screen.
+ * @param app The launched application.
+ * @returns Returns true when it is.
+ */
+function firstWindowShows(app: ElectronApplication): Promise<boolean> {
+  return app.evaluate(({ BrowserWindow }): boolean => {
+    const first: Electron.BrowserWindow | undefined = BrowserWindow.getAllWindows().sort(
+      (a: Electron.BrowserWindow, b: Electron.BrowserWindow): number => a.id - b.id,
+    )[0];
+    return first?.isVisible() ?? false;
+  });
+}
+
+test.describe('closing Studio windows (#1587)', () => {
+  test('closingAWindow_closesItsTabs_askingAboutUnsavedWork_andLeavesTheOthers', async ({
+    app,
+    page,
+  }) => {
+    await withTabWindows(app, page);
+    await openTab(app, page, 'New Code File', 'app-code-view');
+    await page.locator('app-code-view .monaco-editor .view-lines').click();
+    await page.keyboard.type('not saved');
+    await openTab(app, page, 'New Terminal', 'app-terminal .terminal.xterm');
+    const window: Page = await moveToNewWindow(app, page, 'code');
+    await expect(window.locator('app-code-view .monaco-editor .view-lines')).toContainText(
+      'not saved',
+    );
+    await answerMessageBoxWith(app, "Don't Save");
+    const closed: Promise<void> = window.waitForEvent('close');
+
+    await closeAsTheUserDoes(app, 'newest');
+
+    await closed;
+    expect(await messageBoxesAsked(app)).toHaveLength(1);
+    // The tab closed with its window, rather than coming back to the first.
+    await expect(page.locator('app-title-strip-tab [role="tab"]')).toHaveCount(1);
+    await expect(page.locator('app-code-view')).toHaveCount(0);
+    await expect(page.locator('app-terminal .terminal.xterm')).toBeVisible();
+  });
+
+  test('withMoveItsTabsChosen_closingAWindow_bringsItsTabsHome_unasked', async ({ app, page }) => {
+    await withTabWindows(app, page, { 'application.whenAWindowCloses': 'move-tabs' });
+    await openTab(app, page, 'New Code File', 'app-code-view');
+    await page.locator('app-code-view .monaco-editor .view-lines').click();
+    await page.keyboard.type('coming home');
+    await openTab(app, page, 'New Terminal', 'app-terminal .terminal.xterm');
+    const window: Page = await moveToNewWindow(app, page, 'code');
+    await answerMessageBoxWith(app, 'Cancel');
+    const closed: Promise<void> = window.waitForEvent('close');
+
+    await closeAsTheUserDoes(app, 'newest');
+
+    await closed;
+    expect(await messageBoxesAsked(app)).toHaveLength(0);
+    await expect(page.locator('app-title-strip-tab [role="tab"]')).toHaveCount(2);
+    await expect(page.locator('app-code-view .monaco-editor .view-lines')).toContainText(
+      'coming home',
+    );
+  });
+
+  test('keepingAnUnsavedTab_keepsItsWindowOpen', async ({ app, page }) => {
+    await withTabWindows(app, page);
+    await openTab(app, page, 'New Code File', 'app-code-view');
+    await page.locator('app-code-view .monaco-editor .view-lines').click();
+    await page.keyboard.type('kept');
+    await openTab(app, page, 'New Markdown File', 'app-markdown-view');
+    const window: Page = await moveToNewWindow(app, page, 'code');
+    await answerMessageBoxWith(app, 'Cancel');
+
+    await closeAsTheUserDoes(app, 'newest');
+
+    await expect.poll((): Promise<readonly string[]> => messageBoxesAsked(app)).toHaveLength(1);
+    await expect(window.locator('app-code-view')).toBeVisible();
+    expect(window.isClosed()).toBe(false);
+  });
+
+  test('closingTheFirstWindow_whileAnotherIsOpen_hidesIt_andStudioCarriesOn', async ({
+    app,
+    page,
+  }) => {
+    await withTabWindows(app, page);
+    await openTab(app, page, 'New Markdown File', 'app-markdown-view');
+    await openTab(app, page, 'New Code File', 'app-code-view');
+    const window: Page = await moveToNewWindow(app, page, 'code');
+
+    await closeAsTheUserDoes(app, 'first');
+
+    // The first window's tab closed and the window hid; the other is still a whole Studio window.
+    await expect.poll((): Promise<boolean> => firstWindowShows(app)).toBe(false);
+    await expect(page.locator('app-title-strip-tab [role="tab"]')).toHaveCount(0);
+    await window.locator('app-code-view .monaco-editor .view-lines').click();
+    await window.keyboard.type('still working');
+    await expect(window.locator('app-code-view .monaco-editor .view-lines')).toContainText(
+      'still working',
+    );
+    await expect(window.locator('app-ribbon-strip-container')).toBeVisible();
+
+    // A tab opened from there opens there, and the first window stays hidden.
+    await window.getByRole('button', { name: 'Welcome' }).click();
+    const welcome: Page = await modalWindow(app);
+    await welcome.getByText('New Terminal').click();
+    await expect(window.locator('app-terminal .terminal.xterm')).toBeVisible();
+    expect(await firstWindowShows(app)).toBe(false);
+  });
+});
 
 test.describe('a workspace moved to its own window (#1587)', () => {
   test('keepsItsFolder_itsUnsavedEdit_andItsShell', async ({ app, page, scratch }) => {

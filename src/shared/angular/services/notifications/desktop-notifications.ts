@@ -1,4 +1,5 @@
-import { inject, Service, Signal, signal, WritableSignal } from '@angular/core';
+import { inject, Service, Signal } from '@angular/core';
+import { AppFocus } from '@shared/angular/services/app-focus/app-focus';
 import type { Bridge } from '@shared/api/bridge';
 import {
   DesktopNotificationChannel,
@@ -48,21 +49,14 @@ export class DesktopNotifications {
   private nextId: number = 1;
 
   /**
-   * Holds whether this window has focus.
+   * Gets whether one of Studio's windows has focus — false while the user is in another application.
    */
-  private readonly focusedSignal: WritableSignal<boolean> = signal<boolean>(document.hasFocus());
-
-  /**
-   * Gets whether this window has focus — false while the user is in another application.
-   */
-  public readonly focused: Signal<boolean> = this.focusedSignal.asReadonly();
+  public readonly focused: Signal<boolean> = inject(AppFocus).focused;
 
   /**
    * Follows the window's focus, and runs a notification's handler when it is clicked.
    */
   public constructor() {
-    window.addEventListener('focus', (): void => this.focusedSignal.set(true));
-    window.addEventListener('blur', (): void => this.focusedSignal.set(false));
     this.bridge?.on(DesktopNotificationChannel.Clicked, (id: unknown): void => {
       const handler: (() => void) | undefined =
         typeof id === 'number' ? this.handlers.get(id) : undefined;

@@ -5,6 +5,7 @@ import { StatusStripContainer } from '@shared/angular/components/strips/status-s
 import { TitleStripContainer } from '@shared/angular/components/strips/title-strip/title-strip-container/title-strip-container';
 import { FeatureChrome, FeatureRegistry } from '@shared/angular/services/feature-registry';
 import { Tab } from '@shared/angular/services/tabs/tab';
+import { ToastHost } from '@shared/angular/components/toast-host/toast-host';
 import { SHELL_WINDOW, Tabs } from '@shared/angular/services/tabs/tabs';
 
 /**
@@ -14,7 +15,13 @@ import { SHELL_WINDOW, Tabs } from '@shared/angular/services/tabs/tabs';
  */
 @Component({
   selector: 'app-window-shell',
-  imports: [TitleStripContainer, RibbonStripContainer, ContentHost, StatusStripContainer],
+  imports: [
+    TitleStripContainer,
+    RibbonStripContainer,
+    ContentHost,
+    StatusStripContainer,
+    ToastHost,
+  ],
   templateUrl: './window-shell.html',
   styleUrl: './window-shell.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -34,6 +41,14 @@ export class WindowShell {
    * Holds the window this frame belongs to.
    */
   private readonly windowId: string = inject(SHELL_WINDOW);
+
+  /**
+   * Gets whether this is the window the user is in, which shows the toasts (#1587): every window's
+   * pages raise them through the same store, and they appear where the user is looking.
+   */
+  protected readonly inFront: Signal<boolean> = computed(
+    (): boolean => this.tabs.focusedWindow() === this.windowId,
+  );
 
   /**
    * Gets a value indicating whether the window has any tabs, which is when it shows its frame.
