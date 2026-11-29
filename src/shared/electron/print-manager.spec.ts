@@ -21,6 +21,13 @@ const captured: {
   opened: [],
 }));
 
+const requester: object = {
+  getBackgroundColor: (): string => '#000000',
+  setBackgroundColor: (colour: string): void => void captured.backgrounds.push(colour),
+  isVisible: (): boolean => true,
+  isDestroyed: (): boolean => false,
+};
+
 vi.mock('electron', () => ({
   ipcMain: {
     handle: (
@@ -29,13 +36,9 @@ vi.mock('electron', () => ({
     ): void => void captured.handlers.set(channel, handler),
   },
   // The requesting window is on screen, so the save dialog is parented to it and answers at once.
+  // One window, the same each time it is asked for: the request names no other (#1587).
   BrowserWindow: {
-    fromWebContents: (): object => ({
-      getBackgroundColor: (): string => '#000000',
-      setBackgroundColor: (colour: string): void => void captured.backgrounds.push(colour),
-      isVisible: (): boolean => true,
-      isDestroyed: (): boolean => false,
-    }),
+    fromWebContents: (): object => requester,
     getFocusedWindow: (): null => null,
   },
   dialog: {

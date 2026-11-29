@@ -10,3 +10,9 @@
     <app-status-strip-container class="status-strip" />
   }
 }
+
+<!-- Toasts overlay the content cell's bottom-right corner, above the status strip, in the window the
+     user is in (#1587). -->
+@if (inFront()) {
+  <app-toast-host class="toast-host" />
+}

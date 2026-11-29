@@ -192,6 +192,10 @@ class FakeWindow extends FakeEmitter {
     this.calls.push('close');
   }
 
+  public destroy(): void {
+    this.calls.push('destroy');
+  }
+
   public setParentWindow(parent: unknown): void {
     this.parent = parent;
     this.calls.push('setParentWindow');
@@ -886,7 +890,7 @@ describe('WindowManager', () => {
       expect(WindowStateStore.read('main')).toBeNull();
     });
 
-    it('closeAllSecondaryWindows_leavesTheMainWindow', () => {
+    it('closeAllSecondaryWindows_destroysThem_withoutAskingTheirPages_andLeavesTheMainWindow', () => {
       const main: FakeWindow = createMain();
       const popout: FakeWindow = new FakeWindow();
       const modal: FakeWindow = new FakeWindow();
@@ -899,9 +903,12 @@ describe('WindowManager', () => {
       manager.closeAllSecondaryWindows();
 
       expect(main.calls).not.toContain('close');
-      expect(popout.calls).toContain('close');
-      expect(modal.calls).toContain('close');
-      expect(gone.calls).not.toContain('close');
+      expect(main.calls).not.toContain('destroy');
+      // Destroyed, not closed: a Studio window asks about its tabs as it closes (#1587), and the page
+      // that would answer is the one reloading.
+      expect(popout.calls).toContain('destroy');
+      expect(modal.calls).toContain('destroy');
+      expect(gone.calls).not.toContain('destroy');
     });
   });
 

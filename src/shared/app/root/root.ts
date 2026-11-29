@@ -14,7 +14,6 @@ import { ConversationRetentionPrompt } from '@shared/angular/components/conversa
 import { PluginConsentHost } from '@shared/angular/components/plugin-consent-modal/plugin-consent-host';
 import { RepositoryTrustHost } from '@shared/angular/components/repository-trust-modal/repository-trust-host';
 import { GoToDialogHost } from '@shared/angular/components/go-to/go-to-dialogs/go-to-dialog-host';
-import { ToastHost } from '@shared/angular/components/toast-host/toast-host';
 import { WelcomeScreen } from '@features/welcome/angular/welcome-screen/welcome-screen';
 import { SetupWizardHost } from '@features/settings/angular/setup-wizard/setup-wizard-host';
 import { ConfigureDialogPanel } from '@features/workspace/angular/configure-dialog/configure-dialog';
@@ -38,7 +37,6 @@ import { ConfigureDialogPanel } from '@features/workspace/angular/configure-dial
     SetupWizardHost,
     WelcomeScreen,
     ConfigureDialogPanel,
-    ToastHost,
   ],
   templateUrl: './root.html',
   styleUrl: './root.scss',

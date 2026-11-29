@@ -4,6 +4,7 @@ import {
   IpcMainInvokeEvent,
   SaveDialogReturnValue,
   shell,
+  WebContents,
   WebContentsPrintOptions,
 } from 'electron';
 import { showSaveDialog } from './dialog-parent';
@@ -42,6 +43,17 @@ const DEFAULT_PAGE: PrintPage = { pageSize: 'A4', landscape: false, printBackgro
  */
 export class PrintManager {
   /**
+   * Initializes a new instance of the {@link PrintManager} class.
+   * @param targetWindow Resolves the window a request prints, by the name it gives: a Studio window of
+   * its own (#1587) has its pages in the first window's renderer, so its requests arrive from there.
+   */
+  public constructor(
+    private readonly targetWindow: (sender: WebContents, name: unknown) => BrowserWindow | null = (
+      sender: WebContents,
+    ): BrowserWindow | null => BrowserWindow.fromWebContents(sender),
+  ) {}
+
+  /**
    * Registers the print IPC handlers.
    */
   public register(): void {
@@ -77,12 +89,17 @@ export class PrintManager {
       printBackground: page.printBackground,
       ...(page.headerTitle === undefined ? {} : { header: page.headerTitle }),
     };
+    const window: BrowserWindow | null = this.targetWindow(
+      event.sender,
+      (request as Partial<PrintRequest> | null)?.window,
+    );
+    const contents: WebContents = this.contentsOf(window, event.sender);
     return this.onWhiteCanvas(
-      BrowserWindow.fromWebContents(event.sender),
+      window,
       page,
       (): Promise<PrintResult> =>
         new Promise<PrintResult>((resolve: (result: PrintResult) => void): void => {
-          event.sender.print(options, (success: boolean, failureReason: string): void => {
+          contents.print(options, (success: boolean, failureReason: string): void => {
             logger.debug('PrintManager', `Print finished: ${success ? 'sent' : failureReason}`);
             resolve(success ? { success: true } : { success: false, error: failureReason });
           });
@@ -97,7 +114,10 @@ export class PrintManager {
    * @returns Returns the outcome describing success, cancellation, or failure.
    */
   private async exportPdf(event: IpcMainInvokeEvent, request: unknown): Promise<ExportPdfResult> {
-    const window: BrowserWindow | null = BrowserWindow.fromWebContents(event.sender);
+    const window: BrowserWindow | null = this.targetWindow(
+      event.sender,
+      (request as Partial<ExportPdfRequest> | null)?.window,
+    );
     if (window === null) {
       logger.warn('PrintManager', 'PDF export requested but no window to export from');
       return { success: false, error: 'No window to export from' };
@@ -133,7 +153,7 @@ export class PrintManager {
       // The paper and orientation are the Printing settings'. Background printing is off unless asked
       // for (as a normal print's is by default).
       const data: Buffer = await this.onWhiteCanvas(window, page, (): Promise<Buffer> =>
-        event.sender.printToPDF({
+        this.contentsOf(window, event.sender).printToPDF({
           margins: { top: 0, bottom: 0, left: 0, right: 0 },
           pageSize: page.pageSize,
           landscape: page.landscape,
@@ -152,6 +172,18 @@ export class PrintManager {
       logger.error('PrintManager', 'PDF export failed', error);
       return { success: false, error: error instanceof Error ? error.message : 'Unknown error' };
     }
+  }
+
+  /**
+   * Gets the page a request prints: the target window's own, when it is not the window that asked.
+   * @param window The target window, or null when it cannot be resolved.
+   * @param sender The web contents that asked.
+   * @returns Returns the web contents to print.
+   */
+  private contentsOf(window: BrowserWindow | null, sender: WebContents): WebContents {
+    return window !== null && window !== BrowserWindow.fromWebContents(sender)
+      ? window.webContents
+      : sender;
   }
 
   /**

@@ -36,6 +36,26 @@ export enum AppChannel {
   Wake = 'app:wake',
 
   /**
+   * The main process asks the renderer to close the first window's tabs, because the user closed the
+   * first window while other Studio windows are open (main→renderer, send). The window hides once its
+   * tabs have gone, and Studio carries on in the others (#1587).
+   */
+  RequestCloseWindow = 'app:request-close-window',
+
+  /**
+   * The renderer tells the main process that the user closed the last Studio window on screen, while
+   * the first window has no tabs of its own (renderer→main, send). The main process treats it as the
+   * first window closing: Studio quits, or keeps running in the Dock (#1587).
+   */
+  CloseLastWindow = 'app:close-last-window',
+
+  /**
+   * The renderer tells the main process how many Studio windows are open besides the first
+   * (renderer→main, send), which decides what closing the first window does (#1587).
+   */
+  StudioWindowCount = 'app:studio-window-count',
+
+  /**
    * Synchronously reports the display startup snapshot (the GPU rendering recommendation and whether
    * hardware acceleration is enabled), read once by the preload before the first paint to build
    * `window.host`. This is the one `sendSync` channel; it is not reached over the async {@link Bridge}.
