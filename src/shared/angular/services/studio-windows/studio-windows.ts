@@ -29,6 +29,7 @@ import { Log } from '@shared/angular/services/log/log';
 import { Settings } from '@shared/angular/services/settings/settings';
 import { TabCloser } from '@shared/angular/services/tab-closer/tab-closer';
 import { AppChannel } from '@shared/api/app-channels';
+import { WindowChannel } from '@shared/api/window-channels';
 import { Bridge } from '@shared/api/bridge';
 import { Tab, TabType } from '@shared/angular/services/tabs/tab';
 import { MAIN_WINDOW_ID, Tabs } from '@shared/angular/services/tabs/tabs';
@@ -232,7 +233,10 @@ export class StudioWindows {
       const windowId: string = this.tabs.focusedWindow();
       untracked((): void => {
         if (windowId === MAIN_WINDOW_ID) {
-          window.focus();
+          // Through the main process, which may raise it; and only while it has tabs to show.
+          if (this.tabs.tabsIn(MAIN_WINDOW_ID)().length > 0 && this.openIds().size > 0) {
+            this.bridge?.send(WindowChannel.Focus);
+          }
         } else {
           this.windows.get(windowId)?.window.focus();
         }
@@ -307,12 +311,17 @@ export class StudioWindows {
     this.closing.add(windowId);
     try {
       const closer: TabCloser = this.injector.get(TabCloser);
-      for (const tab of this.tabs.tabsIn(windowId)()) {
+      // The window's tabs as they are at each step, not as they were when it began: while one is
+      // asked about, another may move in or out.
+      for (let tab: Tab | undefined = this.tabs.tabsIn(windowId)()[0]; tab !== undefined;) {
         await closer.close(tab.id);
-        if (this.tabs.get(tab.id) !== undefined) {
+        if (this.tabs.get(tab.id) !== undefined && this.tabs.windowOf(tab.id) === windowId) {
           this.log.info('StudioWindows', `Closing window ${windowId} stopped at tab ${tab.id}`);
           return;
         }
+        tab = this.tabs
+          .tabsIn(windowId)()
+          .find((each: Tab): boolean => each.id !== tab?.id);
       }
       this.log.info('StudioWindows', `Closed the tabs of window ${windowId}`);
     } finally {
@@ -353,6 +362,8 @@ export class StudioWindows {
       tab !== undefined &&
       MOVABLE_TAB_TYPES.has(tab.type) &&
       this.tabs.windowOf(tabId) !== windowId &&
+      !this.closing.has(windowId) &&
+      !this.releasing.has(windowId) &&
       this.list().some((entry: StudioWindowEntry): boolean => entry.id === windowId)
     );
   }

@@ -387,8 +387,18 @@ test.describe('moving tabs between open windows (#1587)', () => {
     await closed;
     await expect(second.locator('app-title-strip-tab [role="tab"]')).toHaveCount(2);
 
-    // The code tab goes home to the first window, its text intact.
+    // The code tab goes home to the first window, its text intact, and that window comes forward.
     await moveToWindow(second, 'code', 1);
+    await expect
+      .poll((): Promise<boolean> =>
+        app.evaluate(({ BrowserWindow }): boolean => {
+          const first: Electron.BrowserWindow | undefined = BrowserWindow.getAllWindows().sort(
+            (a: Electron.BrowserWindow, b: Electron.BrowserWindow): number => a.id - b.id,
+          )[0];
+          return BrowserWindow.getFocusedWindow() === first;
+        }),
+      )
+      .toBe(true);
     await expect(page.locator('app-title-strip-tab [role="tab"]')).toHaveCount(2);
     await expect(page.locator('app-code-view .monaco-editor .view-lines')).toContainText(
       'travelling',
