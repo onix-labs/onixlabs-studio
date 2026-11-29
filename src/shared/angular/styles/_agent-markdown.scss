@@ -417,20 +417,9 @@ app-agent-chat .agent__message--user .agent__markdown {
   --agent-markdown-surface-color: color-mix(in srgb, #000 20%, transparent);
   --agent-markdown-outline-color: color-mix(in srgb, currentColor 40%, transparent);
   --agent-markdown-rule-color: color-mix(in srgb, currentColor 45%, transparent);
-
-  // Code keeps the editor's own panel. Its token colours are the editor theme's, chosen for the
-  // editor's background, and on the accent they would be unreadable; so a fenced block, and a raw
-  // <pre>, sit on that background with the editor's text colour, as they would in a file.
-  .code-block__pre,
-  pre:not(.code-block__pre) {
-    color: var(--gray-100);
-    background: var(--gray-900);
-  }
-
-  .code-block__footer {
-    color: var(--gray-100);
-    background: color-mix(in srgb, var(--gray-900) 85%, var(--gray-100));
-  }
+  // The bubble's blocks (below) are shaded from the accent.
+  --agent-bubble-color: var(--accent-color);
+  --agent-bubble-strip-lift: 30;
 
   li::marker {
     color: currentColor;
@@ -450,17 +439,69 @@ app-agent-chat .agent__message--user .agent__markdown {
   }
 }
 
-// In the light theme the editor is light, and so is its code panel.
-[data-theme-mode='light'] app-agent-chat .agent__message--user .agent__markdown {
-  .code-block__pre,
-  pre:not(.code-block__pre) {
-    color: var(--gray-900);
-    background: var(--gray-100);
+// A reply in the dark theme. The nearest theme is what counts, so a light region nested inside a dark
+// one is left out: the conversation canvas shows a light pane inside its own dark chrome.
+$dark-reply: "[data-theme-mode='dark'] app-agent-chat:not([data-theme-mode='dark'] [data-theme-mode='light'] app-agent-chat) .agent__response .agent__markdown";
+
+// In the dark theme a reply is drawn the same way as the user's message, shaded from its own grey
+// bubble rather than the accent, and its strip lifted further so the label and buttons read on grey.
+#{$dark-reply} {
+  --agent-bubble-color: var(--agent-view-surface-color);
+  --agent-bubble-strip-lift: 50;
+}
+
+// Inline code, quotes, tables and code blocks in a bubble shaded from its own colour
+// (`--agent-bubble-color`, set above): darker fills, made by mixing the bubble's colour with black, set
+// inside lighter outlines, made by raising only its lightness so its hue and saturation hold. A
+// table's body cells keep the bubble's colour; only its header row is filled. A code block's code sits
+// deepest, its strip takes the fill of the rest, and its outer corners round as a quote's do with the
+// seam between them square. The code keeps the editor's light text colour, the same in both themes:
+// the block's own light-theme overlay (code-block.scss) is outweighed by naming `.code-block` here.
+app-agent-chat .agent__message--user .agent__markdown,
+#{$dark-reply} {
+  .markdown-renderer__prose :not(pre) > code,
+  blockquote,
+  th {
+    background: color-mix(in srgb, var(--agent-bubble-color) 87%, #000);
   }
 
-  .code-block__footer {
-    color: var(--gray-900);
-    background: color-mix(in srgb, var(--gray-100) 90%, var(--gray-900));
+  .markdown-renderer__prose :not(pre) > code,
+  blockquote,
+  table,
+  th,
+  td {
+    border-color: hsl(from var(--agent-bubble-color) h s calc(l + 15));
+  }
+
+  .markdown-renderer__prose :not(pre) > code {
+    padding-block: 0.125rem;
+  }
+
+  .code-block .code-block__pre,
+  pre:not(.code-block__pre) {
+    color: var(--gray-100);
+    background: color-mix(in srgb, var(--agent-bubble-color) 45%, #000);
+  }
+
+  .code-block .code-block__pre {
+    border-start-start-radius: calc(1rem * var(--border-radius-multiplier));
+    border-start-end-radius: calc(1rem * var(--border-radius-multiplier));
+  }
+
+  // The strip's language label and buttons are a bright shade of the bubble, at full strength. The
+  // buttons draw their resting colour from `--body-foreground-color`, so it is repointed here.
+  .code-block .code-block__footer {
+    --body-foreground-color: hsl(
+      from var(--agent-bubble-color) h s calc(l + var(--agent-bubble-strip-lift))
+    );
+    color: var(--body-foreground-color);
+    background: color-mix(in srgb, var(--agent-bubble-color) 87%, #000);
+    border-end-start-radius: calc(1rem * var(--border-radius-multiplier));
+    border-end-end-radius: calc(1rem * var(--border-radius-multiplier));
+
+    .code-block__lang {
+      opacity: 1;
+    }
   }
 }
 
