@@ -361,13 +361,14 @@ describe('Tabs', () => {
     });
 
     it('askingForASingletonOpenInAnotherWindow_bringsThatWindowForward', () => {
-      const settings: Tab = service.open('settings');
+      // A tool there is one of; Settings and Mission Control move to the window instead (below).
+      const containers: Tab = service.open('containers');
       service.open('code', undefined, { windowId: 'w2' });
 
-      expect(service.open('settings')).toBe(settings);
+      expect(service.open('containers')).toBe(containers);
 
       expect(service.focusedWindow()).toBe(MAIN_WINDOW_ID);
-      expect(service.activeTabId()).toBe(settings.id);
+      expect(service.activeTabId()).toBe(containers.id);
     });
 
     it('closingAWindowsActiveTab_activatesItsNeighbourThere_andLeavesTheOtherWindowAlone', () => {
@@ -497,6 +498,23 @@ describe('Tabs', () => {
       expect(service.focusedWindow()).toBe(MAIN_WINDOW_ID);
       expect(service.activeTabId()).toBe(b.id);
       expect(idsIn(MAIN_WINDOW_ID)).toEqual([a.id, b.id]);
+    });
+
+    it('settingsAskedForInAnotherWindow_movesThere_butAToolThereIsOneOf_staysPut', () => {
+      const settings: Tab = service.open('settings');
+      const containers: Tab = service.open('containers');
+      service.open('code');
+      const other: Tab = service.open('code');
+      service.moveToWindow(other.id, 'w2');
+      service.focusWindow('w2');
+
+      expect(service.open('settings')).toBe(settings);
+      expect(service.windowOf(settings.id)).toBe('w2');
+      expect(service.activeTabIdIn('w2')()).toBe(settings.id);
+
+      expect(service.open('containers')).toBe(containers);
+      expect(service.windowOf(containers.id)).toBe(MAIN_WINDOW_ID);
+      expect(service.focusedWindow()).toBe(MAIN_WINDOW_ID);
     });
   });
 });

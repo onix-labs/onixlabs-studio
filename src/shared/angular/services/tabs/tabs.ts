@@ -192,6 +192,18 @@ export class Tabs {
       );
       if (existing !== undefined) {
         this.log.debug('Tabs', `Activating existing singleton tab '${type}'`, existing.id);
+        // Settings and Mission Control belong to no window in particular (#1587): asked for in
+        // another window, they move there. The tools there is one of stay where they are, and their
+        // window comes forward instead.
+        const windowId: string = options?.windowId ?? this.focusedWindowId();
+        if (
+          options?.background !== true &&
+          isPinnedTabType(type) &&
+          this.windowOf(existing.id) !== windowId
+        ) {
+          this.log.debug('Tabs', `Moving '${type}' to the window that asked for it`, windowId);
+          this.moveToWindow(existing.id, windowId);
+        }
         this.bringForward(existing.id, options);
         return existing;
       }

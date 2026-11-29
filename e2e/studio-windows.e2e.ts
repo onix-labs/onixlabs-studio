@@ -344,6 +344,60 @@ test.describe('closing Studio windows (#1587)', () => {
   });
 });
 
+/**
+ * Moves a tab into another open window from its menu.
+ * @param page The window the tab is in.
+ * @param type The tab's type.
+ * @param number The number of the window it moves to.
+ */
+async function moveToWindow(page: Page, type: string, number: number): Promise<void> {
+  await page
+    .locator('app-title-strip-tab', { has: page.locator(`[role="tab"][data-tab-type="${type}"]`) })
+    .click({ button: 'right' });
+  await page
+    .getByRole('menuitem', { name: new RegExp(`^Move Tab to Window ${number}\\b`) })
+    .click();
+}
+
+test.describe('moving tabs between open windows (#1587)', () => {
+  test('aTabMovesToAnyOtherWindow_namedByNumberAndTab_andAnEmptiedWindowCloses', async ({
+    app,
+    page,
+  }) => {
+    await withTabWindows(app, page);
+    await openTab(app, page, 'New Code File', 'app-code-view');
+    await page.locator('app-code-view .monaco-editor .view-lines').click();
+    await page.keyboard.type('travelling');
+    await openTab(app, page, 'New Markdown File', 'app-markdown-view');
+    await openTab(app, page, 'New Terminal', 'app-terminal .terminal.xterm');
+    const second: Page = await moveToNewWindow(app, page, 'code');
+    const third: Page = await moveToNewWindow(app, page, 'markdown');
+
+    // The third window offers the other two, numbered in order and named by their active tabs.
+    await third.locator('app-title-strip-tab').click({ button: 'right' });
+    const items: Locator = third.getByRole('menuitem', { name: /^Move Tab to Window/ });
+    await expect(items).toHaveCount(2);
+    await expect(items.nth(0)).toHaveText(/Move Tab to Window 1 — /);
+    await expect(items.nth(1)).toHaveText(/Move Tab to Window 2 — /);
+    await third.keyboard.press('Escape');
+
+    // Its only tab moves to the second window, and the emptied window closes.
+    const closed: Promise<void> = third.waitForEvent('close');
+    await moveToWindow(third, 'markdown', 2);
+    await closed;
+    await expect(second.locator('app-title-strip-tab [role="tab"]')).toHaveCount(2);
+
+    // The code tab goes home to the first window, its text intact.
+    await moveToWindow(second, 'code', 1);
+    await expect(page.locator('app-title-strip-tab [role="tab"]')).toHaveCount(2);
+    await expect(page.locator('app-code-view .monaco-editor .view-lines')).toContainText(
+      'travelling',
+    );
+    await expect(second.locator('app-title-strip-tab [role="tab"]')).toHaveCount(1);
+    await expect(second.locator('app-markdown-view')).toBeVisible();
+  });
+});
+
 test.describe('a workspace moved to its own window (#1587)', () => {
   test('keepsItsFolder_itsUnsavedEdit_andItsShell', async ({ app, page, scratch }) => {
     const file: string = path.join(scratch, 'notes.txt');
