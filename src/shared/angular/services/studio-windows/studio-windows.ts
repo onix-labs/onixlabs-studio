@@ -24,6 +24,7 @@ import { EditingChords } from '@shared/angular/services/editing-chords/editing-c
 import { Keybindings } from '@shared/angular/services/keybindings/keybindings';
 import { AppFocus } from '@shared/angular/services/app-focus/app-focus';
 import { Log } from '@shared/angular/services/log/log';
+import { Settings } from '@shared/angular/services/settings/settings';
 import { TabCloser } from '@shared/angular/services/tab-closer/tab-closer';
 import { AppChannel } from '@shared/api/app-channels';
 import { Bridge } from '@shared/api/bridge';
@@ -165,6 +166,11 @@ export class StudioWindows {
   private releasingAll: boolean = false;
 
   /**
+   * Holds the windows whose tabs are being asked about as the user closes them.
+   */
+  private readonly closing: Set<string> = new Set<string>();
+
+  /**
    * Holds the generic transport, which tells the main process how many windows are open.
    */
   private readonly bridge: Bridge | undefined = window.bridge;
@@ -225,6 +231,26 @@ export class StudioWindows {
    * @returns Returns a promise that resolves once its tabs have been asked about.
    */
   public async closeWindow(windowId: string): Promise<void> {
+    // Asked again while it is still asking (the close button pressed twice): the first answer stands.
+    if (this.closing.has(windowId)) {
+      return;
+    }
+    // Moving its tabs home instead, as the user may choose: the window lets go, and closed() brings
+    // them to the first window, which shows again to hold them.
+    if (
+      windowId !== MAIN_WINDOW_ID &&
+      this.injector.get(Settings).get('application.whenAWindowCloses') === 'move-tabs'
+    ) {
+      this.log.info(
+        'StudioWindows',
+        `Closing window ${windowId}; its tabs move to the first window`,
+      );
+      this.releasing.add(windowId);
+      // Once the close that asked has been held back: a close asked for while it is being held back
+      // is held back with it.
+      setTimeout((): void => this.windows.get(windowId)?.window.close(), 0);
+      return;
+    }
     const others: boolean =
       [...this.openIds()].some((other: string): boolean => other !== windowId) ||
       (windowId !== MAIN_WINDOW_ID && this.tabs.tabsIn(MAIN_WINDOW_ID)().length > 0);
@@ -233,15 +259,20 @@ export class StudioWindows {
       this.bridge?.send(AppChannel.CloseLastWindow);
       return;
     }
-    const closer: TabCloser = this.injector.get(TabCloser);
-    for (const tab of this.tabs.tabsIn(windowId)()) {
-      await closer.close(tab.id);
-      if (this.tabs.get(tab.id) !== undefined) {
-        this.log.info('StudioWindows', `Closing window ${windowId} stopped at tab ${tab.id}`);
-        return;
+    this.closing.add(windowId);
+    try {
+      const closer: TabCloser = this.injector.get(TabCloser);
+      for (const tab of this.tabs.tabsIn(windowId)()) {
+        await closer.close(tab.id);
+        if (this.tabs.get(tab.id) !== undefined) {
+          this.log.info('StudioWindows', `Closing window ${windowId} stopped at tab ${tab.id}`);
+          return;
+        }
       }
+      this.log.info('StudioWindows', `Closed the tabs of window ${windowId}`);
+    } finally {
+      this.closing.delete(windowId);
     }
-    this.log.info('StudioWindows', `Closed the tabs of window ${windowId}`);
   }
 
   /**
@@ -368,7 +399,16 @@ export class StudioWindows {
       for (const tabId of returning) {
         this.tabs.moveToWindow(tabId, MAIN_WINDOW_ID);
       }
-      this.tabs.focusWindow(MAIN_WINDOW_ID);
+      // The window in front stays in front: only when the closed one was, does another take its
+      // place — the first window when it has tabs to show, else another open window, never a hidden
+      // first window that toasts and printing would then follow.
+      if (this.tabs.focusedWindow() === windowId || returning.length > 0) {
+        this.tabs.focusWindow(
+          this.tabs.tabsIn(MAIN_WINDOW_ID)().length > 0
+            ? MAIN_WINDOW_ID
+            : ([...this.openIds()].at(-1) ?? MAIN_WINDOW_ID),
+        );
+      }
       this.applicationRef.tick();
     } finally {
       this.setMoving(returning, false);

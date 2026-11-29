@@ -89,10 +89,14 @@ export class PrintManager {
       printBackground: page.printBackground,
       ...(page.headerTitle === undefined ? {} : { header: page.headerTitle }),
     };
-    const window: BrowserWindow | null = this.targetWindow(
-      event.sender,
-      (request as Partial<PrintRequest> | null)?.window,
-    );
+    const named: string | undefined = (request as Partial<PrintRequest> | null)?.window;
+    const window: BrowserWindow | null = this.targetWindow(event.sender, named);
+    if (named !== undefined && window === null) {
+      // The window it was asked for has gone; printing the first window instead would print the
+      // wrong page.
+      logger.warn('PrintManager', 'Print requested for a window that has closed');
+      return Promise.resolve({ success: false, error: 'The window has closed' });
+    }
     const contents: WebContents = this.contentsOf(window, event.sender);
     return this.onWhiteCanvas(
       window,

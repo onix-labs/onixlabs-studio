@@ -354,6 +354,12 @@ class Program {
   private studioWindowCount: number = 0;
 
   /**
+   * Holds whether the renderer last asked for its window to be hidden rather than shown, so a hide
+   * held back while the window leaves full screen does not undo a show asked for meanwhile.
+   */
+  private mainWantsHidden: boolean = false;
+
+  /**
    * Holds a value indicating whether the quit in progress was asked for as a relaunch, so Studio
    * starts again once it is confirmed (and not when it is cancelled).
    */
@@ -1163,6 +1169,7 @@ class Program {
 
     ipcMain.on(WindowChannel.Show, (event: IpcMainEvent): void => {
       this.windows.claimMainPresence();
+      this.mainWantsHidden = false;
       const targetWindow: BrowserWindow | null = BrowserWindow.fromWebContents(event.sender);
       if (targetWindow !== null) {
         this.windows.showWindow(targetWindow);
@@ -1175,8 +1182,14 @@ class Program {
       // A full-screen window hidden in place leaves an empty space behind (the first window hides
       // whenever its last tab goes while other Studio windows are open, #1587): it leaves full
       // screen first.
+      this.mainWantsHidden = true;
       if (window?.isFullScreen() === true) {
-        window.once('leave-full-screen', (): void => window.hide());
+        // Unless the renderer asked to show it again meanwhile (a tab arrived while it left).
+        window.once('leave-full-screen', (): void => {
+          if (this.mainWantsHidden) {
+            window.hide();
+          }
+        });
         window.setFullScreen(false);
         return;
       }
@@ -2007,6 +2020,10 @@ class Program {
     this.confirming = false;
     if (proceed) {
       this.quitConfirmed = true;
+      // The other windows go without being asked: a Studio window asks about its tabs as it closes
+      // (#1587), and a renderer that ran out of time to answer has not let them go, so their asking
+      // would stop the quit.
+      this.windows.closeAllSecondaryWindows();
       if (this.relaunchOnQuit) {
         app.relaunch();
       }

@@ -22,14 +22,22 @@ import { adoptFakeHarnessConnection, seedFakeHarness } from './seeded-installs';
  * Turns on Open Tabs in New Windows (#1587) and reloads, so the welcome screen opens again under it.
  * @param app The launched application.
  * @param page The main application window.
+ * @param also Other settings to set at the same time.
  */
-async function withTabWindows(app: ElectronApplication, page: Page): Promise<void> {
-  await page.evaluate((): void => {
+async function withTabWindows(
+  app: ElectronApplication,
+  page: Page,
+  also: Record<string, unknown> = {},
+): Promise<void> {
+  await page.evaluate((extra: Record<string, unknown>): void => {
     const stored: Record<string, unknown> = JSON.parse(
       localStorage.getItem('settings') ?? '{}',
     ) as Record<string, unknown>;
-    localStorage.setItem('settings', JSON.stringify({ ...stored, 'application.tabWindows': true }));
-  });
+    localStorage.setItem(
+      'settings',
+      JSON.stringify({ ...stored, 'application.tabWindows': true, ...extra }),
+    );
+  }, also);
   const stale: readonly Page[] = app.windows().filter(isModalWindow);
   await page.reload();
   await modalWindow(app, stale);
@@ -268,6 +276,26 @@ test.describe('closing Studio windows (#1587)', () => {
     await expect(page.locator('app-title-strip-tab [role="tab"]')).toHaveCount(1);
     await expect(page.locator('app-code-view')).toHaveCount(0);
     await expect(page.locator('app-terminal .terminal.xterm')).toBeVisible();
+  });
+
+  test('withMoveItsTabsChosen_closingAWindow_bringsItsTabsHome_unasked', async ({ app, page }) => {
+    await withTabWindows(app, page, { 'application.whenAWindowCloses': 'move-tabs' });
+    await openTab(app, page, 'New Code File', 'app-code-view');
+    await page.locator('app-code-view .monaco-editor .view-lines').click();
+    await page.keyboard.type('coming home');
+    await openTab(app, page, 'New Terminal', 'app-terminal .terminal.xterm');
+    const window: Page = await moveToNewWindow(app, page, 'code');
+    await answerMessageBoxWith(app, 'Cancel');
+    const closed: Promise<void> = window.waitForEvent('close');
+
+    await closeAsTheUserDoes(app, 'newest');
+
+    await closed;
+    expect(await messageBoxesAsked(app)).toHaveLength(0);
+    await expect(page.locator('app-title-strip-tab [role="tab"]')).toHaveCount(2);
+    await expect(page.locator('app-code-view .monaco-editor .view-lines')).toContainText(
+      'coming home',
+    );
   });
 
   test('keepingAnUnsavedTab_keepsItsWindowOpen', async ({ app, page }) => {

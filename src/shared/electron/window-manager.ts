@@ -661,27 +661,45 @@ export class WindowManager {
   }
 
   /**
-   * Finds the window of Studio's own (or pop-out) the user is in, for a modal raised from the main
-   * window's renderer on its behalf (#1587).
+   * Finds the window of Studio's own (or pop-out, or a modal over one) the user is in, for a modal
+   * raised from the main window's renderer on its behalf (#1587); with no Studio window focused and the
+   * main window hidden, the newest one on screen.
    * @param opener The window the modal was raised from.
-   * @returns Returns the focused pop-out window, or null when the user is in the main window or none.
+   * @returns Returns that window, or null when the main window is the right parent.
    */
   private focusedPopout(opener: BrowserWindow | null): BrowserWindow | null {
     if (opener === null || opener !== this.main()) {
       return null;
     }
+    const shown: (window: BrowserWindow) => boolean = (window: BrowserWindow): boolean =>
+      !window.isDestroyed() && window.isVisible();
     const focused: BrowserWindow | null = BrowserWindow.getFocusedWindow();
-    if (focused === null || focused === opener || focused.isDestroyed() || !focused.isVisible()) {
+    if (focused !== null && focused !== opener && shown(focused)) {
+      // A pop-out, a Studio window, or a modal over one of them: wherever the user is.
+      return this.registry
+        .all()
+        .some(
+          (entry: RegisteredWindow<BrowserWindow>): boolean =>
+            (entry.kind === 'popout' || entry.kind === 'modal') && entry.window === focused,
+        )
+        ? focused
+        : null;
+    }
+    if (focused !== null || shown(opener)) {
       return null;
     }
-    return this.registry
-      .all()
-      .some(
-        (entry: RegisteredWindow<BrowserWindow>): boolean =>
-          entry.kind === 'popout' && entry.window === focused,
-      )
-      ? focused
-      : null;
+    // No Studio window has focus (the user is in another application) and the main window is hidden:
+    // the newest window on screen, rather than one nobody can see.
+    return (
+      this.registry
+        .all()
+        .filter(
+          (entry: RegisteredWindow<BrowserWindow>): boolean =>
+            entry.kind === 'popout' && shown(entry.window),
+        )
+        .map((entry: RegisteredWindow<BrowserWindow>): BrowserWindow => entry.window)
+        .at(-1) ?? null
+    );
   }
 
   /**
