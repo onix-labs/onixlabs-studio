@@ -1,3 +1,4 @@
+import { RetainedModelSlot } from './retained-model';
 import {
   computed,
   DestroyRef,
@@ -250,6 +251,11 @@ interface DocumentEntry {
   editorConfigDisposer: (() => void) | null;
 
   /**
+   * Holds the editor model the document keeps while it is open, with its undo history (#1587).
+   */
+  readonly modelSlot: RetainedModelSlot;
+
+  /**
    * Gets what EditorConfig says about the file, or null when it says nothing.
    */
   readonly editorConfig: WritableSignal<EditorConfigProperties | null>;
@@ -435,6 +441,10 @@ export class Documents implements UnsavedWorkSource {
         clearTimeout(timer);
       }
       this.autoSaveTimers.clear();
+      // The editor models go with the documents: Monaco keeps every model until it is disposed.
+      for (const entry of this.entries.values()) {
+        entry.modelSlot.release();
+      }
     });
   }
 
@@ -543,6 +553,7 @@ export class Documents implements UnsavedWorkSource {
     }
     this.entries.get(id)?.watchDisposer?.();
     this.entries.get(id)?.editorConfigDisposer?.();
+    this.entries.get(id)?.modelSlot.release();
     this.fileConflicts.clear(id);
     this.entries.delete(id);
     this.markEntriesChanged();
@@ -557,6 +568,18 @@ export class Documents implements UnsavedWorkSource {
    */
   public setOwningTab(tabId: string): void {
     this.owningTabId = tabId;
+  }
+
+  /**
+   * Gets where a document keeps its editor model while it is open, so an editor made again finds its
+   * text and undo history as they were (#1587).
+   * @param id The document identifier.
+   * @returns Returns the slot, or null when the document is not open.
+   */
+  public modelSlot(id: string): RetainedModelSlot | null {
+    // Tracks structural changes, as get does, so a slot is found once the entry exists.
+    this.entriesVersion();
+    return this.entries.get(id)?.modelSlot ?? null;
   }
 
   /**
@@ -1270,6 +1293,7 @@ export class Documents implements UnsavedWorkSource {
       readOnly,
       watchDisposer: null,
       editorConfigDisposer: null,
+      modelSlot: new RetainedModelSlot(),
       editorConfig,
       encodingBeforeEditorConfig: null,
       lastWritten: null,

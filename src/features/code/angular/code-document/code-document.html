@@ -1,4 +1,5 @@
 <app-text-editor
+  [modelSlot]="modelSlot()"
   [content]="doc()?.content() ?? ''"
   [language]="doc()?.language() ?? 'plaintext'"
   [options]="editorOptions()"

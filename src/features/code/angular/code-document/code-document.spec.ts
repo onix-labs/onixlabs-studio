@@ -38,6 +38,7 @@ import { CodeDocumentEditor } from './code-document';
   providers: [{ provide: TextEditor, useExisting: forwardRef((): unknown => StubTextEditor) }],
 })
 class StubTextEditor {
+  public readonly modelSlot: InputSignal<unknown> = input<unknown>(null);
   public readonly content: InputSignal<string> = input<string>('');
   public readonly language: InputSignal<string> = input<string>('');
   public readonly options: InputSignal<unknown> = input<unknown>(null);

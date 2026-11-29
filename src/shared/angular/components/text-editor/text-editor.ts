@@ -1,3 +1,4 @@
+import { RetainedModelSlot } from '@shared/angular/services/documents/retained-model';
 import {
   AfterViewInit,
   ChangeDetectionStrategy,
@@ -361,6 +362,16 @@ export class TextEditor implements AfterViewInit, OnDestroy {
    * Holds the string form of the editor's model URI, or null before creation and after disposal.
    */
   private modelUri: string | null = null;
+
+  /**
+   * Gets where the document shown keeps its model while it is open, or null for a model of this
+   * editor's own. With a slot, the editor takes up the model already in it — with its text, markers
+   * and undo history — or puts a new one there, and leaves it for the document's owner to dispose,
+   * so an editor made again (a move to another window, #1587, or to another group of the dock) carries
+   * on with undo where it was.
+   */
+  public readonly modelSlot: InputSignal<RetainedModelSlot | null> =
+    input<RetainedModelSlot | null>(null);
 
   /**
    * Holds the subscription that re-asserts the bracket-colouring setting whenever Monaco's shared
@@ -1087,15 +1098,28 @@ export class TextEditor implements AfterViewInit, OnDestroy {
     }
 
     const language: string = this.language();
+    const slot: RetainedModelSlot | null = this.modelSlot();
+    const kept: MonacoApi.editor.ITextModel | null =
+      slot?.model !== null && slot?.model !== undefined && !slot.model.isDisposed()
+        ? (slot.model as MonacoApi.editor.ITextModel)
+        : null;
+    let given: MonacoApi.editor.ITextModel | null = kept;
+    if (slot !== null && given === null) {
+      given = monaco.editor.createModel(this.content(), language);
+      slot.model = given;
+    }
     this.editor = monaco.editor.create(this.host().nativeElement, {
       ...this.monaco.getEditorOptions(language),
       readOnly: this.readOnly(),
       // Merged before value/language so a composing view's pinned chrome wins, but cannot clobber the
       // seeded content or language.
       ...this.options(),
-      value: this.content(),
-      language,
+      // A model handed in stays its owner's: the editor's dispose leaves it, with its undo history.
+      ...(given !== null ? { model: given } : { value: this.content(), language }),
     });
+    if (kept !== null) {
+      monaco.editor.setModelLanguage(kept, language);
+    }
 
     const element: HTMLElement = this.host().nativeElement;
     this.detachInlayHintsHold = watchHeldModifier(
@@ -1107,7 +1131,8 @@ export class TextEditor implements AfterViewInit, OnDestroy {
     const model: MonacoApi.editor.ITextModel | null = this.editor.getModel();
     this.modelUri = model !== null ? model.uri.toString() : null;
     const eol: TextEditorEol | null = this.newDocumentEol();
-    if (model !== null && eol !== null && !/[\r\n]/.test(model.getValue())) {
+    // A model taken up again already has the line endings its document was given.
+    if (kept === null && model !== null && eol !== null && !/[\r\n]/.test(model.getValue())) {
       model.setEOL(
         eol === 'CRLF' ? monaco.editor.EndOfLineSequence.CRLF : monaco.editor.EndOfLineSequence.LF,
       );

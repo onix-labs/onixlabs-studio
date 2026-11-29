@@ -1,3 +1,4 @@
+import { RetainedModelSlot } from './retained-model';
 import { computed, Signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 
@@ -275,6 +276,27 @@ describe('Documents', () => {
     documents.removeMissing(new Set<string>(['some-other-panel']));
 
     expect(documents.get(id)).toBeUndefined();
+  });
+
+  it('aDocumentsEditorModel_isKeptWhileItIsOpen_andDisposedWhenItCloses', () => {
+    const id: string = documents.createWellDocument(SAMPLE_FILE);
+    const slot: RetainedModelSlot | null = documents.modelSlot(id);
+    let disposed: boolean = false;
+    slot!.model = {
+      isDisposed: (): boolean => disposed,
+      dispose: (): void => {
+        disposed = true;
+      },
+    };
+
+    // An editor made again (#1587) finds the same slot, with the model in it.
+    expect(documents.modelSlot(id)).toBe(slot);
+    expect(disposed).toBe(false);
+
+    documents.removeMissing(new Set<string>());
+
+    expect(disposed).toBe(true);
+    expect(documents.modelSlot(id)).toBeNull();
   });
 
   it('dirtyDocuments_whenSomeDirty_listsOnlyThoseWithUnsavedChanges', () => {

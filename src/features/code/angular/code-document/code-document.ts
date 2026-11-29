@@ -1,3 +1,4 @@
+import { RetainedModelSlot } from '@shared/angular/services/documents/retained-model';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -651,6 +652,16 @@ export class CodeDocumentEditor implements OnInit, OnDestroy {
    */
   protected doc(): CodeDocument | null {
     return this.backingDocument();
+  }
+
+  /**
+   * Gets where the backing document keeps its editor model while it is open, so the editor made again
+   * after a move (#1587) carries on with the same undo history.
+   * @returns Returns the slot, or null before initialisation.
+   */
+  protected modelSlot(): RetainedModelSlot | null {
+    const id: string | null = this.registeredDocumentId;
+    return id === null ? null : this.documents.modelSlot(id);
   }
 
   /**
