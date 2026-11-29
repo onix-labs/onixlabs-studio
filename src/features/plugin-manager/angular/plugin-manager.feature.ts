@@ -1,7 +1,10 @@
 import { FeatureDescriptor } from '@shared/angular/services/feature-registry';
 import { PluginManagerRibbon } from './plugin-manager-ribbon/plugin-manager-ribbon';
 import { PluginManagerStatusStrip } from './plugin-manager-status/plugin-manager-status-strip';
-import { PluginManagerView } from './plugin-manager-view/plugin-manager-view';
+import {
+  PLUGIN_MANAGER_TAB_SCOPE,
+  PluginManagerView,
+} from './plugin-manager-view/plugin-manager-view';
 
 /**
  * Describes the Plugin Manager feature's contribution to the application shell: a singleton tool view
@@ -15,6 +18,7 @@ import { PluginManagerView } from './plugin-manager-view/plugin-manager-view';
 export const descriptor: FeatureDescriptor = {
   type: 'plugin-manager',
   view: PluginManagerView,
+  tabScope: PLUGIN_MANAGER_TAB_SCOPE,
   ribbon: PluginManagerRibbon,
   status: PluginManagerStatusStrip,
 };

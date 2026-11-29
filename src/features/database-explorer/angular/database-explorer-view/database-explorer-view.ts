@@ -8,6 +8,7 @@ import {
   InputSignal,
   OnDestroy,
   OnInit,
+  Provider,
   Signal,
   untracked,
 } from '@angular/core';
@@ -37,7 +38,17 @@ import {
   DatabaseFiles,
   OpenDatabaseDocument,
 } from '@shared/angular/services/database-files/database-files';
-import { dockProviders } from '@shared/angular/services/dock-layout/dock-providers';
+import {
+  dockScopeProviders,
+  dockViewProviders,
+} from '@shared/angular/services/dock-layout/dock-providers';
+import { StudioWindows } from '@shared/angular/services/studio-windows/studio-windows';
+import {
+  provideTabScoped,
+  tabScopedProviders,
+  TabScopedProviders,
+  TabScopeOnce,
+} from '@shared/angular/services/tab-scopes/tab-scopes';
 import {
   DockNode,
   DockSide,
@@ -99,6 +110,35 @@ import { DatabaseCompletions } from '../database-completions/database-completion
 import { DatabaseSelection, DatabaseWorkspace } from '../database-workspace/database-workspace';
 
 /**
+ * A Database Explorer tab's services, its agent and its dock, which a move to another window keeps. (#1587)
+ */
+export const DATABASE_EXPLORER_TAB_SCOPE: TabScopedProviders = tabScopedProviders(
+  (): Provider[] => [
+    TabScopeOnce,
+    DatabaseClient,
+    DatabaseWorkspace,
+    DatabasePrompts,
+    DatabaseQueryOpener,
+    DatabaseCompletions,
+    // The agent's in-app tools, answering for this tab for as long as it is open.
+    DatabaseAgentCapabilities,
+    TerminalSessions,
+    // The dock framework, instantiated per dock-hosting view.
+    ...dockScopeProviders(DATABASE_EXPLORER_DOCK_BLUEPRINT),
+    // The agent conversation lives at the view's level, as in every dock-hosting view, so its
+    // transcript survives the agent panel being swapped out of its stack.
+    Agent,
+    AgentConversation,
+    { provide: AGENT_CONVERSATION_KIND, useValue: 'workspace' },
+    {
+      provide: AGENT_CONVERSATION_CONTEXT,
+      useFactory: (): ConversationContextResolver => (): ConversationContext =>
+        GLOBAL_CONVERSATION_CONTEXT,
+    },
+  ],
+);
+
+/**
  * The Database Explorer tab: a dock surface for browsing databases and running queries
  * against them — a small SSMS, built from the same dock the workspace and the API Explorer use.
  *
@@ -128,30 +168,19 @@ import { DatabaseSelection, DatabaseWorkspace } from '../database-workspace/data
   templateUrl: './database-explorer-view.html',
   styleUrl: './database-explorer-view.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  providers: [
-    DatabaseClient,
-    DatabaseWorkspace,
-    DatabasePrompts,
-    DatabaseQueryOpener,
-    DatabaseCompletions,
-    // The agent's in-app tools, answering for this tab for as long as it is open.
-    DatabaseAgentCapabilities,
-    TerminalSessions,
-    // The dock framework, instantiated per dock-hosting view.
-    ...dockProviders(DATABASE_EXPLORER_DOCK_BLUEPRINT),
-    // The agent conversation lives at the view's level, as in every dock-hosting view, so its
-    // transcript survives the agent panel being swapped out of its stack.
-    Agent,
-    AgentConversation,
-    { provide: AGENT_CONVERSATION_KIND, useValue: 'workspace' },
-    {
-      provide: AGENT_CONVERSATION_CONTEXT,
-      useFactory: (): ConversationContextResolver => (): ConversationContext =>
-        GLOBAL_CONVERSATION_CONTEXT,
-    },
-  ],
+  providers: [...provideTabScoped(DATABASE_EXPLORER_TAB_SCOPE), ...dockViewProviders()],
 })
 export class DatabaseExplorerView implements OnInit, OnDestroy, DatabaseExplorerCommandHandler {
+  /**
+   * Holds what the tab has already done once, kept with the tab.
+   */
+  private readonly once: TabScopeOnce = inject(TabScopeOnce);
+
+  /**
+   * Holds the windows, which say whether the tab is moving to another (#1587).
+   */
+  private readonly studioWindows: StudioWindows = inject(StudioWindows);
+
   /**
    * Gets the owning tab's id.
    */
@@ -438,7 +467,13 @@ export class DatabaseExplorerView implements OnInit, OnDestroy, DatabaseExplorer
     }
     this.releaseUnsavedWork = this.unsavedWork.register(this);
     const first: DatabaseQuery | undefined = this.workspace.queries()[0];
-    if (first !== undefined && this.settings.get('databaseExplorer.openFirstQuery')) {
+    // Once per tab, whether or not there is one: a view made again after a move to another window
+    // (#1587) must not bring the first query back to the front.
+    if (
+      this.once.first('open-first-query') &&
+      first !== undefined &&
+      this.settings.get('databaseExplorer.openFirstQuery')
+    ) {
       this.opener.open(first.id);
     }
     this.log.info('database.view', 'Database Explorer opened', { file: this.workspace.filePath() });
@@ -449,8 +484,13 @@ export class DatabaseExplorerView implements OnInit, OnDestroy, DatabaseExplorer
    */
   public ngOnDestroy(): void {
     this.commands.clear(this);
-    this.keybindings.forget(this.tabId());
     this.releaseUnsavedWork?.();
+    // A move to another window is not the tab going (#1587): the view made there takes the shortcuts
+    // up, and may already have, and the tab's connections stay open.
+    if (this.studioWindows.moving().has(this.tabId())) {
+      return;
+    }
+    this.keybindings.forget(this.tabId());
     void this.workspace.closeAll();
   }
 

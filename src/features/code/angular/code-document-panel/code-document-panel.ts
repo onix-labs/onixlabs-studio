@@ -490,25 +490,29 @@ export class CodeDocumentPanel {
       const document: CodeDocument | undefined = this.document();
       const caret: { line: number; column: number } | null = this.caretSignal();
       if (!this.isActive() || document === undefined || caret === null) {
-        this.documentStatus.clear(this.documentId());
+        this.documentStatus.clear(this.documentId(), this);
         return;
       }
-      this.documentStatus.set(this.documentId(), {
-        line: caret.line,
-        column: caret.column,
-        language: document.language(),
-        diagnostics: true,
-        eol: this.eolSignal(),
-        encoding: encodingLabel(document.encoding(), document.hasBom()),
-        indent: this.indent(),
-        editorConfig: governedByEditorConfig(document.editorConfig()),
-        actions: codeDocumentActions({
-          document,
-          documents: this.documents,
-          fileSystem: this.fileSystem,
-          pane: (): TextEditor | undefined => this.core()?.getPane(),
-        }),
-      });
+      this.documentStatus.set(
+        this.documentId(),
+        {
+          line: caret.line,
+          column: caret.column,
+          language: document.language(),
+          diagnostics: true,
+          eol: this.eolSignal(),
+          encoding: encodingLabel(document.encoding(), document.hasBom()),
+          indent: this.indent(),
+          editorConfig: governedByEditorConfig(document.editorConfig()),
+          actions: codeDocumentActions({
+            document,
+            documents: this.documents,
+            fileSystem: this.fileSystem,
+            pane: (): TextEditor | undefined => this.core()?.getPane(),
+          }),
+        },
+        this,
+      );
     });
 
     // Keep the language server in sync with this well document's path, language, and text, so the
@@ -618,7 +622,7 @@ export class CodeDocumentPanel {
         clearTimeout(this.symbolsTimer);
         this.symbolsTimer = null;
       }
-      this.documentStatus.clear(this.documentId());
+      this.documentStatus.clear(this.documentId(), this);
       this.editorCommands.forget(this.documentId());
       this.commandHandler = null;
       if (this.modelUri !== null) {

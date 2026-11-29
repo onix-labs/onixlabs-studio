@@ -8,6 +8,7 @@ import {
   InputSignal,
   OnDestroy,
   OnInit,
+  Provider,
   Signal,
   untracked,
 } from '@angular/core';
@@ -27,7 +28,17 @@ import { Modal } from '@shared/angular/components/modal/modal';
 import { ModalContent } from '@shared/angular/components/modal/modal-content';
 import { DockContainer } from '@shared/angular/components/dock-layout/dock-container/dock-container';
 import { Diagnostics } from '@shared/angular/services/diagnostics/diagnostics';
-import { dockProviders } from '@shared/angular/services/dock-layout/dock-providers';
+import {
+  dockScopeProviders,
+  dockViewProviders,
+} from '@shared/angular/services/dock-layout/dock-providers';
+import { StudioWindows } from '@shared/angular/services/studio-windows/studio-windows';
+import {
+  provideTabScoped,
+  tabScopedProviders,
+  TabScopedProviders,
+  TabScopeOnce,
+} from '@shared/angular/services/tab-scopes/tab-scopes';
 import { DockState } from '@shared/angular/services/dock-layout/dock-state';
 import { DockTabContext } from '@shared/angular/services/dock-layout/dock-tab-context';
 import { TerminalSessions } from '@shared/angular/services/terminal-sessions/terminal-sessions';
@@ -62,6 +73,43 @@ import { ApiRequestOpener } from '../api-request-opener/api-request-opener';
 import { ApiWorkspace } from '../api-workspace/api-workspace';
 
 /**
+ * An API Explorer tab's services, its agent and its dock, which a move to another window keeps. (#1587)
+ */
+export const API_EXPLORER_TAB_SCOPE: TabScopedProviders = tabScopedProviders((): Provider[] => [
+  TabScopeOnce,
+  // The API document model and its transport: one per tab, shared by every panel in it.
+  ApiHttp,
+  ApiWorkspace,
+  ApiPrompts,
+  ApiRequestOpener,
+  // The explorer's one Find & Replace, which answers ⌘F in any request's bodies.
+  ApiFind,
+  { provide: FIND_HOST, useExisting: ApiFind },
+  // The diagnostics the well's status strip counts: this tab's own, so a request body's JSON or XML
+  // problems are counted here and nowhere else, as a workspace tab's are.
+  Diagnostics,
+  // The agent's in-app tools, registered against this tab's workspace for as long as it is open.
+  ApiAgentCapabilities,
+  TerminalSessions,
+  // The dock framework, instantiated per dock-hosting view.
+  ...dockScopeProviders(API_EXPLORER_DOCK_BLUEPRINT),
+  // The agent conversation lives at the view's level for the same reason it does in a workspace: a
+  // conversation scoped to the dock panel would lose its transcript whenever a sibling tool
+  // activated.
+  Agent,
+  AgentConversation,
+  { provide: AGENT_CONVERSATION_KIND, useValue: 'workspace' },
+  {
+    // The API Explorer has no folder on disk to key conversations on, so its agent talks in the
+    // global bucket. Keying on the collection (once collections are files on disk) is the obvious
+    // next step, and is why this is a resolver rather than a constant.
+    provide: AGENT_CONVERSATION_CONTEXT,
+    useFactory: (): ConversationContextResolver => (): ConversationContext =>
+      GLOBAL_CONVERSATION_CONTEXT,
+  },
+]);
+
+/**
  * The API Explorer tab: a dock surface for building, sending and reasoning about HTTP APIs.
  *
  * It is the first *tool* view to host the dock framework rather than laying out its own body, and it
@@ -81,40 +129,19 @@ import { ApiWorkspace } from '../api-workspace/api-workspace';
   templateUrl: './api-explorer-view.html',
   styleUrl: './api-explorer-view.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  providers: [
-    // The API document model and its transport: one per tab, shared by every panel in it.
-    ApiHttp,
-    ApiWorkspace,
-    ApiPrompts,
-    ApiRequestOpener,
-    // The explorer's one Find & Replace, which answers ⌘F in any request's bodies.
-    ApiFind,
-    { provide: FIND_HOST, useExisting: ApiFind },
-    // The diagnostics the well's status strip counts: this tab's own, so a request body's JSON or XML
-    // problems are counted here and nowhere else, as a workspace tab's are.
-    Diagnostics,
-    // The agent's in-app tools, registered against this tab's workspace for as long as it is open.
-    ApiAgentCapabilities,
-    TerminalSessions,
-    // The dock framework, instantiated per dock-hosting view.
-    ...dockProviders(API_EXPLORER_DOCK_BLUEPRINT),
-    // The agent conversation lives at the view's level for the same reason it does in a workspace: a
-    // conversation scoped to the dock panel would lose its transcript whenever a sibling tool
-    // activated.
-    Agent,
-    AgentConversation,
-    { provide: AGENT_CONVERSATION_KIND, useValue: 'workspace' },
-    {
-      // The API Explorer has no folder on disk to key conversations on, so its agent talks in the
-      // global bucket. Keying on the collection (once collections are files on disk) is the obvious
-      // next step, and is why this is a resolver rather than a constant.
-      provide: AGENT_CONVERSATION_CONTEXT,
-      useFactory: (): ConversationContextResolver => (): ConversationContext =>
-        GLOBAL_CONVERSATION_CONTEXT,
-    },
-  ],
+  providers: [...provideTabScoped(API_EXPLORER_TAB_SCOPE), ...dockViewProviders()],
 })
 export class ApiExplorerView implements OnInit, OnDestroy, ApiExplorerCommandHandler {
+  /**
+   * Holds what the tab has already done once, kept with the tab.
+   */
+  private readonly once: TabScopeOnce = inject(TabScopeOnce);
+
+  /**
+   * Holds the windows, which say whether the tab is moving to another (#1587).
+   */
+  private readonly studioWindows: StudioWindows = inject(StudioWindows);
+
   /**
    * Gets the owning tab's id.
    */
@@ -326,7 +353,9 @@ export class ApiExplorerView implements OnInit, OnDestroy, ApiExplorerCommandHan
 
     this.releaseUnsavedWork = this.unsavedWork.register(this);
     const first: ApiRequest | undefined = this.workspace.requests()[0];
-    if (first !== undefined) {
+    // Once per tab, whether or not there is one: a view made again after a move to another window
+    // (#1587) must not bring the first request back to the front.
+    if (this.once.first('open-first-request') && first !== undefined) {
       this.opener.open(first.id);
     }
     this.log.info('api-explorer.view', 'API Explorer opened', {
@@ -341,8 +370,13 @@ export class ApiExplorerView implements OnInit, OnDestroy, ApiExplorerCommandHan
    */
   public ngOnDestroy(): void {
     this.commands.clear(this);
-    this.keybindings.forget(this.tabId());
     this.releaseUnsavedWork?.();
+    // A move to another window is not the tab going (#1587): the view made there takes the shortcuts
+    // up, and may already have, and the tab's connections stay open.
+    if (this.studioWindows.moving().has(this.tabId())) {
+      return;
+    }
+    this.keybindings.forget(this.tabId());
   }
 
   /**

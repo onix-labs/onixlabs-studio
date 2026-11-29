@@ -1,4 +1,6 @@
 import * as fs from 'node:fs';
+import * as http from 'node:http';
+import { AddressInfo } from 'node:net';
 import * as path from 'node:path';
 import { ElectronApplication, Locator, Page } from '@playwright/test';
 import { expect, test } from './fixtures';
@@ -10,6 +12,7 @@ import {
   modalWindow,
   MOD,
   openFolderFromWelcome,
+  ribbonButton,
 } from './helpers';
 import { adoptFakeHarnessConnection, seedFakeHarness } from './seeded-installs';
 
@@ -226,6 +229,82 @@ test.describe('a workspace moved to its own window (#1587)', () => {
     await documentTab(page, 'Terminal').click();
     await runIn(page, 'echo $((kept + 2))home');
     await expect.poll((): Promise<string> => terminalOutput(page)).toContain('43home');
+  });
+});
+
+/**
+ * Opens a tool from the welcome screen's Tools & Settings page.
+ * @param app The launched application.
+ * @param page The main application window.
+ * @param title The tool's card title.
+ * @param view The view the tab shows.
+ */
+async function openTool(
+  app: ElectronApplication,
+  page: Page,
+  title: string,
+  view: string,
+): Promise<void> {
+  if ((await page.locator('app-title-strip-tab').count()) > 0) {
+    await page.getByRole('button', { name: 'Welcome' }).click();
+  }
+  const welcome: Page = await modalWindow(app);
+  await welcome.getByRole('tab', { name: 'Tools & Settings' }).click();
+  await welcome
+    .locator('.welcome__tool')
+    .filter({ has: welcome.locator('.welcome__tool-title', { hasText: new RegExp(`^${title}$`) }) })
+    .click();
+  await expect(page.locator(view)).toBeVisible();
+}
+
+test.describe('tools moved to their own window (#1587)', () => {
+  let server: http.Server;
+  let url: string;
+
+  test.beforeEach(async () => {
+    server = http.createServer((_request: http.IncomingMessage, reply: http.ServerResponse) => {
+      reply.setHeader('content-type', 'application/json');
+      reply.end(JSON.stringify({ kept: 'across windows' }));
+    });
+    await new Promise<void>((resolve: () => void): void => {
+      server.listen(0, '127.0.0.1', resolve);
+    });
+    url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
+  });
+
+  test.afterEach(() => {
+    server.close();
+  });
+
+  test('anApiExplorer_keepsItsRequestAndItsResponse', async ({ app, page }) => {
+    await withTabWindows(app, page);
+    await openTab(app, page, 'New API Explorer', 'app-api-explorer-view');
+    await page.getByRole('button', { name: 'Request', exact: true }).click();
+    const request: Locator = page.locator('app-api-request-panel').last();
+    await request.locator('.request__url input').fill(url);
+    await request.getByRole('button', { name: 'Send', exact: true }).click();
+    await expect(request.locator('.request__status')).toContainText('200');
+    await openTab(app, page, 'New Code File', 'app-code-view');
+
+    const window: Page = await moveToNewWindow(app, page, 'api-explorer');
+
+    const moved: Locator = window.locator('app-api-request-panel:visible').last();
+    await expect(moved.locator('.request__url input')).toHaveValue(url);
+    await expect(moved.locator('.request__status')).toContainText('200');
+    await expect(page.locator('app-api-explorer-view')).toHaveCount(0);
+  });
+
+  test('aSystemMonitor_staysOnThePageItWasShowing', async ({ app, page }) => {
+    await withTabWindows(app, page);
+    await openTool(app, page, 'System Monitor', 'app-system-monitor-view');
+    await (await ribbonButton(page, 'Memory')).click();
+    await expect(page.locator('app-system-monitor-memory-tab')).toBeVisible();
+    await openTab(app, page, 'New Code File', 'app-code-view');
+
+    const window: Page = await moveToNewWindow(app, page, 'system-monitor');
+
+    await expect(window.locator('app-system-monitor-memory-tab')).toBeVisible();
+    await expect(window.locator('app-system-monitor-overview-tab')).toHaveCount(0);
   });
 });
 

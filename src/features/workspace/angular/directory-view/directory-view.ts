@@ -54,13 +54,10 @@ import { DockFloating, FloatWindow } from '@shared/angular/services/dock-layout/
 import { DockFocus } from '@shared/angular/services/dock-layout/dock-focus';
 import { StackNode } from '@shared/angular/services/dock-layout/dock-node';
 import { DockBlueprint } from '@shared/angular/services/dock-layout/dock-blueprint';
-import { DOCK_BLUEPRINT } from '@shared/angular/services/dock-layout/dock-blueprint';
-import { DockAutoHide } from '@shared/angular/services/dock-layout/dock-auto-hide';
-import { DockDrag } from '@shared/angular/services/dock-layout/dock-drag';
-import { DockGeometry } from '@shared/angular/services/dock-layout/dock-geometry';
-import { DockGroupSizes } from '@shared/angular/services/dock-layout/dock-group-sizes';
-import { DockMinimums } from '@shared/angular/services/dock-layout/dock-minimums';
-import { DockRoom } from '@shared/angular/services/dock-layout/dock-room';
+import {
+  dockScopeProviders,
+  dockViewProviders,
+} from '@shared/angular/services/dock-layout/dock-providers';
 import {
   provideTabScoped,
   tabScopedProviders,
@@ -345,61 +342,45 @@ function workspaceViewProviders(): Provider[] {
     // carries no key (session rearrangements are ephemeral by ruling — every construction and
     // reset re-applies the layout's saved definition), and createLayout reads the layout store at
     // call time so DockState.reset() is exactly "apply the active layout".
-    DockTabContext,
-    DockPanelRegistry,
-    DockPanelAvailability,
-    DockState,
-    DockGeometry,
-    DockMinimums,
-    DockGroupSizes,
-    DockFocus,
-    DockFloating,
-    DockAutoHide,
-    DockReveal,
-    DockRoom,
-    PopoutPanels,
-    {
-      provide: DOCK_BLUEPRINT,
-      useFactory: (): DockBlueprint => {
-        const layouts: Layouts = inject(Layouts);
-        const context: DockTabContext = inject(DockTabContext);
-        // Templates are registered and seeded HERE, not in the component's constructor, because of
-        // ordering: this factory runs while DockState is being built, which is a field initializer
-        // and so runs BEFORE any constructor body. Seeding afterwards would leave the very first tab
-        // of a fresh install showing the fallback while its seeded Default layout sat unused —
-        // and the re-seed-on-root effect would not correct it, since the root's layout and the
-        // default are then the same layout. Both calls are idempotent.
-        for (const template of LAYOUT_TEMPLATES) {
-          layouts.registerTemplate(template);
-        }
-        layouts.seedFromTemplates();
-        // The unified panel catalogue: the workspace panels plus the repository view's own
-        // (branches rail, history graph, commit detail) — shared-id panels (terminal, agent) keep
-        // the workspace definition. Any preset may arrange any of them.
-        const workspaceIds: ReadonlySet<string> = new Set<string>(
-          WORKSPACE_DOCK_BLUEPRINT.panels.map((panel: DockPanel): string => panel.id),
-        );
-        const panels: readonly DockPanel[] = [
-          ...WORKSPACE_DOCK_BLUEPRINT.panels,
-          ...REPOSITORY_DOCK_BLUEPRINT.panels.filter(
-            (panel: DockPanel): boolean => !workspaceIds.has(panel.id),
-          ),
-        ];
-        const known: ReadonlySet<string> = new Set<string>(
-          panels.map((panel: DockPanel): string => panel.id),
-        );
-        return {
-          panels,
-          createLayout: (): DockNode => {
-            const layout: DockNode | null = layouts.layoutForRoot(context.presetRoot());
-            return (
-              (layout !== null ? restoreLayout(layout, known) : null) ??
-              WORKSPACE_DOCK_BLUEPRINT.createLayout()
-            );
-          },
-        };
-      },
-    },
+    ...dockScopeProviders((): DockBlueprint => {
+      const layouts: Layouts = inject(Layouts);
+      const context: DockTabContext = inject(DockTabContext);
+      // Templates are registered and seeded HERE, not in the component's constructor, because of
+      // ordering: this factory runs while DockState is being built, which is a field initializer
+      // and so runs BEFORE any constructor body. Seeding afterwards would leave the very first tab
+      // of a fresh install showing the fallback while its seeded Default layout sat unused —
+      // and the re-seed-on-root effect would not correct it, since the root's layout and the
+      // default are then the same layout. Both calls are idempotent.
+      for (const template of LAYOUT_TEMPLATES) {
+        layouts.registerTemplate(template);
+      }
+      layouts.seedFromTemplates();
+      // The unified panel catalogue: the workspace panels plus the repository view's own
+      // (branches rail, history graph, commit detail) — shared-id panels (terminal, agent) keep
+      // the workspace definition. Any preset may arrange any of them.
+      const workspaceIds: ReadonlySet<string> = new Set<string>(
+        WORKSPACE_DOCK_BLUEPRINT.panels.map((panel: DockPanel): string => panel.id),
+      );
+      const panels: readonly DockPanel[] = [
+        ...WORKSPACE_DOCK_BLUEPRINT.panels,
+        ...REPOSITORY_DOCK_BLUEPRINT.panels.filter(
+          (panel: DockPanel): boolean => !workspaceIds.has(panel.id),
+        ),
+      ];
+      const known: ReadonlySet<string> = new Set<string>(
+        panels.map((panel: DockPanel): string => panel.id),
+      );
+      return {
+        panels,
+        createLayout: (): DockNode => {
+          const layout: DockNode | null = layouts.layoutForRoot(context.presetRoot());
+          return (
+            (layout !== null ? restoreLayout(layout, known) : null) ??
+            WORKSPACE_DOCK_BLUEPRINT.createLayout()
+          );
+        },
+      };
+    }),
     // The agent conversation lives at this view's level, not in the dock's agent panel: tool stacks
     // destroy an inactive panel when another activates, and a conversation scoped to the panel would
     // lose its transcript and in-flight run on every switch. Here it lives as long as the tab.
@@ -459,8 +440,7 @@ export const WORKSPACE_VIEW_SCOPE: TabScopedProviders = tabScopedProviders(works
     WorkspaceSymbolPalette,
     // What ties the dock to the page it is drawn in: dragging listens on the page, and a pop-out
     // window opens from it.
-    DockDrag,
-    PanelPopout,
+    ...dockViewProviders(),
   ],
 })
 export class DirectoryView implements OnInit, OnDestroy {

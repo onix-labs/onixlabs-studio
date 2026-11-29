@@ -1,3 +1,4 @@
+import { DocumentVisibility } from '@shared/angular/services/document-visibility/document-visibility';
 import { DOCUMENT } from '@angular/common';
 import { ChangeDetectionStrategy, Component, inject } from '@angular/core';
 import { ModalBackdropView } from '@shared/angular/components/modal-backdrop/modal-backdrop-view';
@@ -37,6 +38,9 @@ import { WindowShell } from './window-shell';
       useFactory: (): string => inject(WINDOW_FRAME_CONFIG).windowId,
     },
     { provide: DOCUMENT, useFactory: (): Document => inject(WINDOW_FRAME_CONFIG).document },
+    // Whether THIS window is on screen (#1587): a tool in it pauses when it is hidden, not when the
+    // first window is.
+    DocumentVisibility,
   ],
 })
 export class WindowFrame {}

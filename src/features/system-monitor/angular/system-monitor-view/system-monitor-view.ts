@@ -8,6 +8,8 @@ import {
   input,
   InputSignal,
   OnInit,
+  Provider,
+  Service,
   Signal,
   signal,
   untracked,
@@ -85,7 +87,15 @@ import { AGENT_CONVERSATION_KIND } from '@shared/angular/services/agent-conversa
 import { AgentConversationPanel } from '@shared/angular/components/panels/agent-conversation-panel/agent-conversation-panel';
 import { DockContainer } from '@shared/angular/components/dock-layout/dock-container/dock-container';
 import { DockTemplatePanel } from '@shared/angular/components/dock-layout/dock-template-panel/dock-template-panel';
-import { dockProviders } from '@shared/angular/services/dock-layout/dock-providers';
+import {
+  dockScopeProviders,
+  dockViewProviders,
+} from '@shared/angular/services/dock-layout/dock-providers';
+import {
+  provideTabScoped,
+  tabScopedProviders,
+  TabScopedProviders,
+} from '@shared/angular/services/tab-scopes/tab-scopes';
 import {
   createDockTabRegistrar,
   DockTabRegistrar,
@@ -216,6 +226,82 @@ interface AuditEntry {
 }
 
 /**
+ * Holds what a System Monitor tab shows and how — the page, the log's session, filters and selection —
+ * for as long as the tab is open, so a move to another window (#1587) keeps it.
+ */
+@Service({ autoProvided: false })
+export class SystemMonitorViewState {
+  /**
+   * Holds the settings the starting filters are read from.
+   */
+  private readonly settings: Settings = inject(Settings);
+
+  /**
+   * Holds the view chosen, which the ribbon's View group shows pressed. Overview first: it is the
+   * monitor at a glance.
+   */
+  public readonly selectedTab: WritableSignal<SystemMonitorTabId> = signal<SystemMonitorTabId>(
+    SystemMonitorTabId.Overview,
+  );
+
+  /**
+   * Holds the identifier of the session being viewed; null until sessions load, then the live session.
+   */
+  public readonly selectedSessionId: WritableSignal<string | null> = signal<string | null>(null);
+
+  /**
+   * Holds the severities currently shown, the Severities Shown by Default to begin with; the filter
+   * chips change them for the session.
+   */
+  public readonly enabled: WritableSignal<ReadonlySet<Severity>> = signal<ReadonlySet<Severity>>(
+    new Set<Severity>(this.settings.get('systemMonitor.defaultSeverities')),
+  );
+
+  /**
+   * Holds the origins shown (the main process, the renderer windows); the Filters menu changes them.
+   */
+  public readonly origins: WritableSignal<ReadonlySet<LogOrigin>> = signal<ReadonlySet<LogOrigin>>(
+    new Set<LogOrigin>(['main', 'renderer']),
+  );
+
+  /**
+   * Holds the order the records are listed in by time: oldest first, or newest first.
+   */
+  public readonly newestFirst: WritableSignal<boolean> = signal<boolean>(false);
+
+  /**
+   * Holds the case-insensitive text the source or message must contain; empty shows all.
+   */
+  public readonly text: WritableSignal<string> = signal<string>('');
+
+  /**
+   * Holds the ids (as strings) of the rows the user has selected by clicking them, so Copy can act on a
+   * chosen subset rather than the whole audit. Empty means nothing is selected (Copy falls back to all).
+   */
+  public readonly selected: WritableSignal<ReadonlySet<string>> = signal<ReadonlySet<string>>(
+    new Set<string>(),
+  );
+}
+
+/**
+ * A System Monitor tab's services, its agent and its dock, which a move to another window keeps. (#1587)
+ */
+export const SYSTEM_MONITOR_TAB_SCOPE: TabScopedProviders = tabScopedProviders((): Provider[] => [
+  SystemMonitorViewState,
+  Agent,
+  AgentConversation,
+  { provide: AGENT_CONVERSATION_KIND, useValue: 'monitor' },
+  SystemMonitorAgentCapabilities,
+  // One monitor's readings and process listing, shared by its tabs; a second monitor keeps its own.
+  SystemMonitorReadings,
+  SystemMonitorProcesses,
+  SystemMonitorGpu,
+  SystemMonitorStorage,
+  SystemMonitorNetwork,
+  ...dockScopeProviders(toolViewDockBlueprint('system-monitor')),
+]);
+
+/**
  * The System Monitor tab. This phase (epic #395 P2 / #397) is the per-session **log audit**: a live,
  * filterable table of every log record — main-process and every renderer window — for the selected app
  * session, sourced from the P1 logging service. The live session streams in over the record push; a
@@ -250,24 +336,18 @@ interface AuditEntry {
   ],
   // The agent and its conversation live on the VIEW, not the docked panel (#966): the dock draws the
   // panel only while it shows, and a run in flight must outlive it.
-  providers: [
-    Agent,
-    AgentConversation,
-    { provide: AGENT_CONVERSATION_KIND, useValue: 'monitor' },
-    SystemMonitorAgentCapabilities,
-    // One monitor's readings and process listing, shared by its tabs; a second monitor keeps its own.
-    SystemMonitorReadings,
-    SystemMonitorProcesses,
-    SystemMonitorGpu,
-    SystemMonitorStorage,
-    SystemMonitorNetwork,
-    ...dockProviders(toolViewDockBlueprint('system-monitor')),
-  ],
+  providers: [...provideTabScoped(SYSTEM_MONITOR_TAB_SCOPE), ...dockViewProviders()],
   templateUrl: './system-monitor-view.html',
   styleUrl: './system-monitor-view.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class SystemMonitorView implements OnInit {
+  /**
+   * Holds what the view shows and how, kept with the tab so a move to another window (#1587)
+   * keeps it.
+   */
+  private readonly viewState: SystemMonitorViewState = inject(SystemMonitorViewState);
+
   /**
    * Gets the tab identities, exposed for the template.
    */
@@ -367,9 +447,7 @@ export class SystemMonitorView implements OnInit {
    * Holds the view chosen, which the ribbon's View group shows pressed. Overview first: it is the
    * monitor at a glance.
    */
-  protected readonly selectedTab: WritableSignal<SystemMonitorTabId> = signal<SystemMonitorTabId>(
-    SystemMonitorTabId.Overview,
-  );
+  protected readonly selectedTab: WritableSignal<SystemMonitorTabId> = this.viewState.selectedTab;
 
   /**
    * Holds whether the window is on screen. A tab in front of a minimised or covered window is still
@@ -399,27 +477,24 @@ export class SystemMonitorView implements OnInit {
   /**
    * Holds the identifier of the session being viewed; null until sessions load, then the live session.
    */
-  protected readonly selectedSessionId: WritableSignal<string | null> = signal<string | null>(null);
+  protected readonly selectedSessionId: WritableSignal<string | null> =
+    this.viewState.selectedSessionId;
 
   /**
    * Holds the severities currently shown, the Severities Shown by Default to begin with; the filter
    * chips change them for the session.
    */
-  protected readonly enabled: WritableSignal<ReadonlySet<Severity>> = signal<ReadonlySet<Severity>>(
-    new Set<Severity>(this.settings.get('systemMonitor.defaultSeverities')),
-  );
+  protected readonly enabled: WritableSignal<ReadonlySet<Severity>> = this.viewState.enabled;
 
   /**
    * Holds the origins shown (the main process, the renderer windows); the Filters menu changes them.
    */
-  protected readonly origins: WritableSignal<ReadonlySet<LogOrigin>> = signal<
-    ReadonlySet<LogOrigin>
-  >(new Set<LogOrigin>(['main', 'renderer']));
+  protected readonly origins: WritableSignal<ReadonlySet<LogOrigin>> = this.viewState.origins;
 
   /**
    * Holds the order the records are listed in by time: oldest first, or newest first.
    */
-  private readonly newestFirst: WritableSignal<boolean> = signal<boolean>(false);
+  private readonly newestFirst: WritableSignal<boolean> = this.viewState.newestFirst;
 
   /**
    * Holds the id (as a string) of the record whose details are shown: the one last clicked.
@@ -429,15 +504,13 @@ export class SystemMonitorView implements OnInit {
   /**
    * Holds the case-insensitive text the source or message must contain; empty shows all.
    */
-  protected readonly text: WritableSignal<string> = signal<string>('');
+  protected readonly text: WritableSignal<string> = this.viewState.text;
 
   /**
    * Holds the ids (as strings) of the rows the user has selected by clicking them, so Copy can act on a
    * chosen subset rather than the whole audit. Empty means nothing is selected (Copy falls back to all).
    */
-  protected readonly selected: WritableSignal<ReadonlySet<string>> = signal<ReadonlySet<string>>(
-    new Set<string>(),
-  );
+  protected readonly selected: WritableSignal<ReadonlySet<string>> = this.viewState.selected;
 
   /**
    * Gets the number of currently-selected rows, for the toolbar count and to gate "copy selected".

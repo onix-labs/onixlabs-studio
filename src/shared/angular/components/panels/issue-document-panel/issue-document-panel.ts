@@ -216,27 +216,31 @@ export class IssueDocumentPanel {
       const issue: ForgeIssue | null = this.issue();
       const id: string = this.panel().id;
       if (!this.isActive() || issue === null) {
-        this.documentStatus.clear(id);
+        this.documentStatus.clear(id, this);
         return;
       }
       const open: boolean = issue.state === 'open';
-      this.documentStatus.set(id, {
-        chip: {
-          text: open ? 'Open' : 'Closed',
-          tone: open ? 'success' : 'accent',
-          title: "The issue's state",
-        },
-        details: [
-          { text: `#${issue.number}`, title: 'Issue number' },
-          {
-            text: `${issue.commentCount} ${issue.commentCount === 1 ? 'comment' : 'comments'}`,
-            title: 'Comments',
+      this.documentStatus.set(
+        id,
+        {
+          chip: {
+            text: open ? 'Open' : 'Closed',
+            tone: open ? 'success' : 'accent',
+            title: "The issue's state",
           },
-          { text: `Updated ${this.formatDate(issue.updatedAt)}`, title: 'Last updated' },
-        ],
-      });
+          details: [
+            { text: `#${issue.number}`, title: 'Issue number' },
+            {
+              text: `${issue.commentCount} ${issue.commentCount === 1 ? 'comment' : 'comments'}`,
+              title: 'Comments',
+            },
+            { text: `Updated ${this.formatDate(issue.updatedAt)}`, title: 'Last updated' },
+          ],
+        },
+        this,
+      );
     });
-    inject(DestroyRef).onDestroy((): void => this.documentStatus.clear(this.panel().id));
+    inject(DestroyRef).onDestroy((): void => this.documentStatus.clear(this.panel().id, this));
   }
 
   /**
