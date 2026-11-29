@@ -6,6 +6,7 @@ import {
   input,
   InputSignal,
   OnInit,
+  Provider,
   Signal,
   viewChild,
 } from '@angular/core';
@@ -26,7 +27,15 @@ import { ConversationContext } from '@shared/api/agent-conversation-channels';
 import { AgentConversationPanel } from '@shared/angular/components/panels/agent-conversation-panel/agent-conversation-panel';
 import { DockContainer } from '@shared/angular/components/dock-layout/dock-container/dock-container';
 import { DockTemplatePanel } from '@shared/angular/components/dock-layout/dock-template-panel/dock-template-panel';
-import { dockProviders } from '@shared/angular/services/dock-layout/dock-providers';
+import {
+  dockScopeProviders,
+  dockViewProviders,
+} from '@shared/angular/services/dock-layout/dock-providers';
+import {
+  provideTabScoped,
+  tabScopedProviders,
+  TabScopedProviders,
+} from '@shared/angular/services/tab-scopes/tab-scopes';
 import { DockSides } from '@shared/angular/services/dock-layout/dock-sides';
 import {
   createDockTabRegistrar,
@@ -68,6 +77,18 @@ export interface LibraryCounts {
 }
 
 /**
+ * An AI Manager tab's services, its agent and its dock, which a move to another window keeps. (#1587)
+ */
+export const AI_MANAGER_TAB_SCOPE: TabScopedProviders = tabScopedProviders((): Provider[] => [
+  Agent,
+  AgentConversation,
+  { provide: AGENT_CONVERSATION_KIND, useValue: 'models' },
+  AiManagerAgentCapabilities,
+  AiManagerSidebarState,
+  ...dockScopeProviders(toolViewDockBlueprint('ai-manager', { list: true })),
+]);
+
+/**
  * The AI Manager tab (#948): the AI things the user gets and looks after — local models, the persona
  * and skills — in one tool. The ribbon chooses the sub-view, which lives in
  * {@link AiManagerNavigation} so Settings and the welcome screen can open the tool at one; each
@@ -87,14 +108,7 @@ export interface LibraryCounts {
   ],
   // The agent and its conversation live on the VIEW, not the docked panel (#967), so a run outlives
   // the panel being closed and the sub-view being switched.
-  providers: [
-    Agent,
-    AgentConversation,
-    { provide: AGENT_CONVERSATION_KIND, useValue: 'models' },
-    AiManagerAgentCapabilities,
-    AiManagerSidebarState,
-    ...dockProviders(toolViewDockBlueprint('ai-manager', { list: true })),
-  ],
+  providers: [...provideTabScoped(AI_MANAGER_TAB_SCOPE), ...dockViewProviders()],
   templateUrl: './ai-manager-view.html',
   styleUrl: './ai-manager-view.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,

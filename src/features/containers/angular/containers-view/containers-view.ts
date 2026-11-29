@@ -9,6 +9,8 @@ import {
   InputSignal,
   OnDestroy,
   OnInit,
+  Provider,
+  Service,
   Signal,
   signal,
   untracked,
@@ -66,7 +68,15 @@ import { ConversationContext } from '@shared/api/agent-conversation-channels';
 import { AgentConversationPanel } from '@shared/angular/components/panels/agent-conversation-panel/agent-conversation-panel';
 import { DockContainer } from '@shared/angular/components/dock-layout/dock-container/dock-container';
 import { DockTemplatePanel } from '@shared/angular/components/dock-layout/dock-template-panel/dock-template-panel';
-import { dockProviders } from '@shared/angular/services/dock-layout/dock-providers';
+import {
+  dockScopeProviders,
+  dockViewProviders,
+} from '@shared/angular/services/dock-layout/dock-providers';
+import {
+  provideTabScoped,
+  tabScopedProviders,
+  TabScopedProviders,
+} from '@shared/angular/services/tab-scopes/tab-scopes';
 import { DockSides } from '@shared/angular/services/dock-layout/dock-sides';
 import {
   createDockTabRegistrar,
@@ -232,6 +242,72 @@ const MENU_PAUSE: string = 'pause';
 const MENU_RESUME: string = 'resume';
 
 /**
+ * Holds what a Containers tab shows and how — the list, the search, the filters, the selection — for as
+ * long as the tab is open, so a move to another window (#1587) keeps it.
+ */
+@Service({ autoProvided: false })
+export class ContainersViewState {
+  /**
+   * Holds the settings the starting filters are read from.
+   */
+  private readonly settings: Settings = inject(Settings);
+
+  /**
+   * Holds the containers ticked for a bulk action (#974).
+   */
+  public readonly checked: WritableSignal<ReadonlySet<string>> = signal<ReadonlySet<string>>(
+    new Set<string>(),
+  );
+
+  /**
+   * Holds the kind the side panel has chosen. Containers are shown to begin with.
+   */
+  public readonly kind: WritableSignal<ContainersKind> = signal<ContainersKind>('containers');
+
+  /**
+   * Holds the side panel's search text, which narrows whichever list is shown.
+   */
+  public readonly query: WritableSignal<string> = signal<string>('');
+
+  /**
+   * Holds which kinds of container are listed.
+   */
+  public readonly shownGroups: WritableSignal<ReadonlySet<ContainerGroup>> = signal<
+    ReadonlySet<ContainerGroup>
+  >(
+    new Set<ContainerGroup>(this.settings.get('containers.runningOnly') ? ['running'] : ALL_GROUPS),
+  );
+
+  /**
+   * Holds the image selected in the Images list, such as the one a container's image link showed.
+   */
+  public readonly selectedImageId: WritableSignal<string | null> = signal<string | null>(null);
+
+  /**
+   * Holds whether the user closed the Output panel. Opening another session shows it again.
+   */
+  public readonly terminalsHidden: WritableSignal<boolean> = signal<boolean>(false);
+
+  /**
+   * Holds the id of the selected container, or null when none is selected.
+   */
+  public readonly selectedId: WritableSignal<string | null> = signal<string | null>(null);
+}
+
+/**
+ * A Containers tab's services, its agent and its dock, which a move to another window keeps. (#1587)
+ */
+export const CONTAINERS_TAB_SCOPE: TabScopedProviders = tabScopedProviders((): Provider[] => [
+  ContainersViewState,
+  ContainerTerminals,
+  Agent,
+  AgentConversation,
+  { provide: AGENT_CONVERSATION_KIND, useValue: 'containers' },
+  ContainersAgentCapabilities,
+  ...dockScopeProviders(CONTAINERS_DOCK_BLUEPRINT),
+]);
+
+/**
  * The Containers tab: a thin dashboard over the containers backend contribution (#391). It lists
  * containers and images, starts/stops/removes a container, and stays live via the backend's event
  * push — so a `docker start` from the CLI reflects here without polling. When the engine is
@@ -267,17 +343,16 @@ const MENU_RESUME: string = 'resume';
   styleUrl: './containers-view.scss',
   // The agent and its conversation live on the VIEW, not the docked panel (#969), so a run outlives
   // the panel being closed.
-  providers: [
-    ContainerTerminals,
-    Agent,
-    AgentConversation,
-    { provide: AGENT_CONVERSATION_KIND, useValue: 'containers' },
-    ContainersAgentCapabilities,
-    ...dockProviders(CONTAINERS_DOCK_BLUEPRINT),
-  ],
+  providers: [...provideTabScoped(CONTAINERS_TAB_SCOPE), ...dockViewProviders()],
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class ContainersView implements OnInit, OnDestroy {
+  /**
+   * Holds what the view shows and how, kept with the tab so a move to another window (#1587)
+   * keeps it.
+   */
+  private readonly viewState: ContainersViewState = inject(ContainersViewState);
+
   /**
    * What the engine is called before the main process has said which one is in effect. Only reachable
    * outside Electron and in the moment before the engine list arrives, but the copy has to read as a
@@ -447,9 +522,7 @@ export class ContainersView implements OnInit, OnDestroy {
   /**
    * Holds the containers ticked for a bulk action (#974).
    */
-  protected readonly checked: WritableSignal<ReadonlySet<string>> = signal<ReadonlySet<string>>(
-    new Set<string>(),
-  );
+  protected readonly checked: WritableSignal<ReadonlySet<string>> = this.viewState.checked;
 
   /**
    * Holds what the last action that failed said, shown until the next one.
@@ -469,21 +542,18 @@ export class ContainersView implements OnInit, OnDestroy {
   /**
    * Holds the kind the side panel has chosen. Containers are shown to begin with.
    */
-  protected readonly kind: WritableSignal<ContainersKind> = signal<ContainersKind>('containers');
+  protected readonly kind: WritableSignal<ContainersKind> = this.viewState.kind;
 
   /**
    * Holds the side panel's search text, which narrows whichever list is shown.
    */
-  protected readonly query: WritableSignal<string> = signal<string>('');
+  protected readonly query: WritableSignal<string> = this.viewState.query;
 
   /**
    * Holds which kinds of container are listed.
    */
-  protected readonly shownGroups: WritableSignal<ReadonlySet<ContainerGroup>> = signal<
-    ReadonlySet<ContainerGroup>
-  >(
-    new Set<ContainerGroup>(this.settings.get('containers.runningOnly') ? ['running'] : ALL_GROUPS),
-  );
+  protected readonly shownGroups: WritableSignal<ReadonlySet<ContainerGroup>> =
+    this.viewState.shownGroups;
 
   /**
    * Gets whether any kind of container is hidden.
@@ -495,7 +565,8 @@ export class ContainersView implements OnInit, OnDestroy {
   /**
    * Holds the image selected in the Images list, such as the one a container's image link showed.
    */
-  protected readonly selectedImageId: WritableSignal<string | null> = signal<string | null>(null);
+  protected readonly selectedImageId: WritableSignal<string | null> =
+    this.viewState.selectedImageId;
 
   /**
    * Holds the container whose ⋮ button opened the shared row menu.
@@ -506,7 +577,7 @@ export class ContainersView implements OnInit, OnDestroy {
   /**
    * Holds whether the user closed the Output panel. Opening another session shows it again.
    */
-  protected readonly terminalsHidden: WritableSignal<boolean> = signal<boolean>(false);
+  protected readonly terminalsHidden: WritableSignal<boolean> = this.viewState.terminalsHidden;
 
   /**
    * Holds whether the daemon is reachable: null while first loading, then true/false.
@@ -530,7 +601,7 @@ export class ContainersView implements OnInit, OnDestroy {
   /**
    * Holds the id of the selected container, or null when none is selected.
    */
-  protected readonly selectedId: WritableSignal<string | null> = signal<string | null>(null);
+  protected readonly selectedId: WritableSignal<string | null> = this.viewState.selectedId;
 
   /**
    * Holds whether an action is in flight, so the controls disable until it settles.

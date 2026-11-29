@@ -243,3 +243,29 @@ export class TabScopes implements OnDestroy {
     this.scopes.delete(tabId);
   }
 }
+
+/**
+ * Remembers what a tab has already done once, for a tab-scoped list to include. A tab's view is made
+ * again when the tab moves to another window (#1587); what it does as it is first made, such as opening
+ * its first request, it must not do again then.
+ */
+@Service({ autoProvided: false })
+export class TabScopeOnce {
+  /**
+   * Holds what has been done.
+   */
+  private readonly done: Set<string> = new Set<string>();
+
+  /**
+   * Gets whether something is being done for the first time in this tab, and marks it done.
+   * @param what Names what is being done.
+   * @returns Returns true the first time only.
+   */
+  public first(what: string): boolean {
+    if (this.done.has(what)) {
+      return false;
+    }
+    this.done.add(what);
+    return true;
+  }
+}

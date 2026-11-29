@@ -208,7 +208,7 @@ describe('StudioWindows (#1587)', () => {
     const only: Tab = tabs.open('code');
     expect(windows.canMove(only.id)).toBe(false);
 
-    const explorer: Tab = tabs.open('api-explorer');
+    const explorer: Tab = tabs.open('settings');
     expect(windows.canMove(explorer.id)).toBe(false);
     expect(windows.canMove(only.id)).toBe(true);
   });

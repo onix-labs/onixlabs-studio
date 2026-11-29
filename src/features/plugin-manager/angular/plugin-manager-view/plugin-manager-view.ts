@@ -1,12 +1,13 @@
 import {
   ChangeDetectionStrategy,
   Component,
-  InputSignal,
-  Signal,
   computed,
   inject,
   input,
+  InputSignal,
   OnInit,
+  Provider,
+  Signal,
 } from '@angular/core';
 import { NgTemplateOutlet } from '@angular/common';
 import {
@@ -29,7 +30,15 @@ import { ConversationContext } from '@shared/api/agent-conversation-channels';
 import { AgentConversationPanel } from '@shared/angular/components/panels/agent-conversation-panel/agent-conversation-panel';
 import { DockContainer } from '@shared/angular/components/dock-layout/dock-container/dock-container';
 import { DockTemplatePanel } from '@shared/angular/components/dock-layout/dock-template-panel/dock-template-panel';
-import { dockProviders } from '@shared/angular/services/dock-layout/dock-providers';
+import {
+  dockScopeProviders,
+  dockViewProviders,
+} from '@shared/angular/services/dock-layout/dock-providers';
+import {
+  provideTabScoped,
+  tabScopedProviders,
+  TabScopedProviders,
+} from '@shared/angular/services/tab-scopes/tab-scopes';
 import { DockSides } from '@shared/angular/services/dock-layout/dock-sides';
 import {
   createDockTabRegistrar,
@@ -100,6 +109,17 @@ const COLUMNS: readonly TableColumn[] = [
 ];
 
 /**
+ * A Plugin Manager tab's services, its agent and its dock, which a move to another window keeps. (#1587)
+ */
+export const PLUGIN_MANAGER_TAB_SCOPE: TabScopedProviders = tabScopedProviders((): Provider[] => [
+  Agent,
+  AgentConversation,
+  { provide: AGENT_CONVERSATION_KIND, useValue: 'plugins' },
+  PluginManagerAgentCapabilities,
+  ...dockScopeProviders(toolViewDockBlueprint('plugin-manager', { list: true })),
+]);
+
+/**
  * The Plugin Manager: the list of plugins Studio knows about, what is installed on this machine, and
  * the controls that change that. A side panel filters the list (#950) — every plugin, the installed
  * or available ones, or a category — and the list fills the rest of the view as one table.
@@ -126,13 +146,7 @@ const COLUMNS: readonly TableColumn[] = [
   ],
   // The agent and its conversation live on the VIEW, not the docked panel (#968), so a run outlives
   // the panel being closed.
-  providers: [
-    Agent,
-    AgentConversation,
-    { provide: AGENT_CONVERSATION_KIND, useValue: 'plugins' },
-    PluginManagerAgentCapabilities,
-    ...dockProviders(toolViewDockBlueprint('plugin-manager', { list: true })),
-  ],
+  providers: [...provideTabScoped(PLUGIN_MANAGER_TAB_SCOPE), ...dockViewProviders()],
   templateUrl: './plugin-manager-view.html',
   styleUrl: './plugin-manager-view.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,

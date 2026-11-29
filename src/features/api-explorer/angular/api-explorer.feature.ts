@@ -1,7 +1,7 @@
 import { FeatureDescriptor } from '@shared/angular/services/feature-registry';
 import { ApiExplorerRibbon } from './api-explorer-ribbon/api-explorer-ribbon';
 import { ApiExplorerStatus } from './api-explorer-status/api-explorer-status';
-import { ApiExplorerView } from './api-explorer-view/api-explorer-view';
+import { API_EXPLORER_TAB_SCOPE, ApiExplorerView } from './api-explorer-view/api-explorer-view';
 import { API_EXPLORER_KEYBINDINGS } from './api-explorer-keybindings';
 
 /**
@@ -18,6 +18,7 @@ import { API_EXPLORER_KEYBINDINGS } from './api-explorer-keybindings';
 export const descriptor: FeatureDescriptor = {
   type: 'api-explorer',
   view: ApiExplorerView,
+  tabScope: API_EXPLORER_TAB_SCOPE,
   ribbon: ApiExplorerRibbon,
   status: ApiExplorerStatus,
   keybindings: API_EXPLORER_KEYBINDINGS,

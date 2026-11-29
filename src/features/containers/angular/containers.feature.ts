@@ -4,7 +4,7 @@ import { CONTAINER_NOTIFICATION_TYPES } from './container-notifications/containe
 import { ContainerNotifier } from './container-notifications/container-notifier';
 import { ContainersRibbon } from './containers-ribbon/containers-ribbon';
 import { ContainersStatusStrip } from './containers-status/containers-status-strip';
-import { ContainersView } from './containers-view/containers-view';
+import { CONTAINERS_TAB_SCOPE, ContainersView } from './containers-view/containers-view';
 
 /**
  * Describes the Containers feature's contribution to the application shell: the tab view that lists
@@ -16,6 +16,7 @@ import { ContainersView } from './containers-view/containers-view';
 export const descriptor: FeatureDescriptor = {
   type: 'containers',
   view: ContainersView,
+  tabScope: CONTAINERS_TAB_SCOPE,
   ribbon: ContainersRibbon,
   status: ContainersStatusStrip,
   keybindings: CONTAINERS_KEYBINDINGS,
