@@ -120,6 +120,19 @@ test.describe('Studio windows (#1587)', () => {
     );
     await expect(window.locator('app-status-strip-container')).toContainText('Col 21');
 
+    // Undo carries on in the new window, back past what was typed before the move.
+    await window.keyboard.press(`${MOD}+Z`);
+    await expect(window.locator('app-code-view .monaco-editor .view-lines')).not.toContainText('!');
+    await window.keyboard.press(`${MOD}+Z`);
+    await expect(window.locator('app-code-view .monaco-editor .view-lines')).not.toContainText(
+      'kept across windows',
+    );
+    await window.keyboard.press(`${MOD}+Shift+Z`);
+    await expect(window.locator('app-code-view .monaco-editor .view-lines')).toContainText(
+      'kept across windows',
+    );
+    await window.keyboard.press(`${MOD}+Shift+Z`);
+
     await window.close();
     await expect(page.locator('app-title-strip-tab [role="tab"]')).toHaveCount(2);
     await expect(page.locator('app-code-view .monaco-editor .view-lines')).toContainText(
@@ -220,6 +233,18 @@ test.describe('a workspace moved to its own window (#1587)', () => {
     await expect.poll((): Promise<string> => terminalOutput(page)).toContain('42moved');
     expect(fs.readFileSync(file, 'utf8')).toBe('first line\n');
     await expect(page.locator('app-directory-view')).toHaveCount(0);
+
+    // The edit made before the move can be undone in the new window.
+    await editorLines(window).click();
+    for (let step: number = 0; step < 3; step++) {
+      await window.keyboard.press(`${MOD}+Z`);
+    }
+    await expect(editorLines(window)).not.toContainText('edited');
+    await expect(editorLines(window)).toContainText('first line');
+    for (let step: number = 0; step < 3; step++) {
+      await window.keyboard.press(`${MOD}+Shift+Z`);
+    }
+    await expect(editorLines(window)).toContainText('edited first line');
 
     // Closing the window brings the workspace home, still the same.
     await window.close();
