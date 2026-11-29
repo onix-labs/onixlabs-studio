@@ -353,8 +353,9 @@ export class ApiExplorerView implements OnInit, OnDestroy, ApiExplorerCommandHan
 
     this.releaseUnsavedWork = this.unsavedWork.register(this);
     const first: ApiRequest | undefined = this.workspace.requests()[0];
-    // Once per tab: a view made again after a move to another window (#1587) finds it already open.
-    if (first !== undefined && this.once.first('open-first-request')) {
+    // Once per tab, whether or not there is one: a view made again after a move to another window
+    // (#1587) must not bring the first request back to the front.
+    if (this.once.first('open-first-request') && first !== undefined) {
       this.opener.open(first.id);
     }
     this.log.info('api-explorer.view', 'API Explorer opened', {

@@ -4,6 +4,7 @@ import {
   computed,
   DestroyRef,
   inject,
+  Service,
   Signal,
   signal,
   WritableSignal,
@@ -84,6 +85,44 @@ export interface SkillRow {
 }
 
 /**
+ * Holds the AI Manager's skill library's work in hand — unsaved drafts, an improvement under way or
+ * under review, the selection — for as long as its tab is open, so a move to another window (#1587)
+ * keeps it.
+ */
+@Service({ autoProvided: false })
+export class SkillLibraryState {
+  /**
+   * Holds the skill being improved with AI, while the AI works: its row key.
+   */
+  public readonly improving: WritableSignal<string | null> = signal<string | null>(null);
+
+  /**
+   * Holds the AI's version of a library skill under review, or null.
+   */
+  public readonly improvement: WritableSignal<{
+    readonly key: string;
+    readonly original: SkillImportDraft;
+    readonly draft: SkillImportDraft;
+  } | null> = signal<{
+    readonly key: string;
+    readonly original: SkillImportDraft;
+    readonly draft: SkillImportDraft;
+  } | null>(null);
+
+  /**
+   * Holds the drafts, keyed by row key. A stored skill with no entry here is shown as stored.
+   */
+  public readonly drafts: WritableSignal<ReadonlyMap<string, SkillRow>> = signal<
+    ReadonlyMap<string, SkillRow>
+  >(new Map<string, SkillRow>());
+
+  /**
+   * Holds the selected row's key, or null.
+   */
+  public readonly selectedKey: WritableSignal<string | null> = signal<string | null>(null);
+}
+
+/**
  * The AI Manager's Skills sub-view (#301, #948): the user's skill library — folders of `SKILL.md`
  * under Studio's user-data path, listed to agents by name and description and loaded on demand —
  * listed in its side panel, with the one selected edited at full width in the main area.
@@ -119,6 +158,13 @@ export interface SkillRow {
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class SkillLibrarySection {
+  /**
+   * Holds the section's work in hand, kept with the AI Manager tab so a move to another window (#1587)
+   * keeps it. Made here when the section is shown outside one.
+   */
+  private readonly viewState: SkillLibraryState =
+    inject(SkillLibraryState, { optional: true }) ?? new SkillLibraryState();
+
   /**
    * Gets the icon set, exposed for the template.
    */
@@ -183,20 +229,12 @@ export class SkillLibrarySection {
   /**
    * Holds the skill being improved with AI, while the AI works: its row key.
    */
-  protected readonly improving: WritableSignal<string | null> = signal<string | null>(null);
+  protected readonly improving: WritableSignal<string | null> = this.viewState.improving;
 
   /**
    * Holds the AI's version of a library skill under review, or null.
    */
-  protected readonly improvement: WritableSignal<{
-    readonly key: string;
-    readonly original: SkillImportDraft;
-    readonly draft: SkillImportDraft;
-  } | null> = signal<{
-    readonly key: string;
-    readonly original: SkillImportDraft;
-    readonly draft: SkillImportDraft;
-  } | null>(null);
+  protected readonly improvement: SkillLibraryState['improvement'] = this.viewState.improvement;
 
   /**
    * Gets why the AI's version under review cannot be accepted, or null when it can.
@@ -216,14 +254,12 @@ export class SkillLibrarySection {
   /**
    * Holds the drafts, keyed by row key. A stored skill with no entry here is shown as stored.
    */
-  private readonly drafts: WritableSignal<ReadonlyMap<string, SkillRow>> = signal<
-    ReadonlyMap<string, SkillRow>
-  >(new Map<string, SkillRow>());
+  private readonly drafts: WritableSignal<ReadonlyMap<string, SkillRow>> = this.viewState.drafts;
 
   /**
    * Holds the key of the selected row, or null when none is.
    */
-  private readonly selectedKey: WritableSignal<string | null> = signal<string | null>(null);
+  private readonly selectedKey: WritableSignal<string | null> = this.viewState.selectedKey;
 
   /**
    * Holds the outcome of the last import, shown beneath the toolbar until the next action.

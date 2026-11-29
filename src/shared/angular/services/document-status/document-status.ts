@@ -209,8 +209,15 @@ export class DocumentStatus {
   /**
    * Holds the current status and the owner that published it, or null when no document is publishing.
    */
-  private readonly current: WritableSignal<{ ownerId: string; info: DocumentStatusInfo } | null> =
-    signal<{ ownerId: string; info: DocumentStatusInfo } | null>(null);
+  private readonly current: WritableSignal<{
+    ownerId: string;
+    info: DocumentStatusInfo;
+    publisher: object | null;
+  } | null> = signal<{
+    ownerId: string;
+    info: DocumentStatusInfo;
+    publisher: object | null;
+  } | null>(null);
 
   /**
    * Gets the active document's status, or null when no document is publishing.
@@ -228,18 +235,27 @@ export class DocumentStatus {
    * Publishes the given owner's document status as the active status.
    * @param ownerId The identifier of the publishing document.
    * @param info The document status.
+   * @param publisher The surface publishing it, when the same document can be shown by two at once —
+   * the old and new views of a tab moving to another window (#1587) — so the one going clears only its
+   * own publication.
    */
-  public set(ownerId: string, info: DocumentStatusInfo): void {
-    this.current.set({ ownerId, info });
+  public set(ownerId: string, info: DocumentStatusInfo, publisher: object | null = null): void {
+    this.current.set({ ownerId, info, publisher });
   }
 
   /**
    * Clears the status, but only when the given owner is the one currently shown, so a deactivating
    * document never wipes out the document that just became active.
    * @param ownerId The identifier of the deactivating document.
+   * @param publisher The surface that published it, to clear only its own publication, or null for
+   * whichever published it.
    */
-  public clear(ownerId: string): void {
-    if (this.current()?.ownerId === ownerId) {
+  public clear(ownerId: string, publisher: object | null = null): void {
+    const current: { ownerId: string; publisher: object | null } | null = this.current();
+    if (
+      current?.ownerId === ownerId &&
+      (publisher === null || current.publisher === null || current.publisher === publisher)
+    ) {
       this.current.set(null);
       this.log.trace('DocumentStatus', 'Cleared status', ownerId);
     }

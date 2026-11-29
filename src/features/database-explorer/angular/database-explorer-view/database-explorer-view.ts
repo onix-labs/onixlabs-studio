@@ -467,11 +467,12 @@ export class DatabaseExplorerView implements OnInit, OnDestroy, DatabaseExplorer
     }
     this.releaseUnsavedWork = this.unsavedWork.register(this);
     const first: DatabaseQuery | undefined = this.workspace.queries()[0];
-    // Once per tab: a view made again after a move to another window (#1587) finds it already open.
+    // Once per tab, whether or not there is one: a view made again after a move to another window
+    // (#1587) must not bring the first query back to the front.
     if (
+      this.once.first('open-first-query') &&
       first !== undefined &&
-      this.settings.get('databaseExplorer.openFirstQuery') &&
-      this.once.first('open-first-query')
+      this.settings.get('databaseExplorer.openFirstQuery')
     ) {
       this.opener.open(first.id);
     }

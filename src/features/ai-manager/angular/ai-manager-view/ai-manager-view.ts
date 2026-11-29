@@ -20,9 +20,13 @@ import {
   createViewInjectorRegistrar,
   ViewInjectorRegistrar,
 } from '@shared/angular/services/view-injectors/view-injector-registration';
-import { ModelManagerSummary, ModelManagerView } from '../model-manager-view/model-manager-view';
+import {
+  ModelManagerState,
+  ModelManagerSummary,
+  ModelManagerView,
+} from '../model-manager-view/model-manager-view';
 import { PersonaSection } from '../persona/persona';
-import { SkillLibrarySection } from '../skill-library/skill-library';
+import { SkillLibrarySection, SkillLibraryState } from '../skill-library/skill-library';
 import { ConversationContext } from '@shared/api/agent-conversation-channels';
 import { AgentConversationPanel } from '@shared/angular/components/panels/agent-conversation-panel/agent-conversation-panel';
 import { DockContainer } from '@shared/angular/components/dock-layout/dock-container/dock-container';
@@ -80,6 +84,8 @@ export interface LibraryCounts {
  * An AI Manager tab's services, its agent and its dock, which a move to another window keeps. (#1587)
  */
 export const AI_MANAGER_TAB_SCOPE: TabScopedProviders = tabScopedProviders((): Provider[] => [
+  ModelManagerState,
+  SkillLibraryState,
   Agent,
   AgentConversation,
   { provide: AGENT_CONVERSATION_KIND, useValue: 'models' },

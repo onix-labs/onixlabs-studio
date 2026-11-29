@@ -181,30 +181,34 @@ export class MarkdownDocumentPanel {
     effect((): void => {
       const document: CodeDocument | undefined = this.document();
       if (!this.isActive() || document === undefined) {
-        this.documentStatus.clear(this.documentId());
+        this.documentStatus.clear(this.documentId(), this);
         return;
       }
       const stats: MarkdownStats = computeMarkdownStats(
         document.content(),
         this.settings.get('markdownEditor.readingSpeed'),
       );
-      this.documentStatus.set(this.documentId(), {
-        words: stats.words,
-        readMinutes: stats.readMinutes,
-        language: document.language(),
-        encoding: encodingLabel(document.encoding(), document.hasBom()),
-        // Reopen and save in another encoding; a prose document shows no line endings to convert.
-        actions: codeDocumentActions({
-          document,
-          documents: this.documents,
-          fileSystem: this.fileSystem,
-          pane: (): undefined => undefined,
-        }),
-      });
+      this.documentStatus.set(
+        this.documentId(),
+        {
+          words: stats.words,
+          readMinutes: stats.readMinutes,
+          language: document.language(),
+          encoding: encodingLabel(document.encoding(), document.hasBom()),
+          // Reopen and save in another encoding; a prose document shows no line endings to convert.
+          actions: codeDocumentActions({
+            document,
+            documents: this.documents,
+            fileSystem: this.fileSystem,
+            pane: (): undefined => undefined,
+          }),
+        },
+        this,
+      );
     });
 
     destroyRef.onDestroy((): void => {
-      this.documentStatus.clear(this.documentId());
+      this.documentStatus.clear(this.documentId(), this);
     });
   }
 }

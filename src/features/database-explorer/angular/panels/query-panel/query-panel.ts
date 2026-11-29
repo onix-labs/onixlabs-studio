@@ -888,13 +888,13 @@ export class QueryPanel {
     effect((): void => {
       const id: string = this.panel().id;
       if (!this.isActive() || this.query() === undefined) {
-        untracked((): void => this.documentStatus.clear(id));
+        untracked((): void => this.documentStatus.clear(id, this));
         return;
       }
       const info: DocumentStatusInfo = this.statusInfo();
-      untracked((): void => this.documentStatus.set(id, info));
+      untracked((): void => this.documentStatus.set(id, info, this));
     });
-    destroyRef.onDestroy((): void => this.documentStatus.clear(this.panel().id));
+    destroyRef.onDestroy((): void => this.documentStatus.clear(this.panel().id, this));
     destroyRef.onDestroy((): void => {
       for (const provider of this.completionProviders) {
         provider.dispose();
