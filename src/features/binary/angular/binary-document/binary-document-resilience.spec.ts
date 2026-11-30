@@ -33,6 +33,7 @@ interface HeldRead {
  */
 class FakeDisk {
   public size: number = 256;
+  public modified: number = 0;
   public salt: number = 0;
   public failing: boolean = false;
   public reads: number = 0;
@@ -58,7 +59,7 @@ class FakeDisk {
     for (let index: number = 0; index < bytes.length; index += 1) {
       bytes[index] = this.byte(offset + index);
     }
-    return { size: this.size, offset, bytes };
+    return { size: this.size, modified: this.modified, offset, bytes };
   }
 
   public async readBytes(
@@ -69,7 +70,7 @@ class FakeDisk {
     if (path.endsWith('.pdb')) {
       return this.companion === null
         ? null
-        : { size: this.companion.length, offset: 0, bytes: this.companion };
+        : { size: this.companion.length, modified: 0, offset: 0, bytes: this.companion };
     }
     this.reads += 1;
     if (this.failing) {
@@ -96,6 +97,7 @@ class FakeDisk {
   }
 
   private async finishTheWrite(): Promise<boolean> {
+    this.modified += 1;
     if (this.holdWrites) {
       return new Promise<boolean>((resolve: (result: boolean) => void): void => {
         this.finishWrite = resolve;
@@ -394,14 +396,30 @@ describe('BinaryDocumentEntry resilience', () => {
       expect(disk.writes).toHaveLength(1);
     });
 
-    it('recentlySaved_tellsTheSavesOwnEchoFromAnExternalChange', async () => {
+    it('isOwnSaveEcho_tellsTheSavesOwnEchoFromAnExternalChange (#1597)', async () => {
       await entry.whenReady();
-      expect(entry.recentlySaved(2000)).toBe(false);
+      expect(await entry.isOwnSaveEcho()).toBe(false);
       entry.overwrite(1, 7);
 
       await entry.save();
 
-      expect(entry.recentlySaved(2000)).toBe(true);
+      expect(await entry.isOwnSaveEcho()).toBe(true);
+      disk.modified += 1;
+      expect(await entry.isOwnSaveEcho()).toBe(false);
+      expect(await entry.isOwnSaveEcho()).toBe(true);
+    });
+
+    it('isOwnSaveEcho_whileTheSaveIsStillWriting_waitsForIt (#1597)', async () => {
+      await entry.whenReady();
+      entry.overwrite(1, 7);
+      disk.holdWrites = true;
+      const saved: Promise<boolean> = entry.save();
+
+      const echo: Promise<boolean> = entry.isOwnSaveEcho();
+      disk.finishWrite?.(true);
+
+      expect(await saved).toBe(true);
+      expect(await echo).toBe(true);
     });
   });
 
@@ -434,7 +452,12 @@ describe('BinaryDocumentEntry resilience', () => {
       disk.salt = 1;
 
       await entry.reloadFromDisk();
-      old?.finish({ size: disk.size, offset: blockSize, bytes: new Uint8Array(blockSize) });
+      old?.finish({
+        size: disk.size,
+        modified: disk.modified,
+        offset: blockSize,
+        bytes: new Uint8Array(blockSize),
+      });
       await Promise.resolve();
       await entry.readBytes(blockSize, 1);
 
@@ -778,6 +801,9 @@ describe('BinaryDocuments on-disk changes', () => {
 
   it('externalChange_toACleanDocument_offersToReload', async () => {
     watch.listener?.();
+    await vi.waitFor((): void => {
+      expect(conflicts.cleanReloads).toHaveLength(1);
+    });
     disk.size = 10;
 
     conflicts.cleanReloads[0]?.();
@@ -793,6 +819,9 @@ describe('BinaryDocuments on-disk changes', () => {
     entry?.overwrite(0, 9);
 
     watch.listener?.();
+    await vi.waitFor((): void => {
+      expect(conflicts.raised).toHaveLength(1);
+    });
     conflicts.raised[0]?.keep();
     expect(entry?.byteAt(0)).toBe(9);
 
@@ -809,9 +838,24 @@ describe('BinaryDocuments on-disk changes', () => {
     await documents.save(tab.id);
 
     watch.listener?.();
+    await new Promise<void>((resolve: () => void): void => void setTimeout(resolve, 0));
 
     expect(conflicts.cleanReloads).toEqual([]);
     expect(conflicts.raised).toEqual([]);
+  });
+
+  it('anExternalChange_soonAfterASave_isNotMistakenForItsEcho (#1597)', async () => {
+    const entry: BinaryDocumentEntry | undefined = documents.get(tab.id);
+    entry?.overwrite(0, 9);
+    await documents.save(tab.id);
+    entry?.overwrite(0, 8);
+
+    disk.modified += 1;
+    watch.listener?.();
+
+    await vi.waitFor((): void => {
+      expect(conflicts.raised).toHaveLength(1);
+    });
   });
 
   it('release_stopsWatchingAndClearsAConflict', () => {

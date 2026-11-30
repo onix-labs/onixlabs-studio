@@ -692,14 +692,15 @@ export class WorkspaceManager {
     let handle: FileHandle | undefined;
     try {
       handle = await fs.open(resolved, 'r');
-      const size: number = (await handle.stat()).size;
+      const stats: Stats = await handle.stat();
+      const size: number = stats.size;
       const start: number = Math.min(offset, size);
       const toRead: number = Math.min(length, MAX_READ_BYTES, size - start);
       const buffer: Buffer = Buffer.alloc(Math.max(0, toRead));
       if (buffer.length > 0) {
         await handle.read(buffer, 0, buffer.length, start);
       }
-      return { size, offset: start, bytes: new Uint8Array(buffer) };
+      return { size, modified: stats.mtimeMs, offset: start, bytes: new Uint8Array(buffer) };
     } catch (error: unknown) {
       logger.debug('WorkspaceManager', `Failed to read bytes from ${resolved}`, error);
       return null;

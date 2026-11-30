@@ -33,6 +33,11 @@ let savePath: string | null;
 let saveDialogDefaults: string[];
 
 /**
+ * Holds when the fake file was last modified; a write through the fake moves it on.
+ */
+let modified: number;
+
+/**
  * Holds the change callbacks registered with the fake file watch, by path.
  */
 let watchers: Map<string, () => void>;
@@ -45,11 +50,12 @@ function fakeBridge(): Bridge {
   return {
     invoke: <T>(channel: string, ...args: unknown[]): Promise<T> => {
       if (channel === (WorkspaceChannel.ReadBytes as string)) {
-        return Promise.resolve({ size: 4096, offset: 0, bytes: new Uint8Array(1) } as T);
+        return Promise.resolve({ size: 4096, modified, offset: 0, bytes: new Uint8Array(1) } as T);
       }
       if (channel === (WorkspaceChannel.WritePieces as string)) {
         const [path, spans, added] = args as [string, readonly BinarySpan[], Uint8Array];
         writes.push({ path, spans, bytes: added.length });
+        modified += 1;
         return Promise.resolve(true as T);
       }
       if (channel === (FileChannel.ConfirmSave as string)) {
@@ -82,6 +88,7 @@ describe('ImageDocuments', () => {
 
   beforeEach(() => {
     writes = [];
+    modified = 0;
     confirmChoice = 'cancel';
     savePath = null;
     saveDialogDefaults = [];
@@ -352,6 +359,7 @@ describe('ImageDocuments', () => {
     await document.apply({ kind: 'rotate', clockwise: true });
 
     watchers.get('/ws/photo.png')?.();
+    await flush();
 
     expect(document.revision()).toBe(0);
     expect(document.dirty()).toBe(true);
@@ -364,7 +372,25 @@ describe('ImageDocuments', () => {
     await document.save();
 
     watchers.get('/ws/photo.png')?.();
+    await flush();
 
     expect(document.revision()).toBe(1);
+    expect(TestBed.inject(FileConflicts).activeConflict()).toBeNull();
+  });
+
+  it('diskChange_soonAfterItsOwnSave_isNotMistakenForTheEcho (#1597)', async () => {
+    const { document } = await openLoaded('/ws/photo.png');
+    await document.apply({ kind: 'rotate', clockwise: true });
+    await document.save();
+    watchers.get('/ws/photo.png')?.();
+    await flush();
+    await document.apply({ kind: 'rotate', clockwise: true });
+
+    // Someone else writes the file straight after.
+    modified += 1;
+    watchers.get('/ws/photo.png')?.();
+    await flush();
+
+    expect(TestBed.inject(FileConflicts).activeConflict()?.documentId).toBe('/ws/photo.png');
   });
 });

@@ -21,6 +21,7 @@ import { BinaryChunk, BinarySpan } from '@shared/api/workspace-channels';
 import { FileConflicts } from '@shared/angular/services/file-conflicts/file-conflicts';
 import { FileSystem } from '@shared/angular/services/file-system/file-system';
 import { FileWatch } from '@shared/angular/services/file-watch/file-watch';
+import { SaveEcho, stampFromBytes } from '@shared/angular/services/file-watch/save-echo';
 import { Log } from '@shared/angular/services/log/log';
 import { OpenOptions, Tab } from '@shared/angular/services/tabs/tab';
 import { Tabs } from '@shared/angular/services/tabs/tabs';
@@ -31,12 +32,6 @@ import {
 import { Workspace } from '@shared/angular/services/workspace/workspace';
 import { ImageEdit, ImageSize, scaleByPercent } from '../image-geometry/image-geometry';
 import { ImageRaster, Raster } from '../image-raster/image-raster';
-
-/**
- * Specifies the window, in milliseconds, within which a file-watch notification after the document's
- * own save is treated as that save's echo rather than an external change.
- */
-const SAVE_ECHO_WINDOW_MS: number = 2000;
 
 /**
  * Specifies how many edits the undo history keeps. Each step holds a whole raster, so the history is
@@ -260,10 +255,9 @@ export class ImageDocument {
   private redoStack: (Raster | null)[] = [];
 
   /**
-   * Holds when the document last wrote its own file, to tell a save's watch echo from an external
-   * change.
+   * Tells the watch echo of the document's own save from an external change to its file.
    */
-  private lastSavedAt: number = 0;
+  private readonly saveEcho: SaveEcho;
 
   /**
    * Initializes a new instance of the {@link ImageDocument} class.
@@ -289,6 +283,9 @@ export class ImageDocument {
     this.isVector = extension === '.svg';
     this.isAnimatable = extension === '.gif' || extension === '.apng';
     this.canSaveInPlace = isEncodableImageType(this.mime);
+    this.saveEcho = new SaveEcho(
+      stampFromBytes((): Promise<BinaryChunk | null> => this.workspace.readBytes(this.path, 0, 1)),
+    );
   }
 
   /**
@@ -441,13 +438,12 @@ export class ImageDocument {
   }
 
   /**
-   * Determines whether the document wrote its own file within a window, so the watch echo of its own
-   * save can be told apart from an external change.
-   * @param withinMs The window, in milliseconds.
-   * @returns Returns true when the document saved within the window.
+   * Determines whether the file is as the document last saved it, so a watch notification is the
+   * echo of its own save rather than an external change.
+   * @returns Returns true when the notification is the save's echo.
    */
-  public recentlySaved(withinMs: number): boolean {
-    return Date.now() - this.lastSavedAt < withinMs;
+  public isOwnSaveEcho(): Promise<boolean> {
+    return this.saveEcho.isEcho();
   }
 
   /**
@@ -523,9 +519,9 @@ export class ImageDocument {
   ): Promise<boolean> {
     const bytes: Uint8Array = await this.raster.encode(raster, type, quality);
     const spans: readonly BinarySpan[] = [{ source: 'added', start: 0, length: bytes.length }];
-    const written: boolean = await this.workspace.writePieces(path, spans, bytes);
+    const writing: Promise<boolean> = this.workspace.writePieces(path, spans, bytes);
+    const written: boolean = await (path === this.path ? this.saveEcho.saving(writing) : writing);
     if (written && path === this.path) {
-      this.lastSavedAt = Date.now();
       this.fileSize.set(bytes.length);
     }
     return written;
@@ -847,7 +843,7 @@ export class ImageDocuments implements UnsavedWorkSource {
     this.documents.set(path, document);
     this.watchDisposers.set(
       path,
-      this.fileWatch.watchPath(path, (): void => this.onDiskChange(document)),
+      this.fileWatch.watchPath(path, (): void => void this.onDiskChange(document)),
     );
     void document.load();
     return document;
@@ -871,9 +867,10 @@ export class ImageDocuments implements UnsavedWorkSource {
    * image does what Reload Files Changed on Disk says; an edited one raises a keep-or-reload conflict, so edits are never
    * silently discarded.
    * @param document The document whose file changed.
+   * @returns Returns a promise that resolves once the change is handled.
    */
-  private onDiskChange(document: ImageDocument): void {
-    if (document.recentlySaved(SAVE_ECHO_WINDOW_MS)) {
+  private async onDiskChange(document: ImageDocument): Promise<void> {
+    if ((await document.isOwnSaveEcho()) || this.documents.get(document.path) !== document) {
       return;
     }
     const tabId: string = this.holdersOf(document)[0]?.tabId ?? '';

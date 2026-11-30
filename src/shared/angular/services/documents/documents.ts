@@ -1404,7 +1404,15 @@ export class Documents implements UnsavedWorkSource {
       });
       return;
     }
-    if (entry.content() === info.content || entry.lastWritten === info.content) {
+    // The file holding the open copy, what was last written or what was last loaded or saved is no
+    // change: the last is Studio's own save echoing after the user typed on (#1597). A question still
+    // waiting about an earlier change has nothing left to decide.
+    if (
+      entry.content() === info.content ||
+      entry.lastWritten === info.content ||
+      entry.original() === info.content
+    ) {
+      this.fileConflicts.clear(id);
       return;
     }
     if (!entry.document.dirty()) {
