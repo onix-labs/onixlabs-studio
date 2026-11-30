@@ -250,6 +250,11 @@ class MonacoCodeBlockView implements NodeView {
   private placeholderRequest: number = 0;
 
   /**
+   * Stops the highlighter telling this fence its placeholder's colours have gone stale.
+   */
+  private readonly stopRecolour: () => void;
+
+  /**
    * Constructs the node view.
    * @param node The code-block node.
    * @param view The editor view.
@@ -306,6 +311,13 @@ class MonacoCodeBlockView implements NodeView {
     this.dom.appendChild(this.body);
 
     this.renderPlaceholder();
+    // A new light/dark mode or syntax colour theme (#1003) leaves the placeholder's colours stale; a
+    // mounted editor follows the theme by itself.
+    this.stopRecolour = deps.highlighter.onRecolour((): void => {
+      if (this.editor === null) {
+        this.renderPlaceholder();
+      }
+    });
   }
 
   /**
@@ -420,6 +432,7 @@ class MonacoCodeBlockView implements NodeView {
    * Tears the view down, releasing the editor and any timers.
    */
   public destroy(): void {
+    this.stopRecolour();
     this.cancelTeardown();
     this.disposeEditor();
   }

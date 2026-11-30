@@ -195,10 +195,12 @@ export class CodeBlock {
     effect((): void => {
       const code: string = this.code();
       const lang: string = this.lang();
-      // Read as dependencies so the block re-highlights when Monaco finishes loading and when the
-      // user toggles light/dark (which changes the token colours Monaco emits).
+      // Read as dependencies so the block re-highlights when Monaco finishes loading, when the user
+      // toggles light/dark, and when a syntax colour theme is chosen (#1003): each changes the token
+      // colours Monaco emits.
       const ready: boolean = this.monaco.isLoaded();
       this.theme.resolvedMode();
+      this.monaco.syntaxThemes();
       const request: number = ++this.highlightRequest;
       if (this.highlightTimer !== null) {
         clearTimeout(this.highlightTimer);

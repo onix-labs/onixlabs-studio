@@ -202,6 +202,62 @@ describe('Monaco', () => {
     expect(monaco.getThemeName('filled')).toMatch(/^onix-(light|dark)-filled$/);
   });
 
+  describe('syntax colour themes', () => {
+    let loaded: Window['monaco'];
+    let defined: Map<string, MonacoApi.editor.IStandaloneThemeData>;
+
+    beforeEach(() => {
+      loaded = window.monaco;
+      defined = new Map<string, MonacoApi.editor.IStandaloneThemeData>();
+      window.monaco = {
+        editor: {
+          defineTheme: (name: string, data: MonacoApi.editor.IStandaloneThemeData): void => {
+            defined.set(name, data);
+          },
+        },
+      } as unknown as Window['monaco'];
+    });
+
+    afterEach(() => {
+      window.monaco = loaded;
+    });
+
+    it('syntaxThemes_byDefault_areDarkPlusAndLightPlus', () => {
+      expect(monaco.syntaxThemes().dark.id).toBe('dark-plus');
+      expect(monaco.syntaxThemes().light.id).toBe('light-plus');
+    });
+
+    it('syntaxThemes_followTheSettingForEachMode', () => {
+      const settings: Settings = TestBed.inject(Settings);
+      settings.set('textEditor.syntaxColours.dark', 'dracula');
+      settings.set('textEditor.syntaxColours.light', 'solarized-light');
+
+      expect(monaco.syntaxThemes().dark.id).toBe('dracula');
+      expect(monaco.syntaxThemes().light.id).toBe('solarized-light');
+    });
+
+    it('syntaxThemes_whenTheSettingNamesNoThemeForTheMode_fallBackToTheDefault', () => {
+      TestBed.inject(Settings).set('textEditor.syntaxColours.dark', 'github-light');
+
+      expect(monaco.syntaxThemes().dark.id).toBe('dark-plus');
+    });
+
+    it('choosingASyntaxTheme_reRegistersTheEditorThemesAtOnce', () => {
+      TestBed.tick();
+      defined.clear();
+
+      TestBed.inject(Settings).set('textEditor.syntaxColours.dark', 'one-dark');
+      TestBed.tick();
+
+      // Re-registering the theme in use is what repaints Monaco's open editors.
+      expect(defined.get('onix-dark-outline')?.rules).toContainEqual({
+        token: '',
+        foreground: 'ABB2BF',
+      });
+      expect(defined.has('onix-light-filled')).toBe(true);
+    });
+  });
+
   describe('suppressBuiltInDiagnostics', () => {
     /**
      * Stand-in stylesheet language defaults.
