@@ -27,10 +27,12 @@
 
 // A head centres its title against its badges; with a subtitle, every head is as tall as a two-line
 // one, so a subtitle that wraps beside wide badges does not push its card's body down out of line with
-// its neighbours'.
+// its neighbours'. On a card too narrow for the title and the badges side by side, the badges drop
+// beneath the title rather than cover it.
 .dashboard-card__head {
   display: flex;
   flex: none;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.75rem;
 }
@@ -45,8 +47,10 @@
   color: var(--body-foreground-color);
 }
 
+// Room for the longest subtitle in its two lines: a card that cannot spare it beside the badges
+// wraps them.
 .dashboard-card__titles {
-  flex: 1 1 auto;
+  flex: 1 1 10rem;
   min-inline-size: 0;
 }
 
