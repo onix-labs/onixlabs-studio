@@ -19,7 +19,10 @@ interface FontCandidate {
 
 /**
  * Holds the monospace candidates offered to the code and Markdown font pickers, in display order. Only
- * those detected as installed are surfaced, plus the always-present default (JetBrains Mono, bundled).
+ * those detected as installed are surfaced, plus the always-present default, JetBrains Mono. That is
+ * only a CSS family name: Studio does not ship the font, and where it is not installed the next
+ * family in the stack is used. Embedding it would mean shipping its SIL Open Font License text too
+ * (#1613).
  */
 const MONOSPACE_CANDIDATES: readonly FontCandidate[] = [
   { family: 'JetBrains Mono', label: 'JetBrains Mono' },
