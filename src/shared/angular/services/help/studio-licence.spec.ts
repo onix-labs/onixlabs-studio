@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { APACHE_LICENCE_FIXTURE } from './apache-licence-fixture';
 import { describeLicence, StudioLicence } from './studio-licence';
 import { STUDIO_LICENCE_TEXT } from './studio-licence-text';
 
@@ -10,20 +11,6 @@ Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software.
 `;
 
-const APACHE: string = `
-                                 Apache License
-                           Version 2.0, January 2004
-                        http://www.apache.org/licenses/
-
-   TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
-
-   APPENDIX: How to apply the Apache License to your work.
-
-      Copyright [yyyy] [name of copyright owner]
-
-   Copyright 2027 EXAMPLE LIMITED
-`;
-
 describe('describeLicence', () => {
   it('anMitFile_isNamedByItsHeading_andCreditsItsHolder', () => {
     const licence: StudioLicence = describeLicence(MIT);
@@ -32,11 +19,31 @@ describe('describeLicence', () => {
     expect(licence.copyright).toEqual(['Copyright (c) 2026 Example Ltd']);
   });
 
-  it('anApacheFile_isNamedWithItsVersion_andSkipsTheAppendixTemplate', () => {
-    const licence: StudioLicence = describeLicence(APACHE);
+  it('theWholeApacheLicence_isNamedWithItsVersion', () => {
+    expect(describeLicence(APACHE_LICENCE_FIXTURE).title).toBe(
+      'Apache License, Version 2.0, January 2004',
+    );
+  });
 
-    expect(licence.title).toBe('Apache License, Version 2.0, January 2004');
-    expect(licence.copyright).toEqual(['Copyright 2027 EXAMPLE LIMITED']);
+  // The terms speak of "copyright notice" and "copyright license" at the start of lines, and the
+  // appendix carries a blank template: none of them is a holder.
+  it('theWholeApacheLicence_unfilled_namesNoHolder', () => {
+    expect(describeLicence(APACHE_LICENCE_FIXTURE).copyright).toEqual([]);
+  });
+
+  it('theWholeApacheLicence_withItsAppendixFilledIn_namesTheHolderOnly', () => {
+    const filled: string = APACHE_LICENCE_FIXTURE.replace(
+      'Copyright [yyyy] [name of copyright owner]',
+      'Copyright 2027 ONIXLABS LIMITED',
+    );
+
+    expect(describeLicence(filled).copyright).toEqual(['Copyright 2027 ONIXLABS LIMITED']);
+  });
+
+  it('aHolderWrittenWithTheSymbol_isNamed', () => {
+    expect(describeLicence('MIT License\n\nCopyright © 2026 Example Ltd\n').copyright).toEqual([
+      'Copyright © 2026 Example Ltd',
+    ]);
   });
 
   it('keepsTheWholeText', () => {

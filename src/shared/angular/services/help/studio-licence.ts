@@ -9,8 +9,8 @@ export interface StudioLicence {
   readonly title: string;
 
   /**
-   * Gets the file's copyright lines, such as `Copyright (c) 2026 ONIXLabs`, without the blank template
-   * an Apache licence's appendix carries.
+   * Gets the file's copyright holders' lines, such as `Copyright (c) 2026 ONIXLabs`, without the
+   * blank template an Apache licence's appendix carries or the body's talk of copyright.
    */
   readonly copyright: readonly string[];
 
@@ -21,9 +21,11 @@ export interface StudioLicence {
 }
 
 /**
- * Matches a copyright line.
+ * Matches a copyright holder's line: `Copyright`, capitalised, then `(c)`, `©` or a year. A licence's
+ * body speaks of "copyright notice" and "copyright license" on lines of their own, and Apache's
+ * appendix carries a blank `Copyright [yyyy]` template; neither names a holder.
  */
-const COPYRIGHT_LINE: RegExp = /^copyright\b/i;
+const COPYRIGHT_LINE: RegExp = /^Copyright\s+(\([cC]\)|©|\d)/;
 
 /**
  * Reads a licence file's name and copyright lines out of its text, so what the dialog says follows the
@@ -39,9 +41,8 @@ export function describeLicence(text: string): StudioLicence {
   const [first = '', second = ''] = lines;
   // Apache's heading spans two lines: the name, then its version and date.
   const title: string = /^version\b/i.test(second) ? `${first}, ${second}` : first;
-  const copyright: readonly string[] = lines.filter(
-    // The appendix's `Copyright [yyyy] [name of copyright owner]` is a template, not a holder.
-    (line: string): boolean => COPYRIGHT_LINE.test(line) && !line.includes('['),
+  const copyright: readonly string[] = lines.filter((line: string): boolean =>
+    COPYRIGHT_LINE.test(line),
   );
   return { title, copyright, text: text.trim() };
 }

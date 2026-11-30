@@ -97,7 +97,7 @@ test.describe('About', () => {
       licenceFile[0],
     );
     await expect(licence.locator('[data-testid="about-licence-copyright"]').first()).toHaveText(
-      licenceFile.find((line: string): boolean => /^copyright\b/i.test(line)) ?? '',
+      licenceFile.find((line: string): boolean => /^Copyright\s+(\([cC]\)|©|\d)/.test(line)) ?? '',
     );
 
     // Components: the runtimes, V8 included.

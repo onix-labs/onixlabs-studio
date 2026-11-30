@@ -48,12 +48,10 @@ describe('AboutLicence', () => {
     const host: HTMLElement = await render();
 
     const holders: readonly string[] = licenceLines().filter((line: string): boolean =>
-      /^copyright\b/i.test(line),
+      /^Copyright\s+(\([cC]\)|©|\d)/.test(line),
     );
     expect(holders.length).toBeGreaterThan(0);
-    expect(textsOf(host, 'about-licence-copyright')).toEqual(
-      holders.filter((line: string): boolean => !line.includes('[')),
-    );
+    expect(textsOf(host, 'about-licence-copyright')).toEqual(holders);
   });
 
   it('showsLicenseWhole_warrantyDisclaimerAndAll', async () => {
