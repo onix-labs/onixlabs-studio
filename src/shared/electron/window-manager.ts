@@ -593,9 +593,14 @@ export class WindowManager {
       width: Math.min(stated.width, area.width),
       height: Math.min(stated.height, area.height),
     };
+    // Placed over a window other than the one it was sized against, it is held within that window
+    // as the opener would have held it (#1583), so it opens at the size it settles at rather than
+    // being refitted once the opener learns where it went.
+    const held: { width: number; height: number } =
+      standIn === null ? requested : heldWithinWindow(requested, standIn);
     const size: { width: number; height: number } = {
-      width: Math.max(minimum.width, Math.min(requested.width, maximum?.width ?? Infinity)),
-      height: Math.max(minimum.height, Math.min(requested.height, maximum?.height ?? Infinity)),
+      width: Math.max(minimum.width, Math.min(held.width, maximum?.width ?? Infinity)),
+      height: Math.max(minimum.height, Math.min(held.height, maximum?.height ?? Infinity)),
     };
     // What the modal asked for before the display held it, in CSS pixels, so a later zoom change can
     // give it back what the display took (see ModalSizing).
@@ -1130,6 +1135,9 @@ export class WindowManager {
         'WindowManager.adoptModalWindow',
         'modal opens free-standing (no visible parent)',
       );
+      // Whatever it was to be placed over has gone, so it is over nothing its opener should dim or
+      // measure against.
+      this.modalStandIns.delete(name);
     }
     // Parented first, then shown: a window that is already on screen when it is given a parent is
     // re-ordered in front of the user, which is the jump this whole path exists to avoid.
@@ -1299,5 +1307,30 @@ function heldWithin(
   return {
     x: Math.max(area.x, Math.min(position.x, area.x + area.width - size.width)),
     y: Math.max(area.y, Math.min(position.y, area.y + area.height - size.height)),
+  };
+}
+
+/**
+ * Holds the share of the window it sits over that a modal may take, the same share the opener holds it
+ * to (`MAX_WINDOW_FRACTION` in the modal component).
+ */
+const MODAL_WINDOW_FRACTION: number = 0.9;
+
+/**
+ * Holds a modal's requested size within the window it is placed over, as its opener holds it within
+ * the window it measured against. Both sizes are in screen pixels, so the Interface Zoom the opener
+ * measured in cancels out.
+ * @param requested The size the opener asked for.
+ * @param over The window the modal is placed over.
+ * @returns Returns the size, no larger than the share of that window's content a modal may take.
+ */
+function heldWithinWindow(
+  requested: { width: number; height: number },
+  over: BrowserWindow,
+): { width: number; height: number } {
+  const [width, height]: number[] = over.getContentSize();
+  return {
+    width: Math.min(requested.width, Math.ceil(width * MODAL_WINDOW_FRACTION)),
+    height: Math.min(requested.height, Math.ceil(height * MODAL_WINDOW_FRACTION)),
   };
 }

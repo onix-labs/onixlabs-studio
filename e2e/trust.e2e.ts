@@ -145,11 +145,6 @@ interface Placement {
    * Gets how far its top is from where centring over that window puts it.
    */
   readonly offsetY: number;
-
-  /**
-   * Gets whether it is no wider and no taller than that window.
-   */
-  readonly fits: boolean;
 }
 
 /**
@@ -230,7 +225,6 @@ test.describe('a clone through Studio (#1504)', () => {
             parentVisible: false,
             offsetX: Infinity,
             offsetY: Infinity,
-            fits: false,
           };
         }
         const inner: Electron.Rectangle = question.getBounds();
@@ -240,7 +234,6 @@ test.describe('a clone through Studio (#1504)', () => {
           parentVisible: parent.isVisible(),
           offsetX: Math.abs(inner.x + inner.width / 2 - (outer.x + outer.width / 2)),
           offsetY: Math.abs(inner.y + inner.height / 2 - (outer.y + outer.height / 2)),
-          fits: inner.width <= outer.width && inner.height <= outer.height,
         };
       }, 'Do you trust this repository?');
     let previous: string = '';
@@ -258,9 +251,7 @@ test.describe('a clone through Studio (#1504)', () => {
     expect(placement.parentVisible).toBe(true);
     expect(placement.offsetX).toBeLessThanOrEqual(2);
     expect(placement.offsetY).toBeLessThanOrEqual(2);
-    // Sized against, and blurring, the welcome screen it sits over rather than the hidden main
-    // window that raised it (#1583).
-    expect(placement.fits).toBe(true);
+    // It blurs the welcome screen it sits over, not the hidden main window that raised it (#1583).
     const welcome: Page = await welcomeScreen(app);
     await expect(welcome.locator('app-modal-backdrop')).toHaveClass(/modal-backdrop--raised/);
     await expect(page.locator('app-modal-backdrop.modal-backdrop--raised')).toHaveCount(0);

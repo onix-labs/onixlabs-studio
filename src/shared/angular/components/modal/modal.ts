@@ -332,7 +332,7 @@ export class Modal implements OnDestroy {
 
   /**
    * Mounts the modal's content in an opened window and wires the window's own behaviour: dimming the
-   * window behind (the one the main process placed it over, see {@link moveOver}), sizing to the
+   * window behind (the one the main process placed it over, see {@link settle}), sizing to the
    * content, dismissal on Escape, and dismissal when the window closes.
    * @param window The opened modal window.
    * @param content The content to render in it.
@@ -373,14 +373,20 @@ export class Modal implements OnDestroy {
     // A freestanding modal has nothing behind it to dim: the window it was raised from is hidden.
     // Otherwise the window behind dims, and clicking it dismisses this modal exactly as clicking
     // beside the panel used to.
+    // A raising window without focus — hidden behind the welcome screen, or a first window the user
+    // is not in (#1587) — may not be the window the modal lands over, so nothing dims until the main
+    // process says which window that is (see settle). Dimming it at once would flicker as the dimming
+    // moved to the right window a moment later.
+    const deferred: boolean = !this.freestanding() && !owner.document.hasFocus();
     const presented: PresentedModal = {
       window,
       host,
       observer: null,
       over: owner,
-      lower: this.freestanding()
-        ? (): void => undefined
-        : this.backdrop.raise((): void => this.requestDismiss()),
+      lower:
+        this.freestanding() || deferred
+          ? (): void => undefined
+          : this.backdrop.raise((): void => this.requestDismiss()),
     };
 
     // Escape closes a dismissable modal from its own window; the raising window's handler cannot
@@ -442,9 +448,11 @@ export class Modal implements OnDestroy {
     // Studio window the user is in (#1587). Once it says, the dimming and the sizing move there.
     if (!this.freestanding()) {
       window.standIn().then(
-        (name: string | null): void => this.moveOver(presented, name, measure),
-        (error: unknown): void =>
-          this.log.warn('Modal', 'Could not ask which window the modal sits over', error),
+        (name: string | null): void => this.settle(presented, name, measure, deferred),
+        (error: unknown): void => {
+          this.log.warn('Modal', 'Could not ask which window the modal sits over', error);
+          this.settle(presented, null, measure, deferred);
+        },
       );
     }
 
@@ -452,22 +460,38 @@ export class Modal implements OnDestroy {
   }
 
   /**
-   * Moves a modal's dimming and sizing to the window the main process placed it over, when that is
-   * not the window it was raised from (#1583): that window's backdrop is raised in place of the
+   * Settles a modal's dimming and sizing on the window the main process placed it over (#1583). When
+   * that is not the window it was raised from, that window's backdrop is raised in place of the
    * raising window's, and the modal is sized again against it, so it neither outgrows nor is held
-   * smaller than the window the user sees behind it.
+   * smaller than the window the user sees behind it. Otherwise the raising window's backdrop stays,
+   * or — when it was held back until now — is raised.
    * @param presented The presented modal.
    * @param name The name of the window it sits over, or null when it sits over the window that
    * raised it.
    * @param measure The callback re-fitting a measured modal's window to its content.
+   * @param deferred Whether the raising window's backdrop was held back until this answer.
    */
-  private moveOver(presented: PresentedModal, name: string | null, measure: () => void): void {
-    if (name === null || this.presented !== presented) {
-      // Over the window that raised it, as it was dimmed and sized; or closed before the answer came.
+  private settle(
+    presented: PresentedModal,
+    name: string | null,
+    measure: () => void,
+    deferred: boolean,
+  ): void {
+    if (this.presented !== presented) {
+      // Closed before the answer came.
       return;
     }
-    const standIn: WindowBackdrop | null = this.backdrops.named(name);
+    const standIn: WindowBackdrop | null = name === null ? null : this.backdrops.named(name);
+    if (name !== null && standIn === null) {
+      this.log.debug(
+        'Modal',
+        `No backdrop is known for window '${name}'; the modal stays with the window that raised it`,
+      );
+    }
     if (standIn === null || standIn.view === presented.over) {
+      if (deferred) {
+        presented.lower = this.backdrop.raise((): void => this.requestDismiss());
+      }
       return;
     }
     this.log.info('Modal', `Modal '${this.ariaLabel() ?? 'dialog'}' sits over another window`);
@@ -825,7 +849,7 @@ interface PresentedModal {
 
   /**
    * Holds the window the modal sits over, which it is sized against: the window that raised it, until
-   * the main process says it placed the modal over another (see `Modal.moveOver`).
+   * the main process says it placed the modal over another (see `Modal.settle`).
    */
   over: Window;
 

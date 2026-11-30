@@ -3,6 +3,7 @@ import { DOCUMENT } from '@angular/common';
 import { Component, Injector, signal, WritableSignal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { ModalWindowHost } from '@shared/angular/components/modal-window-host/modal-window-host';
+import { Log } from '@shared/angular/services/log/log';
 import { ModalBackdrop } from '@shared/angular/services/modal-backdrop/modal-backdrop';
 import { Settings } from '@shared/angular/services/settings/settings';
 import type { InterfaceZoom } from '@shared/api/interface-zoom';
@@ -450,8 +451,37 @@ describe('Modal', () => {
       expect(windows.fitted.at(-1)).toEqual({ width: 360, height: 270 });
     });
 
-    it('open_whenTheWindowNamedIsNotKnown_staysOverTheRaisingWindow', async () => {
-      windows.standInName = 'studio-window-00000000-0000-4000-8000-000000000002';
+    it('open_whenTheWindowNamedIsNotKnown_staysOverTheRaisingWindow_andSaysSo', async () => {
+      const unknown: string = 'studio-window-00000000-0000-4000-8000-000000000002';
+      const debug: ReturnType<typeof vi.spyOn> = vi.spyOn(TestBed.inject(Log), 'debug');
+      windows.standInName = unknown;
+      component.open.set(true);
+      fixture.detectChanges();
+      await answered();
+
+      expect(backdrop.raised()).toBe(true);
+      expect(standInBackdrop.raised()).toBe(false);
+      expect(debug).toHaveBeenCalledWith('Modal', expect.stringContaining(unknown));
+    });
+
+    it('open_fromAWindowWithoutFocus_dimsNothingUntilTheAnswer_thenOnlyTheWindowItSitsOver', async () => {
+      // The raising window is hidden, or one the user is not in: dimming it first would flicker.
+      vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+      component.open.set(true);
+      fixture.detectChanges();
+
+      expect(backdrop.raised()).toBe(false);
+      expect(standInBackdrop.raised()).toBe(false);
+
+      await answered();
+
+      expect(backdrop.raised()).toBe(false);
+      expect(standInBackdrop.raised()).toBe(true);
+    });
+
+    it('open_fromAWindowWithoutFocus_whenItSitsOverThatWindow_dimsItOnceTheAnswerComes', async () => {
+      vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+      windows.standInName = null;
       component.open.set(true);
       fixture.detectChanges();
       await answered();

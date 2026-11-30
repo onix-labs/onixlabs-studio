@@ -797,6 +797,50 @@ describe('WindowManager', () => {
         expect(manager.modalStandIn(CHILD_NAME)).toBeNull();
       });
 
+      it('namesNothing_whenTheWindowItWasToSitOverIsHiddenByTheTimeItIsAdopted', () => {
+        // It then opens free-standing, so there is nothing its opener should dim or measure against.
+        const welcome: FakeWindow = new FakeWindow();
+        welcome.visible = true;
+        manager.adoptModalWindow(real(welcome), WELCOME_NAME);
+        manager.modalWindowOptions('width=500,height=400', real(new FakeWindow()), CHILD_NAME);
+        welcome.visible = false;
+
+        manager.adoptModalWindow(real(new FakeWindow()), CHILD_NAME);
+
+        expect(manager.modalStandIn(CHILD_NAME)).toBeNull();
+      });
+
+      it('options_holdTheModalWithinTheWindowItSitsOver_asItsOpenerWould', () => {
+        // Sized against the hidden main window, it opens no larger than 90% of the welcome screen's
+        // content, so the opener's refit against the welcome screen changes nothing.
+        const welcome: FakeWindow = new FakeWindow();
+        welcome.visible = true;
+        welcome.contentSize = [600, 400];
+        manager.adoptModalWindow(real(welcome), WELCOME_NAME);
+
+        const options: Electron.BrowserWindowConstructorOptions = manager.modalWindowOptions(
+          'width=900,height=700',
+          real(new FakeWindow()),
+          CHILD_NAME,
+        );
+
+        expect(options).toMatchObject({ width: 540, height: 360 });
+      });
+
+      it('options_holdNothing_forAModalOverTheWindowThatRaisedIt', () => {
+        const opener: FakeWindow = new FakeWindow();
+        opener.visible = true;
+        opener.contentSize = [600, 400];
+
+        const options: Electron.BrowserWindowConstructorOptions = manager.modalWindowOptions(
+          'width=900,height=700',
+          real(opener),
+          CHILD_NAME,
+        );
+
+        expect(options).toMatchObject({ width: 900, height: 700 });
+      });
+
       it.each([undefined, 42, '', 'welcome'])('namesNothing_forTheName %s', (name: unknown) => {
         questionOverTheWelcomeScreen();
 
