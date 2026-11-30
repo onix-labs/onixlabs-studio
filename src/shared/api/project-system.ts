@@ -272,14 +272,21 @@ export interface ProjectCapabilities {
   readonly itemLoadConcurrency?: number;
 
   /**
-   * Gets the names of the files, besides a project's own, whose edit can change what a project lists
-   * when it lies in the project's directory, beneath it, or in any directory above it — a name, or
-   * `*` and an extension (`*.props`). Declaring them lets the Solution Explorer re-evaluate a project
-   * only when a file is added, removed or renamed in it, or one of these or its project file is edited,
-   * rather than on every save (#1602). Absent means any change in a project's directory re-evaluates
-   * it, as before.
+   * Gets the names of the files the ecosystem's build tool reads on its own — a name, or `*` and an
+   * extension (`*.props`) — whose edit can change what a project lists when it lies in the project's
+   * directory, beneath it, or in any directory above it. Declaring them lets the Solution Explorer
+   * re-evaluate a project only when a file is added, removed or renamed in it, or one of these, an
+   * {@link importedInputs} file or its project file is edited, rather than on every save (#1602).
+   * Absent means any change in a project's directory re-evaluates it, as before.
    */
   readonly evaluationInputs?: readonly string[];
+
+  /**
+   * Gets the names of the files a project may import from anywhere, in the same form as
+   * {@link evaluationInputs}. Which projects import one is not known without evaluating them, so an
+   * edit to one re-evaluates every project. Read only alongside {@link evaluationInputs}.
+   */
+  readonly importedInputs?: readonly string[];
 }
 
 /**

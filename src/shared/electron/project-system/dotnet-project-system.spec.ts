@@ -62,12 +62,15 @@ describe('DotnetProjectSystem.capabilities (#1600)', () => {
   });
 
   it('namesTheFilesBesidesAProjectsOwnThatChangeItsItems (#1602)', () => {
-    expect(new DotnetProjectSystem().capabilities.evaluationInputs).toEqual([
-      '*.props',
-      '*.targets',
-      '*.projitems',
+    const system: DotnetProjectSystem = new DotnetProjectSystem();
+
+    expect(system.capabilities.evaluationInputs).toEqual([
+      'Directory.Build.props',
+      'Directory.Build.targets',
+      'Directory.Packages.props',
       'global.json',
     ]);
+    expect(system.capabilities.importedInputs).toEqual(['*.props', '*.targets', '*.projitems']);
   });
 });
 

@@ -1374,7 +1374,8 @@ describe('SolutionModel', () => {
         ...sampleModel(),
         capabilities: {
           ...sampleCapabilities(),
-          evaluationInputs: ['*.props', '*.targets', 'global.json'],
+          evaluationInputs: ['Directory.Build.props', 'Directory.Build.targets', 'global.json'],
+          importedInputs: ['*.props', '*.targets', '*.projitems'],
         },
       };
     }
@@ -1477,6 +1478,60 @@ describe('SolutionModel', () => {
       await change([['/root/build/common.props', 'changed']]);
 
       expect([...project.itemRequests].sort()).toEqual(['/root/A/A.csproj', '/root/B/B.csproj']);
+    });
+
+    it('aSharedProjectsItemsEdited_beside_aProject_reEvaluatesEveryProject', async () => {
+      await opened();
+
+      // Imported by hand, so possibly by B as well as by the project it sits beside.
+      await change([['/root/A/Shared.projitems', 'changed']]);
+
+      expect([...project.itemRequests].sort()).toEqual(['/root/A/A.csproj', '/root/B/B.csproj']);
+    });
+
+    it('aFolderTheProjectListsRenamedOverByAnother_reEvaluatesIt', async () => {
+      await opened();
+
+      // A generator writes its output beside the folder, then renames it over the old one.
+      await change([['/root/A/Sub', 'added']]);
+
+      expect(project.itemRequests).toEqual(['/root/A/A.csproj']);
+    });
+
+    it('aRemoval_reportedInAnotherCase_stillMatches_whereDisksIgnoreCase', async () => {
+      (window as unknown as { host?: unknown }).host = { platform: 'darwin' };
+      try {
+        await opened();
+
+        await change([['/root/A/sub/F.CS', 'removed']]);
+
+        expect(project.itemRequests).toEqual(['/root/A/A.csproj']);
+      } finally {
+        delete (window as unknown as { host?: unknown }).host;
+      }
+    });
+
+    it('aSaveDuringAnotherProjectsEvaluation_stillLetsThatEvaluationLand', async () => {
+      await opened();
+      project.deferItems = true;
+      project.itemsByPath.set('/root/A/A.csproj', {
+        ...sampleItems(),
+        tree: [...sampleItems().tree, { type: 'file', name: 'h.cs', path: '/root/A/h.cs' }],
+      });
+
+      // A file is added to A, and A's evaluation starts; before it lands, a file in B is saved.
+      await change([['/root/A/h.cs', 'added']]);
+      expect(project.itemRequests).toEqual(['/root/A/A.csproj']);
+      await change([['/root/B/b.cs', 'changed']]);
+      project.resolveAll();
+      await flush();
+      project.resolveAll();
+      await flush();
+
+      const solution: SolutionModel = TestBed.inject(SolutionModel);
+      solution.toggle(rowFor(solution, 'Group')!);
+      solution.toggle(rowFor(solution, 'A')!);
+      expect(labels(solution)).toContain('h.cs');
     });
 
     it('aLinkedFileFromElsewhereRemoved_reEvaluatesTheProjectLinkingIt', async () => {
@@ -1615,6 +1670,28 @@ describe('SolutionModel', () => {
     project.resolveAll();
     await flush();
     expect(rowFor(model, 'Deep')?.expanded).toBe(false);
+  });
+
+  it('expandAll_aProjectReEvaluatedWhileOthersStillLoad_keepsWhatWasClosedSince (#1602)', async () => {
+    project.model = sampleModel();
+    project.deferItems = true;
+    project.itemsByPath.set('/root/A/A.csproj', sampleItems());
+    const model: SolutionModel = build();
+    await open(model);
+    model.expandAll();
+    project.resolveAll();
+    await flush();
+    // A arrived and opened; B is still loading. The user closes A's folder.
+    model.toggle(rowFor(model, 'Sub')!);
+
+    treeChanged!({ root: '/root', directories: ['/root/A'], overflow: false });
+    await waitForReloadDebounce();
+    project.resolveAll();
+    await flush();
+    project.resolveAll();
+    await flush();
+
+    expect(rowFor(model, 'Sub')?.expanded).toBe(false);
   });
 
   it('searchCoverage_saysHowManyProjectsAreStillLoading_untilTheyAllArrive (#1602)', async () => {

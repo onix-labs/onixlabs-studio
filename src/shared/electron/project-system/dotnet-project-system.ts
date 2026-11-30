@@ -50,10 +50,17 @@ const DOTNET_CAPABILITIES: ProjectCapabilities = {
   // the machine's cores and no more than four, leaves room for the language server loading the same
   // solution, which a wider sweep once starved (#381). Each is still the read-only evaluation.
   itemLoadConcurrency: Math.min(4, Math.max(1, Math.floor(availableParallelism() / 2))),
-  // What MSBuild imports on its own (Directory.Build.*, Directory.Packages.props), what a project
-  // imports by hand, a shared project's items, and the SDK pin (#1602). Saving a source file changes
-  // none of a project's items, so it no longer re-evaluates the project.
-  evaluationInputs: ['*.props', '*.targets', '*.projitems', 'global.json'],
+  // What MSBuild imports on its own, from the project's folder or any above it, and the SDK pin
+  // (#1602). Saving a source file changes none of a project's items, so it no longer re-evaluates it.
+  evaluationInputs: [
+    'Directory.Build.props',
+    'Directory.Build.targets',
+    'Directory.Packages.props',
+    'global.json',
+  ],
+  // What a project imports by hand, from wherever it likes, and a shared project's items: which
+  // projects import one is not known, so an edit to one re-evaluates them all.
+  importedInputs: ['*.props', '*.targets', '*.projitems'],
 };
 
 /**

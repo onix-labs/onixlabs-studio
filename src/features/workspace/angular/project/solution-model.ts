@@ -26,6 +26,7 @@ import {
   ProjectOperationResult,
 } from '@shared/api/project-system';
 import { DirectoryWatch } from '@shared/angular/services/directory-watch/directory-watch';
+import { isCaseInsensitivePlatform } from '@shared/api/polling-folders';
 import { DockTabContext } from '@shared/angular/services/dock-layout/dock-tab-context';
 import { Log } from '@shared/angular/services/log/log';
 import { Workspace } from '@shared/angular/services/workspace/workspace';
@@ -87,6 +88,21 @@ interface TreeChanges {
    * list its entries — the reload then goes by the directories alone.
    */
   entries: Map<string, DirectoryEntryChangeKind> | null;
+}
+
+/**
+ * The paths a project lists, normalised for comparison.
+ */
+interface ListedItems {
+  /**
+   * Holds the paths of its files.
+   */
+  readonly files: ReadonlySet<string>;
+
+  /**
+   * Holds the paths of its files and folders.
+   */
+  readonly all: ReadonlySet<string>;
 }
 
 /**
@@ -273,11 +289,16 @@ export class SolutionModel {
   private pendingChanges: TreeChanges | null | undefined = undefined;
 
   /**
-   * Holds whether Expand All was pressed while projects were still loading (#1602), so each project
-   * opens its folders as its contents arrive. Cleared once nothing is left to arrive, by Collapse All,
-   * and when another root opens.
+   * Holds the projects that were still to arrive when Expand All was pressed (#1602), each opening its
+   * folders when its contents do and then leaving the set — so a later re-evaluation never reopens a
+   * folder closed since. Emptied by Collapse All, and when another root opens.
    */
-  private expandingAll: boolean = false;
+  private readonly expandOnArrival: Set<string> = new Set<string>();
+
+  /**
+   * Holds whether paths are compared without regard to case, as on macOS and Windows.
+   */
+  private readonly ignoresCase: boolean = isCaseInsensitivePlatform(window.host?.platform ?? '');
 
   /**
    * Holds whether the hosting view is visible. True by default so a consumer that never wires
@@ -965,7 +986,10 @@ export class SolutionModel {
     const waiting: readonly string[] = model.projects
       .map((project: ProjectEntry): string => project.path)
       .filter((path: string): boolean => this.projectPending(path) || this.unconfirmed.has(path));
-    this.expandingAll = waiting.length > 0;
+    this.expandOnArrival.clear();
+    for (const path of waiting) {
+      this.expandOnArrival.add(path);
+    }
     const unqueued: readonly string[] = waiting.filter(
       (path: string): boolean => !this.inFlight.has(path) && !this.queue.includes(path),
     );
@@ -980,7 +1004,7 @@ export class SolutionModel {
    * stay visible.
    */
   public collapseAll(): void {
-    this.expandingAll = false;
+    this.expandOnArrival.clear();
     this.expandedKeys.set(new Set<string>([ROOT_KEY]));
   }
 
@@ -1289,7 +1313,7 @@ export class SolutionModel {
       this.createdFolders.set(new Set<string>());
       this.refetch.clear();
       this.unconfirmed.clear();
-      this.expandingAll = false;
+      this.expandOnArrival.clear();
       this.expandedKeys.set(new Set<string>());
       return;
     }
@@ -1330,6 +1354,10 @@ export class SolutionModel {
         (items === undefined && !failed.has(project.path)) ||
         changed === null ||
         this.unconfirmed.has(project.path) ||
+        // An evaluation in flight answers for the load this reload supersedes, and that answer is
+        // dropped: evaluate it again for this one, or what it was fetching (a file just added) never
+        // shows.
+        this.inFlight.has(project.path) ||
         this.projectTouched(project.path, items, changed, model)
       ) {
         stale.push(project.path);
@@ -1354,11 +1382,17 @@ export class SolutionModel {
    * Determines whether the changes could have altered what a project lists.
    *
    * With the changed entries known and the project system naming the files that feed an evaluation
-   * (#1602), a project is touched by: its project file, or one of those files, edited in its
-   * directory, beneath it or above it; one of those files edited where no project lies beneath it (an
-   * import shared from elsewhere, so every project); and an entry added, removed or renamed in its
-   * directory or among the files it links from elsewhere. A file saved in place, or saved by renaming a
-   * copy over a file the project already lists, touches nothing.
+   * (#1602), a project is touched by:
+   * - its project file edited;
+   * - a file its build tool reads on its own ({@link ProjectCapabilities.evaluationInputs}) edited in
+   *   its directory, beneath it or above it;
+   * - a file a project may import from anywhere ({@link ProjectCapabilities.importedInputs}) edited
+   *   anywhere, since which projects import it is not known here — so every project;
+   * - an entry added, removed or renamed in its directory, or among the files it links from
+   *   elsewhere.
+   *
+   * A file saved in place, or saved by renaming a copy over a file the project already lists, touches
+   * nothing. A folder renamed over one the project lists (a generator's output swapped in) does.
    *
    * Otherwise — no entries, or no inputs declared — a project is touched by any change in a directory
    * inside its own, as before.
@@ -1381,34 +1415,41 @@ export class SolutionModel {
         this.isAtOrBeneath(this.normalized(candidate), directory),
       );
     }
-    const listed: ReadonlySet<string> | null =
-      items === undefined ? null : this.listedPaths(items.tree);
+    const imported: readonly string[] = model.capabilities.importedInputs ?? [];
     const project: string = this.normalized(projectPath);
+    // Built only when an entry came or went, which most bursts (a save) never have.
+    let listed: ListedItems | null | undefined;
     for (const [entryPath, kind] of changed.entries) {
       const entry: string = this.normalized(entryPath);
-      if (entry === project || this.isEvaluationInput(entry, inputs)) {
+      if (entry === project) {
+        return true;
+      }
+      if (this.matchesInput(entry, inputs)) {
         const holder: string = this.normalized(this.directoryOf(entryPath));
-        if (
-          entry === project ||
-          this.isAtOrBeneath(directory, holder) ||
-          this.isAtOrBeneath(entry, directory) ||
-          !this.holdsAnyProject(holder, model)
-        ) {
+        if (this.isAtOrBeneath(directory, holder) || this.isAtOrBeneath(entry, directory)) {
           return true;
         }
         continue;
+      }
+      if (this.matchesInput(entry, imported)) {
+        return true;
       }
       if (kind === 'changed') {
         continue;
       }
       const inside: boolean = this.isAtOrBeneath(entry, directory);
+      listed ??= items === undefined ? null : this.listedItems(items.tree);
       if (listed === null) {
         if (inside) {
           return true;
         }
         continue;
       }
-      if (kind === 'added' ? inside && !listed.has(entry) : this.listsAtOrBeneath(listed, entry)) {
+      if (
+        kind === 'added'
+          ? inside && !listed.files.has(entry)
+          : this.listsAtOrBeneath(listed.all, entry)
+      ) {
         return true;
       }
     }
@@ -1416,54 +1457,45 @@ export class SolutionModel {
   }
 
   /**
-   * Determines whether a path names one of the files a project system says feed an evaluation.
+   * Determines whether a path is named by one of a project system's input patterns.
    * @param path The normalised path.
-   * @param inputs The file names, or `*` and an extension.
-   * @returns Returns true when it does.
+   * @param patterns The file names, or `*` and an extension.
+   * @returns Returns true when it is.
    */
-  private isEvaluationInput(path: string, inputs: readonly string[]): boolean {
+  private matchesInput(path: string, patterns: readonly string[]): boolean {
     const name: string = path.slice(path.lastIndexOf('/') + 1).toLowerCase();
-    return inputs.some((input: string): boolean => {
+    return patterns.some((input: string): boolean => {
       const pattern: string = input.toLowerCase();
       return pattern.startsWith('*') ? name.endsWith(pattern.slice(1)) : name === pattern;
     });
   }
 
   /**
-   * Determines whether any of the model's projects lies in a directory or beneath it.
-   * @param directory The normalised directory.
-   * @param model The model.
-   * @returns Returns true when one does.
-   */
-  private holdsAnyProject(directory: string, model: ProjectModel): boolean {
-    return model.projects.some((project: ProjectEntry): boolean =>
-      this.isAtOrBeneath(this.normalized(project.path), directory),
-    );
-  }
-
-  /**
-   * Collects the normalised paths of every file and folder a project lists.
+   * Collects the normalised paths a project lists: its files, and its files and folders together.
    * @param nodes The project's item tree.
    * @returns Returns the paths.
    */
-  private listedPaths(nodes: readonly ProjectItemNode[]): ReadonlySet<string> {
-    const paths: Set<string> = new Set<string>();
+  private listedItems(nodes: readonly ProjectItemNode[]): ListedItems {
+    const files: Set<string> = new Set<string>();
+    const all: Set<string> = new Set<string>();
     const walk: (run: readonly ProjectItemNode[]) => void = (
       run: readonly ProjectItemNode[],
     ): void => {
       for (const node of run) {
         if (node.type === 'folder') {
           if (node.path !== null) {
-            paths.add(this.normalized(node.path));
+            all.add(this.normalized(node.path));
           }
           walk(node.children);
         } else {
-          paths.add(this.normalized(node.path));
+          const path: string = this.normalized(node.path);
+          files.add(path);
+          all.add(path);
         }
       }
     };
     walk(nodes);
-    return paths;
+    return { files, all };
   }
 
   /**
@@ -1485,12 +1517,15 @@ export class SolutionModel {
   }
 
   /**
-   * Gets a path with forward slashes, to compare paths whatever separator each was written with.
+   * Gets a path in the form paths are compared in: forward slashes, whatever separator it was written
+   * with, and lower case where the platform's disks ignore case — so a removal reported as
+   * `src/foo.cs` still matches the `src/Foo.cs` a project lists.
    * @param path The path.
-   * @returns Returns the path with forward slashes.
+   * @returns Returns the path to compare.
    */
   private normalized(path: string): string {
-    return path.replaceAll('\\', '/');
+    const forward: string = path.replaceAll('\\', '/');
+    return this.ignoresCase ? forward.toLowerCase() : forward;
   }
 
   /**
@@ -1509,7 +1544,7 @@ export class SolutionModel {
     this.createdFolders.set(new Set<string>());
     this.refetch.clear();
     this.unconfirmed.clear();
-    this.expandingAll = false;
+    this.expandOnArrival.clear();
     this.expandedKeys.set(model !== null ? new Set<string>([ROOT_KEY]) : new Set<string>());
   }
 
@@ -1617,7 +1652,7 @@ export class SolutionModel {
         this.itemsByProject.set(cache);
         this.unconfirmed.delete(path);
         this.setFailure(path, null);
-        if (this.expandingAll) {
+        if (this.expandOnArrival.delete(path)) {
           this.expandArrived(path, items);
         }
       } else if (generation === this.generation) {
@@ -1635,9 +1670,6 @@ export class SolutionModel {
       this.inFlight.delete(path);
       this.setLoading(path, false);
       this.requeueIfWanted(path);
-      if (this.expandingAll && this.inFlight.size === 0 && this.queue.length === 0) {
-        this.expandingAll = false;
-      }
     }
   }
 
