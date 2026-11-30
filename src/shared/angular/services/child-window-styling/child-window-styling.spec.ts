@@ -97,7 +97,7 @@ describe('ChildWindowStyling', () => {
     expect(copiesOf(healthy, '.second {}')).toBe(1);
   });
 
-  it('whenTheReleasedWindowRefusesAccessToItsDocument_releasesWithoutThrowing', () => {
+  it('whenTheReleasedWindowRefusesAccessToItsDocument_doesNotReadIt', () => {
     const child: FakeChildWindow = new FakeChildWindow();
     styling.adopt(child as unknown as Window);
     Object.defineProperty(child, 'document', {
@@ -110,5 +110,41 @@ describe('ChildWindowStyling', () => {
     });
 
     expect((): void => styling.release(child as unknown as Window)).not.toThrow();
+  });
+
+  it('whenAStrayErrorStylesOneChild_keepsStylingIt', async () => {
+    const child: FakeChildWindow = new FakeChildWindow();
+    styling.adopt(child as unknown as Window);
+    const append: (node: Node) => Node = child.document.head.appendChild.bind(child.document.head);
+    child.document.head.appendChild = (): never => {
+      throw new TypeError('A one-off failure');
+    };
+    injected.push(await injectStyle('.failed {}'));
+    child.document.head.appendChild = append as typeof child.document.head.appendChild;
+
+    injected.push(await injectStyle('.recovered {}'));
+
+    expect(copiesOf(child, '.recovered {}')).toBe(1);
+  });
+
+  it('whenADestroyedWindowRefusesItsScrollBarsRemoval_releasesWithoutThrowing', () => {
+    const frame: HTMLIFrameElement = document.createElement('iframe');
+    document.body.appendChild(frame);
+    const view: Window | null = frame.contentWindow;
+    if (view === null) {
+      throw new Error('The frame has no window');
+    }
+    view.matchMedia = (): MediaQueryList =>
+      ({ addEventListener: (): void => undefined }) as unknown as MediaQueryList;
+    styling.adopt(view);
+    view.removeEventListener = (): never => {
+      throw new DOMException('Blocked a frame from accessing a destroyed window.', 'SecurityError');
+    };
+
+    try {
+      expect((): void => styling.release(view)).not.toThrow();
+    } finally {
+      frame.remove();
+    }
   });
 });

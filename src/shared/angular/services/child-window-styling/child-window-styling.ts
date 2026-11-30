@@ -3,6 +3,8 @@ import { applyDevicePixel, trackDevicePixel } from '@shared/angular/services/dis
 import { Log } from '@shared/angular/services/log/log';
 import { OverlayScrollbars } from '@shared/angular/services/overlay-scrollbars/overlay-scrollbars';
 
+import { isSecurityError } from './is-security-error';
+
 /**
  * Holds the document-root attributes mirrored into child windows, so their stylesheets resolve the
  * same theme and rendering policy as the opener's, and their text the same language (a child opens on
@@ -86,9 +88,18 @@ export class ChildWindowStyling implements OnDestroy {
    */
   public release(child: Window): void {
     const doc: Document | undefined = this.children.get(child);
-    if (doc !== undefined) {
-      this.children.delete(child);
+    if (doc === undefined) {
+      return;
+    }
+    this.children.delete(child);
+    try {
       this.scrollbars.detach(doc);
+    } catch (error: unknown) {
+      // Removing the scroll bars' listeners from a destroyed window throws, but the listeners and
+      // bars went with the window. Anything else is a real fault, so it still escapes.
+      if (!isSecurityError(error)) {
+        throw error;
+      }
     }
   }
 
@@ -178,8 +189,9 @@ export class ChildWindowStyling implements OnDestroy {
    * Runs a mirroring step against every open child's document.
    *
    * A child that closed without being released is dropped rather than written to. Each child is
-   * also isolated from the others: a step that throws for one is logged and that child dropped, so a
-   * single dead window can never stop styles reaching the windows still open after it.
+   * also isolated from the others: a step that throws for one is logged and the rest still run, so
+   * a single dead window can never stop styles reaching the windows still open after it. A child
+   * that refuses access (a SecurityError, which a destroyed window raises) is dropped as well.
    * @param apply The step to run against each child's document.
    */
   private forEachChild(apply: (doc: Document) => void): void {
@@ -191,12 +203,10 @@ export class ChildWindowStyling implements OnDestroy {
       try {
         apply(doc);
       } catch (error: unknown) {
-        this.log.warn(
-          'ChildWindowStyling',
-          'Dropped a child window that could not be styled',
-          error,
-        );
-        this.release(child);
+        this.log.warn('ChildWindowStyling', 'Failed to style a child window', error);
+        if (isSecurityError(error)) {
+          this.release(child);
+        }
       }
     }
   }
