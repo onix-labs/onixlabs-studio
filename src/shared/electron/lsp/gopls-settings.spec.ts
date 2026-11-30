@@ -71,6 +71,7 @@ describe('the gopls settings (#1211)', () => {
       functionTypeParameters: false,
     });
     expect(answer['codelenses']).toEqual({
+      test: false,
       generate: true,
       tidy: true,
       upgrade_dependency: true,

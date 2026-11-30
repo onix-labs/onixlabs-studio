@@ -1,4 +1,5 @@
 import { LanguageSlotEntry } from './language-slot';
+import type { CodeLensKind } from './plugin-manifest';
 
 // Shared Language Server Protocol contract used between the Electron main process and the renderer.
 // Keep this module platform-neutral (no Node or DOM dependencies) so both compilation targets can
@@ -770,4 +771,18 @@ export interface LspServerSettingDescriptor {
    * the server's sessions — which the setting's description says.
    */
   readonly startupOnly?: boolean;
+
+  /**
+   * Gets the kind of code lens this switch shows (#1537), or undefined for a setting that is not one.
+   * Studio answers it from its code-lens switches for the language (#1215) — so the server neither
+   * computes lenses nobody sees nor hides ones the user asked for — and does not offer it on the
+   * server's page. Only a switch, with a boolean default and no choices, can be one.
+   */
+  readonly lensKind?: CodeLensKind;
+
+  /**
+   * Gets the language whose code-lens switches answer a {@link lensKind} switch, one of the server's
+   * languages; undefined for its first.
+   */
+  readonly lensLanguage?: string;
 }

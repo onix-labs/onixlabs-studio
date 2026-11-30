@@ -1,5 +1,5 @@
 {
-  "revision": 80,
+  "revision": 81,
   "plugins": [
     {
       "id": "pyright",
@@ -285,6 +285,13 @@
                 "label": "Check Lua",
                 "description": "Report syntax errors, undefined globals and the like in the Error List.",
                 "default": true
+              },
+              {
+                "section": "Lua.codeLens.enable",
+                "label": "Reference Counts",
+                "description": "Show how many references a function or table has above it.",
+                "default": false,
+                "lensKind": "references"
               }
             ]
           }
@@ -569,6 +576,20 @@
                 "description": "In a component's TypeScript, show the type the compiler infers for a class property that does not name one.",
                 "default": false,
                 "advanced": true
+              },
+              {
+                "section": "typescript.referencesCodeLens.enabled",
+                "label": "Reference Counts",
+                "description": "In a component's TypeScript, show how many references a declaration has above it.",
+                "default": false,
+                "lensKind": "references"
+              },
+              {
+                "section": "typescript.implementationsCodeLens.enabled",
+                "label": "Implementation Counts",
+                "description": "In a component's TypeScript, show how many implementations an interface or abstract member has above it.",
+                "default": false,
+                "lensKind": "implementations"
               }
             ],
             "settingsDelivery": {
@@ -912,31 +933,36 @@
                 "section": "rust-analyzer.lens.implementations.enable",
                 "label": "Implementation Counts",
                 "description": "Show how many implementations a trait, struct or enum has above it; clicking the count lists them.",
-                "default": true
+                "default": true,
+                "lensKind": "implementations"
               },
               {
                 "section": "rust-analyzer.lens.references.adt.enable",
                 "label": "Reference Counts on Types",
                 "description": "Show how many references a struct, enum or union has above it; clicking the count lists them.",
-                "default": false
+                "default": false,
+                "lensKind": "references"
               },
               {
                 "section": "rust-analyzer.lens.references.method.enable",
                 "label": "Reference Counts on Methods",
                 "description": "Show how many references a method has above it; clicking the count lists them.",
-                "default": false
+                "default": false,
+                "lensKind": "references"
               },
               {
                 "section": "rust-analyzer.lens.references.trait.enable",
                 "label": "Reference Counts on Traits",
                 "description": "Show how many references a trait has above it; clicking the count lists them.",
-                "default": false
+                "default": false,
+                "lensKind": "references"
               },
               {
                 "section": "rust-analyzer.lens.references.enumVariant.enable",
                 "label": "Reference Counts on Enum Variants",
                 "description": "Show how many references an enum variant has above it; clicking the count lists them.",
-                "default": false
+                "default": false,
+                "lensKind": "references"
               },
               {
                 "section": "rust-analyzer.workspace.symbol.search.scope",

@@ -55,6 +55,7 @@ const FINGERPRINTS: Readonly<Record<string, string>> = {
   '1.30.0': '23ebb417cf286dda890a73bdfe811f62d4c5fdff0a26344b147ada9c27919dd5',
   '1.31.0': '7cf9df66af80b69c25ac29c9ee74c16021d45997c62682a3a968e578b1f79517',
   '1.32.0': '018e03dde25bf518595f7dd98034b0fd396be555e8f8ff0eb7624647c450bb63',
+  '1.33.0': 'bfc9177b9e541e4fd8ed96944eb05cd7d634d6b5e9934df80056e09a32e565bb',
 };
 
 /**

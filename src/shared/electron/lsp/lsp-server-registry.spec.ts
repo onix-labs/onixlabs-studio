@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { LspSettings } from '@shared/api/lsp-channels';
+import type {
+  LspServerSettingDescriptor,
+  LspServerSummary,
+  LspSettings,
+} from '@shared/api/lsp-channels';
 
 // A user-data folder that does not exist, so no installed plugin contributes a server.
 vi.mock('electron', () => ({
@@ -652,7 +656,37 @@ describe('LspServerRegistry: the lighter servers (#1214)', () => {
       answerConfiguration(curated('lua-language-server').configurationOf('lua-language-server'), [
         { section: 'Lua' },
       ]),
-    ).toEqual([{ hint: { enable: true }, diagnostics: { enable: true } }]);
+    ).toEqual([
+      { hint: { enable: true }, diagnostics: { enable: true }, codeLens: { enable: false } },
+    ]);
+  });
+
+  it('rust_declaresTheKindOfEachLensSwitch_butNotItsMasterOrRunSwitch (#1537)', () => {
+    // Its Run lens runs a test or a program alike, so no one kind decides it (#1215).
+    const lensKinds: Record<string, string | undefined> = Object.fromEntries(
+      (
+        curated('rust-analyzer')
+          .catalogue()
+          .find((server: LspServerSummary): boolean => server.id === 'rust')?.settings ?? []
+      )
+        .filter((setting: LspServerSettingDescriptor): boolean =>
+          setting.section.includes('.lens.'),
+        )
+        .map((setting: LspServerSettingDescriptor): [string, string | undefined] => [
+          setting.section,
+          setting.lensKind,
+        ]),
+    );
+
+    expect(lensKinds).toEqual({
+      'rust-analyzer.lens.enable': undefined,
+      'rust-analyzer.lens.run.enable': undefined,
+      'rust-analyzer.lens.implementations.enable': 'implementations',
+      'rust-analyzer.lens.references.adt.enable': 'references',
+      'rust-analyzer.lens.references.method.enable': 'references',
+      'rust-analyzer.lens.references.trait.enable': 'references',
+      'rust-analyzer.lens.references.enumVariant.enable': 'references',
+    });
   });
 
   it('yaml_isAnsweredItsFormatterOn_soFormatDocumentIsOffered', () => {
@@ -690,6 +724,7 @@ describe('LspServerRegistry: the lighter servers (#1214)', () => {
     expect(registry.pushedSettingsOf('svelte-language-server')).toEqual({
       typescript: {
         referencesCodeLens: { enabled: true },
+        implementationsCodeLens: { enabled: false },
         inlayHints: {
           parameterNames: { enabled: 'all' },
           variableTypes: { enabled: false },

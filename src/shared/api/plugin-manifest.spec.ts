@@ -1548,6 +1548,59 @@ describe('language server settings (1.21.0, #1204)', () => {
     expect(server).not.toHaveProperty('initializationOptions');
   });
 
+  describe('a lens switch (1.33.0, #1537)', () => {
+    /**
+     * Parses one switch with the given lens fields, as a server serving YAML and JSON declares it.
+     * @param fields The fields to add to the setting.
+     * @returns Returns the parse result.
+     */
+    function lensSwitch(fields: Record<string, unknown>): ManifestResult {
+      return withServer({
+        languages: ['yaml', 'json'],
+        settings: [
+          {
+            section: 'yaml.codeLens.references',
+            label: 'Reference Counts',
+            description: 'd',
+            default: false,
+            ...fields,
+          },
+        ],
+      });
+    }
+
+    it('keepsItsKind_andTheLanguageItIsFor', () => {
+      const result: ManifestResult = lensSwitch({ lensKind: 'references', lensLanguage: 'json' });
+
+      expect(result.errors).toEqual([]);
+      expect(result.manifest?.contributes.languageServers?.[0]?.settings?.[0]).toMatchObject({
+        lensKind: 'references',
+        lensLanguage: 'json',
+      });
+    });
+
+    it('ignoresWhatItDoesNotDescribe_ratherThanRefusingIt', () => {
+      // Ignored before 1.33.0, so a manifest may carry the fields in a shape of its own.
+      const setting: (fields: Record<string, unknown>) => unknown = (
+        fields: Record<string, unknown>,
+      ): unknown => {
+        const result: ManifestResult = lensSwitch(fields);
+        expect(result.errors).toEqual([]);
+        return result.manifest?.contributes.languageServers?.[0]?.settings?.[0];
+      };
+
+      expect(setting({ lensKind: 'runs' })).not.toHaveProperty('lensKind');
+      expect(setting({ lensKind: 'tests', default: 'on' })).not.toHaveProperty('lensKind');
+      expect(
+        setting({ lensKind: 'tests', options: [{ value: true, label: 'On' }] }),
+      ).not.toHaveProperty('lensKind');
+      expect(setting({ lensLanguage: 'json' })).not.toHaveProperty('lensLanguage');
+      const elsewhere: unknown = setting({ lensKind: 'tests', lensLanguage: 'toml' });
+      expect(elsewhere).toMatchObject({ lensKind: 'tests' });
+      expect(elsewhere).not.toHaveProperty('lensLanguage');
+    });
+  });
+
   it('refusesAMalformedSetting_orDelivery', () => {
     const paths: (fields: Record<string, unknown>) => string[] = (
       fields: Record<string, unknown>,

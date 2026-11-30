@@ -106,6 +106,13 @@ export const GOPLS_SETTINGS: readonly LspServerSettingDescriptor[] = [
     advanced: true,
   },
   {
+    section: 'gopls.codelenses.test',
+    label: 'Test Lenses',
+    description: 'Show Run Test and Run Benchmark above each test and benchmark function.',
+    default: false,
+    lensKind: 'tests',
+  },
+  {
     section: 'gopls.codelenses.generate',
     label: 'Run go generate Above Directives',
     description: 'Show a lens above each //go:generate directive that runs it.',
