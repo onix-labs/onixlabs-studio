@@ -15,6 +15,7 @@ import {
 } from 'electron';
 import { pluginNodeRuntime } from './plugin-node-runtime';
 import { showMessageBox } from './dialog-parent';
+import { chromiumNoticesPath } from './chromium-notices';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -1287,12 +1288,13 @@ class Program {
         // Development-only menu items (developer tools, reload) are left out of a packaged build.
         packaged: app.isPackaged,
         // The versions ride with the startup facts because only main can read the app's own version,
-        // and the About dialog needs all four together.
+        // and the About dialog needs them all together.
         versions: {
           studio: app.getVersion(),
           electron: process.versions.electron ?? '',
           chromium: process.versions.chrome ?? '',
           node: process.versions.node,
+          v8: process.versions.v8,
         },
       };
     });
@@ -1425,6 +1427,20 @@ class Program {
     ipcMain.handle(SecurityChannel.ClearRememberedAccess, (): readonly string[] => {
       this.trustedPaths.clear();
       return this.trustedPaths.list();
+    });
+
+    ipcMain.handle(ShellChannel.OpenChromiumNotices, async (): Promise<boolean> => {
+      const notices: string | null = chromiumNoticesPath(
+        process.execPath,
+        process.resourcesPath,
+        fs.existsSync,
+      );
+      if (notices === null) {
+        this.logger.warn('shell', "Chromium's notices are not installed with this build");
+        return false;
+      }
+      // `openPath` resolves to an error message, empty when the file was handed over.
+      return (await shell.openPath(notices)) === '';
     });
 
     ipcMain.handle(ShellChannel.RevealPath, (_event: IpcMainInvokeEvent, target: unknown): void => {

@@ -37,7 +37,13 @@ function stubHostVersion(version: string | null, skipSetup: boolean = false): vo
       arch: 'arm64',
       homeDir: '/Users/test',
       skipSetup,
-      versions: { studio: version, electron: '38.0.0', chromium: '140.0.0', node: '24.0.0' },
+      versions: {
+        studio: version,
+        electron: '38.0.0',
+        chromium: '140.0.0',
+        node: '24.0.0',
+        v8: '14.0.0',
+      },
       display: {
         gpuRendering: { recommendReducedEffects: false, description: '' },
         graphicsAcceleration: 'full',
