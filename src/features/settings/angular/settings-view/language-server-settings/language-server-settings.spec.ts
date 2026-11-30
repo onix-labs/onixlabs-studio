@@ -311,7 +311,7 @@ describe('LanguageServerSettings', () => {
       ]);
     });
 
-    it('aServersOwnLensSwitch_isLeftToCodeLenses (#1215)', async () => {
+    it('aServersOwnLensSwitch_isLeftToCodeLenses (#1215, #1537)', async () => {
       installed = {
         csharp: [
           {
@@ -323,6 +323,7 @@ describe('LanguageServerSettings', () => {
                 label: 'Reference Counts',
                 description: 'Counts above members.',
                 default: true,
+                lensKind: 'references',
               },
             ],
           },
