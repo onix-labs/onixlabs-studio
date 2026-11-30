@@ -23,7 +23,7 @@ import {
 import type { Crepe } from '@milkdown/crepe';
 import type * as MonacoApi from 'monaco-editor';
 import type { Ctx } from '@milkdown/ctx';
-import { editorViewCtx, parserCtx } from '@milkdown/kit/core';
+import { editorViewCtx, parserCtx, serializerCtx } from '@milkdown/kit/core';
 import { trailingConfig, type TrailingConfigOptions } from '@milkdown/kit/plugin/trailing';
 import { headingIdGenerator } from '@milkdown/kit/preset/commonmark';
 import { type Node as ProseMirrorNode } from '@milkdown/kit/prose/model';
@@ -325,19 +325,13 @@ export class MarkdownEditor implements AfterViewInit, OnChanges, OnDestroy {
    * The listener reports an edit 200 ms after the last keystroke, and until it does the document still
    * reads as unedited; whoever is about to act on that — a change on disk deciding whether the open
    * copy can simply be replaced — asks for the edit first, so typing still in flight counts. Text typed
-   * into an open diagram or HTML block counts too, so it is committed to the document first.
+   * into an open diagram or HTML block counts too, and its editor stays open.
    */
   public flushPendingEdit(): void {
     if (this.crepe === null || !this.isEditorReady() || this.isCreatingEditor) {
       return;
     }
-    if (this.blockEditorChanged(this.currentMermaidBlock, this.mermaidEditor)) {
-      this.saveMermaidEdit();
-    }
-    if (this.blockEditorChanged(this.currentHtmlImageBlock, this.htmlImageEditor)) {
-      this.saveHtmlImageEdit();
-    }
-    this.report(this.crepe.getMarkdown());
+    this.report(this.markdownWithOpenBlockEdits() ?? this.crepe.getMarkdown());
   }
 
   /**
@@ -654,7 +648,9 @@ export class MarkdownEditor implements AfterViewInit, OnChanges, OnDestroy {
       const next: ProseMirrorNode = parser(markdown);
       const load: Transaction = this.documentReplacement(ctx, view.state, next);
       if (!undoable) {
-        view.dispatch(load.setMeta('addToHistory', false));
+        // Closed even so: typing straight after must not join the step typed before the load, which
+        // would undo across text that step never held.
+        view.dispatch(closeHistory(load).setMeta('addToHistory', false));
         return;
       }
       // Closed on both sides, so typing just before or after is never undone along with the load.
@@ -844,6 +840,8 @@ export class MarkdownEditor implements AfterViewInit, OnChanges, OnDestroy {
    * @returns Returns a promise that resolves once the new editor is ready.
    */
   private async rebuildEditor(): Promise<void> {
+    // Saved before the text the new editor starts from is taken, so a block edit is part of it.
+    this.saveOpenBlockEditors();
     // Unedited, the file's own text is parsed again, so that a conversion turned off really is off.
     this.rebuildContent = this.postCreateMarkdown === null ? this.getMarkdown() : null;
     const scrollTop: number = this.scrollContainer?.scrollTop ?? 0;
@@ -915,6 +913,8 @@ export class MarkdownEditor implements AfterViewInit, OnChanges, OnDestroy {
     const wrapper: HTMLDivElement | undefined = this.editorWrapper()?.nativeElement;
     wrapper?.removeEventListener('mousedown', this.boundBackdropMousedownHandler);
 
+    // Closing a block editor drops its text, so text the user typed into one is saved first.
+    this.saveOpenBlockEditors();
     this.closeHtmlImageEditor();
     this.closeMermaidEditor();
 
@@ -1176,9 +1176,25 @@ export class MarkdownEditor implements AfterViewInit, OnChanges, OnDestroy {
    */
   private commitBlockValue(block: HTMLElement, value: string): boolean {
     const view: EditorView | null = this.editorView;
-    if (view === null) {
+    const position: number | null = view === null ? null : this.blockPosition(view, block);
+    if (view === null || position === null) {
       return false;
     }
+    const node: ProseMirrorNode | null = view.state.doc.nodeAt(position);
+    if (node !== null && node.attrs['value'] !== value) {
+      view.dispatch(view.state.tr.setNodeMarkup(position, undefined, { ...node.attrs, value }));
+    }
+    this.emitCurrentMarkdown();
+    return true;
+  }
+
+  /**
+   * Finds where a block's node sits in the document.
+   * @param view The editor view.
+   * @param block The block's element.
+   * @returns Returns the node's position, or null when no node draws that element.
+   */
+  private blockPosition(view: EditorView, block: HTMLElement): number | null {
     let found: number | null = null;
     view.state.doc.descendants((node: ProseMirrorNode, position: number): boolean => {
       if (found === null && node.isAtom && view.nodeDOM(position) === block) {
@@ -1186,15 +1202,52 @@ export class MarkdownEditor implements AfterViewInit, OnChanges, OnDestroy {
       }
       return found === null;
     });
-    if (found === null) {
-      return false;
+    return found;
+  }
+
+  /**
+   * Serialises the document as it would be with the text in the open block editors, without writing
+   * it in: writing it in draws the block afresh, which would close its editor under the user.
+   * @returns Returns the markdown, or null when no open block editor holds new text.
+   */
+  private markdownWithOpenBlockEdits(): string | null {
+    const crepe: Crepe | null = this.crepe;
+    const view: EditorView | null = this.editorView;
+    if (crepe === null || view === null) {
+      return null;
     }
-    const node: ProseMirrorNode | null = view.state.doc.nodeAt(found);
-    if (node !== null && node.attrs['value'] !== value) {
-      view.dispatch(view.state.tr.setNodeMarkup(found, undefined, { ...node.attrs, value }));
+    const transaction: Transaction = view.state.tr;
+    const open: [HTMLElement | null, HTMLTextAreaElement | null][] = [
+      [this.currentMermaidBlock, this.mermaidEditor],
+      [this.currentHtmlImageBlock, this.htmlImageEditor],
+    ];
+    for (const [block, editor] of open) {
+      if (block === null || editor === null || !this.blockEditorChanged(block, editor)) {
+        continue;
+      }
+      const position: number | null = this.blockPosition(view, block);
+      const node: ProseMirrorNode | null =
+        position === null ? null : transaction.doc.nodeAt(position);
+      if (position !== null && node !== null) {
+        transaction.setNodeMarkup(position, undefined, { ...node.attrs, value: editor.value });
+      }
     }
-    this.emitCurrentMarkdown();
-    return true;
+    if (!transaction.docChanged) {
+      return null;
+    }
+    return crepe.editor.action((ctx: Ctx): string => ctx.get(serializerCtx)(transaction.doc));
+  }
+
+  /**
+   * Saves the text in any open block editor, so an editor about to go does not take it with it.
+   */
+  private saveOpenBlockEditors(): void {
+    if (this.blockEditorChanged(this.currentMermaidBlock, this.mermaidEditor)) {
+      this.saveMermaidEdit();
+    }
+    if (this.blockEditorChanged(this.currentHtmlImageBlock, this.htmlImageEditor)) {
+      this.saveHtmlImageEdit();
+    }
   }
 
   /**

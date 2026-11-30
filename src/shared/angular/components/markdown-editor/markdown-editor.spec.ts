@@ -533,6 +533,26 @@ describe('MarkdownEditor', () => {
       fixture.destroy();
     });
 
+    it('typingStraightAfterAnAutoSaveReload_undoesOnItsOwn', async () => {
+      const settings: Settings = TestBed.inject(Settings);
+      const read: Settings['get'] = settings.get.bind(settings);
+      vi.spyOn(settings, 'get').mockImplementation(((key: string): unknown =>
+        key === 'textEditor.autoSave'
+          ? 'delay'
+          : read(key as Parameters<Settings['get']>[0])) as Settings['get']);
+      const { fixture } = await bootEditor('original\n');
+      const view: EditorView = viewOf(fixture);
+      view.dispatch(view.state.tr.insertText('a', 1));
+
+      reload(fixture, 'aoriginal, and more\n');
+      view.dispatch(view.state.tr.insertText('b', 1));
+      undo(view.state, view.dispatch);
+
+      // Only the typing after the load goes; the typing before it is a step of its own.
+      expect(fixture.componentInstance.getMarkdown()).toBe('aoriginal, and more\n');
+      fixture.destroy();
+    });
+
     it('externalContentChange_aboveTheCaret_keepsTheCaretInItsParagraph', async () => {
       const { fixture } = await bootEditor('first\n\nsecond\n\nthird\n');
       const view: EditorView = viewOf(fixture);
@@ -664,7 +684,20 @@ describe('MarkdownEditor', () => {
 
       expect(contentChanges).toHaveLength(1);
       expect(contentChanges[0]).toContain('A --> C');
+      // Still open, so the user typing in it is not interrupted.
+      const host: HTMLElement = fixture.nativeElement as HTMLElement;
+      expect(host.querySelector('textarea.mermaid-editor')).not.toBeNull();
       fixture.destroy();
+    });
+
+    it('destroy_withADiagramOpenForEditing_savesItsText', async () => {
+      const { fixture, contentChanges } = await bootEditor(`intro\n\n${diagram}`);
+      openDiagram(fixture).value = 'graph TD\n  A --> C\n';
+
+      fixture.destroy();
+
+      expect(contentChanges).toHaveLength(1);
+      expect(contentChanges[0]).toContain('A --> C');
     });
 
     it('diagramClosedUnchanged_doesNotSwallowTheNextExternalChange', async () => {
