@@ -10,7 +10,11 @@ import {
 import { computed, effect, inject, Service, signal, Signal, WritableSignal } from '@angular/core';
 import { ExplorerFilter } from '@shared/angular/services/explorer-filter/explorer-filter';
 import { Bridge } from '@shared/api/bridge';
-import { DirectoryChangeEvent } from '@shared/api/file-channels';
+import {
+  DirectoryChangeEvent,
+  DirectoryEntryChange,
+  DirectoryEntryChangeKind,
+} from '@shared/api/file-channels';
 import { ProjectChannel } from '@shared/api/project-channels';
 import {
   ProjectCapabilities,
@@ -22,6 +26,7 @@ import {
   ProjectOperationResult,
 } from '@shared/api/project-system';
 import { DirectoryWatch } from '@shared/angular/services/directory-watch/directory-watch';
+import { isCaseInsensitivePlatform } from '@shared/api/polling-folders';
 import { DockTabContext } from '@shared/angular/services/dock-layout/dock-tab-context';
 import { Log } from '@shared/angular/services/log/log';
 import { Workspace } from '@shared/angular/services/workspace/workspace';
@@ -62,6 +67,58 @@ const RELOAD_DEBOUNCE_MS: number = 300;
  * How long, in milliseconds, search-query keystrokes are debounced before the tree filter runs.
  */
 const QUERY_DEBOUNCE_MS: number = 150;
+
+/**
+ * Says why a project shows no contents when its evaluation fails or gives nothing back (#1602). The
+ * project systems do not say why, so this points to where the evaluation's own error was logged.
+ */
+const EVALUATION_FAILED: string = $localize`:Solution Explorer, shown on a project whose contents could not be loaded:This project's contents could not be loaded. Studio's log says why.`;
+
+/**
+ * The on-disk changes gathered for one debounced reload.
+ */
+interface TreeChanges {
+  /**
+   * Holds the directories whose listings changed.
+   */
+  readonly directories: Set<string>;
+
+  /**
+   * Holds the changed entries and what last happened to each, or null when a burst among them did not
+   * list its entries — the reload then goes by the directories alone.
+   */
+  entries: Map<string, DirectoryEntryChangeKind> | null;
+}
+
+/**
+ * The paths a project lists, normalised for comparison.
+ */
+interface ListedItems {
+  /**
+   * Holds the paths of its files.
+   */
+  readonly files: ReadonlySet<string>;
+
+  /**
+   * Holds the paths of its files and folders.
+   */
+  readonly all: ReadonlySet<string>;
+}
+
+/**
+ * How a search covers the solution while its projects are still loading (#1602).
+ */
+export interface SearchCoverage {
+  /**
+   * Gets how many projects' contents have yet to arrive, so their matches are not shown yet.
+   */
+  readonly pending: number;
+
+  /**
+   * Gets how many projects the solution has.
+   */
+  readonly total: number;
+}
 
 /**
  * Describes a project item that is a folder.
@@ -146,6 +203,13 @@ export interface SolutionRow {
    * empty for every other row. A row with any is expandable, and also opens its own file.
    */
   readonly nestedPaths: readonly string[];
+
+  /**
+   * Holds why a project's contents could not be loaded, or null when they could (or are loading) and
+   * for every other row (#1602). A project with one is no longer pending; expanding it, or choosing
+   * to try again, evaluates it again.
+   */
+  readonly error: string | null;
 }
 
 /**
@@ -218,11 +282,23 @@ export class SolutionModel {
   private queryTimer: ReturnType<typeof setTimeout> | null = null;
 
   /**
-   * Holds the changed directories accumulated for the pending debounced reload, or null when the
-   * whole tree must be treated as changed (an overflow burst), or undefined when no reload is
-   * pending. Drives the targeted reload: only projects whose directories appear here re-evaluate.
+   * Holds the changes accumulated for the pending debounced reload, or null when the whole tree must
+   * be treated as changed (an overflow burst), or undefined when no reload is pending. Drives the
+   * targeted reload: only the projects whose contents these could have changed re-evaluate.
    */
-  private pendingChangedDirs: Set<string> | null | undefined = undefined;
+  private pendingChanges: TreeChanges | null | undefined = undefined;
+
+  /**
+   * Holds the projects that were still to arrive when Expand All was pressed (#1602), each opening its
+   * folders when its contents do and then leaving the set — so a later re-evaluation never reopens a
+   * folder closed since. Emptied by Collapse All, and when another root opens.
+   */
+  private readonly expandOnArrival: Set<string> = new Set<string>();
+
+  /**
+   * Holds whether paths are compared without regard to case, as on macOS and Windows.
+   */
+  private readonly ignoresCase: boolean = isCaseInsensitivePlatform(window.host?.platform ?? '');
 
   /**
    * Holds whether the hosting view is visible. True by default so a consumer that never wires
@@ -301,6 +377,14 @@ export class SolutionModel {
   private readonly loadingProjects: WritableSignal<ReadonlySet<string>> = signal<
     ReadonlySet<string>
   >(new Set<string>());
+
+  /**
+   * Holds why each project whose contents could not be loaded failed, keyed by project path (#1602).
+   * Such a project stops counting as pending, so the tree does not wait on it for good.
+   */
+  private readonly failedProjects: WritableSignal<ReadonlyMap<string, string>> = signal<
+    ReadonlyMap<string, string>
+  >(new Map<string, string>());
 
   /**
    * Holds the directories created from the Solution Explorer that hold nothing yet. A project's tree is
@@ -408,6 +492,25 @@ export class SolutionModel {
    * Gets the key of the selected row, or null when nothing is selected.
    */
   public readonly selectedKey: Signal<string | null> = this.selectedKeySignal.asReadonly();
+
+  /**
+   * Gets how much of the solution a search covers, or null when there is no search or it covers
+   * everything (#1602). A search filters the contents that have arrived; while the opening sweep runs,
+   * a project not loaded yet cannot show its matches, and the panel says so rather than letting the
+   * results look complete. They fill in as each project arrives.
+   */
+  public readonly searchCoverage: Signal<SearchCoverage | null> = computed(
+    (): SearchCoverage | null => {
+      const model: ProjectModel | null = this.current();
+      if (model === null || this.searchQuery().trim().length === 0) {
+        return null;
+      }
+      const pending: number = model.projects.filter((project: ProjectEntry): boolean =>
+        this.projectPending(project.path),
+      ).length;
+      return pending === 0 ? null : { pending, total: model.projects.length };
+    },
+  );
 
   /**
    * Gets the flattened, visible rows of the solution tree.
@@ -874,8 +977,25 @@ export class SolutionModel {
    */
   public expandAll(): void {
     const model: ProjectModel | null = this.current();
-    if (model !== null) {
-      this.expandedKeys.set(this.allExpandableKeys(model));
+    if (model === null) {
+      return;
+    }
+    this.expandedKeys.set(this.allExpandableKeys(model));
+    // A project still to arrive opens its folders when it does (#1602). The sweep already holds every
+    // such project; they are not all fetched at once, which is the load on the machine it paces.
+    const waiting: readonly string[] = model.projects
+      .map((project: ProjectEntry): string => project.path)
+      .filter((path: string): boolean => this.projectPending(path) || this.unconfirmed.has(path));
+    this.expandOnArrival.clear();
+    for (const path of waiting) {
+      this.expandOnArrival.add(path);
+    }
+    const unqueued: readonly string[] = waiting.filter(
+      (path: string): boolean => !this.inFlight.has(path) && !this.queue.includes(path),
+    );
+    if (unqueued.length > 0) {
+      this.queue.push(...unqueued);
+      this.pump(this.generation);
     }
   }
 
@@ -884,7 +1004,20 @@ export class SolutionModel {
    * stay visible.
    */
   public collapseAll(): void {
+    this.expandOnArrival.clear();
     this.expandedKeys.set(new Set<string>([ROOT_KEY]));
+  }
+
+  /**
+   * Evaluates a project again whose contents could not be loaded (#1602).
+   * @param row The project's row.
+   */
+  public retry(row: SolutionRow): void {
+    if (row.kind !== 'project' || row.path === null) {
+      return;
+    }
+    this.log.info('workspace.solution', 'Retry loading project', row.path);
+    this.requestItems(row.path);
   }
 
   /**
@@ -1037,12 +1170,13 @@ export class SolutionModel {
       return;
     }
     if (event.overflow) {
-      this.pendingChangedDirs = null;
-    } else if (this.pendingChangedDirs !== null) {
-      this.pendingChangedDirs ??= new Set<string>();
-      for (const directory of relevant) {
-        this.pendingChangedDirs.add(directory);
-      }
+      this.pendingChanges = null;
+    } else if (this.pendingChanges !== null) {
+      this.pendingChanges ??= {
+        directories: new Set<string>(),
+        entries: new Map<string, DirectoryEntryChangeKind>(),
+      };
+      this.gather(this.pendingChanges, root, relevant, event.entries);
     }
     // A hidden view's reload can spawn a full project-system evaluation (60s budget for MSBuild)
     // for a tree nobody can see; the accumulated changes are kept and the reload runs once on
@@ -1052,6 +1186,37 @@ export class SolutionModel {
       return;
     }
     this.armReload(root);
+  }
+
+  /**
+   * Adds a burst's changes to those gathered for the pending reload. An entry's latest add or removal
+   * stands; a later change in place does not hide that it came or went.
+   * @param changes The changes gathered so far.
+   * @param root The workspace root.
+   * @param directories The burst's changed directories, outside the exempt folders.
+   * @param entries The burst's changed entries, or undefined when it did not list them.
+   */
+  private gather(
+    changes: TreeChanges,
+    root: string,
+    directories: readonly string[],
+    entries: readonly DirectoryEntryChange[] | undefined,
+  ): void {
+    for (const directory of directories) {
+      changes.directories.add(directory);
+    }
+    if (entries === undefined) {
+      changes.entries = null;
+      return;
+    }
+    for (const entry of entries) {
+      if (changes.entries === null || this.isReloadExempt(root, entry.path)) {
+        continue;
+      }
+      if (entry.kind !== 'changed' || !changes.entries.has(entry.path)) {
+        changes.entries.set(entry.path, entry.kind);
+      }
+    }
   }
 
   /**
@@ -1079,8 +1244,8 @@ export class SolutionModel {
     }
     this.reloadTimer = setTimeout((): void => {
       this.reloadTimer = null;
-      const changed: ReadonlySet<string> | null = this.pendingChangedDirs ?? null;
-      this.pendingChangedDirs = undefined;
+      const changed: TreeChanges | null = this.pendingChanges ?? null;
+      this.pendingChanges = undefined;
       void this.reload(root, changed);
     }, RELOAD_DEBOUNCE_MS);
   }
@@ -1093,7 +1258,7 @@ export class SolutionModel {
       clearTimeout(this.reloadTimer);
       this.reloadTimer = null;
     }
-    this.pendingChangedDirs = undefined;
+    this.pendingChanges = undefined;
     this.deferredRoot = null;
     if (this.queryTimer !== null) {
       clearTimeout(this.queryTimer);
@@ -1121,14 +1286,14 @@ export class SolutionModel {
    * Reloads the model for the current root after its contents changed on disk, preserving the
    * expansion state (unlike {@link refresh}, which resets it for a newly-opened root). Projects whose
    * contents were already loaded keep showing them until their fresh contents arrive, so the tree does
-   * not flash back to spinners on every external change — and only the projects whose directories
-   * actually changed re-evaluate; the rest keep their cached contents untouched. A stale response is
-   * discarded.
+   * not flash back to spinners on every external change — and only the projects whose contents the
+   * changes could have altered re-evaluate (see {@link projectTouched}); the rest keep their cached
+   * contents untouched. A stale response is discarded.
    * @param root The workspace root to reload.
-   * @param changed The changed directories driving the reload, or null to treat everything as changed.
+   * @param changed The changes driving the reload, or null to treat everything as changed.
    * @returns Returns a promise that resolves once the model has been reloaded.
    */
-  private async reload(root: string, changed: ReadonlySet<string> | null): Promise<void> {
+  private async reload(root: string, changed: TreeChanges | null): Promise<void> {
     const generation: number = ++this.generation;
     if (this.bridge === undefined) {
       return;
@@ -1144,14 +1309,16 @@ export class SolutionModel {
     if (model === null) {
       this.itemsByProject.set(new Map<string, ProjectItems>());
       this.loadingProjects.set(new Set<string>());
+      this.failedProjects.set(new Map<string, string>());
       this.createdFolders.set(new Set<string>());
       this.refetch.clear();
       this.unconfirmed.clear();
+      this.expandOnArrival.clear();
       this.expandedKeys.set(new Set<string>());
       return;
     }
     if (this.createdFolders().size > 0) {
-      void this.pruneCreatedFolders(changed);
+      void this.pruneCreatedFolders(changed?.directories ?? null);
     }
     // A project renamed or removed mid-evaluation is no row of the new model: its spinner goes now,
     // rather than keeping the root spinning until its evaluation gives up.
@@ -1164,9 +1331,17 @@ export class SolutionModel {
         new Set<string>([...loading].filter((path: string): boolean => present.has(path))),
       );
     }
+    const failed: ReadonlyMap<string, string> = this.failedProjects();
+    if ([...failed.keys()].some((path: string): boolean => !present.has(path))) {
+      this.failedProjects.set(
+        new Map<string, string>(
+          [...failed].filter(([path]: [string, string]): boolean => present.has(path)),
+        ),
+      );
+    }
     // Drop cached contents of projects that left the model, keep the rest visible while any fresh
-    // contents arrive, and re-evaluate only what the burst could have affected: a project is skipped
-    // when its contents are cached and none of the changed directories lie inside it.
+    // contents arrive, and re-evaluate only what the burst could have affected. A project that failed
+    // waits for a change that touches it too, rather than failing again on every save.
     const cache: ReadonlyMap<string, ProjectItems> = this.itemsByProject();
     const kept: Map<string, ProjectItems> = new Map<string, ProjectItems>();
     const stale: string[] = [];
@@ -1176,10 +1351,14 @@ export class SolutionModel {
         kept.set(project.path, items);
       }
       if (
-        items === undefined ||
+        (items === undefined && !failed.has(project.path)) ||
         changed === null ||
         this.unconfirmed.has(project.path) ||
-        this.projectTouched(project.path, changed)
+        // An evaluation in flight answers for the load this reload supersedes, and that answer is
+        // dropped: evaluate it again for this one, or what it was fetching (a file just added) never
+        // shows.
+        this.inFlight.has(project.path) ||
+        this.projectTouched(project.path, items, changed, model)
       ) {
         stale.push(project.path);
       }
@@ -1200,21 +1379,153 @@ export class SolutionModel {
   }
 
   /**
-   * Determines whether any changed directory lies within a project's directory, so the project's
-   * items (which live beneath it, links aside) may have changed.
+   * Determines whether the changes could have altered what a project lists.
+   *
+   * With the changed entries known and the project system naming the files that feed an evaluation
+   * (#1602), a project is touched by:
+   * - its project file edited;
+   * - a file its build tool reads on its own ({@link ProjectCapabilities.evaluationInputs}) edited in
+   *   its directory, beneath it or above it;
+   * - a file a project may import from anywhere ({@link ProjectCapabilities.importedInputs}) edited
+   *   anywhere, since which projects import it is not known here — so every project;
+   * - an entry added, removed or renamed in its directory, or among the files it links from
+   *   elsewhere.
+   *
+   * A file saved in place, or saved by renaming a copy over a file the project already lists, touches
+   * nothing. A folder renamed over one the project lists (a generator's output swapped in) does.
+   *
+   * Otherwise — no entries, or no inputs declared — a project is touched by any change in a directory
+   * inside its own, as before.
    * @param projectPath The absolute project-file path.
-   * @param changed The changed directories.
-   * @returns Returns true when the project is touched by the burst.
+   * @param items The project's current contents, or undefined when it has none.
+   * @param changed The changes.
+   * @param model The model being reloaded.
+   * @returns Returns true when the project is touched by the changes.
    */
-  private projectTouched(projectPath: string, changed: ReadonlySet<string>): boolean {
-    const directory: string = projectPath.replaceAll('\\', '/').replace(/\/[^/]*$/, '');
-    for (const candidate of changed) {
-      const normalized: string = candidate.replaceAll('\\', '/');
-      if (normalized === directory || normalized.startsWith(`${directory}/`)) {
+  private projectTouched(
+    projectPath: string,
+    items: ProjectItems | undefined,
+    changed: TreeChanges,
+    model: ProjectModel,
+  ): boolean {
+    const directory: string = this.normalized(this.directoryOf(projectPath));
+    const inputs: readonly string[] | undefined = model.capabilities.evaluationInputs;
+    if (changed.entries === null || inputs === undefined) {
+      return [...changed.directories].some((candidate: string): boolean =>
+        this.isAtOrBeneath(this.normalized(candidate), directory),
+      );
+    }
+    const imported: readonly string[] = model.capabilities.importedInputs ?? [];
+    const project: string = this.normalized(projectPath);
+    // Built only when an entry came or went, which most bursts (a save) never have.
+    let listed: ListedItems | null | undefined;
+    for (const [entryPath, kind] of changed.entries) {
+      const entry: string = this.normalized(entryPath);
+      if (entry === project) {
+        return true;
+      }
+      if (this.matchesInput(entry, inputs)) {
+        const holder: string = this.normalized(this.directoryOf(entryPath));
+        if (this.isAtOrBeneath(directory, holder) || this.isAtOrBeneath(entry, directory)) {
+          return true;
+        }
+        continue;
+      }
+      if (this.matchesInput(entry, imported)) {
+        return true;
+      }
+      if (kind === 'changed') {
+        continue;
+      }
+      const inside: boolean = this.isAtOrBeneath(entry, directory);
+      listed ??= items === undefined ? null : this.listedItems(items.tree);
+      if (listed === null) {
+        if (inside) {
+          return true;
+        }
+        continue;
+      }
+      if (
+        kind === 'added'
+          ? inside && !listed.files.has(entry)
+          : this.listsAtOrBeneath(listed.all, entry)
+      ) {
         return true;
       }
     }
     return false;
+  }
+
+  /**
+   * Determines whether a path is named by one of a project system's input patterns.
+   * @param path The normalised path.
+   * @param patterns The file names, or `*` and an extension.
+   * @returns Returns true when it is.
+   */
+  private matchesInput(path: string, patterns: readonly string[]): boolean {
+    const name: string = path.slice(path.lastIndexOf('/') + 1).toLowerCase();
+    return patterns.some((input: string): boolean => {
+      const pattern: string = input.toLowerCase();
+      return pattern.startsWith('*') ? name.endsWith(pattern.slice(1)) : name === pattern;
+    });
+  }
+
+  /**
+   * Collects the normalised paths a project lists: its files, and its files and folders together.
+   * @param nodes The project's item tree.
+   * @returns Returns the paths.
+   */
+  private listedItems(nodes: readonly ProjectItemNode[]): ListedItems {
+    const files: Set<string> = new Set<string>();
+    const all: Set<string> = new Set<string>();
+    const walk: (run: readonly ProjectItemNode[]) => void = (
+      run: readonly ProjectItemNode[],
+    ): void => {
+      for (const node of run) {
+        if (node.type === 'folder') {
+          if (node.path !== null) {
+            all.add(this.normalized(node.path));
+          }
+          walk(node.children);
+        } else {
+          const path: string = this.normalized(node.path);
+          files.add(path);
+          all.add(path);
+        }
+      }
+    };
+    walk(nodes);
+    return { files, all };
+  }
+
+  /**
+   * Determines whether a project lists an entry that went away, or anything beneath it.
+   * @param listed The normalised paths the project lists.
+   * @param entry The normalised path of the entry.
+   * @returns Returns true when it does.
+   */
+  private listsAtOrBeneath(listed: ReadonlySet<string>, entry: string): boolean {
+    if (listed.has(entry)) {
+      return true;
+    }
+    for (const path of listed) {
+      if (path.startsWith(`${entry}/`)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Gets a path in the form paths are compared in: forward slashes, whatever separator it was written
+   * with, and lower case where the platform's disks ignore case — so a removal reported as
+   * `src/foo.cs` still matches the `src/Foo.cs` a project lists.
+   * @param path The path.
+   * @returns Returns the path to compare.
+   */
+  private normalized(path: string): string {
+    const forward: string = path.replaceAll('\\', '/');
+    return this.ignoresCase ? forward.toLowerCase() : forward;
   }
 
   /**
@@ -1229,9 +1540,11 @@ export class SolutionModel {
     this.searchQuery.set('');
     this.selectedKeySignal.set(null);
     this.loadingProjects.set(new Set<string>());
+    this.failedProjects.set(new Map<string, string>());
     this.createdFolders.set(new Set<string>());
     this.refetch.clear();
     this.unconfirmed.clear();
+    this.expandOnArrival.clear();
     this.expandedKeys.set(model !== null ? new Set<string>([ROOT_KEY]) : new Set<string>());
   }
 
@@ -1293,12 +1606,15 @@ export class SolutionModel {
   /**
    * Requests a project's contents ahead of the background sweep: called when the user expands or
    * reveals a project whose contents have not arrived yet, so their intent is never queued behind the
-   * trickle. Already-loaded and already-fetching projects are left alone.
+   * trickle. Already-loaded and already-fetching projects are left alone; one whose last evaluation
+   * failed is evaluated again, whatever it still shows.
    * @param path The absolute project-file path.
    */
   private requestItems(path: string): void {
     if (
-      (this.itemsByProject().has(path) && !this.unconfirmed.has(path)) ||
+      (this.itemsByProject().has(path) &&
+        !this.unconfirmed.has(path) &&
+        !this.failedProjects().has(path)) ||
       this.inFlight.has(path)
     ) {
       return;
@@ -1335,19 +1651,63 @@ export class SolutionModel {
         cache.set(items.projectPath, items);
         this.itemsByProject.set(cache);
         this.unconfirmed.delete(path);
+        this.setFailure(path, null);
+        if (this.expandOnArrival.delete(path)) {
+          this.expandArrived(path, items);
+        }
       } else if (generation === this.generation) {
+        this.log.warn('workspace.solution', `No contents came back for ${path}`);
         this.dropUnconfirmed(path);
+        this.setFailure(path, EVALUATION_FAILED);
       }
     } catch (error: unknown) {
       this.log.warn('workspace.solution', `Could not evaluate ${path}`, error);
       if (generation === this.generation) {
         this.dropUnconfirmed(path);
+        this.setFailure(path, EVALUATION_FAILED);
       }
     } finally {
       this.inFlight.delete(path);
       this.setLoading(path, false);
       this.requeueIfWanted(path);
     }
+  }
+
+  /**
+   * Records why a project's contents could not be loaded, or clears it once they could.
+   * @param path The absolute project-file path.
+   * @param reason Why, or null when they loaded.
+   */
+  private setFailure(path: string, reason: string | null): void {
+    const failed: ReadonlyMap<string, string> = this.failedProjects();
+    if (reason === null ? !failed.has(path) : failed.get(path) === reason) {
+      return;
+    }
+    const next: Map<string, string> = new Map<string, string>(failed);
+    if (reason === null) {
+      next.delete(path);
+    } else {
+      next.set(path, reason);
+    }
+    this.failedProjects.set(next);
+  }
+
+  /**
+   * Opens the folders of a project whose contents arrived after Expand All was pressed (#1602), as
+   * Expand All would have had they been there already — when the project itself is still open.
+   * @param path The absolute project-file path.
+   * @param items The project's contents.
+   */
+  private expandArrived(path: string, items: ProjectItems): void {
+    const model: ProjectModel | null = this.current();
+    const key: string =
+      model !== null && this.hoistedProjectPath(model) === path ? ROOT_KEY : `project:${path}`;
+    if (!this.expandedKeys().has(key)) {
+      return;
+    }
+    const keys: Set<string> = new Set<string>(this.expandedKeys());
+    this.collectItemKeys(items.tree, `project:${path}`, keys);
+    this.expandedKeys.set(keys);
   }
 
   /**
@@ -1473,15 +1833,24 @@ export class SolutionModel {
         const key: string = `project:${node.path}`;
         const expanded: boolean = this.expandedKeys().has(key);
         const loading: boolean = this.loadingProjects().has(node.path);
-        const pending: boolean = !this.itemsByProject().has(node.path);
+        const pending: boolean = this.projectPending(node.path);
         // A project is always expandable: expanding one whose contents have not arrived requests
         // them ahead of the background sweep, and its children appear when they do.
-        rows.push(
-          this.row(key, depth, node.name, 'project', true, expanded, loading, pending, node.path, [
+        rows.push({
+          ...this.row(
+            key,
+            depth,
+            node.name,
+            'project',
+            true,
+            expanded,
+            loading,
+            pending,
             node.path,
-            this.directoryOf(node.path),
-          ]),
-        );
+            [node.path, this.directoryOf(node.path)],
+          ),
+          error: this.failedProjects().get(node.path) ?? null,
+        });
         const items: ProjectItems | undefined = this.itemsByProject().get(node.path);
         if (expanded && items !== undefined) {
           this.appendItems(items.tree, depth + 1, key, rows, this.directoryOf(node.path));
@@ -1533,10 +1902,18 @@ export class SolutionModel {
    */
   private nodesPending(nodes: readonly ProjectNode[]): boolean {
     return nodes.some((node: ProjectNode): boolean =>
-      node.type === 'project'
-        ? !this.itemsByProject().has(node.path)
-        : this.nodesPending(node.children),
+      node.type === 'project' ? this.projectPending(node.path) : this.nodesPending(node.children),
     );
+  }
+
+  /**
+   * Determines whether a project is still waiting on its contents: none have arrived, and its
+   * evaluation has not failed.
+   * @param path The absolute project-file path.
+   * @returns Returns true when it is still pending.
+   */
+  private projectPending(path: string): boolean {
+    return !this.itemsByProject().has(path) && !this.failedProjects().has(path);
   }
 
   /**
@@ -1750,7 +2127,7 @@ export class SolutionModel {
         const key: string = `project:${node.path}`;
         const loading: boolean = this.loadingProjects().has(node.path);
         const items: ProjectItems | undefined = this.itemsByProject().get(node.path);
-        const pending: boolean = items === undefined;
+        const pending: boolean = this.projectPending(node.path);
         const childRows: SolutionRow[] = [];
         const childMatched: boolean =
           items !== undefined &&
@@ -1763,8 +2140,8 @@ export class SolutionModel {
             this.directoryOf(node.path),
           );
         if (this.matches(node.name, query) || childMatched) {
-          rows.push(
-            this.row(
+          rows.push({
+            ...this.row(
               key,
               depth,
               node.name,
@@ -1776,7 +2153,8 @@ export class SolutionModel {
               node.path,
               [node.path, this.directoryOf(node.path)],
             ),
-          );
+            error: this.failedProjects().get(node.path) ?? null,
+          });
           rows.push(...childRows);
           matched = true;
         }
@@ -1874,21 +2252,6 @@ export class SolutionModel {
    */
   private allExpandableKeys(model: ProjectModel): Set<string> {
     const keys: Set<string> = new Set<string>([ROOT_KEY]);
-    const walkItems: (nodes: readonly ProjectItemNode[], parentKey: string) => void = (
-      nodes: readonly ProjectItemNode[],
-      parentKey: string,
-    ): void => {
-      for (const parent of this.nesting(nodes).children.keys()) {
-        keys.add(`file:${parent.path}`);
-      }
-      for (const node of nodes) {
-        if (node.type === 'folder') {
-          const key: string = `${parentKey}/${node.name}`;
-          keys.add(key);
-          walkItems(node.children, key);
-        }
-      }
-    };
     const walkNodes: (nodes: readonly ProjectNode[], parentKey: string) => void = (
       nodes: readonly ProjectNode[],
       parentKey: string,
@@ -1903,13 +2266,37 @@ export class SolutionModel {
           keys.add(key);
           const items: ProjectItems | undefined = this.itemsByProject().get(node.path);
           if (items !== undefined) {
-            walkItems(items.tree, key);
+            this.collectItemKeys(items.tree, key, keys);
           }
         }
       }
     };
     walkNodes(model.tree, '');
     return keys;
+  }
+
+  /**
+   * Collects the keys of a project's expandable rows: its folders, and its files with others nested
+   * beneath them.
+   * @param nodes The item nodes to walk.
+   * @param parentKey The key of the row they lie beneath.
+   * @param keys The set the keys are added to.
+   */
+  private collectItemKeys(
+    nodes: readonly ProjectItemNode[],
+    parentKey: string,
+    keys: Set<string>,
+  ): void {
+    for (const parent of this.nesting(nodes).children.keys()) {
+      keys.add(`file:${parent.path}`);
+    }
+    for (const node of nodes) {
+      if (node.type === 'folder') {
+        const key: string = `${parentKey}/${node.name}`;
+        keys.add(key);
+        this.collectItemKeys(node.children, key, keys);
+      }
+    }
   }
 
   /**
@@ -1949,6 +2336,7 @@ export class SolutionModel {
       path,
       scmPaths,
       nestedPaths: [],
+      error: null,
     };
   }
 
