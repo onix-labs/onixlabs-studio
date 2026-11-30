@@ -146,7 +146,7 @@ export const GOPLS_SETTINGS: readonly LspServerSettingDescriptor[] = [
     label: 'Vulnerability Check Lens in go.mod',
     description:
       "Show a lens at the top of go.mod that checks the module's dependencies for known vulnerabilities.",
-    default: false,
+    default: true,
     advanced: true,
   },
   {

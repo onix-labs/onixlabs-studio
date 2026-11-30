@@ -76,7 +76,7 @@ describe('the gopls settings (#1211)', () => {
       tidy: true,
       upgrade_dependency: true,
       vendor: true,
-      run_govulncheck: false,
+      run_govulncheck: true,
     });
     expect(answer['vulncheck']).toBe('Off');
   });

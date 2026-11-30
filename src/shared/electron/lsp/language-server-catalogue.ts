@@ -403,14 +403,6 @@ const JAVA: LanguageServerDescriptor = {
       lensKind: 'references',
     },
     {
-      section: 'java.implementationsCodeLens.enabled',
-      label: 'Implementation Count Lenses',
-      description:
-        'Show how many implementations a type or method has above it, as the code-lens switches say.',
-      default: false,
-      lensKind: 'implementations',
-    },
-    {
       section: 'java.implementationCodeLens',
       label: 'Implementation Counts',
       description:
@@ -422,6 +414,9 @@ const JAVA: LanguageServerDescriptor = {
         { value: 'methods', label: 'Methods' },
         { value: 'all', label: 'Types and methods' },
       ],
+      // jdtls reads this choice, not a switch: the Implementations switch sets it to all or none.
+      lensKind: 'implementations',
+      lensValues: { on: 'all', off: 'none' },
     },
     {
       section: 'java.inlayHints.parameterNames.enabled',

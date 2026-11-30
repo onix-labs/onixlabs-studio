@@ -713,6 +713,7 @@ describe('LspServerRegistry: the lighter servers (#1214)', () => {
         'svelte-language-server': {
           // What Code › Code Lenses stores for Svelte's references switch when it is on.
           'typescript.referencesCodeLens.enabled': true,
+          'javascript.referencesCodeLens.enabled': true,
           'typescript.inlayHints.parameterNames.enabled': 'all',
         },
       }).manager,
@@ -732,6 +733,11 @@ describe('LspServerRegistry: the lighter servers (#1214)', () => {
           parameterTypes: { enabled: false },
           propertyDeclarationTypes: { enabled: false },
         },
+      },
+      // A component whose script is plain JavaScript reads these instead (#1537).
+      javascript: {
+        referencesCodeLens: { enabled: true },
+        implementationsCodeLens: { enabled: false },
       },
     });
   });

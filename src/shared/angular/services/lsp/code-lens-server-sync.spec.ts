@@ -145,6 +145,32 @@ describe('CodeLensServerSync (#1215)', () => {
     expect(lsp.writes).toBe(0);
   });
 
+  it('carriesAChoiceTurnedOff_asAnOverride_andAnswersItWithItsOffValue (#1537)', () => {
+    lsp.catalogue.set([
+      server('java', [
+        {
+          section: 'java.implementationCodeLens',
+          label: 'Implementation Counts',
+          description: 'd',
+          default: 'all',
+          options: [
+            { value: 'none', label: 'Off' },
+            { value: 'all', label: 'All' },
+          ],
+          lensKind: 'implementations',
+          lensValues: { on: 'all', off: 'none' },
+        },
+      ]),
+    ]);
+    lsp.values.set({ java: { 'java.implementationCodeLens': 'none' } });
+    start();
+
+    expect(TestBed.inject(Settings).languageOverrides()['java']?.codeLensImplementations).toBe(
+      false,
+    );
+    expect(lsp.serverSetting('java', 'java.implementationCodeLens')).toBe('none');
+  });
+
   it('carriesCsharpsReferenceCountsOver_asACsharpOverride_once', () => {
     lsp.values.set({ csharp: { 'csharp|code_lens.dotnet_enable_references_code_lens': false } });
     start();

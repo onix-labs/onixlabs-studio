@@ -108,16 +108,18 @@ export class CodeLensServerSync {
         entry.serverId,
         entry.section,
       );
-      if (typeof stored !== 'boolean' || stored === entry.serverDefault) {
+      if (stored === undefined || stored === entry.serverDefault) {
         continue;
       }
       const field: keyof TextEditorSettings = FIELD_OF_KIND[entry.kind];
       if (overrides(this.settings, entry, field)) {
         continue;
       }
-      if (this.settings.resolveSettingsForLanguage(entry.language)[field] !== stored) {
+      // A choice set to anything but its off value shows some of its lenses: Java's "Types" is on.
+      const shown: boolean = stored !== entry.off;
+      if (this.settings.resolveSettingsForLanguage(entry.language)[field] !== shown) {
         this.log.info('CodeLens', `Carrying ${entry.section} over as a ${entry.language} override`);
-        this.settings.setLanguageOverride(entry.language, field, stored);
+        this.settings.setLanguageOverride(entry.language, field, shown);
       }
     }
   }

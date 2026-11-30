@@ -1579,6 +1579,24 @@ describe('language server settings (1.21.0, #1204)', () => {
       });
     });
 
+    it('keepsAChoicesValuesForOnAndOff', () => {
+      const result: ManifestResult = lensSwitch({
+        lensKind: 'implementations',
+        default: 'none',
+        options: [
+          { value: 'none', label: 'Off' },
+          { value: 'all', label: 'All' },
+        ],
+        lensValues: { on: 'all', off: 'none' },
+      });
+
+      expect(result.errors).toEqual([]);
+      expect(result.manifest?.contributes.languageServers?.[0]?.settings?.[0]).toMatchObject({
+        lensKind: 'implementations',
+        lensValues: { on: 'all', off: 'none' },
+      });
+    });
+
     it('ignoresWhatItDoesNotDescribe_ratherThanRefusingIt', () => {
       // Ignored before 1.33.0, so a manifest may carry the fields in a shape of its own.
       const setting: (fields: Record<string, unknown>) => unknown = (
@@ -1595,6 +1613,14 @@ describe('language server settings (1.21.0, #1204)', () => {
         setting({ lensKind: 'tests', options: [{ value: true, label: 'On' }] }),
       ).not.toHaveProperty('lensKind');
       expect(setting({ lensLanguage: 'json' })).not.toHaveProperty('lensLanguage');
+      expect(
+        setting({
+          lensKind: 'implementations',
+          default: 'none',
+          options: [{ value: 'none', label: 'Off' }],
+          lensValues: { on: 'all', off: 'none' },
+        }),
+      ).not.toHaveProperty('lensKind');
       const elsewhere: unknown = setting({ lensKind: 'tests', lensLanguage: 'toml' });
       expect(elsewhere).toMatchObject({ lensKind: 'tests' });
       expect(elsewhere).not.toHaveProperty('lensLanguage');

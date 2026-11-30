@@ -590,11 +590,25 @@
                 "description": "In a component's TypeScript, show how many implementations an interface or abstract member has above it.",
                 "default": false,
                 "lensKind": "implementations"
+              },
+              {
+                "section": "javascript.referencesCodeLens.enabled",
+                "label": "Reference Counts in JavaScript",
+                "description": "In a component's JavaScript, show how many references a declaration has above it.",
+                "default": false,
+                "lensKind": "references"
+              },
+              {
+                "section": "javascript.implementationsCodeLens.enabled",
+                "label": "Implementation Counts in JavaScript",
+                "description": "In a component's JavaScript, show how many implementations a class member has above it.",
+                "default": false,
+                "lensKind": "implementations"
               }
             ],
             "settingsDelivery": {
               "pull": false,
-              "push": ["typescript"]
+              "push": ["typescript", "javascript"]
             }
           }
         ]

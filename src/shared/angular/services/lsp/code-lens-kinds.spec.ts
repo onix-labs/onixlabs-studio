@@ -133,6 +133,8 @@ describe('codeLensServerSwitches (#1537)', () => {
         language: 'csharp',
         kind: 'references',
         serverDefault: true,
+        on: true,
+        off: false,
       },
       {
         serverId: 'csharp',
@@ -140,6 +142,8 @@ describe('codeLensServerSwitches (#1537)', () => {
         language: 'csharp',
         kind: 'tests',
         serverDefault: true,
+        on: true,
+        off: false,
       },
       {
         serverId: 'typescript',
@@ -147,6 +151,8 @@ describe('codeLensServerSwitches (#1537)', () => {
         language: 'typescript',
         kind: 'references',
         serverDefault: false,
+        on: true,
+        off: false,
       },
       {
         serverId: 'typescript',
@@ -154,6 +160,8 @@ describe('codeLensServerSwitches (#1537)', () => {
         language: 'javascript',
         kind: 'references',
         serverDefault: false,
+        on: true,
+        off: false,
       },
       {
         serverId: 'go',
@@ -161,6 +169,8 @@ describe('codeLensServerSwitches (#1537)', () => {
         language: 'go',
         kind: 'tests',
         serverDefault: false,
+        on: true,
+        off: false,
       },
     ]);
   });
@@ -249,6 +259,61 @@ describe('codeLensServerSwitchChanges (#1215)', () => {
     );
 
     expect(changes).toEqual([]);
+  });
+});
+
+describe('a lens setting offered as a choice (#1537)', () => {
+  /**
+   * jdtls's implementation lenses, a choice it reads rather than a switch.
+   */
+  const java: LspServerSummary = {
+    id: 'java',
+    displayName: 'jdtls',
+    languages: ['java'],
+    priority: 100,
+    settings: [
+      {
+        ...declared('java.implementationCodeLens', false),
+        default: 'none',
+        options: [
+          { value: 'none', label: 'Off' },
+          { value: 'types', label: 'Types' },
+          { value: 'all', label: 'Types and methods' },
+        ],
+        lensKind: 'implementations',
+        lensValues: { on: 'all', off: 'none' },
+      },
+    ],
+  };
+
+  it('isSetToItsOnAndOffValues', () => {
+    const switches: readonly CodeLensServerSwitch[] = codeLensServerSwitches([java]);
+
+    expect(
+      codeLensServerSwitchChanges(
+        switches,
+        (): CodeLensSwitches => ALL_ON,
+        (): undefined => undefined,
+      ),
+    ).toEqual([{ serverId: 'java', section: 'java.implementationCodeLens', value: 'all' }]);
+    expect(
+      codeLensServerSwitchChanges(
+        switches,
+        (): CodeLensSwitches => ({ ...ALL_ON, codeLensImplementations: false }),
+        (): LspServerSettingValue => 'all',
+      ),
+    ).toEqual([{ serverId: 'java', section: 'java.implementationCodeLens', value: null }]);
+    expect(isCodeLensServerSwitch(java.settings![0])).toBe(true);
+  });
+
+  it('isLeftOnItsPage_withoutValuesAmongItsChoices', () => {
+    const setting: LspServerSettingDescriptor = {
+      ...java.settings![0],
+      lensValues: { on: 'everything', off: 'none' },
+    };
+
+    expect(codeLensServerSwitches([{ ...java, settings: [setting] }])).toEqual([]);
+    expect(isCodeLensServerSwitch(setting)).toBe(false);
   });
 });
 
