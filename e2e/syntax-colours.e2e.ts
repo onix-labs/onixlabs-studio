@@ -1,6 +1,6 @@
 import { Locator, Page } from '@playwright/test';
 import { expect, test } from './fixtures';
-import { documentTab, openTabFromWelcome } from './helpers';
+import { openTabFromWelcome } from './helpers';
 
 /**
  * The part of Monaco's API the test uses to give the new file a language, as the page exposes it.
@@ -59,12 +59,17 @@ test.describe('syntax colours', () => {
     const settings: Locator = page.locator('app-settings-view');
     await expect(settings).toBeVisible();
     await settings.getByRole('searchbox', { name: 'Search Settings' }).fill('Syntax Colours');
-    const row: Locator = settings.locator('app-setting-row', {
-      hasText: dark ? 'Syntax Colours (Dark Mode)' : 'Syntax Colours (Light Mode)',
+    // Searching leaves the sections that have it in the tree; Code › Appearance is the one.
+    await settings.locator('[role="treeitem"][data-tree-id="code-appearance-leaf"]').click();
+    const choice: Locator = settings.getByRole('combobox', {
+      name: dark ? /^Syntax Colours \(Dark Mode\)/ : /^Syntax Colours \(Light Mode\)/,
     });
-    await row.locator('select').selectOption(dark ? 'dracula' : 'solarized-light');
+    await choice.selectOption(dark ? 'dracula' : 'solarized-light');
 
-    await documentTab(page, 'Untitled').first().click();
+    await page
+      .locator('app-title-strip-tab [role="tab"]', { hasText: 'New Document' })
+      .first()
+      .click();
     await expect(monaco).toBeVisible();
     await expect.poll((): Promise<string> => keywordColour(page)).not.toBe(before);
     expect(await keywordColour(page)).toBe(dark ? 'rgb(255, 121, 198)' : 'rgb(133, 153, 0)');
