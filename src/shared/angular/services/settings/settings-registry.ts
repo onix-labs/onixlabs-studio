@@ -6488,7 +6488,8 @@ export const SETTINGS_REGISTRY: readonly SectionDef[] = [
         description:
           'Start a text cell that begins with =, +, -, @, a tab or a carriage return with an ' +
           'apostrophe, so a spreadsheet opening the export shows it as text and never runs it as a ' +
-          'formula. Numbers are never changed.',
+          'formula. Numbers, amounts, dates and times are never changed. Rows copied to the ' +
+          'clipboard are not guarded.',
         control: { kind: 'toggle' },
         default: true,
       },

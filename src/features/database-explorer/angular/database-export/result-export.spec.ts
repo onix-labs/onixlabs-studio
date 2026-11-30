@@ -244,8 +244,8 @@ describe('toCsv options', () => {
 describe('toCsv formula guard', () => {
   it('defusesTextAFormulaWouldStartWith_withAnApostrophe', () => {
     expect(
-      toCsv([{ name: 'v' }], [['=SUM(A1)'], ['+1'], ['-2+3'], ['@cmd'], ['plain'], ['a=b']]),
-    ).toBe("v\r\n'=SUM(A1)\r\n'+1\r\n'-2+3\r\n'@cmd\r\nplain\r\na=b\r\n");
+      toCsv([{ name: 'v' }], [['=SUM(A1)'], ['+A1'], ['-2+3'], ['@cmd'], ['plain'], ['a=b']]),
+    ).toBe("v\r\n'=SUM(A1)\r\n'+A1\r\n'-2+3\r\n'@cmd\r\nplain\r\na=b\r\n");
   });
 
   it('defusesALeadingTabOrCarriageReturn_quotingTheFieldThatHoldsIt', () => {
@@ -259,6 +259,35 @@ describe('toCsv formula guard', () => {
         [[-5, { type: 'bigint', value: '-9007199254740993' }, false]],
       ),
     ).toBe('a,b,c\r\n-5,-9007199254740993,false\r\n');
+  });
+
+  it('leavesTextThatIsAPlainNumberAlone_asPostgresSendsANumeric', () => {
+    expect(toCsv([{ name: 'v' }], [['-5.00'], ['+1.5'], ['-1e3'], ['-.5'], ['-2+3']])).toBe(
+      "v\r\n-5.00\r\n+1.5\r\n-1e3\r\n-.5\r\n'-2+3\r\n",
+    );
+  });
+
+  it('leavesAMoneyOrIntervalColumnAlone_byItsType', () => {
+    expect(
+      toCsv(
+        [
+          { name: 'cost', type: 'money' },
+          { name: 'took', type: 'interval' },
+          { name: 'n', type: 'NUMERIC(10,2)' },
+        ],
+        [['-$5.00', '-01:00:00', '-5.00']],
+      ),
+    ).toBe('cost,took,n\r\n-$5.00,-01:00:00,-5.00\r\n');
+  });
+
+  it('leavesADateOrTimeAlone_asTheEngineTypedIt', () => {
+    expect(toCsv([{ name: 'took' }], [[{ type: 'temporal', value: '-01:00:00' }]])).toBe(
+      'took\r\n-01:00:00\r\n',
+    );
+  });
+
+  it('stillDefusesAFormulaInATextColumn', () => {
+    expect(toCsv([{ name: 'v', type: 'text' }], [['-2+3'], ['=1']])).toBe("v\r\n'-2+3\r\n'=1\r\n");
   });
 
   it('defusesAColumnNameToo', () => {

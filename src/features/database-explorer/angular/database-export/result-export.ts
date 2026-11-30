@@ -39,8 +39,10 @@ export interface CsvOptions {
  * A spreadsheet runs a cell that starts with `=`, `+`, `-` or `@` (or a tab or carriage return ahead
  * of one) as a formula, so data from a database could run code in whoever opens the file. Unless the
  * options turn the guard off, such a cell is written with a leading apostrophe, which a spreadsheet
- * reads as "this is text". Only text is guarded: a number, a big integer or a boolean is typed as one,
- * so a negative number stays a number.
+ * reads as "this is text". Only text that could be a formula is guarded; a number never is, however it
+ * arrives: a cell typed as a number, a big integer or a boolean; text that is a plain number (`-5.00`,
+ * `+1.5`, `-1e3`), as PostgreSQL sends a `numeric`; a cell in a column of a numeric, money or interval
+ * type (PostgreSQL's `-$5.00`); and a date or time, which the engine typed and wrote itself.
  * @param columns The result's columns.
  * @param rows The rows.
  * @param options How to write it.
@@ -63,10 +65,10 @@ export function toCsv(
       : [line(columns.map((column: ResultColumn): string => guard(column.name)))]),
     ...rows.map((row: readonly DatabaseValue[]): string =>
       line(
-        row.map((value: DatabaseValue): string =>
+        row.map((value: DatabaseValue, index: number): string =>
           value === null
             ? nullText
-            : isNumeric(value)
+            : isNumeric(value, columns[index])
               ? cellText(value).text
               : guard(cellText(value).text),
         ),
@@ -78,16 +80,67 @@ export function toCsv(
 }
 
 /**
- * Determines whether a cell is typed as a number or a boolean, which a spreadsheet can never take for
- * a formula however it starts.
- * @param value The cell.
- * @returns Returns true for a number, a big integer or a boolean.
+ * Matches text that is a plain decimal number, signed or not, with an optional exponent.
  */
-function isNumeric(value: DatabaseValue): boolean {
+const NUMBER_LITERAL: RegExp = /^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/;
+
+/**
+ * The column types whose values are numbers, amounts or durations however the engine sends them —
+ * PostgreSQL sends a `numeric` and a `money` as text, to keep every digit — named as the engines name
+ * them, without a precision.
+ */
+const NUMERIC_TYPES: ReadonlySet<string> = new Set<string>([
+  'numeric',
+  'decimal',
+  'money',
+  'smallmoney',
+  'interval',
+  'real',
+  'float',
+  'float4',
+  'float8',
+  'double precision',
+  'smallint',
+  'integer',
+  'int',
+  'int2',
+  'int4',
+  'int8',
+  'bigint',
+  'tinyint',
+]);
+
+/**
+ * Determines whether a cell is a number, an amount, a date or a time — which a spreadsheet can never
+ * take for a formula however it starts — rather than text that might be one.
+ * @param value The cell.
+ * @param column Its column, whose type can say what the value is when the value is plain text.
+ * @returns Returns true when the cell must be written as it is.
+ */
+function isNumeric(value: DatabaseValue, column: ResultColumn | undefined): boolean {
+  if (typeof value === 'number' || typeof value === 'boolean') {
+    return true;
+  }
+  if (typeof value === 'string') {
+    return NUMBER_LITERAL.test(value) || isNumericType(column?.type);
+  }
+  return value !== null && (value.type === 'bigint' || value.type === 'temporal');
+}
+
+/**
+ * Determines whether a column's type holds numbers, amounts or durations.
+ * @param type The engine's name for the type, as `numeric(10,2)` or `NUMERIC`.
+ * @returns Returns true for one of {@link NUMERIC_TYPES}.
+ */
+function isNumericType(type: string | undefined): boolean {
   return (
-    typeof value === 'number' ||
-    typeof value === 'boolean' ||
-    (typeof value === 'object' && value !== null && value.type === 'bigint')
+    type !== undefined &&
+    NUMERIC_TYPES.has(
+      type
+        .replace(/\(.*\)$/, '')
+        .trim()
+        .toLowerCase(),
+    )
   );
 }
 
