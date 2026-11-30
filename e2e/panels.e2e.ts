@@ -3,6 +3,11 @@ import { expect, test } from './fixtures';
 import { openTabFromWelcome, ribbonButton } from './helpers';
 
 /**
+ * Where an element is on the page.
+ */
+type Box = NonNullable<Awaited<ReturnType<Locator['boundingBox']>>>;
+
+/**
  * Panel flows: the ribbon Tools toggles open and close panels around the editor.
  * (Arrangements persist to localStorage only when a panel is dragged to a new dock position, so
  * persistence is not asserted here.)
@@ -35,7 +40,7 @@ test.describe('panels', () => {
     await expect(panelHeader).toBeHidden();
   });
 
-  test('tab_reachesTheMainViewBeforeItsPanels_whichStillDrawOverIt (#1576)', async ({
+  test('tab_reachesTheMainViewBeforeItsPanels_andAPanelSlidingOutStillCoversIt (#1576)', async ({
     app,
     page,
   }) => {
@@ -63,25 +68,39 @@ test.describe('panels', () => {
     }
     expect(reached).toBe('main');
 
-    // Still where the pointer lands: the main view over its own slot, and the panel over its own.
     /**
-     * Names what the pointer lands on at the centre of an element.
-     * @param target The element.
-     * @returns Returns 'main', 'panel' or 'other'.
+     * Names what the pointer lands on at a point.
+     * @param x The point's x coordinate.
+     * @param y The point's y coordinate.
+     * @returns Returns 'flyout', 'main' or 'other'.
      */
-    async function landsOn(target: Locator): Promise<string> {
-      const box: { x: number; y: number; width: number; height: number } =
-        (await target.boundingBox())!;
+    function landsOn(x: number, y: number): Promise<string> {
       return page.evaluate(
-        ([x, y]: number[]): string => {
-          const hit: Element | null = document.elementFromPoint(x, y);
-          if (hit?.closest('.dock-container__main')) return 'main';
-          return hit?.closest('app-dock-tab-group') ? 'panel' : 'other';
+        ([atX, atY]: number[]): string => {
+          const hit: Element | null = document.elementFromPoint(atX, atY);
+          if (hit?.closest('.dock-collapsed-strip__flyout')) return 'flyout';
+          return hit?.closest('.dock-container__main') ? 'main' : 'other';
         },
-        [box.x + box.width / 2, box.y + box.height / 2],
+        [x, y],
       );
     }
-    expect(await landsOn(view.locator('.dock-container__main'))).toBe('main');
-    expect(await landsOn(outline)).toBe('panel');
+
+    // The pointer still finds the main view over its own slot, and a panel sliding out over it on top.
+    const main: Locator = view.locator('.dock-container__main');
+    const before: Box = (await main.boundingBox())!;
+    expect(await landsOn(before.x + before.width / 2, before.y + before.height / 2)).toBe('main');
+    await outline.getByRole('button', { name: 'Auto Hide' }).click();
+    await view.locator('app-dock-collapsed-strip').getByRole('tab', { name: 'Outline' }).click();
+    const flyout: Locator = view.locator('.dock-collapsed-strip__flyout');
+    await expect(flyout).toBeVisible();
+    const over: Box = (await flyout.boundingBox())!;
+    const under: Box = (await main.boundingBox())!;
+    const left: number = Math.max(over.x, under.x);
+    const right: number = Math.min(over.x + over.width, under.x + under.width);
+    const top: number = Math.max(over.y, under.y);
+    const bottom: number = Math.min(over.y + over.height, under.y + under.height);
+    expect(right - left).toBeGreaterThan(20);
+    expect(bottom - top).toBeGreaterThan(20);
+    expect(await landsOn((left + right) / 2, (top + bottom) / 2)).toBe('flyout');
   });
 });
