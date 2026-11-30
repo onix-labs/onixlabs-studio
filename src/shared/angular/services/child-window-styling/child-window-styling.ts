@@ -35,9 +35,11 @@ const MIRRORED_ROOT_ATTRIBUTES: readonly string[] = [
 @Service()
 export class ChildWindowStyling implements OnDestroy {
   /**
-   * Holds the styled children.
+   * Holds the styled children, each with the document it was adopted with. The document is kept
+   * because a window that has been destroyed refuses access to its members, `document` included,
+   * and releasing it still has to find the scroll bars drawn over that document.
    */
-  private readonly children: Set<Window> = new Set<Window>();
+  private readonly children: Map<Window, Document> = new Map<Window, Document>();
 
   /**
    * Holds the structured logger.
@@ -73,7 +75,7 @@ export class ChildWindowStyling implements OnDestroy {
     this.applyRootAttributes(doc);
     trackDevicePixel(child);
     this.scrollbars.attach(doc);
-    this.children.add(child);
+    this.children.set(child, doc);
     this.ensureObservers();
     this.log.trace('ChildWindowStyling', 'Adopted child window for styling', this.children.size);
   }
@@ -83,8 +85,10 @@ export class ChildWindowStyling implements OnDestroy {
    * @param child The child window to release.
    */
   public release(child: Window): void {
-    if (this.children.delete(child)) {
-      this.scrollbars.detach(child.document);
+    const doc: Document | undefined = this.children.get(child);
+    if (doc !== undefined) {
+      this.children.delete(child);
+      this.scrollbars.detach(doc);
     }
   }
 
@@ -143,9 +147,9 @@ export class ChildWindowStyling implements OnDestroy {
       return;
     }
     this.rootObserver = new MutationObserver((): void => {
-      for (const child of this.children) {
-        this.applyRootAttributes(child.document);
-      }
+      this.forEachChild((doc: Document): void => {
+        this.applyRootAttributes(doc);
+      });
     });
     this.rootObserver.observe(document.documentElement, {
       attributes: true,
@@ -160,14 +164,41 @@ export class ChildWindowStyling implements OnDestroy {
             (added.tagName === 'STYLE' ||
               (added.tagName === 'LINK' && added.getAttribute('rel') === 'stylesheet'))
           ) {
-            for (const child of this.children) {
-              child.document.head.appendChild(this.cloneStyleNode(added, child.document));
-            }
+            this.forEachChild((doc: Document): void => {
+              doc.head.appendChild(this.cloneStyleNode(added, doc));
+            });
           }
         }
       }
     });
     this.headObserver.observe(document.head, { childList: true });
+  }
+
+  /**
+   * Runs a mirroring step against every open child's document.
+   *
+   * A child that closed without being released is dropped rather than written to. Each child is
+   * also isolated from the others: a step that throws for one is logged and that child dropped, so a
+   * single dead window can never stop styles reaching the windows still open after it.
+   * @param apply The step to run against each child's document.
+   */
+  private forEachChild(apply: (doc: Document) => void): void {
+    for (const [child, doc] of [...this.children]) {
+      if (child.closed) {
+        this.release(child);
+        continue;
+      }
+      try {
+        apply(doc);
+      } catch (error: unknown) {
+        this.log.warn(
+          'ChildWindowStyling',
+          'Dropped a child window that could not be styled',
+          error,
+        );
+        this.release(child);
+      }
+    }
   }
 
   /**

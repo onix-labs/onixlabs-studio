@@ -71,6 +71,16 @@ describe('watchChildWindowClosed', () => {
     expect(closed).toBe(1);
   });
 
+  it('whenTheClosedWindowRefusesAccess_stillReportsTheClose', () => {
+    child.removeEventListener = (): void => {
+      throw new DOMException('Blocked a frame from accessing a destroyed window.', 'SecurityError');
+    };
+    child.closed = true;
+    vi.advanceTimersByTime(1000);
+
+    expect(closed).toBe(1);
+  });
+
   it('afterStopping_reportsNothing', () => {
     stop();
     child.close();
