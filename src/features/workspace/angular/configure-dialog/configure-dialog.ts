@@ -23,6 +23,7 @@ import {
 } from '@shared/api/studio';
 import { SYSTEM_BROWSER, webAddress, type BrowserInfo } from '@shared/api/browsers';
 import { Browsers } from '@shared/angular/services/browsers/browsers';
+import { localAddressIn } from '@shared/angular/services/browsers/printed-address';
 import { Icon } from '@shared/angular/icons/icon';
 import { Modal } from '@shared/angular/components/modal/modal';
 import { ModalContent } from '@shared/angular/components/modal/modal-content';
@@ -478,6 +479,24 @@ export class ConfigureDialogPanel {
   });
 
   /**
+   * Gets the warning shown under an Open Browser address that is not on this computer.
+   */
+  protected readonly openBrowserElsewhereWarning: string = $localize`:Warning under a run configuration's Open Browser address that is not on this computer:This address is not on this computer. It opens as soon as the run starts, and is treated like any other link from content.`;
+
+  /**
+   * Gets whether the selected configuration's Open Browser address is a web address that is not on
+   * this computer: anyone who commits the workspace file chooses what opens, so the dialog says so.
+   */
+  protected readonly openBrowserIsElsewhere: Signal<boolean> = computed((): boolean => {
+    const typed: string | undefined = this.selected()?.openBrowser;
+    if (typed === undefined || typed === OPEN_PRINTED_ADDRESS) {
+      return false;
+    }
+    const address: string | undefined = typedWebAddress(typed);
+    return address !== undefined && localAddressIn(address) === undefined;
+  });
+
+  /**
    * Gets the browsers the configuration's address can open in: Settings' choice, the system's default,
    * and each browser found.
    */
@@ -896,6 +915,18 @@ function browserOption(browser: BrowserInfo): DropdownOption {
 }
 
 /**
+ * Reads a typed address as a web address: `localhost:5173` is `http://localhost:5173/`.
+ * @param typed The address as typed.
+ * @returns Returns the web address, or undefined when it is still not one.
+ */
+export function typedWebAddress(typed: string): string | undefined {
+  return (
+    webAddress(typed) ??
+    (/^[a-z][a-z0-9+.-]*:\/\//i.test(typed) ? undefined : webAddress(`http://${typed}`))
+  );
+}
+
+/**
  * Makes a configuration's typed Open Browser address a web address: `localhost:5173` is read as
  * `http://localhost:5173/`, and an address that is still not one is dropped rather than saved.
  * @param configuration The configuration as edited.
@@ -906,9 +937,7 @@ export function withWebAddress(configuration: RunConfiguration): RunConfiguratio
   if (typed === undefined || typed === OPEN_PRINTED_ADDRESS) {
     return configuration;
   }
-  const address: string | undefined =
-    webAddress(typed) ??
-    (/^[a-z][a-z0-9+.-]*:\/\//i.test(typed) ? undefined : webAddress(`http://${typed}`));
+  const address: string | undefined = typedWebAddress(typed);
   return address === undefined
     ? { ...configuration, openBrowser: undefined, browser: undefined }
     : { ...configuration, openBrowser: address };

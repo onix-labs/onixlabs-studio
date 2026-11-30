@@ -9,7 +9,8 @@ import { KNOWN_BROWSERS, type KnownBrowser } from './known-browsers';
  * - macOS: the application bundles of the browsers Studio knows, in `/Applications` and
  *   `~/Applications`. A dozen file checks; nothing is spawned (no `system_profiler`, no `mdfind`).
  * - Windows: the browsers registered under `StartMenuInternet`, for the machine and for the user, which
- *   is where Windows' own Default Apps finds them. One `reg query` per key.
+ *   is where Windows' own Default Apps finds them. One `reg export` per key, read as the UTF-16
+ *   file it writes, since `reg query` prints in the console's code page and garbles any path outside it.
  * - Linux: the desktop entries that say they are web browsers, then any known browser's executable on
  *   the `PATH` that no entry named.
  */
@@ -41,11 +42,12 @@ export interface BrowserProbe {
   readText(path: string): Promise<string | undefined>;
 
   /**
-   * Reads a registry key and everything beneath it, as `reg query <key> /s` prints it (Windows only).
+   * Reads a registry key and everything beneath it, as `reg export <key>` writes it: a `.reg` file
+   * (Windows only).
    * @param key The key, such as `HKLM\SOFTWARE\Clients\StartMenuInternet`.
-   * @returns Returns the printed output, or the empty string when the key cannot be read.
+   * @returns Returns the file's text, or the empty string when the key cannot be read.
    */
-  queryRegistry(key: string): Promise<string>;
+  exportRegistry(key: string): Promise<string>;
 
   /**
    * Finds an executable on the `PATH`.
@@ -187,7 +189,7 @@ async function detectMacBrowsers(
  */
 async function detectWindowsBrowsers(probe: BrowserProbe): Promise<readonly DetectedBrowser[]> {
   const outputs: readonly string[] = await Promise.all(
-    REGISTRY_KEYS.map((key: string): Promise<string> => probe.queryRegistry(key)),
+    REGISTRY_KEYS.map((key: string): Promise<string> => probe.exportRegistry(key)),
   );
   const registered: readonly RegisteredBrowser[] = outputs.flatMap(
     (output: string): readonly RegisteredBrowser[] => parseRegisteredBrowsers(output),
@@ -227,30 +229,29 @@ export interface RegisteredBrowser {
 }
 
 /**
- * Reads the browsers out of `reg query …\StartMenuInternet /s`. Each browser is a key whose default
- * value is its name, with a `shell\open\command` key whose default value starts with its executable.
- * The default value's own name is printed in the system's language (`(Default)`, `(Standard)`…), so a
- * value is taken as the default by its parentheses rather than by that word.
- * @param output What `reg query` printed.
+ * Reads the browsers out of a `.reg` export of `…\StartMenuInternet`. Each browser is a key whose
+ * default value (`@=`) is its name, with a `shell\open\command` key whose default value starts with its
+ * executable. Only plain string values are read; an expandable string is written as hex and skipped.
+ * @param exported The `.reg` file's text.
  * @returns Returns the browsers, in the order listed.
  */
-export function parseRegisteredBrowsers(output: string): readonly RegisteredBrowser[] {
+export function parseRegisteredBrowsers(exported: string): readonly RegisteredBrowser[] {
   const names: Map<string, string> = new Map<string, string>();
   const commands: Map<string, string> = new Map<string, string>();
   const order: string[] = [];
   let key: string | undefined;
-  for (const line of output.split(/\r?\n/)) {
-    if (/^HKEY_/i.test(line)) {
-      key = line.trim();
+  for (const raw of exported.split(/\r?\n/)) {
+    const line: string = raw.trim();
+    const section: RegExpExecArray | null = /^\[(.+)\]$/.exec(line);
+    if (section !== null) {
+      key = section[1];
       continue;
     }
-    const value: RegExpExecArray | null = /^\s+(\(.*\))\s{2,}REG_(?:EXPAND_)?SZ\s{2,}(.*)$/.exec(
-      line,
-    );
+    const value: RegExpExecArray | null = /^@="(.*)"$/.exec(line);
     if (key === undefined || value === null) {
       continue;
     }
-    const data: string = value[2].trim();
+    const data: string = value[1].replace(/\\(.)/g, '$1').trim();
     const command: RegExpExecArray | null =
       /^(.*\\StartMenuInternet\\[^\\]+)\\shell\\open\\command$/i.exec(key);
     if (command !== null) {
@@ -398,14 +399,16 @@ async function firstOnPath(known: KnownBrowser, probe: BrowserProbe): Promise<st
  * @returns Returns the browser.
  */
 function browserFromEntry(file: string, entry: DesktopEntry): DetectedBrowser {
-  const program: string = (entry.command[0] ?? '').split('/').pop() ?? '';
+  const program: string = programOfCommand(entry.command);
   const entryName: string = (file.split('/').pop() ?? '').replace(/\.desktop$/, '');
+  // A snap's entry is named `<snap>_<app>` (`firefox_firefox`); either half may be the known name.
+  const entryNames: readonly string[] = [entryName, ...entryName.split('_')];
   const known: KnownBrowser | undefined =
     KNOWN_BROWSERS.find((candidate: KnownBrowser): boolean =>
       candidate.linuxExecutables.includes(program),
     ) ??
     KNOWN_BROWSERS.find((candidate: KnownBrowser): boolean =>
-      candidate.linuxDesktopEntries.includes(entryName),
+      entryNames.some((name: string): boolean => candidate.linuxDesktopEntries.includes(name)),
     );
   return {
     id: known?.id ?? slug(entryName),
@@ -414,6 +417,23 @@ function browserFromEntry(file: string, entry: DesktopEntry): DetectedBrowser {
     executable: entry.command[0] ?? '',
     args: entry.command.slice(1),
   };
+}
+
+/**
+ * Names the program a desktop entry's command runs: past a leading `env` and its `NAME=value`
+ * settings, as a snap's entry starts (`env BAMF_DESKTOP_FILE_HINT=… /snap/bin/firefox`).
+ * @param command The command, split into arguments.
+ * @returns Returns the program's file name.
+ */
+export function programOfCommand(command: readonly string[]): string {
+  let index: number = 0;
+  if ((command[0] ?? '').split('/').pop() === 'env') {
+    index = 1;
+    while (/^[A-Za-z_][A-Za-z0-9_]*=/.test(command[index] ?? '')) {
+      index += 1;
+    }
+  }
+  return (command[index] ?? '').split('/').pop() ?? '';
 }
 
 /**
@@ -439,7 +459,8 @@ export interface DesktopEntry {
 
 /**
  * Parses a desktop entry's `[Desktop Entry]` group. An entry that is hidden, that is not an
- * application, or that runs nothing, is no browser.
+ * application, that runs in a terminal (a text browser such as `lynx`, which Studio would start with
+ * no terminal to show it in), or that runs nothing, is no browser.
  * @param text The file's text.
  * @returns Returns the entry, or undefined when it is not a usable application entry.
  */
@@ -467,6 +488,7 @@ export function parseDesktopEntry(text: string): DesktopEntry | undefined {
     fields.get('Type') !== 'Application' ||
     fields.get('Hidden') === 'true' ||
     fields.get('NoDisplay') === 'true' ||
+    fields.get('Terminal') === 'true' ||
     name === undefined ||
     exec === undefined
   ) {

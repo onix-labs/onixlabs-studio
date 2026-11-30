@@ -51,19 +51,42 @@ describe('sanitizeBrowserChoice', () => {
 });
 
 describe('sanitizeBrowserPath', () => {
-  it('keepsAbsolutePaths_onEveryPlatform', () => {
+  it('keepsLocalAbsolutePaths_onEveryPlatform', () => {
     expect(sanitizeBrowserPath(' /Applications/Firefox.app ')).toBe('/Applications/Firefox.app');
     expect(sanitizeBrowserPath('C:\\Program Files\\Browser\\browser.exe')).toBe(
       'C:\\Program Files\\Browser\\browser.exe',
     );
-    expect(sanitizeBrowserPath('\\\\server\\share\\browser.exe')).toBe(
-      '\\\\server\\share\\browser.exe',
-    );
+    expect(sanitizeBrowserPath('/opt/browser/run.sh')).toBe('/opt/browser/run.sh');
   });
 
-  it('dropsRelativePathsControlCharactersAndNonText', () => {
+  it('dropsRelativeAndNetworkPathsControlCharactersAndNonText', () => {
     expect(sanitizeBrowserPath('firefox')).toBe('');
+    expect(sanitizeBrowserPath('\\\\server\\share\\browser.exe')).toBe('');
+    expect(sanitizeBrowserPath('//server/share/browser')).toBe('');
     expect(sanitizeBrowserPath('/usr/bin/firefox\n--evil')).toBe('');
     expect(sanitizeBrowserPath(7)).toBe('');
+  });
+
+  it('refusesSystemLaunchersInterpretersAndWindowsScripts', () => {
+    for (const path of [
+      'C:\\Windows\\System32\\mshta.exe',
+      'C:\\Windows\\System32\\rundll32.exe',
+      'C:\\Windows\\System32\\CMD.EXE',
+      'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+      'C:\\Program Files\\PowerShell\\7\\pwsh.exe',
+      'C:\\Windows\\System32\\wscript.exe',
+      'C:\\Windows\\System32\\cscript.exe',
+      'C:\\Users\\me\\run.bat',
+      'C:\\Users\\me\\run.vbs',
+      '/bin/sh',
+      '/bin/bash',
+      '/bin/zsh',
+      '/usr/bin/osascript',
+      '/usr/bin/open',
+      '/usr/bin/env',
+      '/usr/bin/xdg-open',
+    ]) {
+      expect(sanitizeBrowserPath(path), path).toBe('');
+    }
   });
 });

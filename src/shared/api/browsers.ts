@@ -72,8 +72,57 @@ export function sanitizeBrowserChoice(value: unknown): string {
 }
 
 /**
- * Reads a custom browser path from an untrusted value: an absolute path without control characters, or
- * the empty string.
+ * Holds the programs that run other programs, scripts or commands, which are never a browser: a custom
+ * browser set to one of them would hand it the address as something to run. Compared by file name,
+ * lower-case, without an extension.
+ */
+const LAUNCHERS: ReadonlySet<string> = new Set<string>([
+  'bash',
+  'cmd',
+  'conhost',
+  'cscript',
+  'csh',
+  'dash',
+  'env',
+  'fish',
+  'ksh',
+  'mshta',
+  'open',
+  'osascript',
+  'powershell',
+  'pwsh',
+  'regsvr32',
+  'rundll32',
+  'sh',
+  'start',
+  'tcsh',
+  'wscript',
+  'xdg-open',
+  'zsh',
+]);
+
+/**
+ * Holds the Windows script extensions that run through an interpreter rather than as a program.
+ */
+const SCRIPT_EXTENSIONS: ReadonlySet<string> = new Set<string>([
+  'bat',
+  'cmd',
+  'hta',
+  'js',
+  'jse',
+  'ps1',
+  'scr',
+  'vbe',
+  'vbs',
+  'wsf',
+  'wsh',
+]);
+
+/**
+ * Reads a custom browser path from an untrusted value: an absolute local path without control
+ * characters, or the empty string. A network (UNC) path, a system launcher or interpreter (`cmd`,
+ * `powershell`, `sh`, `osascript`, `open`…) and a Windows script are refused: none is a browser, and
+ * each would run the address rather than show it.
  * @param value The stored or received path.
  * @returns Returns the path, or the empty string when it is not one.
  */
@@ -85,9 +134,21 @@ export function sanitizeBrowserPath(value: unknown): string {
   if (path.length === 0 || path.length > MAX_PATH_LENGTH || hasControlCharacter(path)) {
     return '';
   }
-  return path.startsWith('/') || /^[A-Za-z]:[\\/]/.test(path) || path.startsWith('\\\\')
-    ? path
-    : '';
+  const isLocalAbsolute: boolean =
+    (path.startsWith('/') && !path.startsWith('//')) || /^[A-Za-z]:[\\/]/.test(path);
+  if (!isLocalAbsolute) {
+    return '';
+  }
+  const file: string = (
+    path
+      .replace(/[\\/]+$/, '')
+      .split(/[\\/]/)
+      .pop() ?? ''
+  ).toLowerCase();
+  const dot: number = file.lastIndexOf('.');
+  const stem: string = dot > 0 ? file.slice(0, dot) : file;
+  const extension: string = dot > 0 ? file.slice(dot + 1) : '';
+  return LAUNCHERS.has(stem) || LAUNCHERS.has(file) || SCRIPT_EXTENSIONS.has(extension) ? '' : path;
 }
 
 /**

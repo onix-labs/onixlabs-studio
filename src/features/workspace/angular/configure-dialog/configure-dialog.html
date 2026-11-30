@@ -186,6 +186,11 @@
                   data-testid="configure-open-browser-address"
                   (valueChange)="onOpenBrowserAddress($event)"
                 />
+                @if (openBrowserIsElsewhere()) {
+                  <app-alert tone="warning" data-testid="configure-open-browser-elsewhere">
+                    {{ openBrowserElsewhereWarning }}
+                  </app-alert>
+                }
               }
 
               @if (openBrowserMode() !== '') {

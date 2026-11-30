@@ -26,7 +26,7 @@ class FakeMac implements BrowserProbe {
     return Promise.resolve(undefined);
   }
 
-  public queryRegistry(): Promise<string> {
+  public exportRegistry(): Promise<string> {
     return Promise.resolve('');
   }
 

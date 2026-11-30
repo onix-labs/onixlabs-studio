@@ -3,6 +3,7 @@ import {
   executableOfCommand,
   parseDesktopEntry,
   parseRegisteredBrowsers,
+  programOfCommand,
   slug,
   splitExec,
   type BrowserProbe,
@@ -19,7 +20,7 @@ class FakeMachine implements BrowserProbe {
   public readonly files: Map<string, string> = new Map<string, string>();
 
   /**
-   * Holds what `reg query` prints for each key.
+   * Holds what `reg export` writes for each key.
    */
   public readonly registry: Map<string, string> = new Map<string, string>();
 
@@ -51,7 +52,7 @@ class FakeMachine implements BrowserProbe {
     return Promise.resolve(this.files.get(file));
   }
 
-  public queryRegistry(key: string): Promise<string> {
+  public exportRegistry(key: string): Promise<string> {
     this.keysRead.push(key);
     return Promise.resolve(this.registry.get(key) ?? '');
   }
@@ -111,41 +112,48 @@ describe('detectBrowsers on macOS', () => {
 });
 
 /**
- * What `reg query HKLM\SOFTWARE\Clients\StartMenuInternet /s` prints on a machine with Chrome and
- * Firefox, trimmed to the keys detection reads, and with the default value named as German Windows
- * names it.
+ * What `reg export HKLM\SOFTWARE\Clients\StartMenuInternet` writes on a machine with Chrome and
+ * Firefox, trimmed to the keys detection reads.
  */
 const MACHINE_REGISTRY: string = [
+  'Windows Registry Editor Version 5.00',
   '',
-  'HKEY_LOCAL_MACHINE\\SOFTWARE\\Clients\\StartMenuInternet\\Google Chrome',
-  '    (Standard)    REG_SZ    Google Chrome',
+  String.raw`[HKEY_LOCAL_MACHINE\SOFTWARE\Clients\StartMenuInternet\Google Chrome]`,
+  '@="Google Chrome"',
   '',
-  'HKEY_LOCAL_MACHINE\\SOFTWARE\\Clients\\StartMenuInternet\\Google Chrome\\Capabilities',
-  '    ApplicationName    REG_SZ    Google Chrome',
+  String.raw`[HKEY_LOCAL_MACHINE\SOFTWARE\Clients\StartMenuInternet\Google Chrome\Capabilities]`,
+  '"ApplicationName"="Google Chrome"',
   '',
-  'HKEY_LOCAL_MACHINE\\SOFTWARE\\Clients\\StartMenuInternet\\Google Chrome\\shell\\open\\command',
-  '    (Standard)    REG_SZ    "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"',
+  String.raw`[HKEY_LOCAL_MACHINE\SOFTWARE\Clients\StartMenuInternet\Google Chrome\shell\open\command]`,
+  String.raw`@="\"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe\""`,
   '',
-  'HKEY_LOCAL_MACHINE\\SOFTWARE\\Clients\\StartMenuInternet\\FIREFOX.EXE',
-  '    (Standard)    REG_SZ    Mozilla Firefox',
+  String.raw`[HKEY_LOCAL_MACHINE\SOFTWARE\Clients\StartMenuInternet\FIREFOX.EXE]`,
+  '@="Mozilla Firefox"',
   '',
-  'HKEY_LOCAL_MACHINE\\SOFTWARE\\Clients\\StartMenuInternet\\FIREFOX.EXE\\shell\\open\\command',
-  '    (Standard)    REG_SZ    "C:\\Program Files\\Mozilla Firefox\\firefox.exe"',
+  String.raw`[HKEY_LOCAL_MACHINE\SOFTWARE\Clients\StartMenuInternet\FIREFOX.EXE\shell\open\command]`,
+  String.raw`@="\"C:\\Program Files\\Mozilla Firefox\\firefox.exe\""`,
   '',
 ].join('\r\n');
 
 /**
- * What the user's own key prints, with a browser Studio does not know and one whose executable is gone.
+ * What the user's own key exports: a browser Studio does not know, installed in a folder whose name is
+ * outside any console code page, one whose executable is gone, and one whose command is an expandable
+ * string (written as hex, so skipped).
  */
 const USER_REGISTRY: string = [
-  'HKEY_CURRENT_USER\\SOFTWARE\\Clients\\StartMenuInternet\\Pale Moon',
-  '    (Default)    REG_SZ    Pale Moon',
-  'HKEY_CURRENT_USER\\SOFTWARE\\Clients\\StartMenuInternet\\Pale Moon\\shell\\open\\command',
-  '    (Default)    REG_SZ    C:\\Users\\me\\Pale Moon\\palemoon.exe -osint',
-  'HKEY_CURRENT_USER\\SOFTWARE\\Clients\\StartMenuInternet\\Gone',
-  '    (Default)    REG_SZ    Gone',
-  'HKEY_CURRENT_USER\\SOFTWARE\\Clients\\StartMenuInternet\\Gone\\shell\\open\\command',
-  '    (Default)    REG_SZ    "C:\\Gone\\gone.exe"',
+  'Windows Registry Editor Version 5.00',
+  String.raw`[HKEY_CURRENT_USER\SOFTWARE\Clients\StartMenuInternet\Pale Moon]`,
+  '@="Pale Moon"',
+  String.raw`[HKEY_CURRENT_USER\SOFTWARE\Clients\StartMenuInternet\Pale Moon\shell\open\command]`,
+  String.raw`@="C:\\Users\\Zoë 李\\Pale Moon\\palemoon.exe -osint"`,
+  String.raw`[HKEY_CURRENT_USER\SOFTWARE\Clients\StartMenuInternet\Gone]`,
+  '@="Gone"',
+  String.raw`[HKEY_CURRENT_USER\SOFTWARE\Clients\StartMenuInternet\Gone\shell\open\command]`,
+  String.raw`@="\"C:\\Gone\\gone.exe\""`,
+  String.raw`[HKEY_CURRENT_USER\SOFTWARE\Clients\StartMenuInternet\Expanded]`,
+  '@="Expanded"',
+  String.raw`[HKEY_CURRENT_USER\SOFTWARE\Clients\StartMenuInternet\Expanded\shell\open\command]`,
+  '@=hex(2):25,00,4c,00,00,00',
 ].join('\r\n');
 
 describe('detectBrowsers on Windows', () => {
@@ -160,7 +168,7 @@ describe('detectBrowsers on Windows', () => {
     machine.registry.set('HKCU\\SOFTWARE\\Clients\\StartMenuInternet', USER_REGISTRY);
     machine.files.set('C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', '');
     machine.files.set('C:\\Program Files\\Mozilla Firefox\\firefox.exe', '');
-    machine.files.set('C:\\Users\\me\\Pale Moon\\palemoon.exe', '');
+    machine.files.set('C:\\Users\\Zoë 李\\Pale Moon\\palemoon.exe', '');
 
     const browsers: readonly DetectedBrowser[] = await detectBrowsers(
       { platform: 'win32', home: 'C:\\Users\\me' },
@@ -170,7 +178,7 @@ describe('detectBrowsers on Windows', () => {
     expect(summary(browsers)).toEqual([
       'chrome → C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
       'firefox → C:\\Program Files\\Mozilla Firefox\\firefox.exe',
-      'pale-moon → C:\\Users\\me\\Pale Moon\\palemoon.exe',
+      'pale-moon → C:\\Users\\Zoë 李\\Pale Moon\\palemoon.exe',
     ]);
     expect(browsers.map((browser: DetectedBrowser): string => browser.name)).toEqual([
       'Google Chrome',
@@ -193,7 +201,7 @@ describe('parseRegisteredBrowsers', () => {
   it('skipsABrowserWithNoCommand', () => {
     expect(
       parseRegisteredBrowsers(
-        'HKEY_LOCAL_MACHINE\\SOFTWARE\\Clients\\StartMenuInternet\\Half\n    (Default)    REG_SZ    Half',
+        '[HKEY_LOCAL_MACHINE\\SOFTWARE\\Clients\\StartMenuInternet\\Half]\n@="Half"',
       ),
     ).toEqual([]);
   });
@@ -259,6 +267,27 @@ describe('detectBrowsers on Linux', () => {
         'Categories=WebBrowser;',
       ].join('\n'),
     );
+    machine.files.set(
+      '/var/lib/snapd/desktop/applications/firefox_firefox.desktop',
+      [
+        '[Desktop Entry]',
+        'Type=Application',
+        'Name=Firefox Web Browser',
+        'Exec=env BAMF_DESKTOP_FILE_HINT=/var/lib/snapd/desktop/applications/firefox_firefox.desktop /snap/bin/firefox %u',
+        'Categories=Network;WebBrowser;',
+      ].join('\n'),
+    );
+    machine.files.set(
+      '/usr/share/applications/lynx.desktop',
+      [
+        '[Desktop Entry]',
+        'Type=Application',
+        'Name=Lynx',
+        'Exec=lynx %u',
+        'Terminal=true',
+        'Categories=Network;WebBrowser;',
+      ].join('\n'),
+    );
     machine.path.set('chromium', '/usr/bin/chromium');
     machine.path.set('firefox', '/usr/bin/firefox');
 
@@ -300,5 +329,13 @@ describe('slug', () => {
     expect(slug('System')).toBe('browser-system');
     expect(slug('Custom')).toBe('browser-custom');
     expect(slug('!!!')).toBe('browser');
+  });
+});
+
+describe('programOfCommand', () => {
+  it('looksPastEnvAndItsSettings', () => {
+    expect(programOfCommand(['env', 'A=1', 'B_C=2', '/snap/bin/firefox'])).toBe('firefox');
+    expect(programOfCommand(['/usr/bin/env', '/snap/bin/chromium'])).toBe('chromium');
+    expect(programOfCommand(['/usr/bin/firefox'])).toBe('firefox');
   });
 });

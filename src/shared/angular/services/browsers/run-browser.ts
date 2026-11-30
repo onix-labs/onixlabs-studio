@@ -163,8 +163,11 @@ export class RunBrowser {
     }
     this.opened.set(request.key, address);
     this.log.info('RunBrowser', 'Opening the run address', address, request.browser ?? 'settings');
-    // The address is the one the user's own configuration names or its program printed, on this
-    // computer, so it is opened as Studio's own rather than asked about as content.
-    void this.shell.openExternal(address, 'studio', request.browser);
+    // An address on this computer is the run's own server, so it opens as Studio's own link. Any
+    // other is whatever a (possibly committed, possibly cloned) configuration names, so Confirm Before
+    // Opening External Links treats it as content.
+    const origin: 'studio' | 'content' =
+      localAddressIn(address) === undefined ? 'content' : 'studio';
+    void this.shell.openExternal(address, origin, request.browser);
   }
 }

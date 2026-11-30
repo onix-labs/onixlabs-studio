@@ -175,9 +175,9 @@ describe('RunBrowser', () => {
     expect(shell.tries).toBe(0);
   });
 
-  it('aFixedAddressElsewhere_opensAsTheRunStarts', () => {
+  it('aFixedAddressElsewhere_opensAsTheRunStarts_asContentThatMayBeConfirmed', () => {
     runBrowser.watch({ sessionId: 's', key: 'app', openBrowser: 'https://staging.example.com/' });
 
-    expect(shell.opened).toEqual(['https://staging.example.com/ studio settings']);
+    expect(shell.opened).toEqual(['https://staging.example.com/ content settings']);
   });
 });

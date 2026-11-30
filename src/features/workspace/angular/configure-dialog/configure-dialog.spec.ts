@@ -65,6 +65,7 @@ interface DialogInternals {
   onOpenBrowserAddress(address: string): void;
   onBrowser(browser: string): void;
   browserOptions(): readonly DropdownOption[];
+  openBrowserIsElsewhere(): boolean;
 }
 
 /**
@@ -236,6 +237,20 @@ describe('ConfigureDialogPanel', () => {
       openBrowser: 'http://localhost:5173/',
       browser: 'firefox',
     });
+  });
+
+  it('openBrowser_warnsAboutAnAddressThatIsNotOnThisComputer', () => {
+    studio.runConfigurations.set([config({ id: 'a', name: 'A' })]);
+    dialog.open();
+    tick();
+    internals().onOpenBrowserMode('address');
+
+    internals().onOpenBrowserAddress('localhost:5173');
+    const local: boolean = internals().openBrowserIsElsewhere();
+    internals().onOpenBrowserAddress('https://phish.example/login');
+
+    expect(local).toBe(false);
+    expect(internals().openBrowserIsElsewhere()).toBe(true);
   });
 
   it('openBrowser_printed_andOff_clearTheAddressAndTheBrowser', () => {
