@@ -24,8 +24,11 @@ import type { Crepe } from '@milkdown/crepe';
 import type * as MonacoApi from 'monaco-editor';
 import type { Ctx } from '@milkdown/ctx';
 import { editorViewCtx, parserCtx } from '@milkdown/kit/core';
+import { trailingConfig, type TrailingConfigOptions } from '@milkdown/kit/plugin/trailing';
+import { headingIdGenerator } from '@milkdown/kit/preset/commonmark';
 import { type Node as ProseMirrorNode } from '@milkdown/kit/prose/model';
 import { closeHistory } from '@milkdown/kit/prose/history';
+import { Transform } from '@milkdown/kit/prose/transform';
 import {
   AllSelection,
   type EditorState,
@@ -291,12 +294,6 @@ export class MarkdownEditor implements AfterViewInit, OnChanges, OnDestroy {
   private disposeImageResolver: (() => void) | null = null;
 
   /**
-   * Holds a value indicating whether the next content input change should be ignored because it
-   * originated from the user's own edit (which was just emitted).
-   */
-  private ignoreNextChange: boolean = false;
-
-  /**
    * Holds a value indicating whether the editor is still being created. Milkdown fires a
    * `markdownUpdated` while parsing non-empty initial content (which may normalise it), so updates
    * are ignored until `crepe.create()` resolves — but only until then: a blank document fires no
@@ -317,8 +314,9 @@ export class MarkdownEditor implements AfterViewInit, OnChanges, OnDestroy {
   private postCreateMarkdown: string | null = null;
 
   /**
-   * Holds the markdown last reported as an edit, so the same text is never reported twice: once when
-   * {@link flushPendingEdit} hands it over early, and again when the debounced update lands.
+   * Holds the markdown last reported as an edit, so the same text is never reported twice (once when
+   * {@link flushPendingEdit} hands it over early, and again when the debounced update lands), and so
+   * the host handing it back through {@link content} is known for the echo it is.
    */
   private lastReported: string | null = null;
 
@@ -326,11 +324,18 @@ export class MarkdownEditor implements AfterViewInit, OnChanges, OnDestroy {
    * Reports the editor's text as an edit now, rather than when the listener's debounce next fires.
    * The listener reports an edit 200 ms after the last keystroke, and until it does the document still
    * reads as unedited; whoever is about to act on that — a change on disk deciding whether the open
-   * copy can simply be replaced — asks for the edit first, so typing still in flight counts.
+   * copy can simply be replaced — asks for the edit first, so typing still in flight counts. Text typed
+   * into an open diagram or HTML block counts too, so it is committed to the document first.
    */
   public flushPendingEdit(): void {
     if (this.crepe === null || !this.isEditorReady() || this.isCreatingEditor) {
       return;
+    }
+    if (this.blockEditorChanged(this.currentMermaidBlock, this.mermaidEditor)) {
+      this.saveMermaidEdit();
+    }
+    if (this.blockEditorChanged(this.currentHtmlImageBlock, this.htmlImageEditor)) {
+      this.saveHtmlImageEdit();
     }
     this.report(this.crepe.getMarkdown());
   }
@@ -368,16 +373,12 @@ export class MarkdownEditor implements AfterViewInit, OnChanges, OnDestroy {
       }
       this.postCreateMarkdown = null;
     }
-    // Reported once: a second report of the same text would change nothing below, and would leave
-    // the next external change ignored, since the flag it sets is only cleared by a change.
+    // Reported once: a second report of the same text would change nothing below.
     if (markdown === this.lastReported) {
       return;
     }
     this.lastReported = markdown;
-    this.zone.run((): void => {
-      this.ignoreNextChange = true;
-      this.contentChange.emit(markdown);
-    });
+    this.zone.run((): void => this.contentChange.emit(markdown));
   }
 
   /**
@@ -430,6 +431,11 @@ export class MarkdownEditor implements AfterViewInit, OnChanges, OnDestroy {
    * Holds the currently-editing mermaid diagram block element, or null.
    */
   private currentMermaidBlock: HTMLElement | null = null;
+
+  /**
+   * Holds whether a block editor is being closed, while its textarea's blur must not save it.
+   */
+  private closingBlockEditor: boolean = false;
 
   /**
    * Holds the active mermaid editor textarea, or null.
@@ -499,10 +505,16 @@ export class MarkdownEditor implements AfterViewInit, OnChanges, OnDestroy {
 
     const contentChange: SimpleChanges[string] | undefined = changes['content'];
     if (contentChange !== undefined && !contentChange.firstChange) {
-      if (this.ignoreNextChange) {
-        this.ignoreNextChange = false;
-      } else if (this.loadContent(this.content(), true)) {
-        this.ready.emit();
+      // The host handing back the editor's own last edit is no change. Compared rather than flagged:
+      // a flag left set by an edit the host never echoed would swallow the next real change.
+      const autoSave: boolean = this.settings.get('textEditor.autoSave') !== 'off';
+      if (this.content() !== this.lastReported && this.loadContent(this.content(), !autoSave)) {
+        // After this check, so the host re-deriving its state does not change what it just showed.
+        queueMicrotask((): void => {
+          if (!this.paneDestroyed) {
+            this.ready.emit();
+          }
+        });
       }
     }
 
@@ -622,7 +634,9 @@ export class MarkdownEditor implements AfterViewInit, OnChanges, OnDestroy {
    * the text allows. The loaded text becomes the baseline, so it is not reported back as an edit.
    * @param markdown The markdown to show.
    * @param undoable Whether the load is a step of its own the user can undo. The catch-up as the
-   * editor is created is not: undoing it would bring back text the file no longer holds.
+   * editor is created is not: undoing it would bring back text the file no longer holds. Nor is a
+   * reload under Auto Save: an undo meant for the user's own typing would quietly put back the text
+   * an agent replaced, and save it.
    * @returns Returns true when the editor's content changed.
    */
   private loadContent(markdown: string, undoable: boolean): boolean {
@@ -638,7 +652,7 @@ export class MarkdownEditor implements AfterViewInit, OnChanges, OnDestroy {
       const view: EditorView = ctx.get(editorViewCtx);
       const parser: Parser = ctx.get(parserCtx);
       const next: ProseMirrorNode = parser(markdown);
-      const load: Transaction = this.documentReplacement(view.state, next);
+      const load: Transaction = this.documentReplacement(ctx, view.state, next);
       if (!undoable) {
         view.dispatch(load.setMeta('addToHistory', false));
         return;
@@ -659,30 +673,70 @@ export class MarkdownEditor implements AfterViewInit, OnChanges, OnDestroy {
   /**
    * Builds the transaction that turns the editor's document into another, replacing only the range
    * between the first and last difference so the selection maps through everything around it.
+   * @param ctx The editor's context, holding the plugins' settings.
    * @param state The editor's state.
-   * @param next The document to turn it into.
+   * @param parsed The document to turn it into, as parsed.
    * @returns Returns the transaction.
    */
-  private documentReplacement(state: EditorState, next: ProseMirrorNode): Transaction {
+  private documentReplacement(ctx: Ctx, state: EditorState, parsed: ProseMirrorNode): Transaction {
     const current: ProseMirrorNode = state.doc;
-    const start: number | null = current.content.findDiffStart(next.content);
-    const end: { a: number; b: number } | null = current.content.findDiffEnd(next.content);
-    if (start === null || end === null) {
-      return state.tr;
+    try {
+      const next: ProseMirrorNode = this.settledDocument(ctx, state, parsed);
+      const start: number | null = current.content.findDiffStart(next.content);
+      const end: { a: number; b: number } | null = current.content.findDiffEnd(next.content);
+      if (start === null || end === null) {
+        return state.tr;
+      }
+      // A repeated run (one "a" of "aa" removed) lets the end found from the back pass the start;
+      // both ends move up by the overlap so the ranges stay well formed.
+      const overlap: number = Math.max(0, start - Math.min(end.a, end.b));
+      const transaction: Transaction = state.tr.replace(
+        start,
+        end.a + overlap,
+        next.slice(start, end.b + overlap),
+      );
+      if (transaction.doc.eq(next)) {
+        return transaction;
+      }
+    } catch (error: unknown) {
+      this.log.warn('MarkdownEditor', 'Could not load the change where it differs', error);
     }
-    // A repeated run (one "a" of "aa" removed) lets the end found from the back pass the start; both
-    // ends move up by the overlap so the ranges stay well formed.
-    const overlap: number = Math.max(0, start - Math.min(end.a, end.b));
-    const transaction: Transaction = state.tr.replace(
-      start,
-      end.a + overlap,
-      next.slice(start, end.b + overlap),
-    );
     // The slice fits back the way it came out in practice; should it ever not, the whole document is
     // replaced instead, which loses the caret but never shows the wrong text.
-    return transaction.doc.eq(next)
-      ? transaction
-      : state.tr.replaceWith(0, current.content.size, next.content);
+    return state.tr.replaceWith(0, current.content.size, parsed.content);
+  }
+
+  /**
+   * Gives a freshly parsed document what the editor's plugins give its own straight after a change —
+   * heading ids, and an empty paragraph after a closing list, table, fence or quote — so comparing
+   * the two finds only the text that really differs, not every heading and the end of the document.
+   * @param ctx The editor's context, holding the plugins' settings.
+   * @param state The editor's state.
+   * @param parsed The document as parsed.
+   * @returns Returns the document as the editor would hold it.
+   */
+  private settledDocument(ctx: Ctx, state: EditorState, parsed: ProseMirrorNode): ProseMirrorNode {
+    const transform: Transform = new Transform(parsed);
+    const headingId: (node: ProseMirrorNode) => string = ctx.get(headingIdGenerator.key);
+    // Numbered as the heading-id plugin numbers them: the second "Usage" is "usage-#2".
+    const seen: Map<string, number> = new Map<string, number>();
+    parsed.descendants((node: ProseMirrorNode, position: number): void => {
+      if (node.type.name !== 'heading' || node.textContent.trim().length === 0) {
+        return;
+      }
+      const base: string = headingId(node);
+      const count: number = (seen.get(base) ?? 0) + 1;
+      seen.set(base, count);
+      const id: string = count === 1 ? base : `${base}-#${count}`;
+      if (node.attrs['id'] !== id) {
+        transform.setNodeMarkup(position, undefined, { ...node.attrs, id });
+      }
+    });
+    const trailing: TrailingConfigOptions = ctx.get(trailingConfig.key);
+    if (trailing.shouldAppend(transform.doc.lastChild, state)) {
+      transform.insert(transform.doc.content.size, trailing.getNode(state));
+    }
+    return transform.doc;
   }
 
   /**
@@ -1028,6 +1082,10 @@ export class MarkdownEditor implements AfterViewInit, OnChanges, OnDestroy {
     }
 
     const value: string = editor.value;
+    this.closeHtmlImageEditor();
+    if (this.commitBlockValue(block, value)) {
+      return;
+    }
     block.setAttribute('data-value', value);
     const content: HTMLElement | null = block.querySelector<HTMLElement>('.html-image-content');
     if (content !== null) {
@@ -1035,9 +1093,7 @@ export class MarkdownEditor implements AfterViewInit, OnChanges, OnDestroy {
       // is safe to render.
       content.innerHTML = sanitizeHtmlBlock(value);
     }
-
     this.emitCurrentMarkdown();
-    this.closeHtmlImageEditor();
   }
 
   /**
@@ -1095,6 +1151,10 @@ export class MarkdownEditor implements AfterViewInit, OnChanges, OnDestroy {
     }
 
     const value: string = editor.value;
+    this.closeMermaidEditor();
+    if (this.commitBlockValue(block, value)) {
+      return;
+    }
     block.setAttribute('data-value', value);
     const content: HTMLElement | null = block.querySelector<HTMLElement>('.mermaid-content');
     if (content !== null) {
@@ -1104,9 +1164,50 @@ export class MarkdownEditor implements AfterViewInit, OnChanges, OnDestroy {
         content.innerHTML = svg;
       });
     }
-
     this.emitCurrentMarkdown();
-    this.closeMermaidEditor();
+  }
+
+  /**
+   * Writes a block editor's text into its node in the document, so the edit is in the document at once
+   * rather than when the editor next reads its own markup back; the node then draws itself afresh.
+   * @param block The block's element.
+   * @param value The block's new text.
+   * @returns Returns true when the block's node was found, and so holds the text.
+   */
+  private commitBlockValue(block: HTMLElement, value: string): boolean {
+    const view: EditorView | null = this.editorView;
+    if (view === null) {
+      return false;
+    }
+    let found: number | null = null;
+    view.state.doc.descendants((node: ProseMirrorNode, position: number): boolean => {
+      if (found === null && node.isAtom && view.nodeDOM(position) === block) {
+        found = position;
+      }
+      return found === null;
+    });
+    if (found === null) {
+      return false;
+    }
+    const node: ProseMirrorNode | null = view.state.doc.nodeAt(found);
+    if (node !== null && node.attrs['value'] !== value) {
+      view.dispatch(view.state.tr.setNodeMarkup(found, undefined, { ...node.attrs, value }));
+    }
+    this.emitCurrentMarkdown();
+    return true;
+  }
+
+  /**
+   * Gets whether an open block editor holds text its block does not have yet.
+   * @param block The block being edited, or null.
+   * @param editor The block's editor, or null.
+   * @returns Returns true when the editor's text differs from the block's.
+   */
+  private blockEditorChanged(
+    block: HTMLElement | null,
+    editor: HTMLTextAreaElement | null,
+  ): boolean {
+    return block !== null && editor !== null && editor.value !== block.getAttribute('data-value');
   }
 
   /**
@@ -1163,7 +1264,13 @@ export class MarkdownEditor implements AfterViewInit, OnChanges, OnDestroy {
       textarea.addEventListener(type, stopPropagation);
     }
 
-    textarea.addEventListener('blur', onSave);
+    // Not while it is being closed: removing a focused textarea blurs it, and a cancel, or a reload
+    // taking the block away, would otherwise save the text it meant to drop.
+    textarea.addEventListener('blur', (): void => {
+      if (!this.closingBlockEditor) {
+        onSave();
+      }
+    });
     textarea.addEventListener('keydown', (event: KeyboardEvent): void => {
       if (event.key === 'Escape') {
         event.preventDefault();
@@ -1193,7 +1300,12 @@ export class MarkdownEditor implements AfterViewInit, OnChanges, OnDestroy {
     if (block === null || editor === null) {
       return;
     }
-    editor.remove();
+    this.closingBlockEditor = true;
+    try {
+      editor.remove();
+    } finally {
+      this.closingBlockEditor = false;
+    }
     const content: HTMLElement | null = block.querySelector<HTMLElement>(contentSelector);
     if (content !== null) {
       content.style.display = '';
@@ -1214,14 +1326,12 @@ export class MarkdownEditor implements AfterViewInit, OnChanges, OnDestroy {
   }
 
   /**
-   * Serialises the current document and emits it, suppressing the resulting input change.
+   * Serialises the current document and reports it as an edit, if it is one.
    */
   private emitCurrentMarkdown(): void {
     if (this.crepe === null) {
       return;
     }
-    const markdown: string = this.crepe.getMarkdown();
-    this.ignoreNextChange = true;
-    this.contentChange.emit(markdown);
+    this.report(this.crepe.getMarkdown());
   }
 }
