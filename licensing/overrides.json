@@ -121,11 +121,51 @@
     },
     {
       "name": "Hero Patterns",
-      "licence": "MIT",
-      "unverified": "Credited as MIT, (c) 2016 Alec Lomas, in _textures.scss; heropatterns.com may say CC BY 4.0 by Steve Schoger. To be confirmed in #1613.",
+      "licence": "CC-BY-4.0",
+      "accepted": "Background artwork: CC BY 4.0 asks only for attribution, which this notice gives. heropatterns.com states the licence and its author (#1613).",
       "homepage": "https://heropatterns.com",
       "scope": "artwork",
-      "copyright": "Copyright (c) 2016 Alec Lomas",
+      "notice": "The workspace background textures are Hero Patterns by Steve Schoger (https://heropatterns.com), licensed under the Creative Commons Attribution 4.0 International licence: https://creativecommons.org/licenses/by/4.0/. Studio uses each pattern as a mask, painted in the theme's colours."
+    },
+    {
+      "name": "KaTeX fonts",
+      "licence": "OFL-1.1",
+      "accepted": "Font: the SIL Open Font License lets the fonts be bundled with software provided their copyright notice and licence go with them, which this notice does (#1613).",
+      "repository": "https://github.com/KaTeX/KaTeX",
+      "homepage": "https://katex.org",
+      "scope": "artwork",
+      "versionFrom": "katex",
+      "notice": "The KaTeX_* math fonts that katex's stylesheet carries are licensed under the SIL Open Font License, Version 1.1, as each font file states; KaTeX's code is MIT and listed under katex.",
+      "copyright": "Copyright (c) 2009-2010, Design Science, Inc. (<www.mathjax.org>)\nCopyright (c) 2014-2018 Khan Academy (<www.khanacademy.org>),\nwith Reserved Font Names KaTeX_AMS, KaTeX_Caligraphic, KaTeX_Fraktur, KaTeX_Main, KaTeX_Math, KaTeX_SansSerif, KaTeX_Script, KaTeX_Size1, KaTeX_Size2, KaTeX_Size3, KaTeX_Size4 and KaTeX_Typewriter.",
+      "standardText": true
+    },
+    {
+      "name": "Phosphor Icons fonts",
+      "licence": "MIT",
+      "repository": "https://github.com/phosphor-icons/web",
+      "homepage": "https://phosphoricons.com",
+      "scope": "artwork",
+      "versionFrom": "@phosphor-icons/web",
+      "notice": "The Phosphor, Phosphor-Thin, Phosphor-Light, Phosphor-Bold, Phosphor-Fill and Phosphor-Duotone icon fonts, by Tobias Fried and Helena Zhang, come from @phosphor-icons/web, under its MIT licence.",
+      "texts": ["node_modules/@phosphor-icons/web/LICENSE"]
+    },
+    {
+      "name": "Monaco Editor grammars (C#, SCSS, HTML)",
+      "licence": "MIT",
+      "repository": "https://github.com/microsoft/monaco-editor",
+      "homepage": "https://microsoft.github.io/monaco-editor/",
+      "scope": "component",
+      "notice": "Studio's grammars for C# and SCSS are derived from Monaco Editor's, and its Svelte grammar from Monaco Editor's HTML grammar (src/shared/angular/services/monaco).",
+      "texts": ["node_modules/monaco-editor/LICENSE"]
+    },
+    {
+      "name": "Visual Studio Code Dark+ and Light+ colours",
+      "licence": "MIT",
+      "repository": "https://github.com/microsoft/vscode",
+      "homepage": "https://code.visualstudio.com",
+      "scope": "component",
+      "notice": "The editor's colours for types, functions, variables and constants are those of Visual Studio Code's Dark+ and Light+ themes.",
+      "copyright": "Copyright (c) 2015 - present Microsoft Corporation",
       "standardText": true
     }
   ]
