@@ -700,7 +700,14 @@ export class WorkspaceManager {
       if (buffer.length > 0) {
         await handle.read(buffer, 0, buffer.length, start);
       }
-      return { size, modified: stats.mtimeMs, offset: start, bytes: new Uint8Array(buffer) };
+      return {
+        size,
+        modified: stats.mtimeMs,
+        changed: stats.ctimeMs,
+        inode: stats.ino,
+        offset: start,
+        bytes: new Uint8Array(buffer),
+      };
     } catch (error: unknown) {
       logger.debug('WorkspaceManager', `Failed to read bytes from ${resolved}`, error);
       return null;

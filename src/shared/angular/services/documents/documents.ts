@@ -1097,6 +1097,8 @@ export class Documents implements UnsavedWorkSource {
     entry.hasBom.set(info.hasBom ?? false);
     entry.content.set(info.content);
     entry.original.set(info.content);
+    // What was last written is no longer the file's text, so the file going back to it is a change.
+    entry.lastWritten = null;
     this.syncTab(id);
     this.log.info('Documents', `Reopened '${entry.fileName()}' as ${encoding}`, id);
     return true;
@@ -1443,6 +1445,7 @@ export class Documents implements UnsavedWorkSource {
     }
     entry.content.set(content);
     entry.original.set(content);
+    entry.lastWritten = null;
     this.syncTab(id);
     this.log.info('Documents', `Reloaded '${entry.fileName()}' from disk`, id);
   }

@@ -50,7 +50,14 @@ function fakeBridge(): Bridge {
   return {
     invoke: <T>(channel: string, ...args: unknown[]): Promise<T> => {
       if (channel === (WorkspaceChannel.ReadBytes as string)) {
-        return Promise.resolve({ size: 4096, modified, offset: 0, bytes: new Uint8Array(1) } as T);
+        return Promise.resolve({
+          size: 4096,
+          modified,
+          changed: modified,
+          inode: 1,
+          offset: 0,
+          bytes: new Uint8Array(1),
+        } as T);
       }
       if (channel === (WorkspaceChannel.WritePieces as string)) {
         const [path, spans, added] = args as [string, readonly BinarySpan[], Uint8Array];
@@ -375,6 +382,20 @@ describe('ImageDocuments', () => {
     await flush();
 
     expect(document.revision()).toBe(1);
+    expect(TestBed.inject(FileConflicts).activeConflict()).toBeNull();
+  });
+
+  it('diskChange_thatIsItsOwnSave_dropsAQuestionStillWaiting (#1597)', async () => {
+    const { document } = await openLoaded('/ws/photo.png');
+    await document.apply({ kind: 'rotate', clockwise: true });
+    watchers.get('/ws/photo.png')?.();
+    await flush();
+    expect(TestBed.inject(FileConflicts).activeConflict()?.documentId).toBe('/ws/photo.png');
+
+    await document.save();
+    watchers.get('/ws/photo.png')?.();
+    await flush();
+
     expect(TestBed.inject(FileConflicts).activeConflict()).toBeNull();
   });
 

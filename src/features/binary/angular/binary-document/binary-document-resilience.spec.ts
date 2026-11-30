@@ -59,7 +59,18 @@ class FakeDisk {
     for (let index: number = 0; index < bytes.length; index += 1) {
       bytes[index] = this.byte(offset + index);
     }
-    return { size: this.size, modified: this.modified, offset, bytes };
+    return this.stamped(offset, bytes);
+  }
+
+  public stamped(offset: number, bytes: Uint8Array): BinaryChunk {
+    return {
+      size: this.size,
+      modified: this.modified,
+      changed: this.modified,
+      inode: 1,
+      offset,
+      bytes,
+    };
   }
 
   public async readBytes(
@@ -70,7 +81,7 @@ class FakeDisk {
     if (path.endsWith('.pdb')) {
       return this.companion === null
         ? null
-        : { size: this.companion.length, modified: 0, offset: 0, bytes: this.companion };
+        : { ...this.stamped(0, this.companion), size: this.companion.length };
     }
     this.reads += 1;
     if (this.failing) {
@@ -452,12 +463,7 @@ describe('BinaryDocumentEntry resilience', () => {
       disk.salt = 1;
 
       await entry.reloadFromDisk();
-      old?.finish({
-        size: disk.size,
-        modified: disk.modified,
-        offset: blockSize,
-        bytes: new Uint8Array(blockSize),
-      });
+      old?.finish(disk.stamped(blockSize, new Uint8Array(blockSize)));
       await Promise.resolve();
       await entry.readBytes(blockSize, 1);
 
@@ -842,6 +848,17 @@ describe('BinaryDocuments on-disk changes', () => {
 
     expect(conflicts.cleanReloads).toEqual([]);
     expect(conflicts.raised).toEqual([]);
+  });
+
+  it('theSavesOwnEcho_dropsAQuestionStillWaiting (#1597)', async () => {
+    documents.get(tab.id)?.overwrite(0, 9);
+    await documents.save(tab.id);
+
+    watch.listener?.();
+
+    await vi.waitFor((): void => {
+      expect(conflicts.cleared).toEqual([tab.id]);
+    });
   });
 
   it('anExternalChange_soonAfterASave_isNotMistakenForItsEcho (#1597)', async () => {

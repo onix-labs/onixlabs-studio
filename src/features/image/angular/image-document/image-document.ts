@@ -870,7 +870,13 @@ export class ImageDocuments implements UnsavedWorkSource {
    * @returns Returns a promise that resolves once the change is handled.
    */
   private async onDiskChange(document: ImageDocument): Promise<void> {
-    if ((await document.isOwnSaveEcho()) || this.documents.get(document.path) !== document) {
+    const echo: boolean = await document.isOwnSaveEcho();
+    if (this.documents.get(document.path) !== document) {
+      return;
+    }
+    if (echo) {
+      // The file is as the image last saved it: a question still waiting has nothing left to decide.
+      this.fileConflicts.clear(document.path);
       return;
     }
     const tabId: string = this.holdersOf(document)[0]?.tabId ?? '';

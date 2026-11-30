@@ -1,7 +1,9 @@
 import { BinaryChunk } from '@shared/api/workspace-channels';
 
 /**
- * Describes a file as it stands on disk, by its size and when it was last modified.
+ * Describes a file as it stands on disk: its size, when it was last modified and changed, and its
+ * inode. A write by another program moves at least one of them, even within one tick of a coarse
+ * modified-time clock when it replaces the file by a rename.
  */
 export interface FileStamp {
   /**
@@ -13,6 +15,16 @@ export interface FileStamp {
    * Gets when the file was last modified, in milliseconds since the epoch.
    */
   readonly modified: number;
+
+  /**
+   * Gets when the file's metadata last changed, in milliseconds since the epoch.
+   */
+  readonly changed: number;
+
+  /**
+   * Gets the file's inode.
+   */
+  readonly inode: number;
 }
 
 /**
@@ -72,23 +84,40 @@ export class SaveEcho {
     );
     this.known = current;
     const [before, now] = await Promise.all([known, current]);
-    return (
-      before !== null &&
-      now !== null &&
-      before.size === now.size &&
-      before.modified === now.modified
-    );
+    if (this.known !== current) {
+      // A save began while the file was being stamped, so the stamp may be of a half-written file:
+      // ask again once that save is stamped.
+      return this.isEcho();
+    }
+    return before !== null && now !== null && sameStamp(before, now);
   }
 }
 
 /**
- * Reads a file's stamp through a byte reader, the one call that answers its size and modified time.
+ * Determines whether two stamps describe the same file, unchanged.
+ * @param left The one stamp.
+ * @param right The other stamp.
+ * @returns Returns true when every part of the stamps matches.
+ */
+function sameStamp(left: FileStamp, right: FileStamp): boolean {
+  return (
+    left.size === right.size &&
+    left.modified === right.modified &&
+    left.changed === right.changed &&
+    left.inode === right.inode
+  );
+}
+
+/**
+ * Reads a file's stamp through a byte reader, the one call that answers it.
  * @param read Reads a window of the file's bytes.
  * @returns Returns a reader of the file's stamp.
  */
 export function stampFromBytes(read: () => Promise<BinaryChunk | null>): FileStampReader {
   return async (): Promise<FileStamp | null> => {
     const chunk: BinaryChunk | null = await read().catch((): null => null);
-    return chunk === null ? null : { size: chunk.size, modified: chunk.modified };
+    return chunk === null
+      ? null
+      : { size: chunk.size, modified: chunk.modified, changed: chunk.changed, inode: chunk.inode };
   };
 }

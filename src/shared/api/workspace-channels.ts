@@ -181,6 +181,18 @@ export interface BinaryChunk {
   readonly modified: number;
 
   /**
+   * Gets when the file's metadata last changed, in milliseconds since the epoch. Moves on with any
+   * write, including one replaced by a rename, where the modified time may be carried over.
+   */
+  readonly changed: number;
+
+  /**
+   * Gets the file's inode (its file index on Windows), which a write by temporary file and rename
+   * replaces.
+   */
+  readonly inode: number;
+
+  /**
    * Gets the absolute offset of the first returned byte. Clamped to the file size, so it may be less
    * than the requested offset when the request began past the end of the file.
    */

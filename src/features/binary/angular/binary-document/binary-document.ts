@@ -1386,7 +1386,16 @@ export class BinaryDocuments implements UnsavedWorkSource {
    */
   private async onDiskChange(tabId: string): Promise<void> {
     const entry: BinaryDocumentEntry | undefined = this.entries.get(tabId);
-    if (entry === undefined || (await entry.isOwnSaveEcho()) || this.entries.get(tabId) !== entry) {
+    if (entry === undefined) {
+      return;
+    }
+    const echo: boolean = await entry.isOwnSaveEcho();
+    if (this.entries.get(tabId) !== entry) {
+      return;
+    }
+    if (echo) {
+      // The file is as the document last saved it: a question still waiting has nothing left to decide.
+      this.fileConflicts.clear(tabId);
       return;
     }
     if (!entry.dirty()) {

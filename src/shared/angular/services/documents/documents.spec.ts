@@ -759,6 +759,23 @@ describe('Documents, with files on disk (#1236)', () => {
     expect(TestBed.inject(FileConflicts).activeConflict()).toBeNull();
   });
 
+  it('theFileGoingBackToAnEarlierSave_afterAReload_isAChange (#1597)', async () => {
+    settings.set('textEditor.global.insertFinalNewline', true);
+    const tab: Tab = documents.openFileInfo(SAMPLE_FILE, 'markdown');
+    // A markdown document keeps the text it saves; only the file gains the final newline.
+    documents.setLanguage(tab.id, 'markdown');
+    documents.setContent(tab.id, 'saved');
+    await documents.save(tab.id);
+    expect(written).toEqual(['saved\n']);
+
+    watchers.get(SAMPLE_FILE.path)?.({ ...SAMPLE_FILE, content: 'theirs' });
+    documents.setContent(tab.id, 'theirs, then typed');
+    // The earlier save's file, written back by something else (a checkout, say).
+    watchers.get(SAMPLE_FILE.path)?.({ ...SAMPLE_FILE, content: 'saved\n' });
+
+    expect(TestBed.inject(FileConflicts).activeConflict()).toMatchObject({ documentId: tab.id });
+  });
+
   it('aPendingConflict_clears_whenTheFileComesBackIntoLine (#1597)', () => {
     const tab: Tab = documents.openFileInfo(SAMPLE_FILE, 'code');
     const conflicts: FileConflicts = TestBed.inject(FileConflicts);
