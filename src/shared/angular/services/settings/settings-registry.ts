@@ -2111,7 +2111,7 @@ export const SETTINGS_REGISTRY: readonly SectionDef[] = [
         visibleWhen: { key: 'display.graphicsAcceleration', equals: ['full'] },
         title: 'Workspace Texture',
         description:
-          'A pattern tiled behind the workspace panes, painted in the accent colour. Patterns from Hero Patterns.',
+          'A pattern tiled behind the workspace panes, painted in the accent colour. Patterns from Hero Patterns by Steve Schoger (CC BY 4.0).',
         control: {
           kind: 'select',
           options: [

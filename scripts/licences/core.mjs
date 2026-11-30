@@ -296,12 +296,15 @@ export function createLicensing(overridesFile = join(REPO, 'licensing', 'overrid
     if (component.unverified !== undefined) {
       warnings.push(`${component.name}: ${component.unverified}`);
     }
+    // The notice travels into the list as well as the notices: it is the credit the About dialog shows
+    // for a font or artwork, which CC BY asks to reach the user (#1613).
     return {
       name: component.name,
       version,
       licence: component.licence,
       repository: component.repository ?? null,
       homepage: component.homepage ?? null,
+      ...(component.notice === undefined ? {} : { notice: component.notice }),
       scopes: [component.scope],
       texts,
     };

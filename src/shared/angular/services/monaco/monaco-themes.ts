@@ -90,7 +90,9 @@ export function defineThemes(monaco: typeof MonacoApi | undefined, accentSelecti
   const lightSelection: string = accent ?? gray200;
 
   // Colour the standard semantic token types (and matching grammar tokens) so types, members, and
-  // parameters are distinguished, not just keywords. Mirrors the VS Code Dark+/Light+ palettes.
+  // parameters are distinguished, not just keywords. Mirrors the VS Code Dark+/Light+ palettes
+  // (https://github.com/microsoft/vscode, MIT, Copyright (c) 2015 - present Microsoft Corporation),
+  // credited in licensing/overrides.json and so in the third-party notices (#1613).
   const semanticRules: (light: boolean) => MonacoApi.editor.ITokenThemeRule[] = (
     light: boolean,
   ): MonacoApi.editor.ITokenThemeRule[] => {
