@@ -15,7 +15,14 @@ import { StudioConfig } from '@shared/angular/services/studio/studio-config';
 import { Log } from '@shared/angular/services/log/log';
 import { ConfigureDialog } from '@shared/angular/services/configure-dialog/configure-dialog';
 import { WorkspaceCapabilities } from '@shared/angular/services/workspace/workspace-capabilities';
-import { RunBeforeRun, RunConfiguration, RunDebugConsole } from '@shared/api/studio';
+import {
+  OPEN_PRINTED_ADDRESS,
+  RunBeforeRun,
+  RunConfiguration,
+  RunDebugConsole,
+} from '@shared/api/studio';
+import { SYSTEM_BROWSER, webAddress, type BrowserInfo } from '@shared/api/browsers';
+import { Browsers } from '@shared/angular/services/browsers/browsers';
 import { Icon } from '@shared/angular/icons/icon';
 import { Modal } from '@shared/angular/components/modal/modal';
 import { ModalContent } from '@shared/angular/components/modal/modal-content';
@@ -83,6 +90,12 @@ const BUILD_STEP_KINDS: ReadonlySet<string> = new Set<string>(['dotnet', 'cpp', 
  */
 const GROUP_PREFIX: string = 'group:';
 const CONFIGURATION_PREFIX: string = 'config:';
+
+/**
+ * Says what a configuration opens in a browser as it runs, for the Open Browser choice: nothing, the
+ * first address its program prints, or an address of its own.
+ */
+type OpenBrowserMode = '' | 'printed' | 'address';
 
 /**
  * The run-configuration Configure dialog: a master-detail editor over the active workspace's `.studio`
@@ -406,6 +419,83 @@ export class ConfigureDialogPanel {
   ];
 
   /**
+   * Holds the browsers found on the machine, which a configuration can open its address in.
+   */
+  private readonly browsers: Browsers = inject(Browsers);
+
+  /**
+   * Holds the configurations whose Open Browser is set to an address not yet typed: the choice is
+   * shown while the field is still empty.
+   */
+  private readonly addressModes: WritableSignal<ReadonlySet<string>> = signal<ReadonlySet<string>>(
+    new Set<string>(),
+  );
+
+  /**
+   * Gets the Open Browser choice's label.
+   */
+  protected readonly openBrowserLabel: string = $localize`:Run configuration field, what opens in a browser as the configuration runs:Open Browser`;
+
+  /**
+   * Gets the address field's label.
+   */
+  protected readonly openBrowserAddressLabel: string = $localize`:Run configuration field, the web address opened in a browser once the program is up:Address`;
+
+  /**
+   * Gets the browser choice's label.
+   */
+  protected readonly browserLabel: string = $localize`:Run configuration field, the browser the configuration's address opens in:Browser`;
+
+  /**
+   * Lists the Open Browser choices.
+   */
+  protected readonly openBrowserOptions: readonly DropdownOption[] = [
+    { value: '', label: $localize`:Open Browser choice, open nothing:Off` },
+    {
+      value: OPEN_PRINTED_ADDRESS,
+      label: $localize`:Open Browser choice, the first address on this computer that the program prints, as dev servers do once they are listening:First Address the Program Prints`,
+    },
+    {
+      value: 'address',
+      label: $localize`:Open Browser choice, an address typed below:This Address`,
+    },
+  ];
+
+  /**
+   * Gets the selected configuration's Open Browser choice.
+   */
+  protected readonly openBrowserMode: Signal<OpenBrowserMode> = computed((): OpenBrowserMode => {
+    const configuration: RunConfiguration | null = this.selected();
+    if (configuration === null) {
+      return '';
+    }
+    if (configuration.openBrowser === OPEN_PRINTED_ADDRESS) {
+      return 'printed';
+    }
+    return configuration.openBrowser !== undefined || this.addressModes().has(configuration.id)
+      ? 'address'
+      : '';
+  });
+
+  /**
+   * Gets the browsers the configuration's address can open in: Settings' choice, the system's default,
+   * and each browser found.
+   */
+  protected readonly browserOptions: Signal<readonly DropdownOption[]> = computed(
+    (): readonly DropdownOption[] => [
+      {
+        value: '',
+        label: $localize`:Run configuration browser choice, the one Settings › Browser names:As in Settings`,
+      },
+      {
+        value: SYSTEM_BROWSER,
+        label: $localize`:Run configuration browser choice, the operating system's default browser:System Default`,
+      },
+      ...this.browsers.detected().map(browserOption),
+    ],
+  );
+
+  /**
    * Gets whether the selected configuration presents its terminal in its own window.
    */
   protected readonly isWindowPresentation: Signal<boolean> = computed(
@@ -714,11 +804,61 @@ export class ConfigureDialogPanel {
   }
 
   /**
+   * Applies the Open Browser choice. An address keeps the one typed, if any, until it is typed.
+   * @param mode The choice.
+   */
+  protected onOpenBrowserMode(mode: string): void {
+    const configuration: RunConfiguration | null = this.selected();
+    if (configuration === null) {
+      return;
+    }
+    this.addressModes.update((ids: ReadonlySet<string>): ReadonlySet<string> => {
+      const next: Set<string> = new Set<string>(ids);
+      if (mode === 'address') {
+        next.add(configuration.id);
+      } else {
+        next.delete(configuration.id);
+      }
+      return next;
+    });
+    if (mode === OPEN_PRINTED_ADDRESS) {
+      this.patch({ openBrowser: OPEN_PRINTED_ADDRESS });
+    } else if (mode === 'address') {
+      this.patch({
+        openBrowser:
+          configuration.openBrowser === OPEN_PRINTED_ADDRESS
+            ? undefined
+            : configuration.openBrowser,
+      });
+    } else {
+      this.patch({ openBrowser: undefined, browser: undefined });
+    }
+  }
+
+  /**
+   * Applies the typed address. It is kept as typed while the dialog is open and made a web address
+   * when the configurations are saved.
+   * @param address The address.
+   */
+  protected onOpenBrowserAddress(address: string): void {
+    const trimmed: string = address.trim();
+    this.patch({ openBrowser: trimmed.length > 0 ? trimmed : undefined });
+  }
+
+  /**
+   * Applies the browser choice.
+   * @param browser The browser's identifier, or the empty string for Settings' choice.
+   */
+  protected onBrowser(browser: string): void {
+    this.patch({ browser: browser.length > 0 ? browser : undefined });
+  }
+
+  /**
    * Persists the draft configurations and closes the dialog.
    */
   protected onSave(): void {
     this.log.info('workspace.run', 'Run configurations saved', this.draft().length);
-    void this.studio.saveRunConfigurations(this.draft());
+    void this.studio.saveRunConfigurations(this.draft().map(withWebAddress));
     this.dialog.close();
   }
 
@@ -744,4 +884,32 @@ export class ConfigureDialogPanel {
       ),
     );
   }
+}
+
+/**
+ * Offers a browser found on the machine as a choice.
+ * @param browser The browser.
+ * @returns Returns the choice.
+ */
+function browserOption(browser: BrowserInfo): DropdownOption {
+  return { value: browser.id, label: browser.name };
+}
+
+/**
+ * Makes a configuration's typed Open Browser address a web address: `localhost:5173` is read as
+ * `http://localhost:5173/`, and an address that is still not one is dropped rather than saved.
+ * @param configuration The configuration as edited.
+ * @returns Returns the configuration as saved.
+ */
+export function withWebAddress(configuration: RunConfiguration): RunConfiguration {
+  const typed: string | undefined = configuration.openBrowser;
+  if (typed === undefined || typed === OPEN_PRINTED_ADDRESS) {
+    return configuration;
+  }
+  const address: string | undefined =
+    webAddress(typed) ??
+    (/^[a-z][a-z0-9+.-]*:\/\//i.test(typed) ? undefined : webAddress(`http://${typed}`));
+  return address === undefined
+    ? { ...configuration, openBrowser: undefined, browser: undefined }
+    : { ...configuration, openBrowser: address };
 }

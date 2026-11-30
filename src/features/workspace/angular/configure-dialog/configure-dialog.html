@@ -167,6 +167,39 @@
               />
             </app-setting-row>
 
+            @if (!isDebug()) {
+              <app-dropdown
+                [label]="openBrowserLabel"
+                [options]="openBrowserOptions"
+                [value]="openBrowserMode()"
+                [fullWidth]="true"
+                data-testid="configure-open-browser"
+                (valueChange)="onOpenBrowserMode($event)"
+              />
+
+              @if (openBrowserMode() === 'address') {
+                <app-text-field
+                  variant="floating"
+                  [label]="openBrowserAddressLabel"
+                  [value]="configuration.openBrowser ?? ''"
+                  placeholder="http://localhost:5173/"
+                  data-testid="configure-open-browser-address"
+                  (valueChange)="onOpenBrowserAddress($event)"
+                />
+              }
+
+              @if (openBrowserMode() !== '') {
+                <app-dropdown
+                  [label]="browserLabel"
+                  [options]="browserOptions()"
+                  [value]="configuration.browser ?? ''"
+                  [fullWidth]="true"
+                  data-testid="configure-browser"
+                  (valueChange)="onBrowser($event)"
+                />
+              }
+            }
+
             <app-setting-row label="Debug" description="Run under the debugger">
               <app-toggle [checked]="isDebug()" (checkedChange)="onModeChange($event)" />
             </app-setting-row>

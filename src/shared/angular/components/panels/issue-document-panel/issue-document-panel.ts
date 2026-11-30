@@ -37,6 +37,7 @@ import { IssueActions } from '@shared/angular/services/issues/issue-actions';
 import { IssueAgent } from '@shared/angular/services/issues/issue-agent';
 import { IssueStore, OpenIssue } from '@shared/angular/services/issues/issue-store';
 import { Shell } from '@shared/angular/services/shell/shell';
+import { Browsers } from '@shared/angular/services/browsers/browsers';
 import { Chip } from '@shared/angular/components/chip/chip';
 
 /**
@@ -83,6 +84,11 @@ export class IssueDocumentPanel {
    * Holds the shell seam the issue is opened in a browser through.
    */
   private readonly shell: Shell = inject(Shell);
+
+  /**
+   * Holds the browsers the issue can open in just this once (Browse With).
+   */
+  private readonly browsers: Browsers = inject(Browsers);
 
   /**
    * Holds the seam that starts a conversation about this issue, shared with the rail's row menu.
@@ -202,6 +208,7 @@ export class IssueDocumentPanel {
         icon: Icon.OPEN_EXTERNAL,
         disabled: !hasUrl,
       },
+      { ...this.browsers.browseWithItem(), disabled: !hasUrl },
       { id: MENU_COPY_LINK, label: 'Copy Link', icon: Icon.COPY, disabled: !hasUrl },
     ];
   });
@@ -252,8 +259,9 @@ export class IssueDocumentPanel {
     if (url.length === 0) {
       return;
     }
-    if (id === MENU_OPEN_IN_BROWSER) {
-      void this.shell.openExternal(url);
+    const browser: string | undefined = this.browsers.browserOfMenuChoice(id);
+    if (id === MENU_OPEN_IN_BROWSER || browser !== undefined) {
+      void this.shell.openExternal(url, 'content', browser);
     } else if (id === MENU_COPY_LINK) {
       void navigator.clipboard.writeText(url).catch((): void => undefined);
     }

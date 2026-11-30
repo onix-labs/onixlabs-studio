@@ -31,6 +31,7 @@ import { Log } from '@shared/angular/services/log/log';
 import { Settings } from '@shared/angular/services/settings/settings';
 import { TerminalConfirmation } from '@shared/angular/services/terminal-confirmation/terminal-confirmation';
 import { Shell } from '@shared/angular/services/shell/shell';
+import { Browsers } from '@shared/angular/services/browsers/browsers';
 import { TerminalBridge } from '@shared/angular/services/terminal-bridge/terminal-bridge';
 import {
   TERMINAL_PATH_LINKS,
@@ -176,6 +177,11 @@ export class Terminal implements AfterViewInit, OnDestroy {
    * opens only web addresses, so the terminal never launches anything itself.
    */
   private readonly shellService: Shell = inject(Shell);
+
+  /**
+   * Holds the browsers a link can open in just this once (Browse With).
+   */
+  private readonly browsers: Browsers = inject(Browsers);
 
   /**
    * Holds what links the file paths this terminal prints, or null outside a view that has somewhere
@@ -340,8 +346,9 @@ export class Terminal implements AfterViewInit, OnDestroy {
   private cwdCache: { readonly at: number; readonly cwd: Promise<string | null> } | null = null;
 
   /**
-   * Resolves the rows of the right-click menu: for a link, open it and copy what it points at
-   * (choosing a browser for a link waits on #1060); for the terminal, Copy, Paste, Clear and Find.
+   * Resolves the rows of the right-click menu: for a link, open it (in the browser Settings chooses,
+   * or another just this once with Browse With) and copy what it points at; for the terminal, Copy,
+   * Paste, Clear and Find.
    * @param data The trigger's data: what was right-clicked.
    * @returns Returns the rows.
    */
@@ -377,6 +384,7 @@ export class Terminal implements AfterViewInit, OnDestroy {
     return target.kind === 'url'
       ? [
           { id: 'open', label: 'Open Link' },
+          this.browsers.browseWithItem(),
           { id: 'copy', label: 'Copy Link Address' },
         ]
       : [
@@ -1407,6 +1415,11 @@ export class Terminal implements AfterViewInit, OnDestroy {
     queueMicrotask((): void => {
       if (choice.id === 'open') {
         this.openLink(target);
+        return;
+      }
+      const browser: string | undefined = this.browsers.browserOfMenuChoice(choice.id);
+      if (browser !== undefined && target.kind === 'url') {
+        void this.shellService.openExternal(target.url, 'content', browser);
         return;
       }
       void this.writeClipboard(target.kind === 'url' ? target.url : target.path);

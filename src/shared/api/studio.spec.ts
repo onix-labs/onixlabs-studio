@@ -140,6 +140,32 @@ describe('parseWorkspace', () => {
     };
     expect(parseWorkspace(JSON.parse(serializeWorkspace(workspace)))).toEqual(workspace);
   });
+
+  it('parse_readsOpenBrowserAndItsBrowser_andDropsForeignValues', () => {
+    const parsed: StudioWorkspace = parseWorkspace({
+      runConfigurations: [
+        { id: 'a', name: 'A', providerKind: 'node', openBrowser: 'printed', browser: 'firefox' },
+        { id: 'b', name: 'B', providerKind: 'node', openBrowser: 'http://localhost:5173' },
+        { id: 'c', name: 'C', providerKind: 'node', openBrowser: 'file:///etc/passwd' },
+        { id: 'd', name: 'D', providerKind: 'node', openBrowser: true, browser: '/bin/sh' },
+      ],
+    });
+    expect(
+      parsed.runConfigurations.map((configuration: RunConfiguration): string =>
+        [configuration.openBrowser ?? '-', configuration.browser ?? '-'].join(' '),
+      ),
+    ).toEqual(['printed firefox', 'http://localhost:5173/ -', '- -', '- -']);
+  });
+
+  it('openBrowser_roundTripsThroughSerialization', () => {
+    const workspace: StudioWorkspace = {
+      version: STUDIO_SCHEMA_VERSION,
+      runConfigurations: [
+        { ...config('a', 'A'), openBrowser: 'http://localhost:5173/', browser: 'edge' },
+      ],
+    };
+    expect(parseWorkspace(JSON.parse(serializeWorkspace(workspace)))).toEqual(workspace);
+  });
 });
 
 describe('parseUser', () => {

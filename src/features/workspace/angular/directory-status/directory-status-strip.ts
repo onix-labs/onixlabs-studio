@@ -20,6 +20,7 @@ import { DirectoryListing } from '@shared/api/workspace-channels';
 import { Workspace } from '@shared/angular/services/workspace/workspace';
 import { WorktreeSession } from '@features/workspace/angular/worktree/worktree-session';
 import { LiveServerSession } from '@features/workspace/angular/live-server/live-server-session';
+import { Browsers } from '@shared/angular/services/browsers/browsers';
 import type { LiveServerInfo } from '@shared/api/live-server-channels';
 
 /**
@@ -74,6 +75,11 @@ export class DirectoryStatusStrip {
    * Holds the view's live server, whose chip shows while it runs (#1062).
    */
   private readonly liveServer: LiveServerSession = inject(LiveServerSession);
+
+  /**
+   * Holds the browsers the Live Server's address can open in just this once (Browse With).
+   */
+  private readonly browsers: Browsers = inject(Browsers);
 
   /**
    * Holds what the user decided about the open folder, read again whenever a decision changes.
@@ -135,6 +141,7 @@ export class DirectoryStatusStrip {
                 label: $localize`:Opens the Live Server's address in the browser:Open in Browser`,
                 icon: Icon.LIVE_SERVER,
               },
+              this.browsers.browseWithItem(),
               {
                 id: LIVE_SERVER_COPY,
                 label: $localize`:Copies the Live Server's address:Copy Address`,
@@ -159,6 +166,11 @@ export class DirectoryStatusStrip {
    * @param id The chosen row.
    */
   private chooseLiveServer(id: string): void {
+    const browser: string | undefined = this.browsers.browserOfMenuChoice(id);
+    if (browser !== undefined) {
+      void this.liveServer.openAddress(browser);
+      return;
+    }
     switch (id) {
       case LIVE_SERVER_OPEN:
         void this.liveServer.openAddress();

@@ -1,0 +1,31 @@
+<div class="browser-choice">
+  <app-setting-row [label]="browserTitle" [description]="browserDescription">
+    <app-dropdown
+      [ariaLabel]="browserTitle"
+      [options]="options()"
+      [value]="choice()"
+      data-testid="browser-choice"
+      (valueChange)="choose($event)"
+    />
+  </app-setting-row>
+
+  @if (choice() === 'custom') {
+    <app-setting-row [label]="pathTitle" [description]="pathDescription">
+      <app-button
+        variant="solid"
+        [icon]="Icon.FOLDER_OPEN"
+        [label]="chooseLabel"
+        data-testid="browser-path-choose"
+        (click)="pick()"
+      />
+    </app-setting-row>
+    <app-text-field
+      class="browser-choice__path"
+      placeholder="/Applications/Firefox.app"
+      [ariaLabel]="pathLabel"
+      [value]="customPath()"
+      data-testid="browser-path"
+      (valueChange)="type($event)"
+    />
+  }
+</div>
