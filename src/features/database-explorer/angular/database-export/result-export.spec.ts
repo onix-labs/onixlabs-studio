@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { inflateRawSync } from 'node:zlib';
 import { DatabaseValue, ResultColumn } from '@shared/api/database-engine-protocol';
-import { toJson, toCsv, toMarkdown, toTsv, toXlsx } from './result-export';
+import { toCellText, toCsv, toJson, toMarkdown, toTsv, toXlsx, uniqueNames } from './result-export';
 
 /**
  * One file read back out of a zip archive.
@@ -235,6 +235,49 @@ describe('toCsv options', () => {
   it('writes a NULL as the text chosen', () => {
     expect(toCsv(columns, [[null, 2]], { nullText: 'NULL' })).toBe('a,b\r\nNULL,2\r\n');
   });
+
+  it('writes a formula as it was sent when the guard is turned off', () => {
+    expect(toCsv(columns, [['=1+1', '@x']], { guardFormulas: false })).toBe('a,b\r\n=1+1,@x\r\n');
+  });
+});
+
+describe('toCsv formula guard', () => {
+  it('defusesTextAFormulaWouldStartWith_withAnApostrophe', () => {
+    expect(
+      toCsv([{ name: 'v' }], [['=SUM(A1)'], ['+1'], ['-2+3'], ['@cmd'], ['plain'], ['a=b']]),
+    ).toBe("v\r\n'=SUM(A1)\r\n'+1\r\n'-2+3\r\n'@cmd\r\nplain\r\na=b\r\n");
+  });
+
+  it('defusesALeadingTabOrCarriageReturn_quotingTheFieldThatHoldsIt', () => {
+    expect(toCsv([{ name: 'v' }], [['\t=1'], ['\r=1']])).toBe('v\r\n\'\t=1\r\n"\'\r=1"\r\n');
+  });
+
+  it('leavesNumbersBigIntegersAndBooleansAlone_evenWhenNegative', () => {
+    expect(
+      toCsv(
+        [{ name: 'a' }, { name: 'b' }, { name: 'c' }],
+        [[-5, { type: 'bigint', value: '-9007199254740993' }, false]],
+      ),
+    ).toBe('a,b,c\r\n-5,-9007199254740993,false\r\n');
+  });
+
+  it('defusesAColumnNameToo', () => {
+    expect(toCsv([{ name: '=cmd' }], [])).toBe("'=cmd\r\n");
+  });
+});
+
+describe('toCsv text', () => {
+  it('keepsUnicodeAsItIs', () => {
+    expect(toCsv([{ name: 'naïve' }], [['日本語 😀'], ['Ærøskøbing']])).toBe(
+      'naïve\r\n日本語 😀\r\nÆrøskøbing\r\n',
+    );
+  });
+
+  it('writesABinaryValueInHex', () => {
+    expect(toCsv([{ name: 'b' }], [[{ type: 'bytes', size: 3, preview: '00ff10' }]])).toBe(
+      'b\r\n0x00ff10 (3 bytes)\r\n',
+    );
+  });
 });
 
 describe('toMarkdown', () => {
@@ -257,6 +300,26 @@ describe('toMarkdown', () => {
   it('writesANullAsTheTextItIsGiven', () => {
     expect(toMarkdown(COLUMNS, [[1, null]], 'NULL')).toContain('| 1 | NULL |');
   });
+
+  it('escapesAColumnNameAsItDoesACell', () => {
+    expect(toMarkdown([{ name: 'a|b' }], [])).toBe('| a\\|b |\n| --- |\n');
+  });
+
+  it('turnsEveryKindOfLineBreakIntoABreakTag', () => {
+    expect(toMarkdown([{ name: 'v' }], [['a\r\nb\rc\nd']])).toContain('| a<br>b<br>c<br>d |');
+  });
+
+  it('withNoRows_isTheHeaderAndDividerAlone', () => {
+    expect(toMarkdown(COLUMNS, [])).toBe('| id | name |\n| --- | --- |\n');
+  });
+
+  it('withNoColumns_isEmpty', () => {
+    expect(toMarkdown([], [])).toBe('');
+  });
+
+  it('keepsUnicodeAsItIs', () => {
+    expect(toMarkdown([{ name: '名前' }], [['😀']])).toBe('| 名前 |\n| --- |\n| 😀 |\n');
+  });
 });
 
 describe('toTsv', () => {
@@ -273,11 +336,113 @@ describe('toTsv', () => {
     // The format cannot quote one, and either would shift every cell after it.
     expect(toTsv(COLUMNS, [[1, 'a\tb\r\nc']])).toBe('id\tname\n1\ta b c\n');
   });
+
+  it('leavesTheHeaderOutWhenAsked', () => {
+    expect(toTsv(COLUMNS, [[1, 'Ada']], '', false)).toBe('1\tAda\n');
+  });
+
+  it('writesANullAsTheTextItIsGiven_andLeavesAFormulaAsItIs', () => {
+    // A copy is exactly what the grid holds: the CSV export's guard is no part of it.
+    expect(toTsv(COLUMNS, [[null, '=1+1']], 'NULL', false)).toBe('NULL\t=1+1\n');
+  });
+});
+
+describe('toCellText', () => {
+  it('writesAValueAsTheGridShowsIt_andANullAsTheTextItIsGiven', () => {
+    expect(toCellText('a\tb')).toBe('a\tb');
+    expect(toCellText({ type: 'bigint', value: '12345678901234567890' })).toBe(
+      '12345678901234567890',
+    );
+    expect(toCellText(null)).toBe('');
+    expect(toCellText(null, 'NULL')).toBe('NULL');
+  });
 });
 
 describe('toJson', () => {
   it('writes one object per row, a NULL staying null', () => {
     const text: string = toJson([{ name: 'a' }, { name: 'b' }], [[1, null]]);
     expect(JSON.parse(text)).toEqual([{ a: 1, b: null }]);
+  });
+
+  it('keepsNumbersAndBooleansTyped_andWritesWhatANumberCannotHoldAsAString', () => {
+    const text: string = toJson(
+      [{ name: 'n' }, { name: 'f' }, { name: 'b' }, { name: 'big' }, { name: 'dec' }],
+      [[42, 1.5, true, { type: 'bigint', value: '9007199254740993' }, '12345.678900000000001']],
+    );
+
+    expect(JSON.parse(text)).toEqual([
+      { n: 42, f: 1.5, b: true, big: '9007199254740993', dec: '12345.678900000000001' },
+    ]);
+    // The big integer is a string in the file, not a number rounded on the way in.
+    expect(text).toContain('"big": "9007199254740993"');
+  });
+
+  it('writesANumberJsonHasNoLiteralFor_asAString', () => {
+    expect(
+      JSON.parse(
+        toJson([{ name: 'a' }, { name: 'b' }, { name: 'c' }], [[NaN, Infinity, -Infinity]]),
+      ),
+    ).toEqual([{ a: 'NaN', b: 'Infinity', c: '-Infinity' }]);
+  });
+
+  it('writesBinaryInHex_andADateAsTheEngineSentIt', () => {
+    expect(
+      JSON.parse(
+        toJson(
+          [{ name: 'small' }, { name: 'large' }, { name: 'when' }],
+          [
+            [
+              { type: 'bytes', size: 3, preview: '00ff10' },
+              { type: 'bytes', size: 40, preview: '01'.repeat(16) },
+              { type: 'temporal', value: '2026-11-30T23:00:00Z' },
+            ],
+          ],
+        ),
+      ),
+    ).toEqual([
+      { small: '0x00ff10', large: `0x${'01'.repeat(16)}…`, when: '2026-11-30T23:00:00Z' },
+    ]);
+  });
+
+  it('givesARepeatedColumnNameASuffix_soNoValueIsLost', () => {
+    expect(
+      JSON.parse(toJson([{ name: 'id' }, { name: 'id' }, { name: 'id' }], [[1, 2, 3]])),
+    ).toEqual([{ id: 1, id_2: 2, id_3: 3 }]);
+  });
+
+  it('keepsNestedValuesAsJson', () => {
+    expect(
+      JSON.parse(
+        toJson(
+          [{ name: 'j' }, { name: 'l' }],
+          [
+            [
+              { type: 'json', value: { a: [1, 'x'] } },
+              { type: 'list', items: [1, null, 'é'] },
+            ],
+          ],
+        ),
+      ),
+    ).toEqual([{ j: { a: [1, 'x'] }, l: [1, null, 'é'] }]);
+  });
+
+  it('keepsUnicodeAsItIs', () => {
+    const text: string = toJson([{ name: '名前' }], [['😀 café']]);
+
+    expect(text).toContain('"名前": "😀 café"');
+  });
+
+  it('withNoRows_isAnEmptyArray', () => {
+    expect(toJson(COLUMNS, [])).toBe('[]\n');
+  });
+});
+
+describe('uniqueNames', () => {
+  it('keepsTheFirstOfANameAndSuffixesEachRepeat', () => {
+    expect(uniqueNames(['a', 'b', 'a', 'a'])).toEqual(['a', 'b', 'a_2', 'a_3']);
+  });
+
+  it('skipsASuffixAnotherColumnAlreadyHas', () => {
+    expect(uniqueNames(['a', 'a', 'a_2'])).toEqual(['a', 'a_3', 'a_2']);
   });
 });

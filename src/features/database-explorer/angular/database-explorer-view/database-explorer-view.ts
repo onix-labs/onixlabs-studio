@@ -106,6 +106,7 @@ import {
 } from '../database-explorer-commands/database-explorer-commands';
 import { ConnectionDialogTab, DatabasePrompts } from '../database-prompts/database-prompts';
 import { DatabaseQueryOpener } from '../database-query-opener/database-query-opener';
+import { ExportFormat } from '../database-export/result-export';
 import { DatabaseCompletions } from '../database-completions/database-completions';
 import { DatabaseSelection, DatabaseWorkspace } from '../database-workspace/database-workspace';
 
@@ -288,6 +289,22 @@ export class DatabaseExplorerView implements OnInit, OnDestroy, DatabaseExplorer
       !this.workspace.running().has(id) &&
       !this.workspace.explaining().has(id)
     );
+  });
+
+  /**
+   * Gets whether the open query has a result set to export, as its panel reports it.
+   */
+  public readonly canExport: Signal<boolean> = computed((): boolean => {
+    const id: string | null = this.openQueryId();
+    return id !== null && (this.opener.results(id)?.canExport() ?? false);
+  });
+
+  /**
+   * Gets whether the open query's grid has selected rows to copy, as its panel reports it.
+   */
+  public readonly canCopy: Signal<boolean> = computed((): boolean => {
+    const id: string | null = this.openQueryId();
+    return id !== null && (this.opener.results(id)?.canCopy() ?? false);
   });
 
   /**
@@ -546,6 +563,28 @@ export class DatabaseExplorerView implements OnInit, OnDestroy, DatabaseExplorer
     const id: string | null = this.openQueryId();
     if (id !== null) {
       this.opener.runStatement(id);
+    }
+  }
+
+  /**
+   * Exports the open query's result set showing, as its panel's menu would.
+   * @param format The file format.
+   */
+  public exportResult(format: ExportFormat): void {
+    const id: string | null = this.openQueryId();
+    if (id !== null) {
+      this.opener.results(id)?.exportResult(format);
+    }
+  }
+
+  /**
+   * Copies the open query's selected rows, as its panel's menu would.
+   * @param header Whether a header row of the column names comes first.
+   */
+  public copyRows(header: boolean): void {
+    const id: string | null = this.openQueryId();
+    if (id !== null) {
+      this.opener.results(id)?.copyRows(header);
     }
   }
 

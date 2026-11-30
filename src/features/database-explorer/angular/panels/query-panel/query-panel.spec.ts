@@ -39,7 +39,10 @@ import {
   DatabaseCompletions,
   QueryCompletion,
 } from '../../database-completions/database-completions';
-import { DatabaseQueryOpener } from '../../database-query-opener/database-query-opener';
+import {
+  DatabaseQueryOpener,
+  QueryResultActions,
+} from '../../database-query-opener/database-query-opener';
 import { DatabaseWorkspace } from '../../database-workspace/database-workspace';
 import { QueryPanel } from './query-panel';
 import { DockState } from '@shared/angular/services/dock-layout/dock-state';
@@ -429,6 +432,7 @@ describe('QueryPanel', () => {
   let client: FakeClient;
   let attached: string[];
   let explainers: Map<string, (analyze: boolean) => void>;
+  let resultActions: Map<string, QueryResultActions>;
   let completions: FakeCompletions;
   let monacoApi: FakeMonacoApi;
   let files: FakeFileSystem;
@@ -454,6 +458,9 @@ describe('QueryPanel', () => {
     readonly tab: () => 'results' | 'messages';
     readonly moreItems: () => readonly MenuItem[];
     onMoreAction(id: string): void;
+    readonly gridMenuFor: (data: unknown) => readonly MenuItem[];
+    onGridMenu(choice: { id: string; data: unknown }): void;
+    onCellContextMenu(row: TableRow): void;
     onText(text: string): void;
     setConnection(id: string): void;
     setDatabase(name: string): void;
@@ -504,6 +511,7 @@ describe('QueryPanel', () => {
     client = new FakeClient();
     attached = [];
     explainers = new Map<string, (analyze: boolean) => void>();
+    resultActions = new Map<string, QueryResultActions>();
     completions = new FakeCompletions();
     monacoApi = new FakeMonacoApi();
     files = new FakeFileSystem();
@@ -531,6 +539,10 @@ describe('QueryPanel', () => {
             attachExplain: (id: string, explain: (analyze: boolean) => void): (() => void) => {
               explainers.set(id, explain);
               return (): void => void explainers.delete(id);
+            },
+            attachResults: (id: string, actions: QueryResultActions): (() => void) => {
+              resultActions.set(id, actions);
+              return (): void => void resultActions.delete(id);
             },
           },
         },
@@ -885,6 +897,7 @@ describe('QueryPanel', () => {
       ['Export to JSON', true],
       ['Export to Markdown', true],
       ['Copy Selected Rows', true],
+      ['Copy Selected Rows with Headers', true],
     ]);
   });
 
@@ -955,7 +968,178 @@ describe('QueryPanel', () => {
       expect(writeText).toHaveBeenCalled();
     });
 
-    expect(writeText).toHaveBeenCalledWith('id\tname\n1\tAda\n2\t\n');
+    expect(writeText).toHaveBeenCalledWith('1\tAda\n2\t\n');
+  });
+
+  it('copySelectedRowsWithHeaders_startsWithTheColumnNames', async () => {
+    await ranQuery();
+    const writeText: ReturnType<typeof vi.fn> = vi.fn((): Promise<void> => Promise.resolve());
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } });
+    panel().onRowSelect({ row: { id: '1', data: {} }, toggle: false, range: false });
+
+    panel().onMoreAction('copy-rows-headers');
+    await vi.waitFor((): void => {
+      expect(writeText).toHaveBeenCalled();
+    });
+
+    expect(writeText).toHaveBeenCalledWith('id\tname\n2\t\n');
+  });
+
+  it('gridMenu_onACell_offersCopyValueTheRowCopiesAndAnExportSubmenu', async () => {
+    await ranQuery();
+    panel().onCellContextMenu({ id: '0', data: {} });
+
+    const items: readonly MenuItem[] = panel().gridMenuFor({ row: '0', column: 1 });
+
+    expect(
+      items
+        .filter((item: MenuItem): boolean => item.separator !== true)
+        .map((item: MenuItem): readonly [string, boolean | undefined] => [
+          item.label,
+          item.disabled,
+        ]),
+    ).toEqual([
+      ['Copy Value', false],
+      ['Copy Selected Rows', false],
+      ['Copy Selected Rows with Headers', false],
+      ['Export', false],
+    ]);
+    expect(items.at(-1)?.children?.map((item: MenuItem): string => item.id)).toEqual([
+      'export-csv',
+      'export-xlsx',
+      'export-json',
+      'export-markdown',
+    ]);
+  });
+
+  it('gridMenu_onARowNumber_offersNoCopyValue', async () => {
+    await ranQuery();
+
+    const labels: readonly string[] = panel()
+      .gridMenuFor('0')
+      .map((item: MenuItem): string => item.label);
+
+    expect(labels).not.toContain('Copy Value');
+    expect(labels).toContain('Export');
+  });
+
+  it('cellContextMenu_outsideTheSelection_selectsThatRowAlone', async () => {
+    await ranQuery();
+    panel().onRowSelect({ row: { id: '0', data: {} }, toggle: false, range: false });
+
+    panel().onCellContextMenu({ id: '1', data: {} });
+
+    expect([...panel().selectedRows()]).toEqual(['1']);
+  });
+
+  it('cellContextMenu_insideTheSelection_keepsIt', async () => {
+    await ranQuery();
+    panel().onRowSelect({ row: { id: '0', data: {} }, toggle: false, range: false });
+    panel().onRowSelect({ row: { id: '1', data: {} }, toggle: true, range: false });
+
+    panel().onCellContextMenu({ id: '1', data: {} });
+
+    expect([...panel().selectedRows()].sort()).toEqual(['0', '1']);
+  });
+
+  it('copyValue_putsTheOneCellOnTheClipboard_aNullAsTheCsvNullText', async () => {
+    await ranQuery();
+    const writeText: ReturnType<typeof vi.fn> = vi.fn((): Promise<void> => Promise.resolve());
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } });
+
+    panel().onGridMenu({ id: 'copy-cell', data: { row: '0', column: 1 } });
+    await vi.waitFor((): void => {
+      expect(writeText).toHaveBeenCalledTimes(1);
+    });
+    TestBed.inject(Settings).set('databaseExplorer.csvNull', 'text');
+    TestBed.inject(Settings).set('databaseExplorer.nullText', 'NULL');
+    panel().onGridMenu({ id: 'copy-cell', data: { row: '1', column: 1 } });
+    await vi.waitFor((): void => {
+      expect(writeText).toHaveBeenCalledTimes(2);
+    });
+
+    expect(writeText.mock.calls).toEqual([['Ada'], ['NULL']]);
+  });
+
+  it('copyValue_whenTheClipboardRefuses_saysSo', async () => {
+    await ranQuery();
+    const writeText: ReturnType<typeof vi.fn> = vi.fn((): Promise<void> =>
+      Promise.reject(new Error('denied')),
+    );
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } });
+
+    panel().onGridMenu({ id: 'copy-cell', data: { row: '0', column: 0 } });
+    await vi.waitFor((): void => {
+      expect(notes).toHaveLength(1);
+    });
+
+    expect(notes[0]).toMatchObject({ severity: 'error', title: 'The value could not be copied' });
+  });
+
+  it('gridMenu_anExportItem_exportsAsTheToolStripsDoes', async () => {
+    await ranQuery();
+
+    panel().onGridMenu({ id: 'export-json', data: { row: '0', column: 0 } });
+    await vi.waitFor((): void => {
+      expect(notes).toHaveLength(1);
+    });
+
+    expect(files.dialogs).toEqual(['Users.json']);
+    expect(JSON.parse(files.writes[0]?.content ?? '')).toEqual([
+      { id: 1, name: 'Ada' },
+      { id: 2, name: null },
+    ]);
+  });
+
+  it('theRibbon_exportsAndCopiesThisQuerysResults_onceThereAreAny', async () => {
+    const query: DatabaseQuery = await ranQuery();
+    const actions: QueryResultActions | undefined = resultActions.get(query.id);
+    const writeText: ReturnType<typeof vi.fn> = vi.fn((): Promise<void> => Promise.resolve());
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } });
+
+    expect(actions?.canExport()).toBe(true);
+    expect(actions?.canCopy()).toBe(false);
+
+    panel().onRowSelect({ row: { id: '0', data: {} }, toggle: false, range: false });
+    expect(actions?.canCopy()).toBe(true);
+
+    actions?.copyRows(true);
+    actions?.exportResult('md');
+    await vi.waitFor((): void => {
+      expect(notes).toHaveLength(1);
+    });
+
+    expect(writeText).toHaveBeenCalledWith('id\tname\n1\tAda\n');
+    expect(files.dialogs).toEqual(['Users.md']);
+  });
+
+  it('exportToCsv_defusesAFormula_unlessTheGuardIsTurnedOff', async () => {
+    client.outcome = {
+      ...client.outcome,
+      resultSets: [
+        {
+          ...client.outcome.resultSets[0],
+          rows: [[-1, '=HYPERLINK("x")']],
+          totalRows: 1,
+        },
+      ],
+    };
+    await ranQuery();
+
+    panel().onMoreAction('export-csv');
+    await vi.waitFor((): void => {
+      expect(notes).toHaveLength(1);
+    });
+    TestBed.inject(Settings).set('databaseExplorer.csvFormulaGuard', false);
+    panel().onMoreAction('export-csv');
+    await vi.waitFor((): void => {
+      expect(notes).toHaveLength(2);
+    });
+
+    expect(files.writes.map((write: { content: string }): string => write.content)).toEqual([
+      'id,name\r\n-1,"\'=HYPERLINK(""x"")"\r\n',
+      'id,name\r\n-1,"=HYPERLINK(""x"")"\r\n',
+    ]);
   });
 
   it('exportToCsv_writesEveryRowWithAByteOrderMarkAndSaysSo', async () => {

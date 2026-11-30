@@ -4,6 +4,7 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import { RibbonStripMenuButton } from '@shared/angular/components/ribbon-strip/ribbon-strip-menu-button/ribbon-strip-menu-button';
 import { Icon } from '@shared/angular/icons/icon';
+import { ExportFormat } from '../database-export/result-export';
 import { AppMenu } from '@shared/angular/services/app-menu/app-menu';
 import { MenuContribution, MenuEntry } from '@shared/angular/services/app-menu/app-menu-model';
 import {
@@ -21,6 +22,8 @@ import { DatabaseExplorerRibbon } from './database-explorer-ribbon';
 interface DatabaseExplorerRibbonInternals {
   onSaveVariant(id: string): void;
   onExplainVariant(id: string): void;
+  onExportVariant(id: string): void;
+  onCopyVariant(id: string): void;
 }
 
 /**
@@ -44,6 +47,24 @@ class RecordingHandler implements DatabaseExplorerCommandHandler {
   public readonly locked: WritableSignal<boolean> = signal<boolean>(false);
   public readonly manualTransactions: WritableSignal<boolean> = signal<boolean>(false);
   public readonly transactionOpen: WritableSignal<boolean> = signal<boolean>(false);
+  public readonly canExport: WritableSignal<boolean> = signal<boolean>(false);
+  public readonly canCopy: WritableSignal<boolean> = signal<boolean>(false);
+
+  /**
+   * Records an export.
+   * @param format The format.
+   */
+  public exportResult(format: ExportFormat): void {
+    this.calls.push(`export:${format}`);
+  }
+
+  /**
+   * Records a copy of the selected rows.
+   * @param header Whether a header row came first.
+   */
+  public copyRows(header: boolean): void {
+    this.calls.push(header ? 'copyRowsWithHeader' : 'copyRows');
+  }
 
   /**
    * Records an execute.
@@ -304,12 +325,12 @@ describe('DatabaseExplorerRibbon', () => {
     TestBed.tick();
   });
 
-  it('groups_whenRendered_areFileConnectionQueryAndTools', () => {
+  it('groups_whenRendered_areFileConnectionQueryResultsAndTools', () => {
     const titles: readonly string[] = Array.from(host.querySelectorAll('.ribbon-group__title')).map(
       (title: Element): string => title.textContent?.trim() ?? '',
     );
 
-    expect(titles).toEqual(['File', 'Connection', 'Query', 'Tools']);
+    expect(titles).toEqual(['File', 'Connection', 'Query', 'Results', 'Tools']);
   });
 
   it('connectionGroup_whenRendered_offersNewConnectRefreshAndEdit', () => {
@@ -408,6 +429,36 @@ describe('DatabaseExplorerRibbon', () => {
     internals.onExplainVariant('explain-analyze');
 
     expect(handler.calls).toEqual(['explain', 'explainAnalyze']);
+  });
+
+  it('resultsGroup_whenRendered_offersExportAndCopy_bothDisabledWithNoResult', () => {
+    expect(labels('Results')).toEqual(['Export', 'Copy']);
+    expect(button('Results', 'Export').disabled).toBe(true);
+    expect(button('Results', 'Copy').disabled).toBe(true);
+  });
+
+  it('export_whenPressed_writesCsv_andItsDropdownChoosesTheFormat', () => {
+    handler.canExport.set(true);
+    refresh();
+
+    button('Results', 'Export').click();
+    internals.onExportVariant('export-xlsx');
+    internals.onExportVariant('export-json');
+    internals.onExportVariant('export-md');
+
+    expect(button('Results', 'Copy').disabled).toBe(true);
+    expect(handler.calls).toEqual(['export:csv', 'export:xlsx', 'export:json', 'export:md']);
+  });
+
+  it('copy_onceRowsAreSelected_copiesThem_andItsDropdownAddsTheHeaders', () => {
+    handler.canExport.set(true);
+    handler.canCopy.set(true);
+    refresh();
+
+    button('Results', 'Copy').click();
+    internals.onCopyVariant('copy-headers');
+
+    expect(handler.calls).toEqual(['copyRows', 'copyRowsWithHeader']);
   });
 
   it('databaseMenu_explain_followsTheRibbonsExplain', () => {
