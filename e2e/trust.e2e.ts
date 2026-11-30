@@ -4,7 +4,13 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { ElectronApplication, Locator, Page } from '@playwright/test';
 import { expect, test } from './fixtures';
-import { answerTrustPrompt, explorerRow, openFolderFromWelcome, trustPrompt } from './helpers';
+import {
+  answerTrustPrompt,
+  explorerRow,
+  isModalWindow,
+  openFolderFromWelcome,
+  trustPrompt,
+} from './helpers';
 import type { CloneOutcome } from '../src/shared/api/clone-channels';
 import {
   FAKE_LANGUAGE_SERVER_ID,
@@ -139,6 +145,32 @@ interface Placement {
    * Gets how far its top is from where centring over that window puts it.
    */
   readonly offsetY: number;
+
+  /**
+   * Gets whether it is no wider and no taller than that window.
+   */
+  readonly fits: boolean;
+}
+
+/**
+ * Resolves the welcome screen's window, among the modal windows open.
+ * @param app The launched application.
+ * @returns Returns the welcome screen's window.
+ */
+async function welcomeScreen(app: ElectronApplication): Promise<Page> {
+  let found: Page | undefined;
+  await expect
+    .poll(async (): Promise<boolean> => {
+      for (const window of app.windows().filter(isModalWindow)) {
+        if ((await window.locator('.welcome__title').count()) > 0) {
+          found = window;
+          return true;
+        }
+      }
+      return false;
+    })
+    .toBe(true);
+  return found!;
 }
 
 test.describe('a clone through Studio (#1504)', () => {
@@ -193,7 +225,13 @@ test.describe('a clone through Studio (#1504)', () => {
         );
         const parent: Electron.BrowserWindow | null = question?.getParentWindow() ?? null;
         if (question === undefined || parent === null) {
-          return { bounds: '', parentVisible: false, offsetX: Infinity, offsetY: Infinity };
+          return {
+            bounds: '',
+            parentVisible: false,
+            offsetX: Infinity,
+            offsetY: Infinity,
+            fits: false,
+          };
         }
         const inner: Electron.Rectangle = question.getBounds();
         const outer: Electron.Rectangle = parent.getBounds();
@@ -202,6 +240,7 @@ test.describe('a clone through Studio (#1504)', () => {
           parentVisible: parent.isVisible(),
           offsetX: Math.abs(inner.x + inner.width / 2 - (outer.x + outer.width / 2)),
           offsetY: Math.abs(inner.y + inner.height / 2 - (outer.y + outer.height / 2)),
+          fits: inner.width <= outer.width && inner.height <= outer.height,
         };
       }, 'Do you trust this repository?');
     let previous: string = '';
@@ -219,6 +258,12 @@ test.describe('a clone through Studio (#1504)', () => {
     expect(placement.parentVisible).toBe(true);
     expect(placement.offsetX).toBeLessThanOrEqual(2);
     expect(placement.offsetY).toBeLessThanOrEqual(2);
+    // Sized against, and blurring, the welcome screen it sits over rather than the hidden main
+    // window that raised it (#1583).
+    expect(placement.fits).toBe(true);
+    const welcome: Page = await welcomeScreen(app);
+    await expect(welcome.locator('app-modal-backdrop')).toHaveClass(/modal-backdrop--raised/);
+    await expect(page.locator('app-modal-backdrop.modal-backdrop--raised')).toHaveCount(0);
 
     // Down, not press: the question closes on the key going down, and a press would then send its
     // release to a window already gone.
@@ -226,5 +271,6 @@ test.describe('a clone through Studio (#1504)', () => {
 
     expect(await cloned).toMatchObject({ ok: false, cancelled: true });
     expect(fs.existsSync(destination)).toBe(false);
+    await expect(welcome.locator('app-modal-backdrop')).not.toHaveClass(/modal-backdrop--raised/);
   });
 });

@@ -30,6 +30,10 @@ import {
 } from '@shared/angular/components/modal-window-host/modal-window-host';
 import { ModalBackdrop } from '@shared/angular/services/modal-backdrop/modal-backdrop';
 import {
+  ModalBackdrops,
+  WindowBackdrop,
+} from '@shared/angular/services/modal-backdrop/modal-backdrops';
+import {
   ModalWindow,
   ModalWindows,
   ModalWindowSize,
@@ -96,9 +100,16 @@ export class Modal implements OnDestroy {
   private readonly windows: ModalWindows = inject(ModalWindows);
 
   /**
-   * Holds the backdrop of the window this modal is raised from, dimmed while the modal is open.
+   * Holds the backdrop of the window this modal is raised from, dimmed while the modal is open —
+   * unless the main process placed the modal over another window, whose backdrop is dimmed instead.
    */
   private readonly backdrop: ModalBackdrop = inject(ModalBackdrop);
+
+  /**
+   * Holds every window's backdrop, for a modal the main process placed over a window other than the
+   * one it was raised from (#1583).
+   */
+  private readonly backdrops: ModalBackdrops = inject(ModalBackdrops);
 
   /**
    * Holds the document this modal was declared in — the main window's, or a pop-out window's when
@@ -321,7 +332,8 @@ export class Modal implements OnDestroy {
 
   /**
    * Mounts the modal's content in an opened window and wires the window's own behaviour: dimming the
-   * window behind, sizing to the content, dismissal on Escape, and dismissal when the window closes.
+   * window behind (the one the main process placed it over, see {@link moveOver}), sizing to the
+   * content, dismissal on Escape, and dismissal when the window closes.
    * @param window The opened modal window.
    * @param content The content to render in it.
    * @param owner The window the modal was raised from.
@@ -361,9 +373,15 @@ export class Modal implements OnDestroy {
     // A freestanding modal has nothing behind it to dim: the window it was raised from is hidden.
     // Otherwise the window behind dims, and clicking it dismisses this modal exactly as clicking
     // beside the panel used to.
-    const lower: () => void = this.freestanding()
-      ? (): void => undefined
-      : this.backdrop.raise((): void => this.requestDismiss());
+    const presented: PresentedModal = {
+      window,
+      host,
+      observer: null,
+      over: owner,
+      lower: this.freestanding()
+        ? (): void => undefined
+        : this.backdrop.raise((): void => this.requestDismiss()),
+    };
 
     // Escape closes a dismissable modal from its own window; the raising window's handler cannot
     // see key presses delivered to another window.
@@ -385,13 +403,16 @@ export class Modal implements OnDestroy {
         return;
       }
       window.fit(
-        this.requestedWidth(owner),
-        this.clamp(measured, this.available(owner).height, this.minHeight(), this.maxHeight()),
+        this.requestedWidth(presented.over),
+        this.clamp(
+          measured,
+          this.available(presented.over).height,
+          this.minHeight(),
+          this.maxHeight(),
+        ),
       );
     };
-    const observer: ResizeObserver | null = this.expandable()
-      ? null
-      : this.observeContent(window, measure);
+    presented.observer = this.expandable() ? null : this.observeContent(window, measure);
     if (!this.expandable()) {
       window.view.requestAnimationFrame(measure);
     }
@@ -401,8 +422,8 @@ export class Modal implements OnDestroy {
     window.view.requestAnimationFrame((): void => this.focusInitial(window));
 
     window.onClosed((): void => {
-      observer?.disconnect();
-      lower();
+      presented.observer?.disconnect();
+      presented.lower();
       this.applicationRef.detachView(host.hostView);
       host.destroy();
       if (this.presented?.window === window) {
@@ -416,7 +437,48 @@ export class Modal implements OnDestroy {
       }
     });
 
-    return { window, host, observer, lower };
+    // The main process decides which window a modal sits over, and it is not always the one that
+    // raised it: the welcome screen, when the main window that raised it is hidden behind it, or the
+    // Studio window the user is in (#1587). Once it says, the dimming and the sizing move there.
+    if (!this.freestanding()) {
+      window.standIn().then(
+        (name: string | null): void => this.moveOver(presented, name, measure),
+        (error: unknown): void =>
+          this.log.warn('Modal', 'Could not ask which window the modal sits over', error),
+      );
+    }
+
+    return presented;
+  }
+
+  /**
+   * Moves a modal's dimming and sizing to the window the main process placed it over, when that is
+   * not the window it was raised from (#1583): that window's backdrop is raised in place of the
+   * raising window's, and the modal is sized again against it, so it neither outgrows nor is held
+   * smaller than the window the user sees behind it.
+   * @param presented The presented modal.
+   * @param name The name of the window it sits over, or null when it sits over the window that
+   * raised it.
+   * @param measure The callback re-fitting a measured modal's window to its content.
+   */
+  private moveOver(presented: PresentedModal, name: string | null, measure: () => void): void {
+    if (name === null || this.presented !== presented) {
+      // Over the window that raised it, as it was dimmed and sized; or closed before the answer came.
+      return;
+    }
+    const standIn: WindowBackdrop | null = this.backdrops.named(name);
+    if (standIn === null || standIn.view === presented.over) {
+      return;
+    }
+    this.log.info('Modal', `Modal '${this.ariaLabel() ?? 'dialog'}' sits over another window`);
+    presented.lower();
+    presented.lower = standIn.backdrop.raise((): void => this.requestDismiss());
+    presented.over = standIn.view;
+    if (this.expandable()) {
+      presented.window.fit(this.requestedWidth(standIn.view), this.requestedHeight(standIn.view));
+    } else {
+      measure();
+    }
   }
 
   /**
@@ -484,7 +546,7 @@ export class Modal implements OnDestroy {
   /**
    * Computes the width the modal window opens at: the caller's width, held within its stated bounds
    * and the space available to it.
-   * @param owner The window the modal is raised from.
+   * @param owner The window the modal sits over.
    * @returns Returns the width in CSS pixels.
    */
   private requestedWidth(owner: Window): number {
@@ -496,7 +558,7 @@ export class Modal implements OnDestroy {
    * Computes the height the modal window opens at: the caller's height when it states one, the room
    * a filling modal is given, or — for a measured one — a modest share of the space available,
    * which the first measurement corrects before the window is seen at that size.
-   * @param owner The window the modal is raised from.
+   * @param owner The window the modal sits over.
    * @returns Returns the height in CSS pixels.
    */
   private requestedHeight(owner: Window): number {
@@ -510,12 +572,13 @@ export class Modal implements OnDestroy {
   }
 
   /**
-   * Gets the space a modal window may occupy. A parented modal is held within the window it was
-   * raised over; a free-standing one has no window behind it, so it is held within the display
+   * Gets the space a modal window may occupy. A parented modal is held within the window it sits
+   * over; a free-standing one has no window behind it, so it is held within the display
    * instead (its opener is hidden, and may be far smaller than the modal standing in for it). The
    * display is measured in screen pixels, so it is divided by the Interface Zoom to say how many CSS
    * pixels fit on it.
-   * @param owner The window the modal is raised from.
+   * @param owner The window the modal sits over: the one that raised it, or the one the main process
+   * placed it over instead.
    * @returns Returns the available width and height in CSS pixels.
    */
   private available(owner: Window): { width: number; height: number } {
@@ -756,12 +819,18 @@ interface PresentedModal {
   readonly host: ComponentRef<ModalWindowHost>;
 
   /**
-   * Gets the observer keeping the window fitted to its content, or null when the window offers none.
+   * Holds the observer keeping the window fitted to its content, or null when the window offers none.
    */
-  readonly observer: ResizeObserver | null;
+  observer: ResizeObserver | null;
 
   /**
-   * Gets the disposer lowering the backdrop over the raising window.
+   * Holds the window the modal sits over, which it is sized against: the window that raised it, until
+   * the main process says it placed the modal over another (see `Modal.moveOver`).
    */
-  readonly lower: () => void;
+  over: Window;
+
+  /**
+   * Holds the disposer lowering the backdrop over the window the modal sits over.
+   */
+  lower: () => void;
 }

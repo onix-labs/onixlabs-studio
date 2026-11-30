@@ -170,6 +170,13 @@ export class WindowManager {
   private readonly childWindows: Map<string, BrowserWindow> = new Map<string, BrowserWindow>();
 
   /**
+   * Holds, by the name each modal window was opened with, the name of the window it was placed over
+   * instead of the window that raised it (see {@link modalStandIn}). Only modals placed elsewhere are
+   * recorded; each entry goes when its modal closes.
+   */
+  private readonly modalStandIns: Map<string, string> = new Map<string, string>();
+
+  /**
    * Holds the application-supplied options.
    */
   private readonly options: WindowManagerOptions;
@@ -539,11 +546,14 @@ export class WindowManager {
    * the pending parent is always the one the next adoption consumes.
    * @param features The raw features string of the window-open request.
    * @param opener The window the modal was raised from, or null when it could not be resolved.
+   * @param name The name the modal window is being opened with, under which the window it is placed
+   * over is recorded for {@link modalStandIn}.
    * @returns Returns the constructor options for the modal window.
    */
   public modalWindowOptions(
     features: string,
     opener: BrowserWindow | null,
+    name: string = '',
   ): Electron.BrowserWindowConstructorOptions {
     logger.trace('WindowManager.modalWindowOptions', 'building modal options', features);
     const resizable: boolean = parseFeatureFlag(features, 'resizable', false);
@@ -557,6 +567,7 @@ export class WindowManager {
       ? null
       : (this.focusedPopout(opener) ?? this.visibleStandIn(opener));
     this.pendingModalParent = unparented ? null : (standIn ?? opener);
+    this.recordModalStandIn(name, standIn);
     // A modal may state its own resize bounds; otherwise it may shrink to the size of a short
     // confirmation and has no ceiling but the display.
     const stated: { width: number; height: number } = parseNamedSize(features, 'min') ?? {
@@ -718,6 +729,59 @@ export class WindowManager {
       .map((entry: RegisteredWindow<BrowserWindow>): BrowserWindow => entry.window)
       .filter((window: BrowserWindow): boolean => !window.isDestroyed() && window.isVisible());
     return modals.at(-1) ?? null;
+  }
+
+  /**
+   * Records the window a modal window is placed over instead of the window that raised it, by name,
+   * so the renderer can blur that window and size the modal against it (see {@link modalStandIn}).
+   * @param name The name the modal window is being opened with.
+   * @param standIn The window it is placed over, or null when it sits over the window that raised it.
+   */
+  private recordModalStandIn(name: string, standIn: BrowserWindow | null): void {
+    if (!CHILD_WINDOW_NAME_PATTERN.test(name)) {
+      return;
+    }
+    const standInName: string | null = standIn === null ? null : this.childName(standIn);
+    if (standInName === null) {
+      this.modalStandIns.delete(name);
+    } else {
+      this.modalStandIns.set(name, standInName);
+    }
+  }
+
+  /**
+   * Names the window a modal window was placed over instead of the window that raised it (#1583):
+   * the welcome screen, when the main window that raised the modal is hidden behind it, or the Studio
+   * window the user is in (#1587). The renderer that raised the modal cannot tell — it asked for the
+   * modal over its own window — so it asks here, and blurs and sizes against the window named.
+   * @param name The name the modal window was opened with.
+   * @returns Returns the name of the window it sits over, or null when it sits over the window that
+   * raised it, stands free, or is not a modal window this manager knows.
+   */
+  public modalStandIn(name: unknown): string | null {
+    if (typeof name !== 'string' || !CHILD_WINDOW_NAME_PATTERN.test(name)) {
+      return null;
+    }
+    const standIn: string | undefined = this.modalStandIns.get(name);
+    if (standIn === undefined) {
+      return null;
+    }
+    const window: BrowserWindow | undefined = this.childWindows.get(standIn);
+    return window === undefined || window.isDestroyed() ? null : standIn;
+  }
+
+  /**
+   * Finds the name a pop-out or modal window was opened with.
+   * @param window The window.
+   * @returns Returns its name, or null when it was not opened with one (the main window).
+   */
+  private childName(window: BrowserWindow): string | null {
+    for (const [name, child] of this.childWindows) {
+      if (child === window) {
+        return name;
+      }
+    }
+    return null;
   }
 
   /**
@@ -1055,6 +1119,7 @@ export class WindowManager {
     window.on('closed', (): void => {
       logger.info('WindowManager.adoptModalWindow', 'modal window closed');
       this.registry.remove(entry.id);
+      this.modalStandIns.delete(name);
     });
     if (parent !== null && !parent.isDestroyed() && parent.isVisible()) {
       logger.debug('WindowManager.adoptModalWindow', 'parenting modal to its opener');
