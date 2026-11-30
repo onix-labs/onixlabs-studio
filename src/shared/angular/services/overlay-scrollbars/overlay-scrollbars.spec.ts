@@ -51,6 +51,22 @@ describe('OverlayScrollbars', () => {
     expect(child().querySelector('.app-scrollbars')).toBeNull();
   });
 
+  it('forgetsAChildWindow_evenWhenItsDestroyedWindowRefusesTheDetach', () => {
+    service.attach(child());
+    const view: Window | null = child().defaultView;
+    if (view === null) {
+      throw new Error('The frame has no window');
+    }
+    view.removeEventListener = (): never => {
+      throw new DOMException('Blocked a frame from accessing a destroyed window.', 'SecurityError');
+    };
+
+    expect((): void => service.detach(child())).toThrow();
+
+    // Forgotten, so a second detach has nothing left to dispose.
+    expect((): void => service.detach(child())).not.toThrow();
+  });
+
   it('stopsDrawingEverywhere_withTheInjector', () => {
     service.attach(child());
 

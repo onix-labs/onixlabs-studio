@@ -22,7 +22,13 @@ export function watchChildWindowClosed(child: Window, listener: () => void): () 
 
   const stop: () => void = (): void => {
     clearInterval(poll);
-    child.removeEventListener('pagehide', onPageHide);
+    try {
+      child.removeEventListener('pagehide', onPageHide);
+    } catch {
+      // A window already destroyed refuses access to its members, so this throws a SecurityError.
+      // Its listeners went with it, so there is nothing to remove; letting the error escape would
+      // skip the listener below, and the opener would never learn the window had closed.
+    }
   };
 
   const notify: () => void = (): void => {
