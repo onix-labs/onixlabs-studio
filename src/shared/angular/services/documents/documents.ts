@@ -1097,6 +1097,8 @@ export class Documents implements UnsavedWorkSource {
     entry.hasBom.set(info.hasBom ?? false);
     entry.content.set(info.content);
     entry.original.set(info.content);
+    // What was last written is no longer the file's text, so the file going back to it is a change.
+    entry.lastWritten = null;
     this.syncTab(id);
     this.log.info('Documents', `Reopened '${entry.fileName()}' as ${encoding}`, id);
     return true;
@@ -1404,7 +1406,15 @@ export class Documents implements UnsavedWorkSource {
       });
       return;
     }
-    if (entry.content() === info.content || entry.lastWritten === info.content) {
+    // The file holding the open copy, what was last written or what was last loaded or saved is no
+    // change: the last is Studio's own save echoing after the user typed on (#1597). A question still
+    // waiting about an earlier change has nothing left to decide.
+    if (
+      entry.content() === info.content ||
+      entry.lastWritten === info.content ||
+      entry.original() === info.content
+    ) {
+      this.fileConflicts.clear(id);
       return;
     }
     if (!entry.document.dirty()) {
@@ -1435,6 +1445,7 @@ export class Documents implements UnsavedWorkSource {
     }
     entry.content.set(content);
     entry.original.set(content);
+    entry.lastWritten = null;
     this.syncTab(id);
     this.log.info('Documents', `Reloaded '${entry.fileName()}' from disk`, id);
   }

@@ -745,6 +745,58 @@ describe('Documents, with files on disk (#1236)', () => {
     expect(documents.get(tab.id)?.content()).toBe('mine');
     expect(TestBed.inject(FileConflicts).activeConflict()?.unedited).toBeUndefined();
   });
+
+  it('typingStraightAfterASave_isNotAConflict_whenTheSaveEchoes (#1597)', async () => {
+    const tab: Tab = documents.openFileInfo(SAMPLE_FILE, 'code');
+    documents.setContent(tab.id, 'saved');
+    await documents.save(tab.id);
+
+    // The user types before the watcher reports Studio's own write.
+    documents.setContent(tab.id, 'saved, then typed');
+    watchers.get(SAMPLE_FILE.path)?.({ ...SAMPLE_FILE, content: 'saved' });
+
+    expect(documents.get(tab.id)?.content()).toBe('saved, then typed');
+    expect(TestBed.inject(FileConflicts).activeConflict()).toBeNull();
+  });
+
+  it('theFileGoingBackToAnEarlierSave_afterAReload_isAChange (#1597)', async () => {
+    settings.set('textEditor.global.insertFinalNewline', true);
+    const tab: Tab = documents.openFileInfo(SAMPLE_FILE, 'markdown');
+    // A markdown document keeps the text it saves; only the file gains the final newline.
+    documents.setLanguage(tab.id, 'markdown');
+    documents.setContent(tab.id, 'saved');
+    await documents.save(tab.id);
+    expect(written).toEqual(['saved\n']);
+
+    watchers.get(SAMPLE_FILE.path)?.({ ...SAMPLE_FILE, content: 'theirs' });
+    documents.setContent(tab.id, 'theirs, then typed');
+    // The earlier save's file, written back by something else (a checkout, say).
+    watchers.get(SAMPLE_FILE.path)?.({ ...SAMPLE_FILE, content: 'saved\n' });
+
+    expect(TestBed.inject(FileConflicts).activeConflict()).toMatchObject({ documentId: tab.id });
+  });
+
+  it('aPendingConflict_clears_whenTheFileComesBackIntoLine (#1597)', () => {
+    const tab: Tab = documents.openFileInfo(SAMPLE_FILE, 'code');
+    const conflicts: FileConflicts = TestBed.inject(FileConflicts);
+    documents.setContent(tab.id, 'mine');
+
+    watchers.get(SAMPLE_FILE.path)?.({ ...SAMPLE_FILE, content: 'theirs' });
+    expect(conflicts.activeConflict()).toMatchObject({ documentId: tab.id });
+
+    // Put back as it was opened.
+    watchers.get(SAMPLE_FILE.path)?.({ ...SAMPLE_FILE });
+    expect(conflicts.activeConflict()).toBeNull();
+    expect(documents.get(tab.id)?.content()).toBe('mine');
+
+    watchers.get(SAMPLE_FILE.path)?.({ ...SAMPLE_FILE, content: 'theirs' });
+    expect(conflicts.activeConflict()).toMatchObject({ documentId: tab.id });
+
+    // Or made to match the open copy.
+    watchers.get(SAMPLE_FILE.path)?.({ ...SAMPLE_FILE, content: 'mine' });
+    expect(conflicts.activeConflict()).toBeNull();
+    expect(documents.get(tab.id)?.content()).toBe('mine');
+  });
 });
 
 describe('Documents, in an encoding (#1236)', () => {

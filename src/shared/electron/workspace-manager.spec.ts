@@ -792,6 +792,17 @@ describe('WorkspaceManager', () => {
       expect(chunk.size).toBe(ONE_MEGABYTE + 10);
     });
 
+    it('readBytes_answersTheFilesStamp (#1597)', async () => {
+      const file: string = inWorkspace('dated.bin', 'abc');
+      fs.utimesSync(file, new Date(1_000_000), new Date(2_000_000));
+
+      const chunk: BinaryChunk = await invoke(WorkspaceChannel.ReadBytes, file, 0, 1);
+
+      expect(chunk.modified).toBe(2_000_000);
+      expect(chunk.changed).toBe(fs.statSync(file).ctimeMs);
+      expect(chunk.inode).toBe(fs.statSync(file).ino);
+    });
+
     it('readBytes_ofAnEmptyFile_answersAnEmptyWindow', async () => {
       const file: string = inWorkspace('empty.bin', '');
 
