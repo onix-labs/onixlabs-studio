@@ -1,6 +1,7 @@
 import { BrowserWindow, ipcMain, IpcMainInvokeEvent, WebContents } from 'electron';
+import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { DirectoryChangeEvent, FileChannel } from '@shared/api/file-channels';
+import { DirectoryChangeEvent, DirectoryEntryChange, FileChannel } from '@shared/api/file-channels';
 import { MetadataPolicies, shouldForwardTreeEvent } from './directory-watch-filter';
 import { logger } from './logger';
 import { AdaptiveTreeWatch } from './watching/adaptive-tree-watch';
@@ -21,6 +22,14 @@ const COALESCE_MS: number = 200;
  * means a genuinely tree-wide change such as a large checkout.
  */
 const MAX_DIRECTORIES: number = 512;
+
+/**
+ * Specifies the most changed entries a notification lists by name (#1602). Past this the burst still
+ * reports its directories, but not its entries: each entry the watcher saw come or go is looked up as
+ * the notification is sent, and a burst this large (a checkout, a restore) is one a subscriber treats
+ * as changing everything it holds anyway.
+ */
+const MAX_ENTRIES: number = 512;
 
 /**
  * Tracks a watched root: its recursive watcher and the renderer subscriptions holding it open.
@@ -47,6 +56,12 @@ interface PendingChanges {
    * Gets the absolute paths of the directories whose entries changed.
    */
   readonly directories: Set<string>;
+
+  /**
+   * Gets or sets the changed entries, by absolute path, and whether any event for each said it came or
+   * went (`rename`) rather than only that its contents changed; null once there are too many to list.
+   */
+  entries: Map<string, fs.WatchEventType> | null;
 
   /**
    * Gets or sets a value indicating whether the burst overflowed the per-directory cap (or the
@@ -180,7 +195,8 @@ export class DirectoryWatcher {
       const watcher: AdaptiveTreeWatch = new AdaptiveTreeWatch(
         root,
         { recursive: true, modes: this.modes },
-        (_eventType: string, filename: string | null): void => this.onEvent(root, filename),
+        (eventType: fs.WatchEventType, filename: string | null): void =>
+          this.onEvent(root, eventType, filename),
         (): void => {
           logger.warn(
             'DirectoryWatcher',
@@ -256,13 +272,14 @@ export class DirectoryWatcher {
 
   /**
    * Handles a recursive watcher's event, recording the changed entry's parent directory (whose listing
-   * is what changed) into the root's coalescing window. Churn from build outputs, dependency caches,
+   * is what changed), and the entry itself with how it changed, into the root's coalescing window. Churn from build outputs, dependency caches,
    * and git's internal bookkeeping is dropped here, before it can open a coalescing window or count
    * toward the overflow cap — a build must not become a refresh storm for every subscriber.
    * @param root The watched root the event occurred under.
+   * @param eventType Whether the entry came or went (`rename`), or only its contents changed.
    * @param filename The changed entry's path relative to the root, or null when withheld.
    */
-  private onEvent(root: string, filename: string | null): void {
+  private onEvent(root: string, eventType: fs.WatchEventType, filename: string | null): void {
     if (typeof filename !== 'string' || filename.length === 0) {
       this.recordOverflow(root);
       return;
@@ -274,10 +291,22 @@ export class DirectoryWatcher {
     if (changes.overflow) {
       return;
     }
-    changes.directories.add(path.dirname(path.join(root, filename)));
+    const entry: string = path.join(root, filename);
+    changes.directories.add(path.dirname(entry));
     if (changes.directories.size > MAX_DIRECTORIES) {
       changes.overflow = true;
       changes.directories.clear();
+      changes.entries = null;
+      return;
+    }
+    if (changes.entries !== null) {
+      // A `rename` anywhere in the window outweighs a `change`: the entry may have come or gone.
+      if (changes.entries.get(entry) !== 'rename') {
+        changes.entries.set(entry, eventType);
+      }
+      if (changes.entries.size > MAX_ENTRIES) {
+        changes.entries = null;
+      }
     }
   }
 
@@ -290,6 +319,7 @@ export class DirectoryWatcher {
     const changes: PendingChanges = this.ensurePending(root);
     changes.overflow = true;
     changes.directories.clear();
+    changes.entries = null;
   }
 
   /**
@@ -302,6 +332,7 @@ export class DirectoryWatcher {
     if (changes === undefined) {
       changes = {
         directories: new Set<string>(),
+        entries: new Map<string, fs.WatchEventType>(),
         overflow: false,
         timer: setTimeout((): void => this.flush(root), COALESCE_MS),
       };
@@ -328,11 +359,32 @@ export class DirectoryWatcher {
       root,
       directories: [...changes.directories],
       overflow: changes.overflow,
+      ...(changes.overflow || changes.entries === null
+        ? {}
+        : { entries: this.describeEntries(changes.entries) }),
     };
     logger.trace(
       'DirectoryWatcher.flush',
       `Notifying ${root}: ${changes.directories.size} dirs, overflow=${changes.overflow}`,
     );
     window.webContents.send(FileChannel.DirectoryChanged, event);
+  }
+
+  /**
+   * Says what happened to each changed entry. An entry that only changed in place is `changed`; one
+   * that came or went is looked up now, at the end of its window, since a watcher reports both the
+   * same way — and a file that came and went inside the window (a save's temporary copy) is gone.
+   * @param entries The changed entries and the strongest event each had.
+   * @returns Returns the entries with what happened to each.
+   */
+  private describeEntries(
+    entries: ReadonlyMap<string, fs.WatchEventType>,
+  ): readonly DirectoryEntryChange[] {
+    return [...entries].map(
+      ([entry, eventType]: [string, fs.WatchEventType]): DirectoryEntryChange => ({
+        path: entry,
+        kind: eventType === 'change' ? 'changed' : fs.existsSync(entry) ? 'added' : 'removed',
+      }),
+    );
   }
 }

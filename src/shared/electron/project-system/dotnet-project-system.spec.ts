@@ -60,6 +60,15 @@ describe('DotnetProjectSystem.capabilities (#1600)', () => {
     expect(width).toBeGreaterThanOrEqual(1);
     expect(width).toBeLessThanOrEqual(4);
   });
+
+  it('namesTheFilesBesidesAProjectsOwnThatChangeItsItems (#1602)', () => {
+    expect(new DotnetProjectSystem().capabilities.evaluationInputs).toEqual([
+      '*.props',
+      '*.targets',
+      '*.projitems',
+      'global.json',
+    ]);
+  });
 });
 
 describe('DotnetProjectSystem.resolveDebugTarget (#882)', () => {

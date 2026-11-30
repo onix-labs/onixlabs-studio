@@ -262,6 +262,44 @@ describe('DirectoryWatcher', () => {
     nativeEvent('src/a.ts');
     await vi.advanceTimersByTimeAsync(200);
 
+    expect(sent).toEqual([
+      {
+        root,
+        directories: [path.join(root, 'src')],
+        overflow: false,
+        entries: [{ path: path.join(root, 'src', 'a.ts'), kind: 'removed' }],
+      },
+    ]);
+  });
+
+  it('entries_sayWhetherEachWasAdded_removed_orOnlyChanged (#1602)', async () => {
+    await watch();
+    fs.writeFileSync(path.join(root, 'saved.cs'), '');
+    fs.writeFileSync(path.join(root, 'replaced.cs'), '');
+
+    fakes.watches.at(-1)?.listener('change', 'saved.cs');
+    // Written to a copy and renamed over the original: reported as come or gone, and there now.
+    fakes.watches.at(-1)?.listener('change', 'replaced.cs');
+    nativeEvent('replaced.cs');
+    // A temporary file that came and went inside the window.
+    nativeEvent('saved.cs.tmp');
+    await vi.advanceTimersByTimeAsync(200);
+
+    expect([...(sent[0]?.entries ?? [])]).toEqual([
+      { path: path.join(root, 'saved.cs'), kind: 'changed' },
+      { path: path.join(root, 'replaced.cs'), kind: 'added' },
+      { path: path.join(root, 'saved.cs.tmp'), kind: 'removed' },
+    ]);
+  });
+
+  it('entries_pastTheirCap_areLeftOut_whileTheDirectoriesStillShow (#1602)', async () => {
+    await watch();
+
+    for (let index: number = 0; index < 600; index += 1) {
+      nativeEvent(`src/f${index}.cs`);
+    }
+    await vi.advanceTimersByTimeAsync(200);
+
     expect(sent).toEqual([{ root, directories: [path.join(root, 'src')], overflow: false }]);
   });
 
@@ -470,7 +508,9 @@ describe('DirectoryWatcher', () => {
     expect(fakes.watches).toEqual([]);
     await vi.waitFor(
       (): void => {
-        expect(sent).toContainEqual({ root, directories: [root], overflow: false });
+        expect(sent).toContainEqual(
+          expect.objectContaining({ root, directories: [root], overflow: false }),
+        );
       },
       { timeout: 4000, interval: 50 },
     );

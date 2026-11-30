@@ -270,6 +270,16 @@ export interface ProjectCapabilities {
    * machine, because its one-project evaluations are read-only and the time is in starting them (#1600).
    */
   readonly itemLoadConcurrency?: number;
+
+  /**
+   * Gets the names of the files, besides a project's own, whose edit can change what a project lists
+   * when it lies in the project's directory, beneath it, or in any directory above it — a name, or
+   * `*` and an extension (`*.props`). Declaring them lets the Solution Explorer re-evaluate a project
+   * only when a file is added, removed or renamed in it, or one of these or its project file is edited,
+   * rather than on every save (#1602). Absent means any change in a project's directory re-evaluates
+   * it, as before.
+   */
+  readonly evaluationInputs?: readonly string[];
 }
 
 /**
