@@ -25,7 +25,14 @@ import type * as MonacoApi from 'monaco-editor';
 import type { Ctx } from '@milkdown/ctx';
 import { editorViewCtx, parserCtx } from '@milkdown/kit/core';
 import { type Node as ProseMirrorNode } from '@milkdown/kit/prose/model';
-import { AllSelection, type Selection, TextSelection } from '@milkdown/kit/prose/state';
+import { closeHistory } from '@milkdown/kit/prose/history';
+import {
+  AllSelection,
+  type EditorState,
+  type Selection,
+  TextSelection,
+  type Transaction,
+} from '@milkdown/kit/prose/state';
 import type { EditorView } from '@milkdown/kit/prose/view';
 import type { ListenerManager } from '@milkdown/plugin-listener';
 import type { Parser } from '@milkdown/transformer';
@@ -171,7 +178,8 @@ export class MarkdownEditor implements AfterViewInit, OnChanges, OnDestroy {
 
   /**
    * Gets the markdown content the editor is initialised with. Setting it externally replaces the
-   * editor content (by recreating the editor) without raising {@link contentChange}.
+   * editor content in place, as one undoable step that keeps the caret where the text allows, without
+   * raising {@link contentChange}.
    */
   public readonly content: InputSignal<string> = input<string>('');
 
@@ -208,7 +216,7 @@ export class MarkdownEditor implements AfterViewInit, OnChanges, OnDestroy {
 
   /**
    * Emits once the Crepe editor instance has been created and its listeners are wired. Re-emits each
-   * time the editor is recreated to load new external content.
+   * time the editor is rebuilt or loads new external content, so the host derives its state again.
    */
   public readonly ready: OutputEmitterRef<void> = output<void>();
 
@@ -480,8 +488,8 @@ export class MarkdownEditor implements AfterViewInit, OnChanges, OnDestroy {
   }
 
   /**
-   * Handles input property changes, recreating the editor on external content updates and toggling
-   * the read-only state.
+   * Handles input property changes, loading external content updates into the editor in place and
+   * toggling the read-only state.
    * @param changes The set of changed input properties.
    */
   public ngOnChanges(changes: SimpleChanges): void {
@@ -493,8 +501,8 @@ export class MarkdownEditor implements AfterViewInit, OnChanges, OnDestroy {
     if (contentChange !== undefined && !contentChange.firstChange) {
       if (this.ignoreNextChange) {
         this.ignoreNextChange = false;
-      } else if (this.crepe.getMarkdown() !== this.content()) {
-        void this.destroyEditor().then((): Promise<void> => this.createEditor());
+      } else if (this.loadContent(this.content(), true)) {
+        this.ready.emit();
       }
     }
 
@@ -609,6 +617,75 @@ export class MarkdownEditor implements AfterViewInit, OnChanges, OnDestroy {
   }
 
   /**
+   * Loads markdown into the open editor in place, rather than building the editor again: only the
+   * blocks that differ are replaced, so the caret, the scroll position and the undo history stay where
+   * the text allows. The loaded text becomes the baseline, so it is not reported back as an edit.
+   * @param markdown The markdown to show.
+   * @param undoable Whether the load is a step of its own the user can undo. The catch-up as the
+   * editor is created is not: undoing it would bring back text the file no longer holds.
+   * @returns Returns true when the editor's content changed.
+   */
+  private loadContent(markdown: string, undoable: boolean): boolean {
+    const crepe: Crepe | null = this.crepe;
+    if (crepe === null || crepe.getMarkdown() === markdown) {
+      return false;
+    }
+    // An open block editor holds a node the load may remove.
+    this.closeHtmlImageEditor();
+    this.closeMermaidEditor();
+    const scrollTop: number | undefined = this.scrollContainer?.scrollTop;
+    crepe.editor.action((ctx: Ctx): void => {
+      const view: EditorView = ctx.get(editorViewCtx);
+      const parser: Parser = ctx.get(parserCtx);
+      const next: ProseMirrorNode = parser(markdown);
+      const load: Transaction = this.documentReplacement(view.state, next);
+      if (!undoable) {
+        view.dispatch(load.setMeta('addToHistory', false));
+        return;
+      }
+      // Closed on both sides, so typing just before or after is never undone along with the load.
+      view.dispatch(closeHistory(load));
+      view.dispatch(closeHistory(view.state.tr));
+    });
+    if (this.scrollContainer !== null && scrollTop !== undefined) {
+      this.scrollContainer.scrollTop = scrollTop;
+    }
+    this.postCreateMarkdown = crepe.getMarkdown();
+    // Text reported before the load may be typed again after it, and is then a new edit.
+    this.lastReported = null;
+    return true;
+  }
+
+  /**
+   * Builds the transaction that turns the editor's document into another, replacing only the range
+   * between the first and last difference so the selection maps through everything around it.
+   * @param state The editor's state.
+   * @param next The document to turn it into.
+   * @returns Returns the transaction.
+   */
+  private documentReplacement(state: EditorState, next: ProseMirrorNode): Transaction {
+    const current: ProseMirrorNode = state.doc;
+    const start: number | null = current.content.findDiffStart(next.content);
+    const end: { a: number; b: number } | null = current.content.findDiffEnd(next.content);
+    if (start === null || end === null) {
+      return state.tr;
+    }
+    // A repeated run (one "a" of "aa" removed) lets the end found from the back pass the start; both
+    // ends move up by the overlap so the ranges stay well formed.
+    const overlap: number = Math.max(0, start - Math.min(end.a, end.b));
+    const transaction: Transaction = state.tr.replace(
+      start,
+      end.a + overlap,
+      next.slice(start, end.b + overlap),
+    );
+    // The slice fits back the way it came out in practice; should it ever not, the whole document is
+    // replaced instead, which loses the caret but never shows the wrong text.
+    return transaction.doc.eq(next)
+      ? transaction
+      : state.tr.replaceWith(0, current.content.size, next.content);
+  }
+
+  /**
    * Creates the Crepe editor, registers the application's plugins, and wires its listeners. Runs
    * outside the Angular zone so the editor's own DOM churn does not trigger change detection.
    * @returns Returns a promise that resolves once the editor has been created.
@@ -622,7 +699,8 @@ export class MarkdownEditor implements AfterViewInit, OnChanges, OnDestroy {
     const imageSizing: ImageSizing = this.milkdown.imageSizing();
     this.builtSignature = untracked(this.milkdown.buildSignature);
     setMermaidAppearance(untracked(this.milkdown.mermaidAppearance));
-    const initial: string = this.rebuildContent ?? this.content();
+    const builtFrom: string = this.content();
+    const initial: string = this.rebuildContent ?? builtFrom;
     this.rebuildContent = null;
 
     await this.zone.runOutsideAngular(async (): Promise<void> => {
@@ -669,6 +747,13 @@ export class MarkdownEditor implements AfterViewInit, OnChanges, OnDestroy {
       crepe.editor.action((ctx: Ctx): void => {
         this.editorView = ctx.get(editorViewCtx);
       });
+
+      // Content that changed while the editor built is not applied by ngOnChanges, which waits for a
+      // ready editor; left alone, the editor would show the older text and the next keystroke would
+      // write it back over the newer.
+      if (this.content() !== builtFrom) {
+        this.loadContent(this.content(), false);
+      }
 
       if (this.readOnly()) {
         crepe.setReadonly(true);
@@ -780,8 +865,8 @@ export class MarkdownEditor implements AfterViewInit, OnChanges, OnDestroy {
     this.closeMermaidEditor();
 
     if (this.crepe !== null) {
-      // Before the wait, so a second change arriving meanwhile cannot start a second replacement; the
-      // one under way reads the content when it builds, so the latest still lands.
+      // Before the wait, so nothing reaches an editor on its way out; content that changes meanwhile is
+      // caught up by the next editor once it is built.
       this.isEditorReady.set(false);
       await this.crepe.destroy();
       this.crepe = null;

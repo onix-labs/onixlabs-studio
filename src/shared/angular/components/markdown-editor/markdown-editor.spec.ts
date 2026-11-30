@@ -3,7 +3,9 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import type { Mock } from 'vitest';
 import type { Ctx } from '@milkdown/ctx';
 import { editorViewCtx } from '@milkdown/kit/core';
+import { undo } from '@milkdown/kit/prose/history';
 import { Slice } from '@milkdown/kit/prose/model';
+import { TextSelection, type Transaction } from '@milkdown/kit/prose/state';
 import type { DirectEditorProps, EditorView } from '@milkdown/kit/prose/view';
 import type { FileWriteResult } from '@shared/api/file-channels';
 
@@ -321,6 +323,26 @@ describe('MarkdownEditor', () => {
       expect(booted.fixture.componentInstance.getMarkdown()).toContain('Three');
       booted.fixture.destroy();
     });
+
+    it('content_changedWhileTheEditorIsBeingCreated_showsTheLatest (#1596)', async () => {
+      const fixture: ComponentFixture<MarkdownEditor> = TestBed.createComponent(MarkdownEditor);
+      fixture.componentRef.setInput('content', '# One\n');
+      let readied: number = 0;
+      fixture.componentInstance.ready.subscribe((): void => {
+        readied += 1;
+      });
+      fixture.detectChanges();
+
+      // The editor has read "One" and is still building when the file changes again.
+      fixture.componentRef.setInput('content', '# Two\n');
+      fixture.detectChanges();
+      await vi.waitFor((): void => {
+        expect(readied).toBeGreaterThan(0);
+      });
+
+      expect(fixture.componentInstance.getMarkdown()).toBe('# Two\n');
+      fixture.destroy();
+    });
   });
 
   beforeEach(async () => {
@@ -403,15 +425,114 @@ describe('MarkdownEditor', () => {
     fixture.destroy();
   });
 
-  it('externalContentChange_recreatesTheEditor_withTheNewContent', async () => {
-    const { fixture, readyCount } = await bootEditor('original\n');
-    fixture.componentRef.setInput('content', 'replaced\n');
-    fixture.detectChanges();
-    await vi.waitFor((): void => {
+  describe('external content (#1596)', () => {
+    /**
+     * Gets a booted editor's view, which every test here needs.
+     */
+    function viewOf(fixture: ComponentFixture<MarkdownEditor>): EditorView {
+      const view: EditorView | null = fixture.componentInstance.getEditorView();
+      if (view === null) {
+        throw new Error('The editor has no view');
+      }
+      return view;
+    }
+
+    /**
+     * Sets the content input as the document does when its file changes on disk.
+     */
+    function reload(fixture: ComponentFixture<MarkdownEditor>, markdown: string): void {
+      fixture.componentRef.setInput('content', markdown);
+      fixture.detectChanges();
+    }
+
+    it('externalContentChange_loadsInPlace_andReportsReadyWithoutAnEdit', async () => {
+      const { fixture, readyCount, contentChanges } = await bootEditor('original\n');
+      const view: EditorView = viewOf(fixture);
+
+      reload(fixture, 'replaced\n');
+
+      expect(fixture.componentInstance.getMarkdown()).toBe('replaced\n');
+      expect(fixture.componentInstance.getEditorView()).toBe(view);
       expect(readyCount()).toBe(2);
+      await afterDebounce();
+      expect(contentChanges).toEqual([]);
+      fixture.destroy();
     });
-    expect(fixture.componentInstance.getMarkdown()).toBe('replaced\n');
-    fixture.destroy();
+
+    it('externalContentChange_aboveTheCaret_keepsTheCaretInItsParagraph', async () => {
+      const { fixture } = await bootEditor('first\n\nsecond\n\nthird\n');
+      const view: EditorView = viewOf(fixture);
+      // Inside "third", after "th".
+      const third: number = view.state.doc.content.size - 'ird'.length - 1;
+      view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, third)));
+
+      reload(fixture, 'first, rewritten at length\n\nsecond\n\nthird\n');
+
+      const { $head } = view.state.selection;
+      expect($head.parent.textContent).toBe('third');
+      expect($head.parentOffset).toBe(2);
+      fixture.destroy();
+    });
+
+    it('externalContentChange_keepsTheScrollPosition', async () => {
+      const { fixture } = await bootEditor('first\n\nsecond\n');
+      const view: EditorView = viewOf(fixture);
+      const scroller: HTMLElement | null = fixture.componentInstance.getScrollContainer();
+      if (scroller === null) {
+        throw new Error('The editor has no scroll container');
+      }
+      let scrollTop: number = 240;
+      Object.defineProperty(scroller, 'scrollTop', {
+        configurable: true,
+        get: (): number => scrollTop,
+        set: (value: number): void => {
+          scrollTop = value;
+        },
+      });
+      // A browser may move the scroll as the document's height changes under it.
+      const dispatch: EditorView['dispatch'] = view.dispatch.bind(view);
+      view.dispatch = (transaction: Transaction): void => {
+        dispatch(transaction);
+        scrollTop = 0;
+      };
+
+      reload(fixture, 'first\n\nsecond, now longer\n');
+
+      expect(scrollTop).toBe(240);
+      fixture.destroy();
+    });
+
+    it('externalContentChange_isOneUndoStep_andUndoingItIsAnEdit', async () => {
+      const { fixture, contentChanges } = await bootEditor('original\n');
+      const view: EditorView = viewOf(fixture);
+
+      reload(fixture, 'replaced\n');
+      // The listener reports against the text it last saw, so the undo comes after it saw the load.
+      await afterDebounce();
+      undo(view.state, view.dispatch);
+
+      expect(fixture.componentInstance.getMarkdown()).toBe('original\n');
+      await vi.waitFor((): void => {
+        expect(contentChanges).toEqual(['original\n']);
+      });
+      fixture.destroy();
+    });
+
+    it('edit_backToTextReportedBeforeAReload_isReportedAgain', async () => {
+      const { fixture, contentChanges } = await bootEditor('start\n');
+      const view: EditorView = viewOf(fixture);
+      view.dispatch(view.state.tr.insertText('typed ', 1));
+      fixture.componentInstance.flushPendingEdit();
+      fixture.componentRef.setInput('content', 'typed start\n');
+      fixture.detectChanges();
+
+      reload(fixture, 'start\n');
+      view.dispatch(view.state.tr.insertText('typed ', 1));
+      fixture.componentInstance.flushPendingEdit();
+
+      expect(contentChanges).toEqual(['typed start\n', 'typed start\n']);
+      fixture.destroy();
+    });
   });
 
   it('saveChord_emitsSaveRequested_andConsumesTheEvent', async () => {
