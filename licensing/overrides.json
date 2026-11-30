@@ -155,7 +155,7 @@
       "repository": "https://github.com/microsoft/monaco-editor",
       "homepage": "https://microsoft.github.io/monaco-editor/",
       "scope": "component",
-      "notice": "Studio's grammars for C# and SCSS are derived from Monaco Editor's, and its Svelte grammar from Monaco Editor's HTML grammar (src/shared/angular/services/monaco).",
+      "notice": "Studio's grammars for C# and SCSS are derived from Monaco Editor's, and its Svelte grammar from Monaco Editor's HTML grammar.",
       "texts": ["node_modules/monaco-editor/LICENSE"]
     },
     {

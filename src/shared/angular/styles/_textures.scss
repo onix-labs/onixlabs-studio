@@ -8,11 +8,10 @@
 // third-party notices and the About dialog's list are generated (#1613). The MIT licence, © 2016 Alec
 // Lomas, once credited here is that of the `hero-patterns` JavaScript wrapper, not of the artwork.
 //
-// Each is the pattern's SVG as a data URI, and
-// each is used as a MASK rather than as an image: the shapes are painted in the theme's own texture
-// colour by `dock-container.scss`, so a pattern follows the accent and the light/dark palette
-// instead of carrying a colour of its own. The fill baked into the SVG is therefore irrelevant —
-// only its alpha matters.
+// Each is the pattern's SVG as a data URI, and each is used as a MASK rather than as an image: the
+// shapes are painted in the theme's own texture colour by `dock-container.scss`, so a pattern follows
+// the accent and the light/dark palette instead of carrying a colour of its own. The fill baked into
+// the SVG is therefore irrelevant — only its alpha matters.
 //
 // Global, not component-scoped: an encapsulated stylesheet would attach `[_ngcontent]` to these
 // selectors, and the dock container also renders in pop-out windows, whose documents these rules
