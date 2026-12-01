@@ -20,6 +20,11 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { AppChannel } from '@shared/api/app-channels';
 import { ShellChannel } from '@shared/api/shell-channels';
+import { isBrowserId, type BrowserInfo } from '@shared/api/browsers';
+import { isListening } from '@shared/electron/browsers/address-listening';
+import { BrowserLauncher } from '@shared/electron/browsers/browser-launcher';
+import { nodeBrowserProbe } from '@shared/electron/browsers/node-browser-probe';
+import { startBrowser } from '@shared/electron/browsers/node-browser-starter';
 import { SecurityChannel } from '@shared/api/security-channels';
 import { AUX_PANEL_URL, MODAL_WINDOW_URL, WindowChannel } from '@shared/api/window-channels';
 import { AgentConversationStore } from './ai/agent-conversation-store';
@@ -825,6 +830,17 @@ class Program {
   private readonly logger: Logger = appLogger;
 
   /**
+   * Finds the browsers on the machine and opens web addresses in the one Settings › Browser chooses
+   * (#1060). Detection runs once, on the first link or the first visit to the setting.
+   */
+  private readonly browserLauncher: BrowserLauncher = new BrowserLauncher(
+    { platform: process.platform, home: os.homedir() },
+    nodeBrowserProbe(process.env['PATH'] ?? ''),
+    startBrowser,
+    (message: string): void => this.logger.warn('shell', message),
+  );
+
+  /**
    * Disassembles native machine code for the binary/hex editor. It decodes bytes the renderer sends
    * (already obtained through the gated byte-read channel), so it needs no disk access of its own.
    */
@@ -1416,8 +1432,24 @@ class Program {
 
     ipcMain.handle(
       ShellChannel.OpenExternal,
-      (event: IpcMainInvokeEvent, url: unknown, origin: unknown): Promise<void> =>
-        this.openExternalUrl(url, event.sender, origin === 'studio'),
+      (event: IpcMainInvokeEvent, url: unknown, origin: unknown, browser: unknown): Promise<void> =>
+        this.openExternalUrl(
+          url,
+          event.sender,
+          origin === 'studio',
+          isBrowserId(browser) ? browser : undefined,
+        ),
+    );
+
+    ipcMain.handle(
+      ShellChannel.ListBrowsers,
+      (_event: IpcMainInvokeEvent, refresh: unknown): Promise<readonly BrowserInfo[]> =>
+        this.browserLauncher.list(refresh === true),
+    );
+
+    ipcMain.handle(
+      ShellChannel.IsListening,
+      (_event: IpcMainInvokeEvent, url: unknown): Promise<boolean> => isListening(url),
     );
 
     ipcMain.handle(SecurityChannel.ListRememberedAccess, (): readonly string[] =>
@@ -1624,18 +1656,25 @@ class Program {
   }
 
   /**
-   * Opens a URL in the operating system's default browser when it is a safe external URL; otherwise
-   * does nothing. Asks first when Confirm Before Opening External Links says to: always, or for any
-   * link that is not one of Studio's own.
+   * Opens a URL when it is a safe external URL; otherwise does nothing. Asks first when Confirm Before
+   * Opening External Links says to: always, or for any link that is not one of Studio's own.
+   *
+   * This is the one place Studio opens a link (#1060): every renderer's links and every page's own
+   * navigation arrive here, so Settings › Browser applies to them all. A web address opens in the
+   * browser chosen there, or in the one named this once; the system's default, and anything that is not
+   * a web address (`mailto:`), goes to the operating system as it always did, as does an address whose
+   * chosen browser is not there or would not start.
    * @param url The candidate URL.
    * @param sender The web contents the link was opened from, which the question is shown over.
    * @param trusted Whether the link is one of Studio's own (help, releases) rather than content.
+   * @param browser The browser to use this once instead of Settings' (Browse With), or undefined.
    * @returns Returns a promise that resolves once the URL has been opened (or rejected).
    */
   private async openExternalUrl(
     url: unknown,
     sender: WebContents,
     trusted: boolean,
+    browser?: string,
   ): Promise<void> {
     const safe: string | null = this.safeExternalUrl(url);
     if (safe === null) {
@@ -1661,7 +1700,14 @@ class Program {
         return;
       }
     }
-    await shell.openExternal(safe);
+    const opened: boolean = await this.browserLauncher.open(safe, {
+      choice: this.startupSettings.browser,
+      customPath: this.startupSettings.browserPath,
+      ...(browser === undefined ? {} : { override: browser }),
+    });
+    if (!opened) {
+      await shell.openExternal(safe);
+    }
   }
 
   /**
