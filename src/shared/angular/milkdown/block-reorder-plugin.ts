@@ -115,12 +115,34 @@ const TRANSITION: string = 'transform 180ms cubic-bezier(0.2, 0, 0, 1)';
 const REORDERING_CLASS: string = 'cdk-reordering';
 
 /**
- * Hears why the reorder left a block drag to Crepe's own drop line: once a drag, so a fallback is never
- * silent.
+ * Hears why the reorder left a drag from Crepe's block handle to Crepe's own drop line: once a drag,
+ * so a fallback is never silent.
  * @param reason Why the reorder declined.
- * @param cause The error behind it, when one was thrown.
+ * @param failure The error behind it, when one was thrown: its name and stack frames, never its
+ * message, which can quote the document.
  */
-export type ReorderDeclined = (reason: string, cause?: unknown) => void;
+export type ReorderDeclined = (reason: string, failure?: string) => void;
+
+/**
+ * Pattern matching a stack frame line, as opposed to the error's message.
+ */
+const STACK_FRAME: RegExp = /^\s+at\s/;
+
+/**
+ * Describes an error without its message, which can quote the document: its name, then its stack
+ * frames.
+ * @param error The error.
+ * @returns Returns the description.
+ */
+export function describeFailure(error: unknown): string {
+  if (!(error instanceof Error)) {
+    return typeof error;
+  }
+  const frames: readonly string[] = (error.stack ?? '')
+    .split('\n')
+    .filter((line: string): boolean => STACK_FRAME.test(line));
+  return [error.name, ...frames].join('\n');
+}
 
 /**
  * Builds the CDK-style block reordering plugin, ready to pass to `crepe.editor.use(...)`.
@@ -146,6 +168,9 @@ function createPlugin(declined: ReorderDeclined | undefined): Plugin<ReorderStat
   // Whether the reorder has declined the drag in progress: it is reported once and not retried until
   // the next drag starts.
   let declinedThisDrag: boolean = false;
+  // Whether the drag in progress came from Crepe's block handle, rather than ProseMirror's own drag of
+  // selected text: only those are reported when the reorder declines them.
+  let handleDrag: boolean = false;
   // Native dragend listener, registered on document during a drag so cleanup
   // runs even when the drop happens outside the editor.
   let onDocumentDragEnd: (() => void) | null = null;
@@ -329,7 +354,8 @@ function createPlugin(declined: ReorderDeclined | undefined): Plugin<ReorderStat
   }
 
   /**
-   * Leaves the drag in progress to Crepe's drop line, reporting why the first time.
+   * Leaves the drag in progress to Crepe's drop line, reporting why the first time when the drag came
+   * from Crepe's block handle.
    *
    * @param reason Why the reorder declined.
    * @param cause The error behind it, when one was thrown.
@@ -338,7 +364,9 @@ function createPlugin(declined: ReorderDeclined | undefined): Plugin<ReorderStat
   function decline(reason: string, cause?: unknown): false {
     if (!declinedThisDrag) {
       declinedThisDrag = true;
-      declined?.(reason, cause);
+      if (handleDrag) {
+        declined?.(reason, cause === undefined ? undefined : describeFailure(cause));
+      }
     }
     return false;
   }
@@ -431,6 +459,11 @@ function createPlugin(declined: ReorderDeclined | undefined): Plugin<ReorderStat
       const ownerDocument: Document = view.dom.ownerDocument;
       onDocumentDragStart = (event: DragEvent): void => {
         declinedThisDrag = false;
+        // Crepe's handle sits outside view.dom and flags the editor as it starts its drag; ProseMirror's
+        // own text drag starts inside view.dom, before anything flags it.
+        handleDrag =
+          view.dom.dataset['dragging'] === 'true' &&
+          !(event.target instanceof Node && view.dom.contains(event.target));
         // After block-plugin's handler has bubbled, view.dragging is set if
         // this drag originates from the block grip.
         if (!view.dragging) return;

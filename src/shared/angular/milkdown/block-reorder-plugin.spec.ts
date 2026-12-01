@@ -6,7 +6,7 @@ import { NodeSelection, TextSelection } from '@milkdown/kit/prose/state';
 import type { EditorView } from '@milkdown/kit/prose/view';
 
 import { drainMilkdownTimers } from '../testing/drain-milkdown-timers';
-import { createBlockReorderPlugin } from './block-reorder-plugin';
+import { createBlockReorderPlugin, describeFailure } from './block-reorder-plugin';
 
 /**
  * The height each block is laid out at; blocks sit one advance apart.
@@ -49,7 +49,7 @@ describe('blockReorderPlugin', () => {
   let root: HTMLDivElement;
   let editor: Editor;
   let view: EditorView;
-  let declines: { reason: string; cause: unknown }[];
+  let declines: { reason: string; failure: string | undefined }[];
 
   /**
    * Creates a real editor with the plugin over the given markdown.
@@ -64,8 +64,8 @@ describe('blockReorderPlugin', () => {
       })
       .use(commonmark)
       .use(
-        createBlockReorderPlugin((reason: string, cause?: unknown): void => {
-          declines.push({ reason, cause });
+        createBlockReorderPlugin((reason: string, failure?: string): void => {
+          declines.push({ reason, failure });
         }),
       )
       .create();
@@ -97,13 +97,15 @@ describe('blockReorderPlugin', () => {
   }
 
   /**
-   * Starts a grip drag of the node at a document position, which need not be a top-level block.
+   * Starts a grip drag of the node at a document position, which need not be a top-level block. The
+   * handle lives outside the editor's own element, so its drag starts outside it.
    */
   function gripAt(position: number): void {
     document.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
     view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, position)));
     view.dom.dataset['dragging'] = 'true';
     Object.assign(view, { dragging: { slice: Slice.empty, move: true } });
+    root.dispatchEvent(dragEvent('dragstart', 0));
   }
 
   /**
@@ -419,6 +421,7 @@ describe('blockReorderPlugin', () => {
       expect(reordering()).toBe(false);
     });
   });
+
   describe('declining', () => {
     it('dragOver_ofANestedBlock_isLeftToTheDropLineAndReportedOnce', async () => {
       await boot('- first\n- second\n\nafter\n');
@@ -433,7 +436,7 @@ describe('blockReorderPlugin', () => {
       expect(declines).toEqual([
         {
           reason: 'the dragged list_item is nested; only top-level blocks reorder',
-          cause: undefined,
+          failure: undefined,
         },
       ]);
     });
@@ -442,6 +445,7 @@ describe('blockReorderPlugin', () => {
       await boot('one\n\ntwo\n');
       layOut();
       view.dom.dataset['dragging'] = 'true';
+      root.dispatchEvent(dragEvent('dragstart', 0));
 
       view.dom.dispatchEvent(dragEvent('dragover', aboveMiddleOf(1)));
 
@@ -454,7 +458,7 @@ describe('blockReorderPlugin', () => {
       await boot('one\n\ntwo\n\nthree\n');
       layOut();
       grip(0);
-      const failure: Error = new Error('broken');
+      const failure: Error = new TypeError('cannot read "secret document text"');
       const dispatch: EditorView['dispatch'] = view.dispatch.bind(view);
       vi.spyOn(view, 'dispatch')
         .mockImplementationOnce((): void => {
@@ -468,9 +472,37 @@ describe('blockReorderPlugin', () => {
 
       expect(reordering()).toBe(false);
       expect(marked('cdk-reorder-dragged')).toEqual([]);
-      expect(declines).toEqual([
-        { reason: 'the reorder failed while the block was dragged', cause: failure },
+      expect(declines.map((decline: { reason: string }): string => decline.reason)).toEqual([
+        'the reorder failed while the block was dragged',
       ]);
+      expect(declines[0]?.failure).toMatch(/^TypeError\n\s+at /);
+      expect(declines[0]?.failure).not.toContain('secret document text');
+    });
+
+    it('textDrag_insideTheEditor_isNotReported', async () => {
+      await boot('one\n\ntwo\n');
+      layOut();
+      // ProseMirror's own drag of selected text starts inside the editor, before Crepe flags it.
+      view.dom.firstElementChild?.dispatchEvent(dragEvent('dragstart', aboveMiddleOf(0)));
+      view.dom.dataset['dragging'] = 'true';
+
+      view.dom.dispatchEvent(dragEvent('dragover', aboveMiddleOf(1)));
+
+      expect(reordering()).toBe(false);
+      expect(declines).toEqual([]);
+    });
+
+    it('describeFailure_ofAnError_keepsItsNameAndFramesButNotItsMessage', () => {
+      const error: Error = new RangeError('position 12 in "private words"');
+
+      const described: string = describeFailure(error);
+
+      expect(described.split('\n')[0]).toBe('RangeError');
+      expect(described).not.toContain('private words');
+    });
+
+    it('describeFailure_ofSomethingElse_namesOnlyItsType', () => {
+      expect(describeFailure('the document text')).toBe('string');
     });
 
     it('nextDrag_afterADecline_isReportedAfresh', async () => {
