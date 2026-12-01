@@ -20,6 +20,7 @@ import {
   DatabaseExplorerCommands,
   RibbonPanel,
 } from '../database-explorer-commands/database-explorer-commands';
+import { ExportFormat } from '../database-export/result-export';
 
 /**
  * Identifies the Save-As item in the Save menu button's dropdown.
@@ -39,9 +40,36 @@ const VARIANT_REMOVE_PASSPHRASE: string = 'remove-passphrase';
 const VARIANT_EXPLAIN_ANALYZE: string = 'explain-analyze';
 
 /**
+ * Identifies the Copy with Headers item in the Copy menu button's dropdown.
+ */
+const VARIANT_COPY_HEADERS: string = 'copy-headers';
+
+/**
+ * The formats the Export menu button's dropdown offers, by item id; the button itself writes CSV.
+ */
+const EXPORT_VARIANTS: Readonly<Record<string, ExportFormat>> = {
+  'export-csv': 'csv',
+  'export-xlsx': 'xlsx',
+  'export-json': 'json',
+  'export-md': 'md',
+};
+
+/**
+ * The Results group's text, marked for translation once and bound by the template.
+ */
+interface ResultsText {
+  readonly group: string;
+  readonly export: string;
+  readonly exportTooltip: string;
+  readonly copy: string;
+  readonly copyTooltip: string;
+}
+
+/**
  * The contextual ribbon of a Database Explorer tab (#1102), grouped by what each command acts on:
  * File (Save, its passphrase items), Connection (New, Connect/Disconnect, Refresh, Edit — on the
- * selected connection, else the front query's), Query (New, Execute/Cancel), and Tools (the agent's
+ * selected connection, else the front query's), Query (New, Execute/Cancel), Results (Export and Copy,
+ * on the front query's result set and its selected rows; #1100), and Tools (the agent's
  * toggle; the other panels and Reset Layout are in the View menu). The app menu carries the same commands. Its actions drive the active
  * view through the {@link DatabaseExplorerCommands} registry.
  */
@@ -140,6 +168,29 @@ const VARIANT_EXPLAIN_ANALYZE: string = 'explain-analyze';
           </app-ribbon-strip-column>
         }
       </app-ribbon-strip-group>
+      <!-- The front query's results: Export writes the result set showing (CSV, or the format chosen
+           from its dropdown), and Copy the grid's selected rows, as tab-separated text (#1100).
+           Clipboard actions live on buttons, never on ⌘C (docs/agents.md, rule 5). -->
+      <app-ribbon-strip-group [title]="resultsText.group">
+        <app-ribbon-strip-menu-button
+          [icon]="Icon.EXPORT"
+          [label]="resultsText.export"
+          [tooltip]="resultsText.exportTooltip"
+          [items]="exportItems"
+          [disabled]="!commands.canExport()"
+          (action)="commands.exportResult('csv')"
+          (selected)="onExportVariant($event)"
+        />
+        <app-ribbon-strip-menu-button
+          [icon]="Icon.COPY"
+          [label]="resultsText.copy"
+          [tooltip]="resultsText.copyTooltip"
+          [items]="copyItems"
+          [disabled]="!commands.canCopy()"
+          (action)="commands.copyRows(false)"
+          (selected)="onCopyVariant($event)"
+        />
+      </app-ribbon-strip-group>
       <!-- The agent's toggle, lit while its panel shows; the other panels, and Reset Layout, are in
            the app's View menu. -->
       <app-ribbon-strip-group title="Tools">
@@ -181,6 +232,54 @@ export class DatabaseExplorerRibbon {
       id: VARIANT_EXPLAIN_ANALYZE,
       label: $localize`:A button or menu item running a query to show its plan with actual figures:Explain Analyze`,
       icon: Icon.DATABASE_EXPLAIN_ANALYZE,
+    },
+  ];
+
+  /**
+   * Gets the Results group's text.
+   */
+  protected readonly resultsText: ResultsText = {
+    group: $localize`:Title of the ribbon group acting on a query's results:Results`,
+    export: $localize`:A ribbon button exporting a query's result set to a file:Export`,
+    exportTooltip: $localize`:Tooltip on the ribbon's Export button:Export every row of the result set to a CSV file, or choose another format`,
+    copy: $localize`:A ribbon button copying the selected result rows:Copy`,
+    copyTooltip: $localize`:Tooltip on the ribbon's Copy button:Copy the selected rows as tab-separated text`,
+  };
+
+  /**
+   * Gets the Export button's dropdown: each format a result set is written to.
+   */
+  protected readonly exportItems: readonly RibbonMenuItem[] = [
+    {
+      id: 'export-csv',
+      label: $localize`:A menu item exporting a result set to a CSV file:Export to CSV`,
+      icon: Icon.EXPORT,
+    },
+    {
+      id: 'export-xlsx',
+      label: $localize`:A menu item exporting a result set to an Excel workbook:Export to XLSX`,
+      icon: Icon.EXPORT,
+    },
+    {
+      id: 'export-json',
+      label: $localize`:A menu item exporting a result set to a JSON file:Export to JSON`,
+      icon: Icon.EXPORT,
+    },
+    {
+      id: 'export-md',
+      label: $localize`:A menu item exporting a result set to a Markdown table:Export to Markdown`,
+      icon: Icon.EXPORT,
+    },
+  ];
+
+  /**
+   * Gets the Copy button's dropdown: the copy with a header row.
+   */
+  protected readonly copyItems: readonly RibbonMenuItem[] = [
+    {
+      id: VARIANT_COPY_HEADERS,
+      label: $localize`:A menu item copying the selected result rows with a row of the column names first:Copy with Headers`,
+      icon: Icon.COPY,
     },
   ];
 
@@ -373,6 +472,22 @@ export class DatabaseExplorerRibbon {
    */
   protected onExplainVariant(id: string): void {
     this.commands.explain(id === VARIANT_EXPLAIN_ANALYZE);
+  }
+
+  /**
+   * Runs the export chosen from the Export menu button's dropdown: CSV for anything unknown.
+   * @param id The chosen variant.
+   */
+  protected onExportVariant(id: string): void {
+    this.commands.exportResult(EXPORT_VARIANTS[id] ?? 'csv');
+  }
+
+  /**
+   * Runs the copy chosen from the Copy menu button's dropdown.
+   * @param id The chosen variant.
+   */
+  protected onCopyVariant(id: string): void {
+    this.commands.copyRows(id === VARIANT_COPY_HEADERS);
   }
 
   /**

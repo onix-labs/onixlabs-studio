@@ -78,6 +78,11 @@ import {
   type FileNestingRule,
 } from '@shared/angular/services/workspace/file-nesting';
 import type { FileAssociation } from '@shared/angular/services/monaco/file-associations';
+import {
+  DEFAULT_DARK_SYNTAX_THEME,
+  DEFAULT_LIGHT_SYNTAX_THEME,
+  syntaxThemeOptions,
+} from '@shared/angular/services/monaco/syntax-themes';
 import { isSettingsOwned } from './settings-schema';
 import type { ChoiceOption, SectionDef, SettingDef, SettingsOwnedDef } from './settings-schema';
 import {
@@ -646,6 +651,8 @@ export interface SettingsValues {
   readonly 'textEditor.global.currentLineHighlight': CurrentLineHighlightStyle;
   readonly 'textEditor.global.colorBrackets': boolean;
   readonly 'textEditor.global.accentSelection': boolean;
+  readonly 'textEditor.syntaxColours.light': string;
+  readonly 'textEditor.syntaxColours.dark': string;
   readonly 'textEditor.global.wordWrap': boolean;
   readonly 'textEditor.global.stickyScroll': boolean;
   readonly 'textEditor.global.formatOnType': boolean;
@@ -986,6 +993,7 @@ export interface SettingsValues {
   readonly 'databaseExplorer.csvDelimiter': DatabaseCsvDelimiter;
   readonly 'databaseExplorer.csvHeaderRow': boolean;
   readonly 'databaseExplorer.csvByteOrderMark': boolean;
+  readonly 'databaseExplorer.csvFormulaGuard': boolean;
   readonly 'databaseExplorer.csvNull': DatabaseCsvNull;
   readonly 'databaseExplorer.lastEngine': string;
   readonly 'databaseExplorer.resultViews': Readonly<Record<string, DatabaseResultView>>;
@@ -2545,6 +2553,22 @@ export const SETTINGS_REGISTRY: readonly SectionDef[] = [
           ],
         },
         default: 0,
+      },
+      {
+        // The syntax colour themes (#1003). Each mode has its own, as a theme is designed for one
+        // background. Theme names are shown as they are in every language.
+        key: 'textEditor.syntaxColours.light',
+        title: $localize`:Setting title, the colours code is drawn in while Studio is light:Syntax Colours (Light Mode)`,
+        description: $localize`:Setting description:The colours code is drawn in while Studio is in light mode. The editor's background, selection and current line keep Studio's own colours.`,
+        control: { kind: 'select', options: syntaxThemeOptions('light') },
+        default: DEFAULT_LIGHT_SYNTAX_THEME,
+      },
+      {
+        key: 'textEditor.syntaxColours.dark',
+        title: $localize`:Setting title, the colours code is drawn in while Studio is dark:Syntax Colours (Dark Mode)`,
+        description: $localize`:Setting description:The colours code is drawn in while Studio is in dark mode. The editor's background, selection and current line keep Studio's own colours.`,
+        control: { kind: 'select', options: syntaxThemeOptions('dark') },
+        default: DEFAULT_DARK_SYNTAX_THEME,
       },
       {
         key: 'textEditor.global.currentLineHighlight',
@@ -6504,6 +6528,17 @@ export const SETTINGS_REGISTRY: readonly SectionDef[] = [
         key: 'databaseExplorer.csvByteOrderMark',
         title: 'CSV Byte-Order Mark',
         description: 'Start a CSV export with a byte-order mark, so Excel reads it as UTF-8.',
+        control: { kind: 'toggle' },
+        default: true,
+      },
+      {
+        key: 'databaseExplorer.csvFormulaGuard',
+        title: 'CSV Formula Guard',
+        description:
+          'Start a text cell that begins with =, +, -, @, a tab or a carriage return with an ' +
+          'apostrophe, so a spreadsheet opening the export shows it as text and never runs it as a ' +
+          'formula. Numbers, amounts, dates and times are never changed. Rows copied to the ' +
+          'clipboard are not guarded.',
         control: { kind: 'toggle' },
         default: true,
       },

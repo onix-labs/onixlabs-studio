@@ -3,7 +3,9 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import type { Mock } from 'vitest';
 import type { Ctx } from '@milkdown/ctx';
 import { editorViewCtx } from '@milkdown/kit/core';
-import { Slice } from '@milkdown/kit/prose/model';
+import { undo, undoDepth } from '@milkdown/kit/prose/history';
+import { Fragment, type Node as ProseMirrorNode, Slice } from '@milkdown/kit/prose/model';
+import { TextSelection, type Transaction } from '@milkdown/kit/prose/state';
 import type { DirectEditorProps, EditorView } from '@milkdown/kit/prose/view';
 import type { FileWriteResult } from '@shared/api/file-channels';
 
@@ -321,6 +323,26 @@ describe('MarkdownEditor', () => {
       expect(booted.fixture.componentInstance.getMarkdown()).toContain('Three');
       booted.fixture.destroy();
     });
+
+    it('content_changedWhileTheEditorIsBeingCreated_showsTheLatest (#1596)', async () => {
+      const fixture: ComponentFixture<MarkdownEditor> = TestBed.createComponent(MarkdownEditor);
+      fixture.componentRef.setInput('content', '# One\n');
+      let readied: number = 0;
+      fixture.componentInstance.ready.subscribe((): void => {
+        readied += 1;
+      });
+      fixture.detectChanges();
+
+      // The editor has read "One" and is still building when the file changes again.
+      fixture.componentRef.setInput('content', '# Two\n');
+      fixture.detectChanges();
+      await vi.waitFor((): void => {
+        expect(readied).toBeGreaterThan(0);
+      });
+
+      expect(fixture.componentInstance.getMarkdown()).toBe('# Two\n');
+      fixture.destroy();
+    });
   });
 
   beforeEach(async () => {
@@ -403,15 +425,290 @@ describe('MarkdownEditor', () => {
     fixture.destroy();
   });
 
-  it('externalContentChange_recreatesTheEditor_withTheNewContent', async () => {
-    const { fixture, readyCount } = await bootEditor('original\n');
-    fixture.componentRef.setInput('content', 'replaced\n');
-    fixture.detectChanges();
-    await vi.waitFor((): void => {
+  describe('external content (#1596)', () => {
+    /**
+     * Gets a booted editor's view, which every test here needs.
+     */
+    function viewOf(fixture: ComponentFixture<MarkdownEditor>): EditorView {
+      const view: EditorView | null = fixture.componentInstance.getEditorView();
+      if (view === null) {
+        throw new Error('The editor has no view');
+      }
+      return view;
+    }
+
+    /**
+     * Sets the content input as the document does when its file changes on disk.
+     */
+    function reload(fixture: ComponentFixture<MarkdownEditor>, markdown: string): void {
+      fixture.componentRef.setInput('content', markdown);
+      fixture.detectChanges();
+    }
+
+    it('externalContentChange_loadsInPlace_andReportsReadyWithoutAnEdit', async () => {
+      const { fixture, readyCount, contentChanges } = await bootEditor('original\n');
+      const view: EditorView = viewOf(fixture);
+
+      reload(fixture, 'replaced\n');
+
+      expect(fixture.componentInstance.getMarkdown()).toBe('replaced\n');
+      expect(fixture.componentInstance.getEditorView()).toBe(view);
+      // Told after the change has been checked, so the host's own updates come in a pass of their own.
+      expect(readyCount()).toBe(1);
+      await Promise.resolve();
       expect(readyCount()).toBe(2);
+      await afterDebounce();
+      expect(contentChanges).toEqual([]);
+      fixture.destroy();
     });
-    expect(fixture.componentInstance.getMarkdown()).toBe('replaced\n');
-    fixture.destroy();
+
+    /**
+     * Puts the caret inside the first paragraph holding the given text, the given number of
+     * characters in.
+     */
+    function caretIn(view: EditorView, text: string, offset: number): void {
+      let position: number = -1;
+      view.state.doc.descendants((node: ProseMirrorNode, at: number): boolean => {
+        if (position < 0 && node.isTextblock && node.textContent === text) {
+          position = at + 1 + offset;
+        }
+        return position < 0;
+      });
+      view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, position)));
+    }
+
+    it('externalContentChange_aboveTheCaret_withHeadings_keepsTheCaretInItsParagraph', async () => {
+      // The editor gives its headings ids that a fresh parse does not have; they are no difference.
+      const { fixture } = await bootEditor('# Title\n\nfirst\n\nsecond\n\n## Sub\n\nthird\n');
+      const view: EditorView = viewOf(fixture);
+      caretIn(view, 'second', 2);
+
+      reload(fixture, '# Title\n\nfirst, rewritten\n\nsecond\n\n## Sub\n\nthird\n');
+
+      const { $head } = view.state.selection;
+      expect($head.parent.textContent).toBe('second');
+      expect($head.parentOffset).toBe(2);
+      fixture.destroy();
+    });
+
+    it('externalContentChange_aboveTheCaret_inADocumentEndingInAList_keepsTheCaret', async () => {
+      // The editor puts an empty paragraph after a closing list that a fresh parse does not have.
+      const { fixture } = await bootEditor('first\n\nsecond\n\nthird\n\n* a\n* b\n');
+      const view: EditorView = viewOf(fixture);
+      caretIn(view, 'third', 2);
+
+      reload(fixture, 'first, rewritten\n\nsecond\n\nthird\n\n* a\n* b\n');
+
+      const { $head } = view.state.selection;
+      expect($head.parent.textContent).toBe('third');
+      expect($head.parentOffset).toBe(2);
+      fixture.destroy();
+    });
+
+    it('externalContentChange_whenTheRangedLoadFails_replacesTheWholeDocument', async () => {
+      const { fixture } = await bootEditor('original\n');
+      vi.spyOn(Fragment.prototype, 'findDiffStart').mockImplementationOnce((): number => {
+        throw new Error('no diff');
+      });
+
+      reload(fixture, 'replaced\n');
+
+      expect(fixture.componentInstance.getMarkdown()).toBe('replaced\n');
+      fixture.destroy();
+    });
+
+    it('externalContentChange_underAutoSave_cannotBeUndone', async () => {
+      const settings: Settings = TestBed.inject(Settings);
+      const read: Settings['get'] = settings.get.bind(settings);
+      vi.spyOn(settings, 'get').mockImplementation(((key: string): unknown =>
+        key === 'textEditor.autoSave'
+          ? 'delay'
+          : read(key as Parameters<Settings['get']>[0])) as Settings['get']);
+      const { fixture } = await bootEditor('original\n');
+      const view: EditorView = viewOf(fixture);
+
+      reload(fixture, 'replaced\n');
+
+      expect(undoDepth(view.state)).toBe(0);
+      fixture.destroy();
+    });
+
+    it('typingStraightAfterAnAutoSaveReload_undoesOnItsOwn', async () => {
+      const settings: Settings = TestBed.inject(Settings);
+      const read: Settings['get'] = settings.get.bind(settings);
+      vi.spyOn(settings, 'get').mockImplementation(((key: string): unknown =>
+        key === 'textEditor.autoSave'
+          ? 'delay'
+          : read(key as Parameters<Settings['get']>[0])) as Settings['get']);
+      const { fixture } = await bootEditor('original\n');
+      const view: EditorView = viewOf(fixture);
+      view.dispatch(view.state.tr.insertText('a', 1));
+
+      reload(fixture, 'aoriginal, and more\n');
+      view.dispatch(view.state.tr.insertText('b', 1));
+      undo(view.state, view.dispatch);
+
+      // Only the typing after the load goes; the typing before it is a step of its own.
+      expect(fixture.componentInstance.getMarkdown()).toBe('aoriginal, and more\n');
+      fixture.destroy();
+    });
+
+    it('externalContentChange_aboveTheCaret_keepsTheCaretInItsParagraph', async () => {
+      const { fixture } = await bootEditor('first\n\nsecond\n\nthird\n');
+      const view: EditorView = viewOf(fixture);
+      // Inside "third", after "th".
+      const third: number = view.state.doc.content.size - 'ird'.length - 1;
+      view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, third)));
+
+      reload(fixture, 'first, rewritten at length\n\nsecond\n\nthird\n');
+
+      const { $head } = view.state.selection;
+      expect($head.parent.textContent).toBe('third');
+      expect($head.parentOffset).toBe(2);
+      fixture.destroy();
+    });
+
+    it('externalContentChange_keepsTheScrollPosition', async () => {
+      const { fixture } = await bootEditor('first\n\nsecond\n');
+      const view: EditorView = viewOf(fixture);
+      const scroller: HTMLElement | null = fixture.componentInstance.getScrollContainer();
+      if (scroller === null) {
+        throw new Error('The editor has no scroll container');
+      }
+      let scrollTop: number = 240;
+      Object.defineProperty(scroller, 'scrollTop', {
+        configurable: true,
+        get: (): number => scrollTop,
+        set: (value: number): void => {
+          scrollTop = value;
+        },
+      });
+      // A browser may move the scroll as the document's height changes under it.
+      const dispatch: EditorView['dispatch'] = view.dispatch.bind(view);
+      view.dispatch = (transaction: Transaction): void => {
+        dispatch(transaction);
+        scrollTop = 0;
+      };
+
+      reload(fixture, 'first\n\nsecond, now longer\n');
+
+      expect(scrollTop).toBe(240);
+      fixture.destroy();
+    });
+
+    it('externalContentChange_isOneUndoStep_andUndoingItIsAnEdit', async () => {
+      const { fixture, contentChanges } = await bootEditor('original\n');
+      const view: EditorView = viewOf(fixture);
+
+      reload(fixture, 'replaced\n');
+      // The listener reports against the text it last saw, so the undo comes after it saw the load.
+      await afterDebounce();
+      undo(view.state, view.dispatch);
+
+      expect(fixture.componentInstance.getMarkdown()).toBe('original\n');
+      await vi.waitFor((): void => {
+        expect(contentChanges).toEqual(['original\n']);
+      });
+      fixture.destroy();
+    });
+
+    it('edit_backToTextReportedBeforeAReload_isReportedAgain', async () => {
+      const { fixture, contentChanges } = await bootEditor('start\n');
+      const view: EditorView = viewOf(fixture);
+      view.dispatch(view.state.tr.insertText('typed ', 1));
+      fixture.componentInstance.flushPendingEdit();
+      fixture.componentRef.setInput('content', 'typed start\n');
+      fixture.detectChanges();
+
+      reload(fixture, 'start\n');
+      view.dispatch(view.state.tr.insertText('typed ', 1));
+      fixture.componentInstance.flushPendingEdit();
+
+      expect(contentChanges).toEqual(['typed start\n', 'typed start\n']);
+      fixture.destroy();
+    });
+
+    const diagram: string = '```mermaid\ngraph TD\n  A --> B\n```\n';
+
+    /**
+     * Opens the diagram's code editor, as a click on the rendered diagram does.
+     */
+    function openDiagram(fixture: ComponentFixture<MarkdownEditor>): HTMLTextAreaElement {
+      const host: HTMLElement = fixture.nativeElement as HTMLElement;
+      const block: HTMLElement | null = host.querySelector('.mermaid-block.rendered');
+      if (block === null) {
+        throw new Error('The document has no diagram');
+      }
+      block.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+      const editor: HTMLTextAreaElement | null = host.querySelector('textarea.mermaid-editor');
+      if (editor === null) {
+        throw new Error('The diagram did not open for editing');
+      }
+      return editor;
+    }
+
+    /**
+     * Blurs a textarea as it is taken out of the page, as Chromium does with a focused one.
+     */
+    function blurOnRemoval(): void {
+      const remove: PropertyDescriptor | undefined = Object.getOwnPropertyDescriptor(
+        Element.prototype,
+        'remove',
+      );
+      vi.spyOn(Element.prototype, 'remove').mockImplementation(function (this: Element): void {
+        if (this instanceof HTMLTextAreaElement) {
+          this.dispatchEvent(new FocusEvent('blur'));
+        }
+        (remove?.value as (this: Element) => void).call(this);
+      });
+    }
+
+    it('externalContentChange_withADiagramOpenForEditing_doesNotSaveTheOldDiagram', async () => {
+      const { fixture, contentChanges } = await bootEditor(`intro\n\n${diagram}`);
+      blurOnRemoval();
+      openDiagram(fixture).value = 'graph TD\n  A --> C\n';
+
+      reload(fixture, `changed\n\n${diagram}`);
+      await afterDebounce();
+
+      expect(fixture.componentInstance.getMarkdown()).toContain('changed');
+      expect(contentChanges).toEqual([]);
+      fixture.destroy();
+    });
+
+    it('flushPendingEdit_withADiagramOpenForEditing_reportsItsText', async () => {
+      const { fixture, contentChanges } = await bootEditor(`intro\n\n${diagram}`);
+      openDiagram(fixture).value = 'graph TD\n  A --> C\n';
+
+      fixture.componentInstance.flushPendingEdit();
+
+      expect(contentChanges).toHaveLength(1);
+      expect(contentChanges[0]).toContain('A --> C');
+      // Still open, so the user typing in it is not interrupted.
+      const host: HTMLElement = fixture.nativeElement as HTMLElement;
+      expect(host.querySelector('textarea.mermaid-editor')).not.toBeNull();
+      fixture.destroy();
+    });
+
+    it('destroy_withADiagramOpenForEditing_savesItsText', async () => {
+      const { fixture, contentChanges } = await bootEditor(`intro\n\n${diagram}`);
+      openDiagram(fixture).value = 'graph TD\n  A --> C\n';
+
+      fixture.destroy();
+
+      expect(contentChanges).toHaveLength(1);
+      expect(contentChanges[0]).toContain('A --> C');
+    });
+
+    it('diagramClosedUnchanged_doesNotSwallowTheNextExternalChange', async () => {
+      const { fixture } = await bootEditor(`intro\n\n${diagram}`);
+      openDiagram(fixture).dispatchEvent(new FocusEvent('blur'));
+
+      reload(fixture, `changed\n\n${diagram}`);
+
+      expect(fixture.componentInstance.getMarkdown()).toContain('changed');
+      fixture.destroy();
+    });
   });
 
   it('saveChord_emitsSaveRequested_andConsumesTheEvent', async () => {

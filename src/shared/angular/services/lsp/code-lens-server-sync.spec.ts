@@ -1,10 +1,40 @@
 import { signal, WritableSignal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { LspServerSettingValue, LspServerSummary } from '@shared/api/lsp-channels';
+import type {
+  LspServerSettingDescriptor,
+  LspServerSettingValue,
+  LspServerSummary,
+} from '@shared/api/lsp-channels';
+import type { CodeLensKind } from '@shared/api/plugin-manifest';
 import { LspSettings } from '@shared/angular/services/lsp-settings/lsp-settings';
 import { Settings } from '@shared/angular/services/settings/settings';
 import { CODE_LENS_ADOPTED_KEY, CodeLensServerSync } from './code-lens-server-sync';
+
+/**
+ * Builds a lens switch a server declares.
+ * @param section The setting's section.
+ * @param fallback The server's own default.
+ * @param lensKind The kind of lens it shows.
+ * @returns Returns the setting.
+ */
+function lensSwitch(
+  section: string,
+  fallback: boolean,
+  lensKind: CodeLensKind,
+): LspServerSettingDescriptor {
+  return { section, label: section, description: section, default: fallback, lensKind };
+}
+
+/**
+ * Builds a server, as the registry lists it, serving the language named as it is.
+ * @param id The server, and its language.
+ * @param settings The settings it declares.
+ * @returns Returns the server.
+ */
+function server(id: string, settings: readonly LspServerSettingDescriptor[]): LspServerSummary {
+  return { id, displayName: id, languages: [id], priority: 100, settings };
+}
 
 /**
  * A stand-in for the language-server settings: stored values in memory, and when they have loaded.
@@ -16,7 +46,13 @@ class FakeLspSettings {
   public readonly catalogueLoaded: WritableSignal<boolean> = signal<boolean>(true);
   public readonly catalogue: WritableSignal<readonly LspServerSummary[]> = signal<
     readonly LspServerSummary[]
-  >([{ id: 'csharp' } as LspServerSummary, { id: 'go' } as LspServerSummary]);
+  >([
+    server('csharp', [
+      lensSwitch('csharp|code_lens.dotnet_enable_references_code_lens', true, 'references'),
+      lensSwitch('csharp|code_lens.dotnet_enable_tests_code_lens', true, 'tests'),
+    ]),
+    server('go', [lensSwitch('gopls.codelenses.test', false, 'tests')]),
+  ]);
   public readonly settings: WritableSignal<Record<string, Record<string, LspServerSettingValue>>> =
     this.values;
   public writes: number = 0;
@@ -88,11 +124,51 @@ describe('CodeLensServerSync (#1215)', () => {
     });
   });
 
+  it('answersAPluginServersSwitch_asItsDeclarationSays (#1537)', () => {
+    lsp.catalogue.set([
+      server('zig', [lensSwitch('zls.enable_references_lens', false, 'references')]),
+    ]);
+    start();
+
+    expect(lsp.values()).toEqual({ zig: { 'zls.enable_references_lens': true } });
+
+    TestBed.inject(Settings).setLanguageOverride('zig', 'codeLensReferences', false);
+    TestBed.tick();
+
+    expect(lsp.values()).toEqual({ zig: {} });
+  });
+
   it('waitsForTheStoredValues_beforeWritingAny', () => {
     lsp.settingsLoaded.set(false);
     start();
 
     expect(lsp.writes).toBe(0);
+  });
+
+  it('carriesAChoiceTurnedOff_asAnOverride_andAnswersItWithItsOffValue (#1537)', () => {
+    lsp.catalogue.set([
+      server('java', [
+        {
+          section: 'java.implementationCodeLens',
+          label: 'Implementation Counts',
+          description: 'd',
+          default: 'all',
+          options: [
+            { value: 'none', label: 'Off' },
+            { value: 'all', label: 'All' },
+          ],
+          lensKind: 'implementations',
+          lensValues: { on: 'all', off: 'none' },
+        },
+      ]),
+    ]);
+    lsp.values.set({ java: { 'java.implementationCodeLens': 'none' } });
+    start();
+
+    expect(TestBed.inject(Settings).languageOverrides()['java']?.codeLensImplementations).toBe(
+      false,
+    );
+    expect(lsp.serverSetting('java', 'java.implementationCodeLens')).toBe('none');
   });
 
   it('carriesCsharpsReferenceCountsOver_asACsharpOverride_once', () => {

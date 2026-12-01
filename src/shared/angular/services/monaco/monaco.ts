@@ -1,4 +1,5 @@
 import {
+  computed,
   effect,
   inject,
   Injector,
@@ -33,7 +34,8 @@ import {
   HEURISTIC_SEMANTIC_TOKEN_LANGUAGES,
   HEURISTIC_SEMANTIC_TOKEN_LEGEND,
 } from './monaco-heuristic-tokens';
-import { defineThemes } from './monaco-themes';
+import { defineThemes, SyntaxThemePair } from './monaco-themes';
+import { resolveSyntaxTheme } from './syntax-themes';
 import { editorAppearanceOptions } from './editor-appearance-options';
 import { editorSuggestOptions, wordSuggestionsOption } from './editor-suggest-options';
 import { editorTypingOptions } from './editor-typing-options';
@@ -411,10 +413,36 @@ export class Monaco {
   public readonly isLoaded: Signal<boolean> = this.loadedSignal.asReadonly();
 
   /**
+   * Gets the syntax colour themes chosen for light and dark mode (#1003), each falling back to its
+   * mode's default when the setting names no theme for it. Read by a surface that has to redraw its
+   * own colorized code when the choice changes.
+   */
+  public readonly syntaxThemes: Signal<SyntaxThemePair> = computed((): SyntaxThemePair => ({
+    light: resolveSyntaxTheme(this.settings.value('textEditor.syntaxColours.light')(), 'light'),
+    dark: resolveSyntaxTheme(this.settings.value('textEditor.syntaxColours.dark')(), 'dark'),
+  }));
+
+  /**
+   * Gets the identifier of the syntax colour theme in force: the one chosen for the mode Studio is
+   * showing. Changes only when the code on screen would look different, so choosing a theme for the
+   * other mode leaves the surfaces that redraw colorized code alone.
+   */
+  public readonly activeSyntaxThemeId: Signal<string> = computed(
+    (): string => this.syntaxThemes()[this.theme.resolvedMode()].id,
+  );
+
+  /**
    * Initialises the service, asking for the heuristic tokens again when Semantic Highlighting changes,
-   * and binding Studio's editor commands afresh whenever a chord in the registry changes.
+   * repainting every window's editors when a syntax colour theme is chosen, and binding Studio's editor
+   * commands afresh whenever a chord in the registry changes.
    */
   public constructor() {
+    // Re-registering the theme in use repaints its editors, so a new choice reaches every editor, diff
+    // and colorized block in every window at once (#1003).
+    effect((): void => {
+      this.syntaxThemes();
+      untracked((): void => this.refreshThemes());
+    });
     effect((): void => {
       this.settings.semanticHighlightingChoices();
       this.heuristicTokensChanged?.fire();
@@ -699,13 +727,14 @@ export class Monaco {
 
   /**
    * Re-registers the editor themes from the current accent-selection setting and accent colour (#314),
-   * so a change to either is reflected the next time a surface applies its theme. A no-op before Monaco
+   * and the chosen syntax colour themes (#1003), so a change to any is reflected the next time a
+   * surface applies its theme. A no-op before Monaco
    * has loaded.
    */
   public refreshThemes(): void {
-    defineThemes(window.monaco, this.settings.textEditorAccentSelection());
+    defineThemes(window.monaco, this.settings.textEditorAccentSelection(), this.syntaxThemes());
     for (const instance of this.childInstances) {
-      defineThemes(instance, this.settings.textEditorAccentSelection());
+      defineThemes(instance, this.settings.textEditorAccentSelection(), this.syntaxThemes());
     }
   }
 
@@ -863,7 +892,7 @@ export class Monaco {
       captureEditorCapabilities(window.monaco);
       captureBuiltInFormatters(window.monaco);
     }
-    defineThemes(window.monaco, this.settings.textEditorAccentSelection());
+    defineThemes(window.monaco, this.settings.textEditorAccentSelection(), this.syntaxThemes());
     registerAsmLanguage(window.monaco);
     registerScssLanguage(window.monaco);
     registerCsharpLanguage(window.monaco);
@@ -1173,7 +1202,7 @@ export class Monaco {
       captureDocumentSymbolProviders(monaco);
       captureEditorCapabilities(monaco);
       captureBuiltInFormatters(monaco);
-      defineThemes(monaco, this.settings.textEditorAccentSelection());
+      defineThemes(monaco, this.settings.textEditorAccentSelection(), this.syntaxThemes());
       registerAsmLanguage(monaco, target);
       registerScssLanguage(monaco, target);
       registerCsharpLanguage(monaco, target);

@@ -137,9 +137,9 @@ describe('SettingsSection', () => {
   });
 
   it('render_whenCodeAppearanceSection_rendersEverySetting', async () => {
-    // How code looks wherever it appears, Print Margins among them.
+    // How code looks wherever it appears, Print Margins and the two Syntax Colours among them.
     const element: HTMLElement = await render('code-appearance');
-    expect(element.querySelectorAll('app-setting-row').length).toBe(20);
+    expect(element.querySelectorAll('app-setting-row').length).toBe(22);
   });
 
   it('render_whenTheQuickFixIndicatorIsOff_hidesItsDelay', async () => {

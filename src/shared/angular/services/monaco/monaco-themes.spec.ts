@@ -1,4 +1,34 @@
-import { accentSelectionHex } from './monaco-themes';
+import type * as MonacoApi from 'monaco-editor';
+import { accentSelectionHex, defineThemes } from './monaco-themes';
+import { resolveSyntaxTheme } from './syntax-themes';
+
+/**
+ * Registers the themes into a stand-in Monaco and returns what each was registered as.
+ * @param dark The dark-mode syntax theme's identifier.
+ * @param light The light-mode syntax theme's identifier.
+ * @returns Returns the theme data, by theme name.
+ */
+function definedThemes(
+  dark: string,
+  light: string,
+): Map<string, MonacoApi.editor.IStandaloneThemeData> {
+  const themes: Map<string, MonacoApi.editor.IStandaloneThemeData> = new Map<
+    string,
+    MonacoApi.editor.IStandaloneThemeData
+  >();
+  const monaco: typeof MonacoApi = {
+    editor: {
+      defineTheme: (name: string, data: MonacoApi.editor.IStandaloneThemeData): void => {
+        themes.set(name, data);
+      },
+    },
+  } as unknown as typeof MonacoApi;
+  defineThemes(monaco, false, {
+    dark: resolveSyntaxTheme(dark, 'dark'),
+    light: resolveSyntaxTheme(light, 'light'),
+  });
+  return themes;
+}
 
 describe('monaco-themes', () => {
   describe('accentSelectionHex', () => {
@@ -15,6 +45,38 @@ describe('monaco-themes', () => {
       expect(accentSelectionHex('59, 130')).toBeNull();
       expect(accentSelectionHex('59, 130, 246, 1')).toBeNull();
       expect(accentSelectionHex('59, x, 246')).toBeNull();
+    });
+  });
+
+  describe('defineThemes', () => {
+    it('defineThemes_colourEachModesThemesWithThatModesSyntaxTheme', () => {
+      const themes: Map<string, MonacoApi.editor.IStandaloneThemeData> = definedThemes(
+        'dracula',
+        'github-light',
+      );
+
+      for (const name of ['onix-dark-outline', 'onix-dark-filled']) {
+        expect(themes.get(name)?.rules).toContainEqual({ token: '', foreground: 'F8F8F2' });
+      }
+      for (const name of ['onix-light-outline', 'onix-light-filled']) {
+        expect(themes.get(name)?.rules).toContainEqual({ token: '', foreground: '1F2328' });
+      }
+    });
+
+    it('defineThemes_keepsStudiosChromeWhateverTheSyntaxTheme', () => {
+      const plus: Map<string, MonacoApi.editor.IStandaloneThemeData> = definedThemes(
+        'dark-plus',
+        'light-plus',
+      );
+      const other: Map<string, MonacoApi.editor.IStandaloneThemeData> = definedThemes(
+        'one-dark',
+        'solarized-light',
+      );
+
+      for (const name of plus.keys()) {
+        expect(other.get(name)?.colors).toEqual(plus.get(name)?.colors);
+        expect(other.get(name)?.base).toBe(plus.get(name)?.base);
+      }
     });
   });
 });
