@@ -1,4 +1,5 @@
 import type * as MonacoApi from 'monaco-editor';
+import { SyntaxTheme, syntaxThemeRules } from './syntax-theme';
 
 /**
  * Holds the fallback grey palette used when the document's CSS custom properties cannot be read (for
@@ -64,14 +65,35 @@ export function accentSelectionHex(rgb: string): string | null {
 }
 
 /**
+ * The syntax colour themes chosen for each mode (#1003).
+ */
+export interface SyntaxThemePair {
+  /**
+   * Gets the theme code is coloured with in light mode.
+   */
+  readonly light: SyntaxTheme;
+
+  /**
+   * Gets the theme code is coloured with in dark mode.
+   */
+  readonly dark: SyntaxTheme;
+}
+
+/**
  * Registers the four `onix-{light,dark}-{outline,filled}` themes, painting the editor surface from the
- * application's `--gray-*` palette so it tracks light/dark with the rest of the app. A no-op when
- * Monaco has not loaded.
+ * application's `--gray-*` palette so it tracks light/dark with the rest of the app, and colouring code
+ * with the syntax theme chosen for each mode. Re-registering the theme in use repaints every editor
+ * of that Monaco instance at once. A no-op when Monaco has not loaded.
  * @param monaco The loaded Monaco namespace, or undefined when it has not loaded yet.
  * @param accentSelection Whether the editor selection uses the accent colour (#314) rather than the
  * neutral grey default.
+ * @param syntax The syntax themes chosen for light and dark mode.
  */
-export function defineThemes(monaco: typeof MonacoApi | undefined, accentSelection: boolean): void {
+export function defineThemes(
+  monaco: typeof MonacoApi | undefined,
+  accentSelection: boolean,
+  syntax: SyntaxThemePair,
+): void {
   if (monaco === undefined) {
     return;
   }
@@ -89,47 +111,9 @@ export function defineThemes(monaco: typeof MonacoApi | undefined, accentSelecti
   const darkSelection: string = accent ?? gray800;
   const lightSelection: string = accent ?? gray200;
 
-  // Colour the standard semantic token types (and matching grammar tokens) so types, members, and
-  // parameters are distinguished, not just keywords. Mirrors the VS Code Dark+/Light+ palettes
-  // (https://github.com/microsoft/vscode, MIT, Copyright (c) 2015 - present Microsoft Corporation),
-  // credited in licensing/overrides.json and so in the third-party notices (#1613).
-  const semanticRules: (light: boolean) => MonacoApi.editor.ITokenThemeRule[] = (
-    light: boolean,
-  ): MonacoApi.editor.ITokenThemeRule[] => {
-    const teal: string = light ? '267F99' : '4EC9B0';
-    const yellow: string = light ? '795E26' : 'DCDCAA';
-    const blue: string = light ? '001080' : '9CDCFE';
-    const constant: string = light ? '0070C1' : '4FC1FF';
-    const types: readonly string[] = [
-      'type',
-      'class',
-      'interface',
-      'enum',
-      'struct',
-      'typeParameter',
-      'namespace',
-      'macro',
-    ];
-    const functions: readonly string[] = ['function', 'method', 'decorator'];
-    const variables: readonly string[] = ['variable', 'parameter', 'property'];
-    return [
-      ...types.map((token: string): MonacoApi.editor.ITokenThemeRule => ({
-        token,
-        foreground: teal,
-      })),
-      ...functions.map((token: string): MonacoApi.editor.ITokenThemeRule => ({
-        token,
-        foreground: yellow,
-      })),
-      ...variables.map((token: string): MonacoApi.editor.ITokenThemeRule => ({
-        token,
-        foreground: blue,
-      })),
-      { token: 'enumMember', foreground: constant },
-    ];
-  };
-  const darkRules: MonacoApi.editor.ITokenThemeRule[] = semanticRules(false);
-  const lightRules: MonacoApi.editor.ITokenThemeRule[] = semanticRules(true);
+  // The token colours are the chosen syntax themes' (#1003); everything else here is Studio's chrome.
+  const darkRules: MonacoApi.editor.ITokenThemeRule[] = syntaxThemeRules(syntax.dark);
+  const lightRules: MonacoApi.editor.ITokenThemeRule[] = syntaxThemeRules(syntax.light);
   // Inlay hints (#1145) — parameter names and inferred types set into the code — read as a muted
   // aside on a faint pill, never as code.
   const darkHints: Record<string, string> = {
