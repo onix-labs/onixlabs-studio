@@ -11,12 +11,26 @@ export enum ShellChannel {
   OpenPath = 'shell:open-path',
 
   /**
-   * Opens an external URL in the operating system's default browser; only http/https/mailto are
+   * Opens an external URL in the browser Settings › Browser chooses; only http/https/mailto are
    * honoured, anything else is ignored. A second argument of `studio` marks one of Studio's own links
-   * (help, releases), which Confirm Before Opening External Links trusts; anything else is content
-   * (invoke).
+   * (help, releases), which Confirm Before Opening External Links trusts; anything else is content. A
+   * third, optional argument names the browser to use this once instead (Browse With): `system` or a
+   * detected browser's identifier (invoke).
    */
   OpenExternal = 'shell:open-external',
+
+  /**
+   * Lists the browsers found on the machine, each as a `BrowserInfo`. The list is found once and kept;
+   * an argument of `true` looks again (invoke).
+   */
+  ListBrowsers = 'shell:list-browsers',
+
+  /**
+   * Answers whether a web address on this computer (`localhost`, `127.0.0.1`, `[::1]`) accepts
+   * connections yet, so a run's browser opens once its server is up. Any other host answers false
+   * (invoke).
+   */
+  IsListening = 'shell:is-listening',
 
   /**
    * Reveals a file-system path in the operating system's file manager, selecting the item within its

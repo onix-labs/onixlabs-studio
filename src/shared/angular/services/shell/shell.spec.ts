@@ -50,6 +50,25 @@ describe('Shell', () => {
     ]);
   });
 
+  it('openExternal_withABrowserForThisOnce_passesItOn', async () => {
+    stubBridge();
+
+    await TestBed.inject(Shell).openExternal('https://example.com', 'content', 'firefox');
+
+    expect(calls).toEqual([
+      { channel: ShellChannel.OpenExternal, args: ['https://example.com', 'content', 'firefox'] },
+    ]);
+  });
+
+  it('listBrowsers_asksTheMainProcess_andIsEmptyWithoutAnAnswer', async () => {
+    stubBridge();
+
+    const browsers: readonly unknown[] = await TestBed.inject(Shell).listBrowsers(true);
+
+    expect(browsers).toEqual([]);
+    expect(calls).toEqual([{ channel: ShellChannel.ListBrowsers, args: [true] }]);
+  });
+
   it('openPath_whenBridgePresent_invokesTheChannel', async () => {
     stubBridge();
 
