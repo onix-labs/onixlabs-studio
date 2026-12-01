@@ -20,6 +20,7 @@ import {
 import type * as MonacoApi from 'monaco-editor';
 import { FoldingPlaceholderController } from './folding-placeholder-controller';
 import { Monaco } from '@shared/angular/services/monaco/monaco';
+import { reloadEdit, type ReloadEdit } from './reload-edit';
 import {
   AutoIndent,
   InlayHintsMode,
@@ -726,7 +727,10 @@ export class TextEditor implements AfterViewInit, OnDestroy {
 
   /**
    * Replaces the editor's text where it stands, so a save that changed it (or a reload) keeps the
-   * caret, the scroll position and the undo history that `setValue` would throw away.
+   * scroll position and the undo history that `setValue` would throw away. Only the span that differs
+   * is replaced, so the caret, breakpoints, folds and every other mark on the lines around it move with
+   * their text; and the edit is an undo step of its own, never merged with the user's typing either
+   * side of it.
    * @param editor The editor.
    * @param content The new text.
    */
@@ -737,20 +741,17 @@ export class TextEditor implements AfterViewInit, OnDestroy {
       editor.setValue(content);
       return;
     }
-    const view: MonacoApi.editor.ICodeEditorViewState | null = editor.saveViewState();
-    model.pushEditOperations(
-      null,
-      [{ range: model.getFullModelRange(), text: content }],
-      (): null => null,
-    );
+    const edit: ReloadEdit | null = reloadEdit(model.getValue(), content);
+    if (edit !== null) {
+      model.pushStackElement();
+      model.pushEditOperations(null, [{ range: edit.range, text: edit.text }], (): null => null);
+      model.pushStackElement();
+    }
     if (content.includes('\n')) {
       const eol: TextEditorEol = this.fixedEol() ?? (content.includes('\r\n') ? 'CRLF' : 'LF');
       model.setEOL(
         eol === 'CRLF' ? monaco.editor.EndOfLineSequence.CRLF : monaco.editor.EndOfLineSequence.LF,
       );
-    }
-    if (view !== null) {
-      editor.restoreViewState(view);
     }
   }
 

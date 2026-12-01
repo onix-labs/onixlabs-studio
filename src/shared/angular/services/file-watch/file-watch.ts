@@ -73,15 +73,21 @@ export class FileWatch {
    * Watches a file, invoking the callback with the re-read file whenever it changes on disk.
    * @param path The absolute path to watch.
    * @param onChange Receives the freshly-read file on each change.
+   * @param onRemove Invoked when the file is gone from disk (deleted, or moved away), if given. A file
+   * that comes back is a change again.
    * @returns Returns a function that stops this subscription.
    */
-  public watch(path: string, onChange: (info: FileInfo) => void): () => void {
+  public watch(
+    path: string,
+    onChange: (info: FileInfo) => void,
+    onRemove?: () => void,
+  ): () => void {
     const entry: PathWatchers = this.ensureWatched(path);
     entry.callbacks.add(onChange);
-    return (): void => {
+    return this.withRemoval(entry, onRemove, (): void => {
       entry.callbacks.delete(onChange);
       this.releaseIfUnused(path);
-    };
+    });
   }
 
   /**
@@ -90,15 +96,16 @@ export class FileWatch {
    * re-fetch what they need themselves.
    * @param path The absolute path to watch.
    * @param onChange Invoked on each change.
+   * @param onRemove Invoked when the file is gone from disk (deleted, or moved away), if given.
    * @returns Returns a function that stops this subscription.
    */
-  public watchPath(path: string, onChange: () => void): () => void {
+  public watchPath(path: string, onChange: () => void, onRemove?: () => void): () => void {
     const entry: PathWatchers = this.ensureWatched(path);
     entry.pathCallbacks.add(onChange);
-    return (): void => {
+    return this.withRemoval(entry, onRemove, (): void => {
       entry.pathCallbacks.delete(onChange);
       this.releaseIfUnused(path);
-    };
+    });
   }
 
   /**
@@ -116,6 +123,29 @@ export class FileWatch {
       entry.pathCallbacks.delete(onChange);
       entry.removalCallbacks.delete(onChange);
       this.releaseIfUnused(path);
+    };
+  }
+
+  /**
+   * Adds a subscription's removal callback, when it has one, and extends its stop function to take
+   * the callback away again.
+   * @param entry The path's subscriber entry.
+   * @param onRemove The removal callback, or undefined for none.
+   * @param stop Stops the rest of the subscription.
+   * @returns Returns the function that stops the whole subscription.
+   */
+  private withRemoval(
+    entry: PathWatchers,
+    onRemove: (() => void) | undefined,
+    stop: () => void,
+  ): () => void {
+    if (onRemove === undefined) {
+      return stop;
+    }
+    entry.removalCallbacks.add(onRemove);
+    return (): void => {
+      entry.removalCallbacks.delete(onRemove);
+      stop();
     };
   }
 
@@ -170,7 +200,9 @@ export class FileWatch {
     if (entry.callbacks.size === 0) {
       return;
     }
-    const info: FileInfo | null = await this.fileSystem.read(path);
+    // A file that has grown past Large File Size Limit is not read whole on every change: the open
+    // copy stays as it is.
+    const info: FileInfo | null = await this.fileSystem.readWithinLimit(path);
     if (info === null) {
       return;
     }

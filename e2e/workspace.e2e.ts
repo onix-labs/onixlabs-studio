@@ -9,6 +9,7 @@ import {
   explorerRow,
   isModalWindow,
   messageBoxesAsked,
+  MOD,
   modalWindow,
   openFolderFromWelcome,
   ribbonButton,
@@ -36,6 +37,48 @@ async function openAlpha(page: Page, alpha: string): Promise<void> {
   await explorerRow(page, path.dirname(alpha)).click();
   await explorerRow(page, alpha).dblclick();
   await expect(editorLines(page)).toContainText('alpha');
+}
+
+/**
+ * A box on the screen, as Playwright measures one.
+ */
+interface Box {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+/**
+ * Finds the open document's line holding a text.
+ * @param page The main application window.
+ * @param text The text.
+ * @returns Returns the line.
+ */
+function editorLine(page: Page, text: string): Locator {
+  return editorLines(page).locator('.view-line', { hasText: text });
+}
+
+/**
+ * Measures an element, failing the test when it is not laid out.
+ * @param locator The element.
+ * @returns Returns its box.
+ */
+async function boxOf(locator: Locator): Promise<Box> {
+  const box: Box | null = await locator.boundingBox();
+  if (box === null) {
+    throw new Error('The element is not laid out');
+  }
+  return box;
+}
+
+/**
+ * Gets a box's vertical middle.
+ * @param box The box.
+ * @returns Returns its middle, in pixels from the top of the window.
+ */
+function middleOf(box: Box): number {
+  return box.y + box.height / 2;
 }
 
 /**
@@ -165,6 +208,68 @@ test.describe('a folder as a workspace', () => {
     await (await ribbonButton(page, 'Save')).click();
     await expect(documentTab(page, 'alpha.ts').locator('.dock-tab__dirty')).toBeHidden();
     expect(fs.readFileSync(alpha, 'utf8')).toContain('unsaved');
+  });
+
+  test('externalDelete_marksTheDocument_andTheFileComingBackClearsIt (#1598)', async ({
+    app,
+    page,
+    scratch,
+  }) => {
+    const alpha: string = writeProject(scratch);
+    await openFolderFromWelcome(app, page, scratch);
+    await openAlpha(page, alpha);
+    const mark: Locator = documentTab(page, 'alpha.ts').locator('.dock-tab__deleted');
+    await expect(mark).toBeHidden();
+
+    fs.rmSync(alpha);
+
+    await expect(mark).toBeVisible();
+    await expect(page.locator('.code-deleted')).toBeVisible();
+    // The document keeps its text, and the tab stays open.
+    await expect(editorLines(page)).toContainText('alpha');
+
+    fs.writeFileSync(alpha, 'export const alpha = 1;\n');
+
+    await expect(mark).toBeHidden();
+    await expect(page.locator('.code-deleted')).toBeHidden();
+  });
+
+  test('externalChange_aboveTheCaret_keepsTheCaretAndABreakpointOnTheirText_asOneUndoStep (#1598)', async ({
+    app,
+    page,
+    scratch,
+  }) => {
+    const alpha: string = writeProject(scratch);
+    fs.writeFileSync(alpha, 'const one = 1;\nconst two = 2;\nconst three = 3;\n');
+    await openFolderFromWelcome(app, page, scratch);
+    await explorerRow(page, path.dirname(alpha)).click();
+    await explorerRow(page, alpha).dblclick();
+    const three: Locator = editorLine(page, 'const three');
+    await expect(three).toBeVisible();
+    // A breakpoint on the third line, from its glyph margin, and the caret at that line's end.
+    const glyphMargin: Locator = page.locator('.monaco-editor:visible .glyph-margin').first();
+    const marginBox: Box = await boxOf(glyphMargin);
+    const lineBox: Box = await boxOf(three);
+    await page.mouse.click(marginBox.x + marginBox.width / 2, lineBox.y + lineBox.height / 2);
+    const glyph: Locator = page.locator('.monaco-editor:visible .breakpoint-glyph').first();
+    await expect(glyph).toBeVisible();
+    await three.click();
+    await page.keyboard.press('End');
+
+    fs.writeFileSync(alpha, 'const zero = 0;\nconst one = 1;\nconst two = 2;\nconst three = 3;\n');
+    await expect(editorLines(page)).toContainText('const zero');
+
+    // Both followed the line down rather than staying on the third.
+    await expect
+      .poll(async (): Promise<number> => middleOf(await boxOf(glyph)))
+      .toBeCloseTo(middleOf(await boxOf(three)), -1);
+    const caret: Locator = page.locator('.monaco-editor:visible .cursors-layer .cursor').first();
+    expect(middleOf(await boxOf(caret))).toBeCloseTo(middleOf(await boxOf(three)), -1);
+
+    // The reload is an undo step of its own: one undo takes it back, whole.
+    await page.keyboard.press(`${MOD}+z`);
+    await expect(editorLines(page)).not.toContainText('const zero');
+    await expect(editorLines(page)).toContainText('const three');
   });
 
   test.describe('closing a document with unsaved changes', () => {

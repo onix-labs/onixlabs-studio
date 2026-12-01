@@ -17,6 +17,13 @@
   min-height: 0;
 }
 
+// Says the file is gone from disk, above the image.
+.image-view__deleted {
+  flex: none;
+  margin: 0.5rem;
+  font-size: 0.85rem;
+}
+
 .image-view__tool {
   border-block-end: 1px solid var(--panel-surface-color);
 }

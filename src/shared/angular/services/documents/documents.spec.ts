@@ -574,11 +574,15 @@ describe('Documents, with files on disk (#1236)', () => {
   let settings: Settings;
   let written: string[];
   let watchers: Map<string, (info: FileInfo) => void>;
+  let removals: Map<string, () => void>;
+  let watchCount: number;
 
   beforeEach(() => {
     localStorage.removeItem('settings');
     written = [];
     watchers = new Map<string, (info: FileInfo) => void>();
+    removals = new Map<string, () => void>();
+    watchCount = 0;
     TestBed.configureTestingModule({
       providers: [
         provideUnsavedWork(Documents),
@@ -594,9 +598,20 @@ describe('Documents, with files on disk (#1236)', () => {
         {
           provide: FileWatch,
           useValue: {
-            watch: (path: string, onChange: (info: FileInfo) => void): (() => void) => {
+            watch: (
+              path: string,
+              onChange: (info: FileInfo) => void,
+              onRemove?: () => void,
+            ): (() => void) => {
+              watchCount += 1;
               watchers.set(path, onChange);
-              return (): void => void watchers.delete(path);
+              if (onRemove !== undefined) {
+                removals.set(path, onRemove);
+              }
+              return (): void => {
+                watchers.delete(path);
+                removals.delete(path);
+              };
             },
           },
         },
@@ -774,6 +789,103 @@ describe('Documents, with files on disk (#1236)', () => {
     watchers.get(SAMPLE_FILE.path)?.({ ...SAMPLE_FILE, content: 'saved\n' });
 
     expect(TestBed.inject(FileConflicts).activeConflict()).toMatchObject({ documentId: tab.id });
+  });
+
+  describe('a file deleted outside Studio (#1598)', () => {
+    it('anUneditedDocument_staysOpen_withItsText_markedDeleted', () => {
+      const tab: Tab = documents.openFileInfo(SAMPLE_FILE, 'code');
+
+      removals.get(SAMPLE_FILE.path)?.();
+
+      const document: CodeDocument | undefined = documents.get(tab.id);
+      expect(document?.deleted()).toBe(true);
+      expect(document?.content()).toBe(SAMPLE_FILE.content);
+      expect(document?.dirty()).toBe(false);
+      expect(TestBed.inject(Tabs).get(tab.id)?.deleted).toBe(true);
+    });
+
+    it('anEditedDocument_keepsItsEdits_markedDeleted_andDropsAWaitingQuestion', () => {
+      const tab: Tab = documents.openFileInfo(SAMPLE_FILE, 'code');
+      documents.setContent(tab.id, 'mine');
+      watchers.get(SAMPLE_FILE.path)?.({ ...SAMPLE_FILE, content: 'theirs' });
+      expect(TestBed.inject(FileConflicts).activeConflict()).not.toBeNull();
+
+      removals.get(SAMPLE_FILE.path)?.();
+
+      expect(documents.get(tab.id)?.deleted()).toBe(true);
+      expect(documents.get(tab.id)?.content()).toBe('mine');
+      expect(documents.get(tab.id)?.dirty()).toBe(true);
+      expect(TestBed.inject(FileConflicts).activeConflict()).toBeNull();
+    });
+
+    it('saving_putsTheFileBack_andClearsTheMark', async () => {
+      const tab: Tab = documents.openFileInfo(SAMPLE_FILE, 'code');
+      documents.setContent(tab.id, 'mine');
+      removals.get(SAMPLE_FILE.path)?.();
+      const watchesBefore: number = watchCount;
+
+      expect(await documents.save(tab.id)).toBe(true);
+
+      expect(written).toEqual(['mine']);
+      expect(documents.get(tab.id)?.deleted()).toBe(false);
+      expect(TestBed.inject(Tabs).get(tab.id)?.deleted).toBe(false);
+      // Watched afresh: a watch on a folder that went with the file is gone with it.
+      expect(watchCount).toBe(watchesBefore + 1);
+    });
+
+    it('autoSave_neverPutsTheFileBack', async () => {
+      vi.useFakeTimers();
+      settings.set('textEditor.autoSave', 'delay');
+      const tab: Tab = documents.openFileInfo(SAMPLE_FILE, 'code');
+      removals.get(SAMPLE_FILE.path)?.();
+
+      documents.setContent(tab.id, 'typed after the delete');
+      await vi.advanceTimersByTimeAsync(AUTO_SAVE_DELAY_MS * 2);
+
+      expect(written).toEqual([]);
+      expect(documents.get(tab.id)?.deleted()).toBe(true);
+    });
+
+    it('theFileComingBack_clearsTheMark_andIsAChangeLikeAny', () => {
+      const tab: Tab = documents.openFileInfo(SAMPLE_FILE, 'code');
+      removals.get(SAMPLE_FILE.path)?.();
+
+      watchers.get(SAMPLE_FILE.path)?.({ ...SAMPLE_FILE, content: 'checked out again' });
+
+      expect(documents.get(tab.id)?.deleted()).toBe(false);
+      expect(TestBed.inject(Tabs).get(tab.id)?.deleted).toBe(false);
+      // Unedited, it follows the file as Reload Files Changed on Disk says (silently, by default).
+      expect(documents.get(tab.id)?.content()).toBe('checked out again');
+    });
+
+    it('theFileComingBack_toAnEditedDocument_asks', () => {
+      const tab: Tab = documents.openFileInfo(SAMPLE_FILE, 'code');
+      documents.setContent(tab.id, 'mine');
+      removals.get(SAMPLE_FILE.path)?.();
+
+      watchers.get(SAMPLE_FILE.path)?.({ ...SAMPLE_FILE, content: 'theirs' });
+
+      expect(documents.get(tab.id)?.deleted()).toBe(false);
+      expect(documents.get(tab.id)?.content()).toBe('mine');
+      expect(TestBed.inject(FileConflicts).activeConflict()).toMatchObject({ documentId: tab.id });
+    });
+
+    it('aWellDocument_isMarkedOnItsOwnSignal', () => {
+      const id: string = documents.createWellDocument(SAMPLE_FILE);
+
+      removals.get(SAMPLE_FILE.path)?.();
+
+      expect(documents.get(id)?.deleted()).toBe(true);
+    });
+
+    it('aRenameInStudio_pointsAtTheFileAgain_andClearsTheMark', () => {
+      const tab: Tab = documents.openFileInfo(SAMPLE_FILE, 'code');
+      removals.get(SAMPLE_FILE.path)?.();
+
+      documents.relocate(SAMPLE_FILE.path, '/ws/renamed.ts');
+
+      expect(documents.get(tab.id)?.deleted()).toBe(false);
+    });
   });
 
   it('aPendingConflict_clears_whenTheFileComesBackIntoLine (#1597)', () => {

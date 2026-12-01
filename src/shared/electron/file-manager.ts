@@ -29,6 +29,7 @@ import { readOnlySourcePath } from '@shared/electron/lsp/toolchain-source';
 import { TrustedPaths } from '@shared/electron/trusted-paths';
 import { decodeText, encodeText, type DecodedText } from '@shared/electron/text-encoding';
 import { WorkspaceContext } from '@shared/electron/workspace-context';
+import { textFileLimitBytes } from '@shared/electron/text-file-limit';
 
 /**
  * Specifies the index of the "Save" button in the confirm-save dialog.
@@ -105,8 +106,17 @@ export class FileManager {
     logger.info('FileManager', 'Registering file IPC handlers');
     ipcMain.handle(
       FileChannel.Read,
-      (_event: IpcMainInvokeEvent, filePath: unknown, decode: unknown): Promise<FileInfo | null> =>
-        this.read(filePath, textDecodeOptions(decode)),
+      (
+        _event: IpcMainInvokeEvent,
+        filePath: unknown,
+        decode: unknown,
+        limitMb: unknown,
+      ): Promise<FileInfo | null> =>
+        this.read(
+          filePath,
+          textDecodeOptions(decode),
+          limitMb === undefined ? undefined : textFileLimitBytes(limitMb),
+        ),
     );
     ipcMain.handle(
       FileChannel.Write,
@@ -164,9 +174,15 @@ export class FileManager {
    * Reads a file from disk after validating the path.
    * @param filePath The path to read.
    * @param decode How to decode its bytes.
-   * @returns Returns the file info, or null when the path is invalid or the read fails.
+   * @param limit The largest file, in bytes, to read as text, or undefined for no limit.
+   * @returns Returns the file info, or null when the path is invalid, the file is past the limit or
+   * the read fails.
    */
-  private async read(filePath: unknown, decode: TextDecodeOptions): Promise<FileInfo | null> {
+  private async read(
+    filePath: unknown,
+    decode: TextDecodeOptions,
+    limit?: number,
+  ): Promise<FileInfo | null> {
     logger.trace('FileManager.read', `Read requested for ${String(filePath)}`);
     if (typeof filePath !== 'string' || filePath.length === 0) {
       logger.warn('FileManager.read', 'Rejected read for invalid path');
@@ -177,6 +193,10 @@ export class FileManager {
       return null;
     }
     try {
+      if (limit !== undefined && (await fs.stat(filePath)).size > limit) {
+        logger.debug('FileManager.read', `Not reading ${filePath} as text: past ${limit} bytes`);
+        return null;
+      }
       const info: FileInfo = await this.readFileInfo(filePath, decode);
       logger.trace('FileManager.read', `Read ${filePath} (${info.content.length} chars)`);
       return info;

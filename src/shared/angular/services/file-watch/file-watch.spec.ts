@@ -63,6 +63,7 @@ describe('FileWatch', () => {
           provide: FileSystem,
           useValue: {
             read: (): Promise<FileInfo> => Promise.resolve(REREAD),
+            readWithinLimit: (): Promise<FileInfo> => Promise.resolve(REREAD),
           } as unknown as FileSystem,
         },
       ],
@@ -119,7 +120,7 @@ describe('FileWatch', () => {
   it('watchPath_whenFileChanges_notifiesWithoutReadingTheFile', async () => {
     let notified: boolean = false;
     let contentRead: boolean = false;
-    TestBed.inject(FileSystem).read = (): Promise<FileInfo> => {
+    TestBed.inject(FileSystem).readWithinLimit = (): Promise<FileInfo> => {
       contentRead = true;
       return Promise.resolve(REREAD);
     };
@@ -154,6 +155,54 @@ describe('FileWatch', () => {
     await flush();
 
     expect(told).toBe(2);
+  });
+
+  it('watch_withARemovalCallback_tellsOfTheFileGoing_untilDisposed (#1598)', () => {
+    let gone: number = 0;
+    const dispose: () => void = fileWatch.watch(
+      '/ws/main.ts',
+      (): void => undefined,
+      (): void => void (gone += 1),
+    );
+
+    fireRemoval('/ws/main.ts');
+    dispose();
+    fireRemoval('/ws/main.ts');
+
+    expect(gone).toBe(1);
+    expect(unwatched).toEqual(['/ws/main.ts']);
+  });
+
+  it('watchPath_withARemovalCallback_tellsOfTheFileGoing (#1598)', () => {
+    let changed: number = 0;
+    let gone: number = 0;
+    fileWatch.watchPath(
+      '/ws/app.bin',
+      (): void => void (changed += 1),
+      (): void => void (gone += 1),
+    );
+
+    fireRemoval('/ws/app.bin');
+
+    expect(gone).toBe(1);
+    expect(changed).toBe(0);
+  });
+
+  it('watch_rereadsWithinTheLargeFileLimit (#1598)', async () => {
+    let limited: number = 0;
+    TestBed.inject(FileSystem).readWithinLimit = (): Promise<FileInfo | null> => {
+      limited += 1;
+      return Promise.resolve(null);
+    };
+    let received: number = 0;
+    fileWatch.watch('/ws/huge.log', (): void => void (received += 1));
+
+    fireChange('/ws/huge.log');
+    await flush();
+
+    // Past the limit the main process answers nothing, and the open copy is left as it is.
+    expect(limited).toBe(1);
+    expect(received).toBe(0);
   });
 
   it('watchPresence_stopsWatchingWhenDisposed', () => {

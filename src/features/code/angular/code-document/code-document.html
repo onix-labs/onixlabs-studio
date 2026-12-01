@@ -1,3 +1,12 @@
+@if (deleted()) {
+  <app-alert
+    class="code-deleted"
+    tone="warning"
+    i18n="Shown above a code document whose file was deleted from disk outside Studio"
+    >This file has been deleted from disk. Saving it puts it back.</app-alert
+  >
+}
+
 <app-text-editor
   [modelSlot]="modelSlot()"
   [content]="doc()?.content() ?? ''"

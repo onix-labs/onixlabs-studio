@@ -68,6 +68,23 @@ export class FileSystem {
   }
 
   /**
+   * Reads a file from disk as {@link read} does, but only while it is within Large File Size Limit: a
+   * file open as text that has grown past it is not read whole again.
+   * @param path The absolute path of the file to read.
+   * @returns Returns the file info, or null when it is past the limit, unavailable or unreadable.
+   */
+  public readWithinLimit(path: string): Promise<FileInfo | null> {
+    return (
+      this.bridge?.invoke<FileInfo | null>(
+        FileChannel.Read,
+        path,
+        textDecodeOptionsFrom(this.settings),
+        this.settings.get('textEditor.largeFileSizeMb'),
+      ) ?? Promise.resolve(null)
+    );
+  }
+
+  /**
    * Writes bytes to a file, replacing what was there — a file Studio produces, such as an export.
    * @param path The absolute path, as a save dialog chose it.
    * @param bytes The bytes.

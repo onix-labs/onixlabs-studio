@@ -6,6 +6,7 @@
 // child that inherits the resolved height.
 :host {
   display: flex;
+  flex-direction: column;
   position: relative;
   flex: 1;
   inline-size: 100%;
@@ -18,6 +19,13 @@ app-text-editor {
   flex: 1;
   min-inline-size: 0;
   min-block-size: 0;
+}
+
+// Says the file is gone from disk, above the editor, which gives up the height it takes.
+.code-deleted {
+  flex: none;
+  margin: 0.5rem;
+  font-size: 0.85rem;
 }
 
 // The full-file print mirror is inert on screen; the print stylesheet reveals it (and hides the

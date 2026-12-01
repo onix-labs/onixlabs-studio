@@ -538,6 +538,22 @@ export class Tabs {
   }
 
   /**
+   * Sets whether the file of the tab with the given identifier is gone from disk. Idempotent, so it is
+   * safe to call from an effect; unknown identifiers are ignored.
+   * @param id The identifier of the tab to update.
+   * @param deleted Whether the tab's file is gone.
+   */
+  public setDeleted(id: string, deleted: boolean): void {
+    const current: Tab | undefined = this.tabList().find((tab: Tab): boolean => tab.id === id);
+    if (current === undefined || (current.deleted ?? false) === deleted) {
+      return;
+    }
+    this.tabList.update((tabs: readonly Tab[]): readonly Tab[] =>
+      tabs.map((tab: Tab): Tab => (tab.id === id ? { ...tab, deleted } : tab)),
+    );
+  }
+
+  /**
    * Sets one reason's claim on the attention state of the tab with the given identifier (the dot
    * drawing the user to a tab that needs them). A tab wants attention while **any** reason claims it.
    *

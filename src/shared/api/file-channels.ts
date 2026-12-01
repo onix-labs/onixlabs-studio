@@ -9,7 +9,8 @@ import type { TextEncoding } from './text-encodings';
  */
 export enum FileChannel {
   /**
-   * Reads a file from disk (renderer→main, invoke).
+   * Reads a file from disk (renderer→main, invoke). An optional third argument, Large File Size Limit
+   * in megabytes, answers null for a file past it rather than reading it whole.
    */
   Read = 'file:read',
 

@@ -1,4 +1,5 @@
 import { RetainedModelSlot } from '@shared/angular/services/documents/retained-model';
+import { Alert } from '@shared/angular/components/alert/alert';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -102,7 +103,7 @@ const CODE_EDITOR_OPTIONS: MonacoApi.editor.IEditorOptions = {
  */
 @Component({
   selector: 'app-code-document',
-  imports: [Button, ButtonRow, TextEditor, TextField, Toggle],
+  imports: [Alert, Button, ButtonRow, TextEditor, TextField, Toggle],
   templateUrl: './code-document.html',
   styleUrl: './code-document.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -240,6 +241,13 @@ export class CodeDocumentEditor implements OnInit, OnDestroy {
       this.backingDocument()?.filePath() === null
         ? resolveDefaultEol(this.settings.value('textEditor.defaultEol')(), window.host?.platform)
         : null,
+  );
+
+  /**
+   * Gets whether the document's file is gone from disk, which the pane says above the editor.
+   */
+  protected readonly deleted: Signal<boolean> = computed(
+    (): boolean => this.backingDocument()?.deleted() === true,
   );
 
   /**

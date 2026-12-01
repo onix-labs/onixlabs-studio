@@ -8,6 +8,7 @@ import {
   Service,
   signal,
   Signal,
+  untracked,
   WritableSignal,
 } from '@angular/core';
 import { AssembleResult, DecodedInstruction } from '@shared/api/binary-channels';
@@ -233,6 +234,13 @@ export class BinaryDocumentEntry {
    * Holds whether the document has unsaved edits.
    */
   public readonly dirty: WritableSignal<boolean> = signal<boolean>(false);
+
+  /**
+   * Holds whether the file is gone from disk — deleted, or moved away, outside Studio. The document
+   * stays open with its edits, but they cannot be saved: they are patches over the file's bytes, and
+   * the bytes are gone.
+   */
+  public readonly deleted: WritableSignal<boolean> = signal<boolean>(false);
 
   /**
    * Holds whether typing inserts bytes (true) or overwrites them (false, the default).
@@ -510,6 +518,10 @@ export class BinaryDocumentEntry {
   public async save(): Promise<boolean> {
     if (!this.dirty()) {
       return true;
+    }
+    // Written over a file that is not there, the patches would make a file of nothing else.
+    if (this.deleted()) {
+      return false;
     }
     // A second save while one writes joins it: the pending patches are the same ones.
     this.saveInFlight ??= this.writeEdits();
@@ -1333,15 +1345,30 @@ export class BinaryDocuments implements UnsavedWorkSource {
       entry.readOnly.set(this.settings.get('binaryEditor.openReadOnly'));
       this.entries.set(tab.id, entry);
       this.tabs.rename(tab.id, fileName);
-      // Mirror the document's dirty flag onto its tab, so edited binary files show the same dirty
-      // indicator as edited code and markdown tabs.
+      // Mirror the document's dirty flag and deleted mark onto its tab, so edited binary files show
+      // the same indicators as code and markdown tabs.
       this.dirtyEffects.set(
         tab.id,
-        effect((): void => this.tabs.setDirty(tab.id, entry.dirty()), { injector: this.injector }),
+        effect(
+          (): void => {
+            const dirty: boolean = entry.dirty();
+            const deleted: boolean = entry.deleted();
+            // Untracked: setting the marks reads the tab list, which must not re-run this effect.
+            untracked((): void => {
+              this.tabs.setDirty(tab.id, dirty);
+              this.tabs.setDeleted(tab.id, deleted);
+            });
+          },
+          { injector: this.injector },
+        ),
       );
       this.watchDisposers.set(
         tab.id,
-        this.fileWatch.watchPath(path, (): void => void this.onDiskChange(tab.id)),
+        this.fileWatch.watchPath(
+          path,
+          (): void => void this.onDiskChange(tab.id),
+          (): void => this.onDiskRemoval(tab.id),
+        ),
       );
       entry.prime();
     }
@@ -1393,6 +1420,11 @@ export class BinaryDocuments implements UnsavedWorkSource {
     if (this.entries.get(tabId) !== entry) {
       return;
     }
+    if (entry.deleted()) {
+      // The file is back: what it holds now is a change like any other.
+      entry.deleted.set(false);
+      this.log.info('binary.document', 'File is back on disk', entry.path);
+    }
     if (echo) {
       // The file is as the document last saved it: a question still waiting has nothing left to decide.
       this.fileConflicts.clear(tabId);
@@ -1418,6 +1450,22 @@ export class BinaryDocuments implements UnsavedWorkSource {
         reload: (): void => void entry.reloadFromDisk(),
       },
     );
+  }
+
+  /**
+   * Handles a document's file going from disk — deleted, or moved away. The document stays open with
+   * its edits and is marked so the user knows.
+   * @param tabId The owning tab identifier.
+   */
+  private onDiskRemoval(tabId: string): void {
+    const entry: BinaryDocumentEntry | undefined = this.entries.get(tabId);
+    if (entry === undefined || entry.deleted()) {
+      return;
+    }
+    entry.deleted.set(true);
+    // A question still waiting about an earlier change would reload a file that is no longer there.
+    this.fileConflicts.clear(tabId);
+    this.log.warn('binary.document', 'File was deleted from disk', entry.path);
   }
 
   /**

@@ -102,6 +102,8 @@ describe('DiffEditor over a stand-in Monaco diff editor (#1012)', () => {
         diffUpdated();
       },
       updateOptions: (): void => undefined,
+      saveViewState: (): null => null,
+      restoreViewState: (): void => undefined,
       dispose: (): void => undefined,
     };
     await TestBed.configureTestingModule({
@@ -213,6 +215,8 @@ describe('DiffEditor over a stand-in Monaco diff editor (#1012)', () => {
       setModel: (): void => undefined,
       updateOptions: (options: MonacoApi.editor.IDiffEditorOptions): void =>
         void updates.push(options),
+      saveViewState: (): null => null,
+      restoreViewState: (): void => undefined,
       dispose: (): void => undefined,
     };
     await TestBed.configureTestingModule({ imports: [DiffEditor] }).compileComponents();
@@ -255,6 +259,58 @@ describe('DiffEditor over a stand-in Monaco diff editor (#1012)', () => {
     } finally {
       localStorage.removeItem('settings');
     }
+    fixture.destroy();
+  });
+
+  it('keepsWhereTheUserWas_whenTheComparedTextChanges (#1598)', async () => {
+    const side: () => MonacoApi.editor.ICodeEditor = (): MonacoApi.editor.ICodeEditor =>
+      ({
+        onDidChangeCursorPosition: (): MonacoApi.IDisposable => ({
+          dispose: (): void => undefined,
+        }),
+        getPosition: (): null => null,
+        onKeyDown: (): MonacoApi.IDisposable => ({ dispose: (): void => undefined }),
+        focus: (): void => undefined,
+      }) as unknown as MonacoApi.editor.ICodeEditor;
+    const original: MonacoApi.editor.ICodeEditor = side();
+    const modified: MonacoApi.editor.ICodeEditor = side();
+    const calls: string[] = [];
+    const diff: unknown = {
+      onDidUpdateDiff: (): MonacoApi.IDisposable => ({ dispose: (): void => undefined }),
+      getLineChanges: (): null => null,
+      getOriginalEditor: (): MonacoApi.editor.ICodeEditor => original,
+      getModifiedEditor: (): MonacoApi.editor.ICodeEditor => modified,
+      setModel: (): void => void calls.push('set'),
+      saveViewState: (): string => {
+        calls.push('save');
+        return 'where the user was';
+      },
+      restoreViewState: (view: string): void => void calls.push(`restore ${view}`),
+      updateOptions: (): void => undefined,
+      dispose: (): void => undefined,
+    };
+    await TestBed.configureTestingModule({ imports: [DiffEditor] }).compileComponents();
+    const monaco: Monaco = TestBed.inject(Monaco);
+    vi.spyOn(monaco, 'ensureLoaded').mockResolvedValue(undefined);
+    vi.spyOn(monaco, 'getMonaco').mockReturnValue({
+      editor: {
+        createDiffEditor: (): unknown => diff,
+        createModel: (): unknown => ({ dispose: (): void => undefined }),
+        setTheme: (): void => undefined,
+      },
+    } as unknown as typeof MonacoApi);
+    vi.spyOn(TestBed.inject(EditorContextMenu), 'attach').mockReturnValue((): void => undefined);
+    vi.spyOn(TestBed.inject(HoverCards), 'attach').mockReturnValue((): void => undefined);
+    vi.spyOn(TestBed.inject(ColourPickers), 'attach').mockReturnValue((): void => undefined);
+    const fixture: ComponentFixture<DiffEditor> = TestBed.createComponent(DiffEditor);
+    await fixture.whenStable();
+    // The first pair has no earlier view to keep.
+    expect(calls).toEqual(['set']);
+
+    fixture.componentRef.setInput('modified', 'changed on disk');
+    await fixture.whenStable();
+
+    expect(calls).toEqual(['set', 'save', 'set', 'restore where the user was']);
     fixture.destroy();
   });
 });

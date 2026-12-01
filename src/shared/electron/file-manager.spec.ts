@@ -127,6 +127,16 @@ describe('FileManager', () => {
       });
     });
 
+    it('read_pastTheLimitAskedFor_answersNull_andWithinItReads (#1598)', async () => {
+      const file: string = fixture('huge.log', 'x'.repeat(2 * 1024 * 1024));
+      const decode: unknown = {};
+
+      expect(await invoke(FileChannel.Read, file, decode, 1)).toBeNull();
+      expect(await invoke<FileInfo>(FileChannel.Read, file, decode, 5)).toMatchObject({
+        path: file,
+      });
+    });
+
     it.each([[undefined], [null], [''], [42], [{}], [['a']]])(
       'read_withAnUnusablePath_answersNull %#',
       async (filePath: unknown) => {

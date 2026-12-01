@@ -638,8 +638,9 @@ export class DiffEditor implements AfterViewInit, OnDestroy {
   }
 
   /**
-   * Replaces the diff editor's model pair, disposing the previous models. Skips the work when the
-   * editor is not ready.
+   * Replaces the diff editor's model pair, disposing the previous models, and keeps where the user was
+   * (scroll position and caret) when it replaces a pair already shown — a side's file changing on
+   * disk. Skips the work when the editor is not ready.
    * @param original The original-side content.
    * @param modified The modified-side content.
    * @param language The Monaco language identifier for both sides.
@@ -653,9 +654,14 @@ export class DiffEditor implements AfterViewInit, OnDestroy {
     const previousOriginal: MonacoApi.editor.ITextModel | null = this.originalModel;
     const previousModified: MonacoApi.editor.ITextModel | null = this.modifiedModel;
 
+    const view: MonacoApi.editor.IDiffEditorViewState | null =
+      previousModified === null ? null : this.editor.saveViewState();
     this.originalModel = monaco.editor.createModel(original, language);
     this.modifiedModel = monaco.editor.createModel(modified, language);
     this.editor.setModel({ original: this.originalModel, modified: this.modifiedModel });
+    if (view !== null) {
+      this.editor.restoreViewState(view);
+    }
 
     // Dispose the previous pair only after the new one is attached, so the editor never points at a
     // disposed model.
