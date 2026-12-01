@@ -3,6 +3,7 @@ import type { Ctx } from '@milkdown/ctx';
 import type { MilkdownPlugin } from '@milkdown/ctx';
 import { editorViewOptionsCtx } from '@milkdown/kit/core';
 import { historyProviderConfig } from '@milkdown/kit/plugin/history';
+import type { EditorState } from '@milkdown/kit/prose/state';
 import type { EditorView } from '@milkdown/kit/prose/view';
 import type { CursorBlinkingStyle } from '@shared/angular/services/settings/settings';
 import type {
@@ -29,6 +30,7 @@ import { pasteCleanPlugin } from './paste-clean-plugin';
 import { placeImages } from './place-images';
 import { searchPlugin } from './search-plugin';
 import { smartPunctuationPlugin } from './smart-punctuation-plugin';
+import { createStateChangePlugin } from './state-change-plugin';
 import {
   subscriptSuperscriptInputPlugin,
   subscriptSuperscriptPlugin,
@@ -196,6 +198,12 @@ export interface StudioCrepeOptions {
    * Hears about a pasted or dropped image that could not be placed in the document.
    */
   readonly imageFailed?: (file: File, cause: unknown) => void;
+
+  /**
+   * Hears each new state that changed the selection, the stored marks or the document, once the view
+   * has it — or undefined when nothing follows the editor's state.
+   */
+  readonly stateChanged?: (state: EditorState) => void;
 }
 
 /**
@@ -343,6 +351,9 @@ export function createStudioCrepe(options: StudioCrepeOptions): Crepe {
   }
   crepe.editor.use(dividerSelectPlugin);
   crepe.editor.use(searchPlugin);
+  if (options.stateChanged !== undefined) {
+    crepe.editor.use(createStateChangePlugin(options.stateChanged));
+  }
 
   return crepe;
 }

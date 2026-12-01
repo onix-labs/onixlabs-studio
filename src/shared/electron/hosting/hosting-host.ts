@@ -1,5 +1,4 @@
 import {
-  HOSTING_OP_CAPABILITY,
   HOSTING_READ_OPS,
   HOSTING_REPOSITORY_OPS,
   HOSTING_WRITE_OPS,
@@ -12,6 +11,7 @@ import {
   HostingOp,
   HostingParams,
   HostingResponse,
+  hostingCapabilitiesNeeded,
   hostingProtocolAtLeast,
   parseRemoteUrl,
 } from '@shared/api/hosting-protocol';
@@ -442,12 +442,15 @@ export class HostingHost {
     op: HostingOp,
     params: unknown,
   ): Promise<string | null> {
-    const needed: HostingCapability | undefined = HOSTING_OP_CAPABILITY[op];
-    if (needed === undefined) {
+    const needs: readonly HostingCapability[] = hostingCapabilitiesNeeded(op, params);
+    if (needs.length === 0) {
       return null;
     }
-    if (!plugin.capabilities.includes(needed)) {
-      return `${descriptor.displayName} does not support this (${needed}).`;
+    const unsupported: HostingCapability | undefined = needs.find(
+      (capability: HostingCapability): boolean => !plugin.capabilities.includes(capability),
+    );
+    if (unsupported !== undefined) {
+      return `${descriptor.displayName} does not support this (${unsupported}).`;
     }
     // Only the shared vocabulary's repository requests are narrowed by what the repository allows. An
     // agent tool's repository is context for the tool, not a feature the repository can switch off.
@@ -467,9 +470,12 @@ export class HostingHost {
       // judge, and a panel stays useful when only the description call failed.
       return null;
     }
-    return allowed.includes(needed)
+    const disallowed: HostingCapability | undefined = needs.find(
+      (capability: HostingCapability): boolean => !allowed.includes(capability),
+    );
+    return disallowed === undefined
       ? null
-      : `${repository.owner}/${repository.name} does not allow this (${needed}).`;
+      : `${repository.owner}/${repository.name} does not allow this (${disallowed}).`;
   }
 
   /**

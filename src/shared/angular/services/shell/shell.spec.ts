@@ -50,6 +50,25 @@ describe('Shell', () => {
     ]);
   });
 
+  it('openExternal_withABrowserForThisOnce_passesItOn', async () => {
+    stubBridge();
+
+    await TestBed.inject(Shell).openExternal('https://example.com', 'content', 'firefox');
+
+    expect(calls).toEqual([
+      { channel: ShellChannel.OpenExternal, args: ['https://example.com', 'content', 'firefox'] },
+    ]);
+  });
+
+  it('listBrowsers_asksTheMainProcess_andIsEmptyWithoutAnAnswer', async () => {
+    stubBridge();
+
+    const browsers: readonly unknown[] = await TestBed.inject(Shell).listBrowsers(true);
+
+    expect(browsers).toEqual([]);
+    expect(calls).toEqual([{ channel: ShellChannel.ListBrowsers, args: [true] }]);
+  });
+
   it('openPath_whenBridgePresent_invokesTheChannel', async () => {
     stubBridge();
 
@@ -64,6 +83,18 @@ describe('Shell', () => {
     await TestBed.inject(Shell).revealPath('/tmp/project/file.txt');
 
     expect(calls).toEqual([{ channel: ShellChannel.RevealPath, args: ['/tmp/project/file.txt'] }]);
+  });
+
+  it('openChromiumNotices_whenBridgePresent_invokesTheChannel', async () => {
+    stubBridge();
+
+    await TestBed.inject(Shell).openChromiumNotices();
+
+    expect(calls).toEqual([{ channel: ShellChannel.OpenChromiumNotices, args: [] }]);
+  });
+
+  it('openChromiumNotices_whenBridgeAbsent_reportsNothingOpened', async () => {
+    expect(await TestBed.inject(Shell).openChromiumNotices()).toBe(false);
   });
 
   it('openExternal_whenBridgeAbsent_isASafeNoOp', async () => {

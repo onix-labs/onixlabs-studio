@@ -1,0 +1,76 @@
+// Dressed as the setup wizard is, which is dressed as the settings view: the same ground, the same
+// framed well for the list beside a content pane, and the same section heading. The list in the well is
+// the Plugin Manager's, since every section here is a place to go rather than a step to take.
+:host {
+  // The dialog supplies its own insets: the title band reaches the window's edges.
+  --modal-panel-padding: 0;
+}
+
+// The ground is painted here rather than stated as `--modal-panel-background` on the host, which the
+// modal carries into its window as a snapshot when it opens: painted here, it follows a change of
+// theme while the dialog is open (see `setup-wizard-view.scss`).
+.about {
+  display: flex;
+  flex-direction: column;
+  block-size: 100%;
+  min-block-size: 0;
+  background: var(--settings-background-color);
+}
+
+// The window has no title bar of its own; this band is where it is moved from, and its controls are
+// drawn over it.
+.about__titlebar {
+  flex: none;
+  block-size: 2.75rem;
+  -webkit-app-region: drag;
+}
+
+.about__columns {
+  display: flex;
+  flex: 1;
+  min-block-size: 0;
+  gap: 1rem;
+  padding: 0 1rem 1rem;
+  overflow: hidden;
+}
+
+.about__rail {
+  display: flex;
+  flex: 0 0 13rem;
+  flex-direction: column;
+  overflow: hidden;
+  border: 0.0625rem solid var(--settings-border-color);
+  border-radius: calc(1rem * var(--border-radius-multiplier));
+  corner-shape: var(--app-corner-shape, squircle);
+  background: var(--settings-nav-background-color);
+}
+
+.about__pane {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-inline-size: 0;
+  min-block-size: 0;
+  gap: 1rem;
+}
+
+// The settings view's section heading, as the setup wizard's steps use it.
+.about__heading {
+  flex: none;
+  margin: 0;
+  font-size: 0.8rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--settings-muted-foreground-color);
+}
+
+// A section scrolls on its own, or (the third-party list) lays out its own scrolling parts, so the
+// body only gives it the room.
+.about__body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-block-size: 0;
+  overflow-y: auto;
+}

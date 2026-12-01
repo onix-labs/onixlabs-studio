@@ -22,9 +22,99 @@ export type MarkdownBlockType =
   | 'alert-warning';
 
 /**
+ * Describes what applies at the markdown editor's selection — its block type, the marks on its text
+ * and the lists and quotes around it — so the ribbon and the workspace well's tool strip can show
+ * several formats pressed at once (#1604). Derived by `formatStateAt`.
+ */
+export interface MarkdownFormatState {
+  /**
+   * Gets the block type of the innermost block holding the whole selection: a heading (with its
+   * level), a code block, an alert or a blockquote — or else a paragraph.
+   */
+  readonly blockType: MarkdownBlockType;
+
+  /**
+   * Gets whether the whole selection is inside a blockquote, at any depth — a heading or list in a
+   * quote still counts.
+   */
+  readonly blockquote: boolean;
+
+  /**
+   * Gets whether the selection's text is bold.
+   */
+  readonly bold: boolean;
+
+  /**
+   * Gets whether the selection's text is italic.
+   */
+  readonly italic: boolean;
+
+  /**
+   * Gets whether the selection's text is struck through.
+   */
+  readonly strikethrough: boolean;
+
+  /**
+   * Gets whether the selection's text is inline code.
+   */
+  readonly inlineCode: boolean;
+
+  /**
+   * Gets whether the whole selection is inside a bullet list whose item is not a task.
+   */
+  readonly bulletList: boolean;
+
+  /**
+   * Gets whether the whole selection is inside a numbered list.
+   */
+  readonly orderedList: boolean;
+
+  /**
+   * Gets whether the whole selection is inside a task (checkbox) list item.
+   */
+  readonly taskList: boolean;
+}
+
+/**
  * Holds the block type assumed when no editor is active or the selection is plain text.
  */
 const DEFAULT_BLOCK_TYPE: MarkdownBlockType = 'paragraph';
+
+/**
+ * Holds the format state assumed when no editor is active: a plain paragraph, nothing pressed.
+ */
+export const PLAIN_FORMAT_STATE: MarkdownFormatState = {
+  blockType: DEFAULT_BLOCK_TYPE,
+  blockquote: false,
+  bold: false,
+  italic: false,
+  strikethrough: false,
+  inlineCode: false,
+  bulletList: false,
+  orderedList: false,
+  taskList: false,
+};
+
+/**
+ * Compares two format states field by field, so publishing the same state again (every keystroke
+ * publishes) does not wake what reads it.
+ * @param left The one state.
+ * @param right The other state.
+ * @returns Returns true when every field matches.
+ */
+function sameFormat(left: MarkdownFormatState, right: MarkdownFormatState): boolean {
+  return (
+    left.blockType === right.blockType &&
+    left.blockquote === right.blockquote &&
+    left.bold === right.bold &&
+    left.italic === right.italic &&
+    left.strikethrough === right.strikethrough &&
+    left.inlineCode === right.inlineCode &&
+    left.bulletList === right.bulletList &&
+    left.orderedList === right.orderedList &&
+    left.taskList === right.taskList
+  );
+}
 
 /**
  * Describes a heading in the document outline, including its level, text, and the editor position to
@@ -198,13 +288,13 @@ export interface MarkdownCommandHandler {
 }
 
 /**
- * Routes markdown ribbon commands to the active markdown editor and mirrors the cursor's block type
+ * Routes markdown ribbon commands to the active markdown editor and mirrors what applies at the cursor
  * back to the ribbon.
  *
  * The active {@link MarkdownView} registers its handler here; the ribbon controls call the matching
  * method, which forwards to the registered handler (or does nothing when no markdown editor is
- * active). The view publishes the selection's block type through {@link setActiveBlockType} so the
- * ribbon's style field can follow the cursor.
+ * active). The view publishes what applies at the selection through {@link setActiveFormat} so the
+ * ribbon's style field and pressed buttons can follow the cursor.
  */
 @Service()
 export class MarkdownCommands {
@@ -235,10 +325,10 @@ export class MarkdownCommands {
     signal<MarkdownCommandHandler | null>(null);
 
   /**
-   * Holds the block type at the active editor's current selection.
+   * Holds what applies at the active editor's current selection.
    */
-  private readonly activeBlockTypeSignal: WritableSignal<MarkdownBlockType> =
-    signal<MarkdownBlockType>(DEFAULT_BLOCK_TYPE);
+  private readonly activeFormatSignal: WritableSignal<MarkdownFormatState> =
+    signal<MarkdownFormatState>(PLAIN_FORMAT_STATE, { equal: sameFormat });
 
   /**
    * Holds whether the active editor has an edit that can be undone.
@@ -271,10 +361,17 @@ export class MarkdownCommands {
   );
 
   /**
+   * Gets what applies at the active editor's current selection: the block type, the marks, and the
+   * lists and quotes around it.
+   */
+  public readonly activeFormat: Signal<MarkdownFormatState> = this.activeFormatSignal.asReadonly();
+
+  /**
    * Gets the block type at the active editor's current selection.
    */
-  public readonly activeBlockType: Signal<MarkdownBlockType> =
-    this.activeBlockTypeSignal.asReadonly();
+  public readonly activeBlockType: Signal<MarkdownBlockType> = computed(
+    (): MarkdownBlockType => this.activeFormatSignal().blockType,
+  );
 
   /**
    * Gets a value indicating whether the active editor has an edit that can be undone.
@@ -299,7 +396,7 @@ export class MarkdownCommands {
 
   /**
    * Registers a markdown editor's command handler under its document id, marking it the active editor
-   * and resetting the tracked block type.
+   * and resetting the tracked format state.
    * @param id The owning document identifier.
    * @param handler The handler to register.
    */
@@ -308,7 +405,7 @@ export class MarkdownCommands {
     this.handlers.set(id, handler);
     this.activeId = id;
     this.handler.set(handler);
-    this.activeBlockTypeSignal.set(DEFAULT_BLOCK_TYPE);
+    this.activeFormatSignal.set(PLAIN_FORMAT_STATE);
     this.canUndoSignal.set(false);
     this.canRedoSignal.set(false);
     this.outlineSignal.set([]);
@@ -345,19 +442,19 @@ export class MarkdownCommands {
   private clearActive(): void {
     this.activeId = null;
     this.handler.set(null);
-    this.activeBlockTypeSignal.set(DEFAULT_BLOCK_TYPE);
+    this.activeFormatSignal.set(PLAIN_FORMAT_STATE);
     this.canUndoSignal.set(false);
     this.canRedoSignal.set(false);
     this.outlineSignal.set([]);
   }
 
   /**
-   * Sets the block type at the active editor's current selection, so the ribbon can reflect the
-   * cursor position.
-   * @param blockType The block type at the current selection.
+   * Sets what applies at the active editor's current selection, so the ribbon can reflect the cursor
+   * position.
+   * @param format The format state at the current selection.
    */
-  public setActiveBlockType(blockType: MarkdownBlockType): void {
-    this.activeBlockTypeSignal.set(blockType);
+  public setActiveFormat(format: MarkdownFormatState): void {
+    this.activeFormatSignal.set(format);
   }
 
   /**

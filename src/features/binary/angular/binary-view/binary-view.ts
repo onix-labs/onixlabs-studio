@@ -1,3 +1,4 @@
+import { Alert } from '@shared/angular/components/alert/alert';
 import { Settings } from '@shared/angular/services/settings/settings';
 import {
   ChangeDetectionStrategy,
@@ -107,6 +108,7 @@ interface DisasmWindow {
   selector: 'app-binary-view',
   imports: [
     AgentConversationPanel,
+    Alert,
     BinaryDisasmPanel,
     BinaryEditor,
     BinaryInspector,

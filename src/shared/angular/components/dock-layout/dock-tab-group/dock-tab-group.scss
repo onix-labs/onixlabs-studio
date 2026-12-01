@@ -279,6 +279,17 @@
     font-style: italic;
   }
 
+  // A document whose file is gone from disk reads struck through, with its mark kept whole beside it.
+  .dock-tab__label--deleted {
+    text-decoration: line-through;
+  }
+
+  .dock-tab__deleted {
+    flex: none;
+    opacity: 0.7;
+    white-space: nowrap;
+  }
+
   .dock-tab__icon,
   .dock-tab__close {
     flex: none;

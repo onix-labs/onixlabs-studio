@@ -1,7 +1,8 @@
-import { inject, Service } from '@angular/core';
+import { effect, inject, Service, untracked } from '@angular/core';
 import type * as MonacoApi from 'monaco-editor';
 import { Settings } from '@shared/angular/services/settings/settings';
 import { Log } from '@shared/angular/services/log/log';
+import { Theme } from '@shared/angular/services/theme/theme';
 import { Monaco } from './monaco';
 import { languageForExtension } from './monaco-languages';
 
@@ -65,11 +66,49 @@ export class MonacoHighlighter {
   private aliasToId: Map<string, string> | null = null;
 
   /**
+   * Holds the theme service supplying the resolved light/dark mode.
+   */
+  private readonly theme: Theme = inject(Theme);
+
+  /**
+   * Holds the callbacks told when colorized code has gone stale.
+   */
+  private readonly recolourListeners: Set<() => void> = new Set<() => void>();
+
+  /**
    * Constructs the highlighter, kicking off the shared Monaco load so highlighting becomes available
-   * shortly after the first code fence renders, even when no code-editor tab has been opened.
+   * shortly after the first code fence renders, even when no code-editor tab has been opened, and
+   * telling the surfaces that keep colorized code when it goes stale.
    */
   public constructor() {
     void this.monaco.ensureLoaded().catch((): void => undefined);
+    // Colorized HTML names its colours by their place in the theme's colour list, so HTML made under
+    // one theme shows the wrong colours under the next: a change of light/dark mode or of the syntax
+    // colour theme in force (#1003) asks for it to be made again. A theme chosen for the other mode
+    // changes nothing on screen, so it asks for nothing. The first run is the starting state.
+    let started: boolean = false;
+    effect((): void => {
+      this.theme.resolvedMode();
+      this.monaco.activeSyntaxThemeId();
+      if (started) {
+        untracked((): void =>
+          this.recolourListeners.forEach((listener: () => void): void => listener()),
+        );
+      }
+      started = true;
+    });
+  }
+
+  /**
+   * Asks to be told when code colorized earlier has gone stale and should be colorized again.
+   * @param listener The callback.
+   * @returns Returns a function that stops the telling.
+   */
+  public onRecolour(listener: () => void): () => void {
+    this.recolourListeners.add(listener);
+    return (): void => {
+      this.recolourListeners.delete(listener);
+    };
   }
 
   /**

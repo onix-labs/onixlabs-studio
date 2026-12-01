@@ -6,6 +6,7 @@ import type { CloneLayout } from '@shared/api/clone-channels';
 import { encodingLabel, TEXT_ENCODINGS, type TextEncoding } from '@shared/api/text-encodings';
 import type { RunPresentation } from '@shared/api/studio';
 import { DEFAULT_POLLING_INTERVAL } from '@shared/api/polling-folders';
+import { SYSTEM_BROWSER } from '@shared/api/browsers';
 import type {
   AiConnection,
   AiPermissionPosture,
@@ -77,6 +78,11 @@ import {
   type FileNestingRule,
 } from '@shared/angular/services/workspace/file-nesting';
 import type { FileAssociation } from '@shared/angular/services/monaco/file-associations';
+import {
+  DEFAULT_DARK_SYNTAX_THEME,
+  DEFAULT_LIGHT_SYNTAX_THEME,
+  syntaxThemeOptions,
+} from '@shared/angular/services/monaco/syntax-themes';
 import { isSettingsOwned } from './settings-schema';
 import type { ChoiceOption, SectionDef, SettingDef, SettingsOwnedDef } from './settings-schema';
 import {
@@ -588,6 +594,8 @@ export interface SettingsValues {
   readonly 'notifications.colour': NotificationColour;
   readonly 'notifications.whenMuted': MutedNotifications;
   readonly 'privacy.confirmExternalLinks': ConfirmExternalLinks;
+  readonly 'browser.browser': string;
+  readonly 'browser.customPath': string;
   readonly 'notifications.maxToasts': number;
   readonly 'notifications.rememberMute': boolean;
   readonly 'notifications.errorsStay': boolean;
@@ -643,6 +651,8 @@ export interface SettingsValues {
   readonly 'textEditor.global.currentLineHighlight': CurrentLineHighlightStyle;
   readonly 'textEditor.global.colorBrackets': boolean;
   readonly 'textEditor.global.accentSelection': boolean;
+  readonly 'textEditor.syntaxColours.light': string;
+  readonly 'textEditor.syntaxColours.dark': string;
   readonly 'textEditor.global.wordWrap': boolean;
   readonly 'textEditor.global.stickyScroll': boolean;
   readonly 'textEditor.global.formatOnType': boolean;
@@ -1546,6 +1556,29 @@ export const SETTINGS_REGISTRY: readonly SectionDef[] = [
           'switched off. Notifications about something you just did always show.',
         control: { kind: 'custom', component: 'notification-types' },
         default: {},
+      },
+    ],
+  },
+  {
+    // The browser every web address Studio opens goes to (#1060): links in terminals, agent output and
+    // Markdown, the Live Server, pull requests and issues, help. Both rows are drawn by one component,
+    // since the browsers offered are the ones found on the machine.
+    id: 'browser',
+    label: $localize`:Settings page title, under Application:Browser`,
+    settings: [
+      {
+        key: 'browser.browser',
+        title: $localize`:Setting title, the browser web addresses open in:Browser`,
+        description: $localize`:Setting description:The browser web addresses open in: links in terminals, agent replies and Markdown, the Live Server, pull requests and issues. Browse With, on a link's menu, opens one in another browser just that once.`,
+        control: { kind: 'custom', component: 'browser-choice' },
+        default: SYSTEM_BROWSER,
+      },
+      {
+        key: 'browser.customPath',
+        title: $localize`:Setting title, the program used when the browser is set to Other:Browser Program`,
+        description: $localize`:Setting description:The browser program used when Browser is Other: an application, or an executable that takes a web address as its argument.`,
+        control: { kind: 'custom', component: 'browser-choice' },
+        default: '',
       },
     ],
   },
@@ -2520,6 +2553,22 @@ export const SETTINGS_REGISTRY: readonly SectionDef[] = [
           ],
         },
         default: 0,
+      },
+      {
+        // The syntax colour themes (#1003). Each mode has its own, as a theme is designed for one
+        // background. Theme names are shown as they are in every language.
+        key: 'textEditor.syntaxColours.light',
+        title: $localize`:Setting title, the colours code is drawn in while Studio is light:Syntax Colours (Light Mode)`,
+        description: $localize`:Setting description:The colours code is drawn in while Studio is in light mode. The editor's background, selection and current line keep Studio's own colours.`,
+        control: { kind: 'select', options: syntaxThemeOptions('light') },
+        default: DEFAULT_LIGHT_SYNTAX_THEME,
+      },
+      {
+        key: 'textEditor.syntaxColours.dark',
+        title: $localize`:Setting title, the colours code is drawn in while Studio is dark:Syntax Colours (Dark Mode)`,
+        description: $localize`:Setting description:The colours code is drawn in while Studio is in dark mode. The editor's background, selection and current line keep Studio's own colours.`,
+        control: { kind: 'select', options: syntaxThemeOptions('dark') },
+        default: DEFAULT_DARK_SYNTAX_THEME,
       },
       {
         key: 'textEditor.global.currentLineHighlight',
@@ -4584,6 +4633,9 @@ export const SETTINGS_REGISTRY: readonly SectionDef[] = [
   {
     id: 'vc-hosting',
     label: 'Hosting',
+    // Where a user looks when an agent used gh behind the hosting plugin's back (#1634); the switch
+    // itself lives with the agents' other permissions.
+    footer: $localize`:Hint beneath the Hosting settings, pointing to the AI setting that blocks the host's CLI:To stop agents running a code host's own command-line tool, such as gh for GitHub, turn on Keep Agents off the Code Host's Command-Line Tool in Artificial Intelligence › Security & Permissions.`,
     settings: [
       {
         key: 'versionControl.hostingRefreshSeconds',

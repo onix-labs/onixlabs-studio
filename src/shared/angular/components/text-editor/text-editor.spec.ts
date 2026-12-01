@@ -130,7 +130,9 @@ describe('TextEditor over a stand-in Monaco editor (#1007)', () => {
     reseed: () => void;
     updateEditor: Mock<(options: unknown) => void>;
     setEOL: Mock<(eol: number) => void>;
-    replaced: Mock<() => void>;
+    replaced: Mock<(before: unknown, edits: unknown) => void>;
+    undoStops: Mock<() => void>;
+    restored: Mock<(view: unknown) => void>;
   }> {
     const options: Record<string, unknown> = {
       bracketPairColorizationOptions: { enabled: true },
@@ -140,18 +142,20 @@ describe('TextEditor over a stand-in Monaco editor (#1007)', () => {
     };
     let onOptions: () => void = (): void => undefined;
     const setEOL: Mock<(eol: number) => void> = vi.fn<(eol: number) => void>();
-    const replaced: Mock<() => void> = vi.fn<() => void>();
+    const replaced: Mock<(before: unknown, edits: unknown) => void> =
+      vi.fn<(before: unknown, edits: unknown) => void>();
+    const undoStops: Mock<() => void> = vi.fn<() => void>();
     const model: unknown = {
       uri: { toString: (): string => 'inmemory://model/2' },
-      getFullModelRange: (): unknown => ({}),
       pushEditOperations: replaced,
+      pushStackElement: undoStops,
       onDidChangeOptions: (listener: () => void): MonacoApi.IDisposable => {
         onOptions = listener;
         return { dispose: (): void => undefined };
       },
       getEOL: (): string => '\n',
-      getLineCount: (): number => 1,
-      getValue: (): string => '',
+      getLineCount: (): number => held.split('\n').length,
+      getValue: (): string => held,
       getAllDecorations: (): unknown[] => [],
       getLanguageId: (): string => 'plaintext',
       getOptions: (): unknown => options,
@@ -166,10 +170,13 @@ describe('TextEditor over a stand-in Monaco editor (#1007)', () => {
       },
     };
     const updateEditor: Mock<(options: unknown) => void> = vi.fn<(options: unknown) => void>();
+    const restored: Mock<(view: unknown) => void> = vi.fn<(view: unknown) => void>();
     const editor: MonacoApi.editor.IStandaloneCodeEditor = standInEditor({
       getModel: (): unknown => model,
       getValue: (): string => held,
       updateOptions: updateEditor,
+      saveViewState: (): string => 'where the user was',
+      restoreViewState: restored,
     });
     const fakeMonaco: unknown = {
       editor: {
@@ -194,6 +201,8 @@ describe('TextEditor over a stand-in Monaco editor (#1007)', () => {
       options,
       setEOL,
       replaced,
+      undoStops,
+      restored,
       updateEditor,
       reseed: (): void => {
         Object.assign(options, { tabSize: 2, indentSize: 2, insertSpaces: true });
@@ -300,6 +309,61 @@ describe('TextEditor over a stand-in Monaco editor (#1007)', () => {
     await fixture.whenStable();
 
     expect(replaced).toHaveBeenCalledTimes(1);
+  });
+
+  it('replacesOnlyWhatChanged_asAnUndoStepOfItsOwn (#1598)', async () => {
+    const { fixture, replaced, undoStops, restored } = await indented(
+      null,
+      { tabSize: 4, insertSpaces: false },
+      'one\ntwo\nthree',
+    );
+    const wholesale: boolean[] = [];
+    fixture.componentInstance.contentReplace.subscribe((value: boolean): void => {
+      wholesale.push(value);
+    });
+
+    // A file reloaded with a line added above the caret's.
+    fixture.componentRef.setInput('content', 'zero\none\ntwo\nthree');
+    await fixture.whenStable();
+
+    // The caret and marks ride the edit, so the view is not put back by position.
+    expect(restored).not.toHaveBeenCalled();
+    expect(wholesale).toEqual([false]);
+
+    expect(replaced.mock.calls.map((call: [unknown, unknown]): unknown => call[1])).toEqual([
+      [
+        {
+          range: { startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 1 },
+          text: 'zero\n',
+        },
+      ],
+    ]);
+    expect(undoStops).toHaveBeenCalledTimes(2);
+    expect(undoStops.mock.invocationCallOrder[0]).toBeLessThan(
+      replaced.mock.invocationCallOrder[0],
+    );
+    expect(undoStops.mock.invocationCallOrder[1]).toBeGreaterThan(
+      replaced.mock.invocationCallOrder[0],
+    );
+  });
+
+  it('putsTheViewBackByPosition_whenTheChangeSpansMostOfTheText (#1598)', async () => {
+    const { fixture, restored } = await indented(
+      null,
+      { tabSize: 4, insertSpaces: false },
+      'a\nb\nc\nd',
+    );
+    const wholesale: boolean[] = [];
+    fixture.componentInstance.contentReplace.subscribe((value: boolean): void => {
+      wholesale.push(value);
+    });
+
+    // A formatter's rewrite: nothing is left for the caret and the folds to ride.
+    fixture.componentRef.setInput('content', 'w\nx\ny\nz');
+    await fixture.whenStable();
+
+    expect(restored).toHaveBeenCalledWith('where the user was');
+    expect(wholesale).toEqual([true]);
   });
 
   it('leavesTheLineEndingAloneForABareCr', async () => {

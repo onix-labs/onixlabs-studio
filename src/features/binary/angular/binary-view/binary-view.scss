@@ -5,3 +5,22 @@
   background: var(--body-background-color);
   color: var(--body-foreground-color);
 }
+
+// The editor panel: a note while the file is gone from disk, then the grid in the rest of the height.
+.binary-view__editor {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+
+  app-binary-editor {
+    flex: 1 1 auto;
+    min-height: 0;
+  }
+}
+
+.binary-view__deleted {
+  flex: none;
+  margin: 0.5rem;
+  font-size: 0.85rem;
+}
