@@ -25,6 +25,12 @@ type BlinkingStyle = 'blink' | 'smooth' | 'phase' | 'expand' | 'solid';
 const STYLES: readonly BlinkingStyle[] = ['blink', 'smooth', 'phase', 'expand', 'solid'];
 
 /**
+ * Holds the styles toured in the other windows: the browser's caret and one drawn caret, which is
+ * every way a caret is made there.
+ */
+const CHILD_WINDOW_STYLES: readonly BlinkingStyle[] = ['blink', 'smooth'];
+
+/**
  * Holds the document the tour walks: a divider first, so that a gap cursor has a place to go, then
  * prose with a mark and a link, a table, a fence and prose after it.
  */
@@ -140,8 +146,23 @@ async function expectCarets(
   step: string,
 ): Promise<void> {
   await expect
-    .poll((): Promise<readonly CaretKind[]> => caretsIn(window), { message: step })
+    .poll((): Promise<readonly CaretKind[] | string> => steadyCaretsIn(window), { message: step })
     .toEqual(kinds);
+}
+
+/**
+ * Lists the carets showing in a window, read twice a moment apart, so that a step cannot pass on a
+ * passing moment: a caret that a mount or a focus change is about to add or take away is caught.
+ * @param window The window.
+ * @returns Returns what draws each caret, or how the carets changed between the readings.
+ */
+async function steadyCaretsIn(window: Page): Promise<readonly CaretKind[] | string> {
+  const first: readonly CaretKind[] = await caretsIn(window);
+  await window.waitForTimeout(100);
+  const second: readonly CaretKind[] = await caretsIn(window);
+  return first.join() === second.join()
+    ? second
+    : `changing: [${first.join()}] then [${second.join()}]`;
 }
 
 /**
@@ -178,11 +199,30 @@ async function tour(window: Page, host: Locator, style: BlinkingStyle): Promise<
   await prose.click();
   await expectOneCaret(window, own, 'in prose');
 
-  await window.keyboard.press('Home');
-  for (const key of new Array<string>('Plain bold'.length).fill('ArrowRight')) {
-    await window.keyboard.press(key);
-  }
-  await expectOneCaret(window, own, 'at the edge of a mark');
+  // At the end of the bold, the arrows stop once to choose whether typing is bold. The caret is placed
+  // by a click rather than walked there, so no key races the browser's own caret movement.
+  const bold: Locator = editor.locator('strong');
+  const boldBox: { width: number; height: number } | null = await bold.boundingBox();
+  await bold.click({ position: { x: (boldBox?.width ?? 1) - 1, y: (boldBox?.height ?? 2) / 2 } });
+  await expectOneCaret(window, own, 'at the edge of a mark, inside it');
+  await window.keyboard.type('Y');
+  await expect(bold).toHaveText('boldY');
+  await window.keyboard.press('Backspace');
+  await window.keyboard.press('ArrowRight');
+  await expectOneCaret(window, own, 'at the edge of a mark, stepped out of it');
+  await window.keyboard.type('X');
+  await expect(bold).toHaveText('bold');
+  await expect(prose).toContainText('boldX and');
+  // Back over the X arrives at the edge outside the bold; the next Left steps into it.
+  await window.keyboard.press('ArrowLeft');
+  await window.keyboard.press('ArrowLeft');
+  await expectOneCaret(window, own, 'at the edge of a mark, stepped back into it');
+  await window.keyboard.type('Z');
+  await expect(bold).toHaveText('boldZ');
+  await expect(prose).toContainText('boldZX and');
+  await window.keyboard.press('Backspace');
+  await window.keyboard.press('Delete');
+  await expect(prose).toContainText('bold and');
 
   await window.keyboard.press('Home');
   await window.keyboard.press('ArrowUp');
@@ -202,6 +242,12 @@ async function tour(window: Page, host: Locator, style: BlinkingStyle): Promise<
   await window.keyboard.press('End');
   await window.keyboard.press('ArrowDown');
   await expectOneCaret(window, own, 'out of a fence');
+
+  // Up from the start of the line below the fence goes back in.
+  await window.keyboard.press('ArrowUp');
+  await expectOneCaret(window, 'monaco', 'back into a fence from the line below');
+  await window.keyboard.press('ArrowDown');
+  await expectOneCaret(window, own, 'out of the fence again');
 
   await host.locator('.milkdown-monaco-code-block__language').click();
   await expectOneCaret(window, 'native', 'in the fence language field');
@@ -282,7 +328,7 @@ test.describe('one markdown caret in the main window (#1607)', () => {
 test.describe('one markdown caret in the prompt editor modal (#1607)', () => {
   test.use({ seedUserData: { write: (dir: string): void => seedFakeHarness(dir) } });
 
-  for (const style of STYLES) {
+  for (const style of CHILD_WINDOW_STYLES) {
     test(`${style}_showsOneCaret_whileTheMainWindowHoldsASelection`, async ({ app, page }) => {
       // The connection first: adopting it replaces the settings.
       await adoptFakeHarnessConnection(await modalWindow(app));
@@ -307,7 +353,7 @@ test.describe('one markdown caret in the prompt editor modal (#1607)', () => {
 });
 
 test.describe('one markdown caret in a tab moved to its own window (#1607)', () => {
-  for (const style of STYLES) {
+  for (const style of CHILD_WINDOW_STYLES) {
     test(`${style}_showsOneCaret_whileTheMainWindowHoldsASelection`, async ({ app, page }) => {
       const welcome: Page = await withSettings(app, page, {
         'application.tabWindows': true,

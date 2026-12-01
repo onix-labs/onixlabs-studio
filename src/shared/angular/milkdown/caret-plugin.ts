@@ -4,6 +4,7 @@ import type { EditorView } from '@milkdown/kit/prose/view';
 import { $prose } from '@milkdown/kit/utils';
 import type { $Prose } from '@milkdown/utils';
 import type { CursorBlinkingStyle } from '@shared/angular/services/settings/settings';
+import { stepAcrossMarkEdge } from './mark-edge-arrows';
 
 /**
  * Plugin key for the editor's caret.
@@ -115,7 +116,8 @@ class DrawnCaret {
 /**
  * Builds the plugin that owns the document's caret, so that exactly one caret shows (#1607). Blink is
  * the browser's own caret; every other style is drawn, with the browser's hidden. Either way the
- * caret steps aside for a gap cursor and for a selection a code fence owns.
+ * caret steps aside for a gap cursor and for a selection a code fence owns. At the edge of a mark,
+ * the arrow keys stop once to choose whether what is typed next is inside the mark or out of it.
  *
  * Crepe's virtual cursor is not used: it reads the selection from the window its module was loaded
  * in, so in a modal or pop-out it drew from the main window's selection, beside the real caret.
@@ -129,6 +131,7 @@ export function createCaretPlugin(blinking: CursorBlinkingStyle): $Prose {
       new Plugin({
         key: caretKey,
         props: {
+          handleKeyDown: stepAcrossMarkEdge,
           attributes: (state: EditorState): Record<string, string> =>
             drawn || caretBelongsElsewhere(state.selection) ? { class: NO_NATIVE_CARET_CLASS } : {},
         },
