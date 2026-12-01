@@ -1,13 +1,1 @@
-Index: corpus/docs__agents.md
-===================================================================
---- corpus/docs__agents.md	as written
-+++ corpus/docs__agents.md	as saved
-@@ -58,5 +58,5 @@
- ## If you drive the Bash tool here (it runs zsh)
- 
--- `path` is a reserved zsh variable tied to `$PATH` — never loop with `path`/`fpath`/`cdpath`.
--- zsh does not word-split unquoted `$var`; iterate with `while IFS= read -r f`.
--- macOS BSD `sed` has no `\b`.
-+* `path` is a reserved zsh variable tied to `$PATH` — never loop with `path`/`fpath`/`cdpath`.
-+* zsh does not word-split unquoted `$var`; iterate with `while IFS= read -r f`.
-+* macOS BSD `sed` has no `\b`.
+Unchanged: corpus/docs__agents.md

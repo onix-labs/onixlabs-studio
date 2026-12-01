@@ -84,15 +84,16 @@ describe('Crepe vendor contract', () => {
     );
   });
 
-  it('virtualCursor_marksTheEditor_virtualCursorEnabled_whichTheChildWindowStylesheetKeysOn', async () => {
+  it('virtualCursor_staysOff_soStudiosCaretPluginIsTheOnlyCaret', async () => {
     const { view }: BootedCrepe = await boot('text\n', {
       behaviour: { ...DEFAULT_CREPE_BEHAVIOUR, cursorBlinking: 'blink' },
     });
 
     expect(
       view.dom.classList.contains('virtual-cursor-enabled'),
-      '_milkdown.scss gives a child window its caret back through .virtual-cursor-enabled',
-    ).toBe(true);
+      'Studio turns Crepe’s virtual cursor off (#1658); a bump that turns it back on draws two carets',
+    ).toBe(false);
+    expect(view.dom.querySelector('.prosemirror-virtual-cursor')).toBeNull();
   });
 
   it('codeBlockNodeView_isStudiosMonacoView_notCrepesCodeMirrorView', async () => {

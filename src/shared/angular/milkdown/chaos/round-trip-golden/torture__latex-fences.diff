@@ -2,14 +2,8 @@ Index: torture/latex-fences
 ===================================================================
 --- torture/latex-fences	as written
 +++ torture/latex-fences	as saved
-@@ -3,11 +3,11 @@
- $$
- 
--```latex
-+$$
- \frac{a}{b}
--```
-+$$
+@@ -7,7 +7,7 @@
+ ```
  
 -```LaTeX
 +$$

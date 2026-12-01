@@ -1,18 +1,1 @@
-Index: corpus/docs__releases__2026.1.0-beta.5.md
-===================================================================
---- corpus/docs__releases__2026.1.0-beta.5.md	as written
-+++ corpus/docs__releases__2026.1.0-beta.5.md	as saved
-@@ -5,5 +5,5 @@
- **Commits:** 113 total, 108 excluding merges
- 
-----
-+***
- 
- ## Summary
-@@ -34,5 +34,5 @@
- dividers, and fixes for GitHub alerts, sub/superscript and false dirtying; mermaid moved to 12.
- 
-----
-+***
- 
- ## AI providers are plugins
+Unchanged: corpus/docs__releases__2026.1.0-beta.5.md

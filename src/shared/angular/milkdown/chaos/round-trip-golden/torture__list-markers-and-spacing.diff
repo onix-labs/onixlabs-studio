@@ -2,29 +2,12 @@ Index: torture/list-markers-and-spacing
 ===================================================================
 --- torture/list-markers-and-spacing	as written
 +++ torture/list-markers-and-spacing	as saved
-@@ -1,15 +1,15 @@
--- dash
-+* dash
-+* list
-+
-+- plus
+@@ -2,6 +2,6 @@
  - list
  
 -+ plus
 -+ list
-+1. paren
-+2. list
- 
--1) paren
--2) list
-+3) starts
-+4) at three
- 
--3. starts
--4. at three
-+* loose
- 
--- loose
--
--- list
++* plus
 +* list
+ 
+ 1) paren

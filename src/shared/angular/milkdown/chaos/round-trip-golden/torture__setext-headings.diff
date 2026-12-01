@@ -1,14 +1,1 @@
-Index: torture/setext-headings
-===================================================================
---- torture/setext-headings	as written
-+++ torture/setext-headings	as saved
-@@ -1,7 +1,5 @@
--Title
--=====
-+# Title
- 
--Subtitle
----------
-+## Subtitle
- 
- Body.
+Unchanged: torture/setext-headings

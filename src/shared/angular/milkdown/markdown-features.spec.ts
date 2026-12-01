@@ -486,7 +486,7 @@ describe('markdown features', () => {
     });
 
     it('editingTheFrontMatter_writesTheEditBack', async () => {
-      await withEditor('---\ntitle: x\n---\n\nBody\n', (editor: BootedEditor): void => {
+      await withEditor('---\ntitle: x\n---\n\nBody\n', (editor: BootedCrepe): void => {
         editor.crepe.editor.action((ctx: Ctx): void => {
           const view: EditorView = ctx.get(editorViewCtx);
           view.dispatch(view.state.tr.insertText('\ndraft: true', 1 + 'title: x'.length));
@@ -496,7 +496,7 @@ describe('markdown features', () => {
     });
 
     it('frontMatter_cannotBeMovedBelowAnotherBlock', async () => {
-      await withEditor('---\ntitle: x\n---\n\nBody\n', (editor: BootedEditor): void => {
+      await withEditor('---\ntitle: x\n---\n\nBody\n', (editor: BootedCrepe): void => {
         editor.crepe.editor.action((ctx: Ctx): void => {
           const view: EditorView = ctx.get(editorViewCtx);
           const paragraph: ProseMirrorNode = view.state.schema.nodes['paragraph'].create(
@@ -515,7 +515,7 @@ describe('markdown features', () => {
         ['---\ntitle: x\n---\n\nBody\n', '---', '---\ntitle: x\n---x\n---\n\nBody\n'],
         ['+++\ntitle = "x"\n+++\n\nBody\n', '+++', '+++\ntitle = "x"\n+++x\n+++\n\nBody\n'],
       ]) {
-        await withEditor(file, (editor: BootedEditor): void => {
+        await withEditor(file, (editor: BootedCrepe): void => {
           editor.crepe.editor.action((ctx: Ctx): void => {
             const view: EditorView = ctx.get(editorViewCtx);
             const end: number = 1 + (view.state.doc.firstChild?.content.size ?? 0);
@@ -529,7 +529,7 @@ describe('markdown features', () => {
     });
 
     it('frontMatterPastedMidDocument_becomesACodeBlockInItsLanguage', async () => {
-      await withEditor('Top\n\nBody\n', (editor: BootedEditor): void => {
+      await withEditor('Top\n\nBody\n', (editor: BootedCrepe): void => {
         editor.crepe.editor.action((ctx: Ctx): void => {
           const view: EditorView = ctx.get(editorViewCtx);
           const frontMatter: ProseMirrorNode = view.state.schema.nodes['front_matter'].create(
@@ -552,7 +552,7 @@ describe('markdown features', () => {
      * @returns Returns the saved text.
      */
     async function editOnce(markdown: string, marker: string): Promise<string> {
-      const editor: BootedEditor = await boot(markdown);
+      const editor: BootedCrepe = await boot(markdown);
       try {
         editor.crepe.editor.action((ctx: Ctx): void => {
           const view: EditorView = ctx.get(editorViewCtx);
@@ -611,7 +611,7 @@ describe('markdown features', () => {
     it('newMarksInsideAWord_inAnUnderscoreFile_useStars_andSurviveAReopen', async () => {
       // In a file whose emphasis is `_`, new marks are `_` too; inside a word `_` cannot open or
       // close, so there they are written with `*`, or they would reopen as plain text.
-      const editor: BootedEditor = await boot('x _em_ and __st__ then foobarbaz\n');
+      const editor: BootedCrepe = await boot('x _em_ and __st__ then foobarbaz\n');
       let saved: string;
       try {
         editor.crepe.editor.action((ctx: Ctx): void => {
@@ -636,7 +636,7 @@ describe('markdown features', () => {
     });
 
     it('newMarksBetweenWords_inAnUnderscoreFile_useUnderscores', async () => {
-      await withEditor('_em_ first\n\nthen bar\n', (editor: BootedEditor): void => {
+      await withEditor('_em_ first\n\nthen bar\n', (editor: BootedCrepe): void => {
         editor.crepe.editor.action((ctx: Ctx): void => {
           const view: EditorView = ctx.get(editorViewCtx);
           const from: number = view.state.doc.content.size - 1 - 'bar'.length;
@@ -651,7 +651,7 @@ describe('markdown features', () => {
 
     it('aCrlfFile_neverDoublesACarriageReturn', async () => {
       // A carriage return of its own, typed or pasted into a code block, must not become `\r\r\n`.
-      const editor: BootedEditor = await boot('a\r\n\r\n```\r\nb\r\n```\r\n');
+      const editor: BootedCrepe = await boot('a\r\n\r\n```\r\nb\r\n```\r\n');
       try {
         editor.crepe.editor.action((ctx: Ctx): void => {
           const view: EditorView = ctx.get(editorViewCtx);

@@ -1,15 +1,1 @@
-Index: torture/task-lists
-===================================================================
---- torture/task-lists	as written
-+++ torture/task-lists	as saved
-@@ -1,6 +1,6 @@
--- [ ] open
--- [x] done
--  - [ ] nested open
--- plain
-+* [ ] open
-+* [x] done
-+  * [ ] nested open
-+* plain
- 
- 1. [ ] ordered task
+Unchanged: torture/task-lists
