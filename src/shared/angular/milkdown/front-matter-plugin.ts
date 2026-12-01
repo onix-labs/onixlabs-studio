@@ -105,6 +105,8 @@ export const frontMatterNode: $Node = $node(FRONT_MATTER_NODE, (): NodeSchema =>
  * would save as a divider and a heading.
  * - A change that would move the document's front matter down (a block dragged or typed above it) is
  *   refused.
+ * - A line that is the front matter's own fence (`---` in YAML, `+++` in TOML) cannot be typed into
+ *   it: it would close the front matter early, and the rest would read back as the document.
  * - Front matter arriving anywhere but the top (pasted mid-document) becomes a code block in its
  *   language, so nothing pasted is lost.
  */
@@ -114,9 +116,10 @@ export const frontMatterPlacement: $Prose = $prose(
       key: new PluginKey('studioFrontMatterPlacement'),
       filterTransaction: (transaction: Transaction, state: EditorState): boolean =>
         !transaction.docChanged ||
-        !startsWithFrontMatter(state.doc) ||
-        misplacedFrontMatter(transaction.doc).length === 0 ||
-        startsWithFrontMatter(transaction.doc),
+        ((!startsWithFrontMatter(state.doc) ||
+          misplacedFrontMatter(transaction.doc).length === 0 ||
+          startsWithFrontMatter(transaction.doc)) &&
+          !holdsAFenceLine(transaction.doc)),
       appendTransaction: (
         _transactions: readonly Transaction[],
         _previous: EditorState,
@@ -137,6 +140,28 @@ export const frontMatterPlacement: $Prose = $prose(
       },
     }),
 );
+
+/**
+ * The fence of each kind of front matter: a line holding only it, give or take trailing spaces, ends
+ * the block.
+ */
+const FENCE_LINES: Readonly<Record<string, RegExp>> = {
+  yaml: /^---[ \t]*$/m,
+  toml: /^\+\+\+[ \t]*$/m,
+};
+
+/**
+ * Gets whether the document's front matter holds a line that is its own fence.
+ * @param doc The document.
+ * @returns Returns true when the front matter would close early on reopening.
+ */
+export function holdsAFenceLine(doc: ProseMirrorNode): boolean {
+  const first: ProseMirrorNode | null = doc.firstChild;
+  if (first?.type.name !== FRONT_MATTER_NODE) {
+    return false;
+  }
+  return FENCE_LINES[first.attrs['kind'] as string]?.test(first.textContent) ?? false;
+}
 
 /**
  * Gets whether a document starts with front matter.

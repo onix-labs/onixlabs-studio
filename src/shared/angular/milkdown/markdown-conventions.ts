@@ -14,7 +14,8 @@
  * - the divider's character, length and spacing (`---`, `***`, `* * *`, `___`);
  * - the code fence character (backticks or tildes);
  * - setext (underlined) or ATX (`#`) level-one and level-two headings, and closing `#`s;
- * - the emphasis and strong markers for new text (existing text keeps its own already);
+ * - the emphasis and strong markers for new text (existing text keeps its own already); inside a
+ *   word, where `_` can neither open nor close, `*` is written instead;
  * - the blank lines between front matter and what follows it;
  * - a ```` ```latex ```` fence, which stays a fence rather than becoming a `$$` block;
  * - an underscore inside a word (`snake_case`), which is no longer escaped.
@@ -51,7 +52,8 @@ import { codeBlockSchema } from '@milkdown/kit/preset/commonmark';
 import { $remark, addTimer } from '@milkdown/kit/utils';
 import type { Node as ProseMirrorNode } from '@milkdown/prose/model';
 import type { NodeSchema, Parser, SerializerState } from '@milkdown/transformer';
-import type { Code, Heading, List, Nodes, Root } from 'mdast';
+import type { Code, Heading, List, Nodes, Parents, Root } from 'mdast';
+import type { Handle, Info, State } from 'mdast-util-to-markdown';
 import type { Options as StringifyOptions } from 'remark-stringify';
 import remarkFrontmatter from 'remark-frontmatter';
 import remarkParse from 'remark-parse';
@@ -169,6 +171,20 @@ const CLOSING_ATX: RegExp = /[ \t]#+[ \t]*$/;
  * underscore can neither open nor close emphasis, so the escape is noise.
  */
 const INTRAWORD_UNDERSCORE: RegExp = /(?<=[\p{L}\p{N}])\\_(?=[\p{L}\p{N}])/gu;
+
+/**
+ * Matches a letter or digit: beside one, an `_` emphasis marker is inside a word.
+ */
+const WORD_CHARACTER: RegExp = /[\p{L}\p{N}]/u;
+
+/**
+ * Describes emphasis or strong text as the serialiser receives it, with the marker it was written in.
+ */
+interface MarkedNode {
+  readonly type: string;
+  readonly marker?: string;
+  readonly children?: readonly MarkedNode[];
+}
 
 /**
  * Reads the conventions a markdown file is written in. Each comes from the first construct that
@@ -387,6 +403,7 @@ function stringifyOptions(conventions: MarkdownConventions): MilkdownPlugin {
         ],
         handlers: {
           ...handlers,
+          ...flankableHandlers(handlers),
           ...(text === undefined
             ? {}
             : {
@@ -398,6 +415,49 @@ function stringifyOptions(conventions: MarkdownConventions): MilkdownPlugin {
     });
     return (): void => undefined;
   };
+}
+
+/**
+ * Wraps the emphasis and strong handlers so text marked inside a word (`foo` **bar** `baz`) is written
+ * with `*`, the only marker that can open and close there. Written with `_` (a file's convention, or
+ * the marker it was typed with), it would read back as plain text with underscores in it.
+ * @param handlers The serialiser's handlers.
+ * @returns Returns the wrapped handlers, for those present.
+ */
+function flankableHandlers(
+  handlers: NonNullable<StringifyOptions['handlers']>,
+): NonNullable<StringifyOptions['handlers']> {
+  const wrapped: NonNullable<StringifyOptions['handlers']> = {};
+  for (const type of ['emphasis', 'strong'] as const) {
+    const handle: Handle | undefined = handlers[type];
+    if (handle === undefined) {
+      continue;
+    }
+    wrapped[type] = (
+      node: MarkedNode,
+      parent: Parents | undefined,
+      state: State,
+      info: Info,
+    ): string => {
+      const inWord: boolean =
+        WORD_CHARACTER.test(info.before.slice(-1)) || WORD_CHARACTER.test(info.after.charAt(0));
+      return handle(inWord ? asterisked(node) : node, parent, state, info);
+    };
+  }
+  return wrapped;
+}
+
+/**
+ * Gives emphasis or strong text, and any emphasis or strong inside it, the `*` marker: the inner
+ * markers sit against the outer ones, so inside a word they need `*` as much as the outer does.
+ * @param node The emphasis or strong node.
+ * @returns Returns the node with `*` markers.
+ */
+function asterisked(node: MarkedNode): MarkedNode {
+  if (node.type !== 'emphasis' && node.type !== 'strong') {
+    return node;
+  }
+  return { ...node, marker: '*', children: node.children?.map(asterisked) };
 }
 
 /**
@@ -424,7 +484,7 @@ const crlfSerialiser: MilkdownPlugin[] = $remark(
     function (this: Processor): void {
       const compile: Compiler = this.compiler as Compiler;
       this.compiler = ((tree: Root, file: VFile): string =>
-        String(compile(tree, file)).replace(/\n/g, '\r\n')) as Processor['compiler'];
+        String(compile(tree, file)).replace(/\r?\n/g, '\r\n')) as Processor['compiler'];
     },
 );
 

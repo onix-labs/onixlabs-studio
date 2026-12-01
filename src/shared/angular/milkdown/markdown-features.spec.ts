@@ -572,6 +572,26 @@ describe('markdown features', () => {
         expect(editor.crepe.getMarkdown()).toBe('---\ntitle: x\n---\n\nBody\n');
       });
     });
+    it('aFenceLineTypedIntoFrontMatter_isRefused', async () => {
+      // `---` on a line of its own would close the front matter early: on reopening, the rest would
+      // read as the document (and an underline under the line before it).
+      for (const [file, fence, expected] of [
+        ['---\ntitle: x\n---\n\nBody\n', '---', '---\ntitle: x\n---x\n---\n\nBody\n'],
+        ['+++\ntitle = "x"\n+++\n\nBody\n', '+++', '+++\ntitle = "x"\n+++x\n+++\n\nBody\n'],
+      ]) {
+        await withEditor(file, (editor: BootedEditor): void => {
+          editor.crepe.editor.action((ctx: Ctx): void => {
+            const view: EditorView = ctx.get(editorViewCtx);
+            const end: number = 1 + (view.state.doc.firstChild?.content.size ?? 0);
+            view.dispatch(view.state.tr.insertText(`\n${fence}\nmore: y`, end));
+            // A line that only starts with the fence is fine.
+            view.dispatch(view.state.tr.insertText(`\n${fence}x`, end));
+          });
+          expect(editor.crepe.getMarkdown()).toBe(expected);
+        });
+      }
+    });
+
     it('frontMatterPastedMidDocument_becomesACodeBlockInItsLanguage', async () => {
       await withEditor('Top\n\nBody\n', (editor: BootedEditor): void => {
         editor.crepe.editor.action((ctx: Ctx): void => {
@@ -650,6 +670,68 @@ describe('markdown features', () => {
 
     it('anIntrawordUnderscore_isNotEscaped', async () => {
       await expectRoundTrip('a snake_case_name\n');
+    });
+
+    it('newMarksInsideAWord_inAnUnderscoreFile_useStars_andSurviveAReopen', async () => {
+      // In a file whose emphasis is `_`, new marks are `_` too; inside a word `_` cannot open or
+      // close, so there they are written with `*`, or they would reopen as plain text.
+      const editor: BootedEditor = await boot('x _em_ and __st__ then foobarbaz\n');
+      let saved: string;
+      try {
+        editor.crepe.editor.action((ctx: Ctx): void => {
+          const view: EditorView = ctx.get(editorViewCtx);
+          const from: number = 1 + 'x em and st then foo'.length;
+          const to: number = from + 'bar'.length;
+          const marks: EditorView['state']['schema']['marks'] = view.state.schema.marks;
+          view.dispatch(
+            view.state.tr
+              .addMark(from, to, marks['strong'].create())
+              .addMark(from, to, marks['emphasis'].create()),
+          );
+        });
+        saved = editor.crepe.getMarkdown();
+      } finally {
+        await editor.dispose();
+      }
+      expect(saved).toBe('x _em_ and __st__ then foo***bar***baz\n');
+      await withEditor(saved, ({ root }): void => {
+        expect(root.querySelector('p strong em, p em strong')?.textContent).toBe('bar');
+      });
+    });
+
+    it('newMarksBetweenWords_inAnUnderscoreFile_useUnderscores', async () => {
+      await withEditor('_em_ first\n\nthen bar\n', (editor: BootedEditor): void => {
+        editor.crepe.editor.action((ctx: Ctx): void => {
+          const view: EditorView = ctx.get(editorViewCtx);
+          const from: number = view.state.doc.content.size - 1 - 'bar'.length;
+          const to: number = view.state.doc.content.size - 1;
+          view.dispatch(
+            view.state.tr.addMark(from, to, view.state.schema.marks['emphasis'].create()),
+          );
+        });
+        expect(editor.crepe.getMarkdown()).toBe('_em_ first\n\nthen _bar_\n');
+      });
+    });
+
+    it('aCrlfFile_neverDoublesACarriageReturn', async () => {
+      // A carriage return of its own, typed or pasted into a code block, must not become `\r\r\n`.
+      const editor: BootedEditor = await boot('a\r\n\r\n```\r\nb\r\n```\r\n');
+      try {
+        editor.crepe.editor.action((ctx: Ctx): void => {
+          const view: EditorView = ctx.get(editorViewCtx);
+          // Inside the fence, after its "b".
+          let end: number = 0;
+          view.state.doc.forEach((node: ProseMirrorNode, offset: number): void => {
+            if (node.type.name === 'code_block') {
+              end = offset + 1 + node.content.size;
+            }
+          });
+          view.dispatch(view.state.tr.insertText('\r\nc', end));
+        });
+        expect(editor.crepe.getMarkdown()).toBe('a\r\n\r\n```\r\nb\r\nc\r\n```\r\n');
+      } finally {
+        await editor.dispose();
+      }
     });
   });
 
