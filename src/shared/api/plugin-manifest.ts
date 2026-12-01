@@ -2339,6 +2339,10 @@ function readGrammar(
   const language: string = readString(entry, 'language', `${path}.`, errors);
   if (language.length > 0 && !LANGUAGE_ID_PATTERN.test(language)) {
     errors.add(`${path}.language`, 'must be a lower-case language identifier, such as less');
+  } else if (language === 'plaintext') {
+    // Plain text is what Studio falls back to for anything it cannot colour; a grammar for it would
+    // colour every file nothing else claims.
+    errors.add(`${path}.language`, 'cannot be plaintext, which Studio reserves');
   }
   const extensions: unknown = entry['extensions'] ?? [];
   if (

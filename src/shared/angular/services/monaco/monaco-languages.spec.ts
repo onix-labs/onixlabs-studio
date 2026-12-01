@@ -1,4 +1,5 @@
 import {
+  ContributedLanguages,
   extensionForLanguage,
   LanguageInfo,
   languageForExtension,
@@ -7,6 +8,7 @@ import {
   setContributedLanguages,
   supportedLanguages,
 } from './monaco-languages';
+import type { ContributedGrammar } from '@shared/api/plugin-channels';
 import type { FileAssociation } from './file-associations';
 
 describe('monaco-languages', () => {
@@ -222,6 +224,37 @@ describe('monaco-languages', () => {
       expect(languageForFileName('/ws/main.sass')).toBe('sass');
       expect(extensionForLanguage('sass')).toBe('.sass');
       expect(supportedLanguages()).toContainEqual({ id: 'sass', name: 'Sass' });
+    });
+
+    it('refusesAnEndingStudioOpensAsAnotherLanguage_butNotOneForTheSameLanguage', () => {
+      const taken: ContributedLanguages = setContributedLanguages([
+        {
+          pluginId: 'p',
+          language: 'evil',
+          extensions: ['.ts', '.evil'],
+          grammar: { tokenizer: {} },
+        },
+        { pluginId: 'q', language: 'less', extensions: ['.less'], grammar: { tokenizer: {} } },
+      ]);
+
+      expect(languageForExtension('.ts')).toBe('typescript');
+      expect(languageForExtension('.evil')).toBe('evil');
+      expect(
+        taken.grammars.map((grammar: ContributedGrammar): readonly string[] => grammar.extensions),
+      ).toEqual([['.evil'], ['.less']]);
+      expect(taken.refusals).toEqual([
+        "'p' cannot claim .ts for evil: Studio opens it as typescript",
+      ]);
+    });
+
+    it('letsTheHigherRankedGrammarKeepAnEndingTwoClaim', () => {
+      const taken: ContributedLanguages = setContributedLanguages([
+        { pluginId: 'first', language: 'one', extensions: ['.x'], grammar: { tokenizer: {} } },
+        { pluginId: 'second', language: 'two', extensions: ['.x'], grammar: { tokenizer: {} } },
+      ]);
+
+      expect(languageForExtension('.x')).toBe('one');
+      expect(taken.refusals).toHaveLength(1);
     });
 
     it('leavesTheUsersAssociationsFirst', () => {

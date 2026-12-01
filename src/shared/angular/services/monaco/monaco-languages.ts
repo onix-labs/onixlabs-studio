@@ -179,9 +179,9 @@ const FILENAME_TO_LANGUAGE: Readonly<Record<string, string>> = {
 const CONTENT_CHECKED_EXTENSIONS: ReadonlySet<string> = new Set<string>(['.config']);
 
 /**
- * Holds the file endings installed plugins' grammars claim (#765), which win over
- * {@link EXTENSION_TO_LANGUAGE}: a grammar for indented Sass claims `.sass`, which Studio's own table
- * opens as SCSS.
+ * Holds the file endings installed plugins' grammars claim (#765). An ending Studio's own table
+ * already opens as another language is not theirs to claim — a grammar-only plugin taking `.ts` would
+ * take TypeScript files from their language server — except those in {@link RECLAIMABLE_EXTENSIONS}.
  */
 let contributedExtensions: ReadonlyMap<string, string> = new Map<string, string>();
 
@@ -191,23 +191,76 @@ let contributedExtensions: ReadonlyMap<string, string> = new Map<string, string>
 let contributedNames: ReadonlyMap<string, string> = new Map<string, string>();
 
 /**
+ * Holds the endings Studio opens as a language only for want of a better one, which a plugin's grammar
+ * may take: indented Sass (`.sass`) opens as SCSS until a grammar for it is installed.
+ */
+const RECLAIMABLE_EXTENSIONS: ReadonlySet<string> = new Set<string>(['.sass']);
+
+/**
+ * The installed grammars as Studio takes them: each with only the file endings it was allowed to
+ * claim, and why the others were refused.
+ */
+export interface ContributedLanguages {
+  /**
+   * Gets the grammars, in the order given, each keeping only the endings it may claim.
+   */
+  readonly grammars: readonly ContributedGrammar[];
+
+  /**
+   * Gets why each refused ending was refused.
+   */
+  readonly refusals: readonly string[];
+}
+
+/**
  * Takes the languages installed plugins' grammars bring (#765) into the tables every resolver reads, in
  * place of the ones taken before. Called as the grammars arrive and again whenever they change.
- * @param grammars The installed grammars.
+ *
+ * The grammars come ranked, highest first, so the first to claim an ending keeps it. An ending Studio
+ * already opens as another language is refused, unless it is one Studio only opens that way for want
+ * of a grammar.
+ * @param grammars The installed grammars, highest-ranked first.
+ * @returns Returns the grammars with only the endings they may claim, and the refusals.
  */
-export function setContributedLanguages(grammars: readonly ContributedGrammar[]): void {
+export function setContributedLanguages(
+  grammars: readonly ContributedGrammar[],
+): ContributedLanguages {
   const extensions: Map<string, string> = new Map<string, string>();
   const names: Map<string, string> = new Map<string, string>();
-  for (const grammar of grammars) {
-    for (const extension of grammar.extensions) {
-      extensions.set(extension.toLowerCase(), grammar.language);
-    }
-    if (grammar.displayName !== undefined && LANGUAGE_NAMES[grammar.language] === undefined) {
-      names.set(grammar.language, grammar.displayName);
-    }
-  }
+  const refusals: string[] = [];
+  const accepted: ContributedGrammar[] = grammars.map(
+    (grammar: ContributedGrammar): ContributedGrammar => {
+      const kept: string[] = [];
+      for (const raw of grammar.extensions) {
+        const extension: string = raw.toLowerCase();
+        const builtIn: string | undefined = EXTENSION_TO_LANGUAGE[extension];
+        const claimed: string | undefined = extensions.get(extension);
+        if (claimed !== undefined) {
+          refusals.push(
+            `'${grammar.pluginId}' cannot claim ${extension} for ${grammar.language}: a higher-ranked grammar claims it for ${claimed}`,
+          );
+        } else if (
+          builtIn !== undefined &&
+          builtIn !== grammar.language &&
+          !RECLAIMABLE_EXTENSIONS.has(extension)
+        ) {
+          refusals.push(
+            `'${grammar.pluginId}' cannot claim ${extension} for ${grammar.language}: Studio opens it as ${builtIn}`,
+          );
+        } else {
+          extensions.set(extension, grammar.language);
+          kept.push(extension);
+        }
+      }
+      if (grammar.displayName !== undefined && LANGUAGE_NAMES[grammar.language] === undefined) {
+        names.set(grammar.language, grammar.displayName);
+      }
+      return { ...grammar, extensions: kept };
+    },
+  );
   contributedExtensions = extensions;
   contributedNames = names;
+  return { grammars: accepted, refusals };
 }
 
 /**

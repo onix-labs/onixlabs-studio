@@ -21,12 +21,22 @@ reads it and refuses one that isn't sound, so nothing in it ever runs.
 }
 ```
 
-| Field         | Required | Meaning                                                                                                                                                                                                            |
-| ------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `language`    | yes      | The Monaco language id it colours: lower-case, such as `less`, `go.mod` or `objective-c`.                                                                                                                          |
-| `grammar`     | yes      | The grammar file's path inside the installed payload. Relative, with no `..`.                                                                                                                                      |
-| `extensions`  | no       | File endings, lower-case with their dot, that open as this language. They win over Studio's own table; the user's file associations still win over both. Leave it out to recolour a language Studio already opens. |
-| `displayName` | no       | The language's name, for a language Studio doesn't already name.                                                                                                                                                   |
+| Field         | Required | Meaning                                                                                                                                                                                        |
+| ------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `language`    | yes      | The Monaco language id it colours: lower-case, such as `less`, `go.mod` or `objective-c`. Not `plaintext`, which Studio reserves.                                                              |
+| `grammar`     | yes      | The grammar file's path inside the installed payload. Relative, with no `..`.                                                                                                                  |
+| `extensions`  | no       | File endings, lower-case with their dot, that open as this language. Leave it out to recolour a language Studio already opens. See "File endings" below for which endings a grammar may claim. |
+| `displayName` | no       | The language's name, for a language Studio doesn't already name.                                                                                                                               |
+
+### File endings
+
+A grammar may claim an ending Studio doesn't open as anything yet, or one Studio already opens as the
+grammar's own language. It can't take an ending Studio opens as another language: a grammar-only plugin
+claiming `.ts` would take TypeScript files away from their language server. The one exception is
+`.sass`, which Studio opens as SCSS only for want of an indented-Sass grammar. When two grammars claim
+the same ending, the higher-ranked one keeps it (see "Two plugins for one language" below). A refused
+claim is logged, and the grammar still loads without it. The user's file associations win over all of
+this.
 
 A plugin colours each language once: two entries for the same `language` are refused. A plugin may
 contribute nothing but grammars.
@@ -67,17 +77,40 @@ What Studio checks, refusing the grammar and logging every reason at once when a
   attribute, and must be a string (used in a pattern as `@name`) or a list of strings (tested in a case
   as `@name`). A rule is `[pattern, action]`, `[pattern, action, next]`, `{ "regex", "action" }` or
   `{ "include" }`; an action is a token name, a list of actions, `{ "cases" }`, or an object with
-  `token` and any of `next`, `switchTo`, `goBack`, `bracket`, `nextEmbedded` and `log`. Nothing else.
+  `token` and any of `next`, `switchTo`, `goBack`, `bracket` and `nextEmbedded`. Nothing else. A state
+  name is letters, digits, `_`, `.` and `-`, and doesn't start with a digit.
 - **Every pattern compiles**, after its `@attribute` references are filled in, with the grammar's
   `ignoreCase` and `unicode` flags.
 - **Every reference resolves.** Each `@attribute` exists and is the right kind, and each state an
-  `include`, `next`, `switchTo` or `start` names exists.
-- **Nothing that can freeze the editor.** Monarch tokenizes on the interface's thread, so a pattern
-  that repeats a group which itself repeats without bound, with nothing fixed to separate the
-  repetitions, and then asks for more (`(a+)+$`, `(\w+\s*)*;`) is refused. Put a fixed character in
-  the group (`(\w+\.)*`) or let the nesting end the pattern.
-- **Bounded sizes**: at most 256 states, 8,192 rules, 16,384 characters in a pattern and 10,000 entries
-  in an attribute list.
+  `include`, `next`, `switchTo` or `start` names exists. No state includes itself, directly or through
+  others.
+- **No rule that can loop.** A rule whose pattern can match without consuming anything (an empty
+  pattern, `a*`, a lookahead, `$`), or whose token is `@rematch`, may only stay where it is or `@pop`,
+  `@popall` or `@push`. It may not `switchTo` or go `next` to a named state: two such rules can send
+  each other back and forth for ever.
+- **Case patterns don't read the document as a regular expression.** A `~` or `!~` guard may not use
+  `$#`, `$1`, `$S2` or `$@name`: Monarch fills those in from the line, unescaped. `$$` (a literal `$`)
+  and a plain `$` anchor are fine.
+- **A lint for patterns that can freeze the editor.** Monarch tokenizes on the interface's thread, so
+  Studio refuses the pattern shapes known to backtrack catastrophically on a long line:
+  - repeating a group that itself repeats without bound, with nothing fixed between the repetitions,
+    and then asking for more: `(a+)+$`, `(\w+\s*)*;`. A fixed part only counts when the repeated parts
+    can't match it, as the `.` in `(\w+\.)*`;
+  - repeating alternatives that can begin with the same character: `(a|aa)+$`, `(\w|\d)+;`;
+  - back-references (`\1`, `\k<name>`);
+  - a quantified group repeated by a count over 10: `(a+){30}`;
+  - three or more unbounded repetitions in a row over the same characters: `\w*\w*\w*!`.
+
+  A repetition that ends the pattern and needs at most one round is allowed, because Monarch keeps the
+  first match and nothing after it can fail. This is a lint that blocks known shapes, **not a
+  guarantee**: a pattern it passes can still be slow on some line. Real isolation, tokenizing in a
+  worker, is later work. Studio can't lower Monaco's tokenization line limit for plugin languages alone
+  (Monaco only offers it for every language at once), so that limit stays at Monaco's 20,000 characters.
+
+- **Bounded sizes**: at most 256 states, 8,192 rules counted with every `include` expanded (an include
+  copies the included state's rules), 16,384 characters in a pattern once its references are filled in,
+  and 10,000 entries in an attribute list. The file must be an ordinary file inside the payload: a link
+  that leads out of it, a directory or a device is refused.
 
 A refused grammar costs its language and nothing else: the plugin's other grammars still load, and the
 language keeps the grammar it had.
@@ -93,8 +126,8 @@ default text colour.
 
 - An installed grammar **replaces** Monaco's built-in grammar, and Studio's own, for its language.
   Uninstalling the plugin hands the language back: Studio's own grammar at once; Monaco's built-in one
-  at once if that window hadn't used it yet, and otherwise in windows opened afterwards (or after a
-  restart), since Monaco can't load a built-in grammar twice.
+  in windows opened afterwards, or after a restart, since registering the plugin grammar replaces the
+  built-in grammar's loader in that window.
 - **Every editor follows it**: code tabs, diffs, markdown code fences and their previews, in the main
   window and in modal and popped-out windows.
 - **Two plugins for one language**: a sideloaded plugin wins over one from the curated index, and

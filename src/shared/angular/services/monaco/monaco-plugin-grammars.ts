@@ -56,10 +56,11 @@ const CORE_GRAMMARS: ReadonlyMap<string, () => MonacoApi.languages.IMonarchLangu
  * code tabs, diffs, markdown fences and their colorized previews — follows it. A language Monaco does
  * not know is registered first, with the grammar's file endings and display name.
  *
- * A grammar that is gone is taken back: core's own grammar for the language is registered again, and
- * otherwise Monaco's built-in one returns — straight away when that instance had not loaded it yet,
- * and in a window opened afterwards when it had, since Monaco offers no way to load it twice. A
- * grammar that is unchanged is left alone, so asking again after every plugin change costs nothing.
+ * A grammar that is gone is taken back: core's own grammar for the language is registered again at
+ * once. Monaco's built-in one returns in windows opened afterwards, or after a restart: registering a
+ * plugin grammar replaces the built-in grammar's lazy loader in that window, so it cannot come back
+ * there. A grammar that is unchanged is left alone, so asking again after every plugin change costs
+ * nothing.
  *
  * Every grammar is pure JSON, its patterns strings that each instance compiles with its own `RegExp`,
  * so nothing needs rebuilding for a child window's realm; a fresh copy is registered each time because
@@ -77,6 +78,9 @@ export function applyPluginGrammars(
   realm: Window | undefined,
   failed: (grammar: ContributedGrammar, error: unknown) => void,
 ): void {
+  if (grammars.length === 0 && applied.size === 0) {
+    return;
+  }
   const wanted: Map<string, ContributedGrammar> = new Map<string, ContributedGrammar>(
     grammars.map((grammar: ContributedGrammar): [string, ContributedGrammar] => [
       grammar.language,
@@ -116,17 +120,39 @@ export function applyPluginGrammars(
       });
     }
     try {
-      const definition: MonacoApi.languages.IMonarchLanguage = JSON.parse(
-        JSON.stringify(grammar.grammar),
-      ) as MonacoApi.languages.IMonarchLanguage;
+      const provider: MonacoApi.IDisposable = monaco.languages.setMonarchTokensProvider(
+        grammar.language,
+        copyOf(grammar),
+      );
+      // Monaco's built-in grammar loads lazily, and one already loading when this registers would land
+      // over it. Replacing the language's factory cancels that load, and stands this grammar in its
+      // place should the provider ever be cleared.
+      const factory: MonacoApi.IDisposable = monaco.languages.registerTokensProviderFactory(
+        grammar.language,
+        { create: (): MonacoApi.languages.IMonarchLanguage => copyOf(grammar) },
+      );
       applied.set(grammar.language, {
         key: keyOf(grammar),
-        registration: monaco.languages.setMonarchTokensProvider(grammar.language, definition),
+        registration: {
+          dispose: (): void => {
+            factory.dispose();
+            provider.dispose();
+          },
+        },
       });
     } catch (error: unknown) {
       failed(grammar, error);
     }
   }
+}
+
+/**
+ * Copies a grammar for Monaco, whose compiler writes into the definition it is given.
+ * @param grammar The grammar.
+ * @returns Returns a fresh copy of its definition.
+ */
+function copyOf(grammar: ContributedGrammar): MonacoApi.languages.IMonarchLanguage {
+  return JSON.parse(JSON.stringify(grammar.grammar)) as MonacoApi.languages.IMonarchLanguage;
 }
 
 /**

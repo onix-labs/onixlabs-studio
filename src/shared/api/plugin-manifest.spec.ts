@@ -1747,6 +1747,13 @@ describe('grammars (1.34.0, #765)', () => {
     ]);
   });
 
+  it('refusesAGrammarForPlainText_whichStudioReserves', () => {
+    expect(withGrammars({ language: 'plaintext', grammar: 'a.json' }).errors[0]).toEqual({
+      path: 'contributes.grammars[0].language',
+      message: 'cannot be plaintext, which Studio reserves',
+    });
+  });
+
   it('refusesTwoGrammarsForOneLanguage_inOnePlugin', () => {
     const result: ManifestResult = withGrammars(
       { language: 'less', grammar: 'a.json' },

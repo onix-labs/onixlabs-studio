@@ -28,6 +28,7 @@ import {
   languageForFileName,
   setContributedLanguages,
   supportedLanguages,
+  type ContributedLanguages,
 } from './monaco-languages';
 import { fileAssociations } from './file-associations';
 import {
@@ -405,6 +406,11 @@ export class Monaco {
   private readonly pluginGrammars: PluginGrammars = inject(PluginGrammars);
 
   /**
+   * Holds the installed plugin grammars, each with only the file endings it may claim.
+   */
+  private acceptedGrammars: readonly ContributedGrammar[] = [];
+
+  /**
    * Holds, per Monaco instance, the plugin grammars registered with it, by language.
    */
   private readonly appliedGrammars: WeakMap<typeof MonacoApi, Map<string, AppliedGrammar>> =
@@ -475,7 +481,9 @@ export class Monaco {
     effect((): void => {
       const grammars: readonly ContributedGrammar[] = this.pluginGrammars.grammars();
       untracked((): void => {
-        setContributedLanguages(grammars);
+        const languages: ContributedLanguages = setContributedLanguages(grammars);
+        languages.refusals.forEach((refusal: string): void => this.log.warn('Monaco', refusal));
+        this.acceptedGrammars = languages.grammars;
         if (window.monaco !== undefined) {
           this.applyGrammars(window.monaco, undefined);
         }
@@ -1226,7 +1234,7 @@ export class Monaco {
     }
     applyPluginGrammars(
       monaco,
-      this.pluginGrammars.grammars(),
+      this.acceptedGrammars,
       applied,
       realm,
       (grammar: ContributedGrammar, error: unknown): void =>

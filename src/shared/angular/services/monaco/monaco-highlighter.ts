@@ -4,6 +4,7 @@ import { Settings } from '@shared/angular/services/settings/settings';
 import { Log } from '@shared/angular/services/log/log';
 import { Theme } from '@shared/angular/services/theme/theme';
 import { Monaco } from './monaco';
+import { PluginGrammars } from './plugin-grammars';
 import { languageForExtension } from './monaco-languages';
 
 /**
@@ -77,6 +78,11 @@ export class MonacoHighlighter {
   private readonly theme: Theme = inject(Theme);
 
   /**
+   * Holds the syntax grammars installed plugins contribute.
+   */
+  private readonly pluginGrammars: PluginGrammars = inject(PluginGrammars);
+
+  /**
    * Holds the callbacks told when colorized code has gone stale.
    */
   private readonly recolourListeners: Set<() => void> = new Set<() => void>();
@@ -96,6 +102,8 @@ export class MonacoHighlighter {
     effect((): void => {
       this.theme.resolvedMode();
       this.monaco.activeSyntaxThemeId();
+      // An installed or removed plugin grammar colours its fences differently too (#765).
+      this.pluginGrammars.grammars();
       if (started) {
         untracked((): void =>
           this.recolourListeners.forEach((listener: () => void): void => listener()),

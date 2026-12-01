@@ -21,6 +21,10 @@ class FakeMonaco {
     string,
     MonacoApi.languages.IMonarchLanguage
   >();
+  public readonly factories: Map<string, MonacoApi.languages.IMonarchLanguage> = new Map<
+    string,
+    MonacoApi.languages.IMonarchLanguage
+  >();
   public refuse: string | null = null;
 
   public get api(): typeof MonacoApi {
@@ -31,6 +35,13 @@ class FakeMonaco {
         getLanguages: (): MonacoApi.languages.ILanguageExtensionPoint[] => languages,
         register: (language: MonacoApi.languages.ILanguageExtensionPoint): void =>
           void languages.push(language),
+        registerTokensProviderFactory: (
+          id: string,
+          factory: { create(): MonacoApi.languages.IMonarchLanguage },
+        ): MonacoApi.IDisposable => {
+          this.factories.set(id, factory.create());
+          return { dispose: (): void => void this.factories.delete(id) };
+        },
         setMonarchTokensProvider: (
           id: string,
           definition: MonacoApi.languages.IMonarchLanguage,
@@ -133,12 +144,19 @@ describe('applyPluginGrammars', () => {
     expect(monaco.providers.get('less')?.tokenPostfix).toBe('.b');
   });
 
-  it('takesARemovedGrammarBack_soMonacosOwnReturns', () => {
+  it('replacesTheLanguagesLazyLoader_soABuiltInGrammarStillLoadingCannotLandOverIt', () => {
+    apply(grammar('less'));
+
+    expect(monaco.factories.get('less')).toEqual(grammar('less').grammar);
+  });
+
+  it('takesARemovedGrammarBack', () => {
     apply(grammar('less'));
 
     apply();
 
     expect(monaco.providers.has('less')).toBe(false);
+    expect(monaco.factories.has('less')).toBe(false);
     expect(applied.size).toBe(0);
   });
 
