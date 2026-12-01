@@ -5,6 +5,7 @@ import { BinaryChunk, BinaryPatch, BinarySpan } from '@shared/api/workspace-chan
 import { FileConflicts } from '@shared/angular/services/file-conflicts/file-conflicts';
 import { FileWatch } from '@shared/angular/services/file-watch/file-watch';
 import { Tab } from '@shared/angular/services/tabs/tab';
+import { Tabs } from '@shared/angular/services/tabs/tabs';
 import { Workspace } from '@shared/angular/services/workspace/workspace';
 import { BinaryAssembly } from '../binary-assembly/binary-assembly';
 import { BinaryDisassembly } from '../binary-disassembly/binary-disassembly';
@@ -752,10 +753,12 @@ describe('BinaryDocuments on-disk changes', () => {
    */
   class FakeWatch {
     public listener: (() => void) | null = null;
+    public removal: (() => void) | null = null;
     public disposed: number = 0;
 
-    public watchPath(_path: string, listener: () => void): () => void {
+    public watchPath(_path: string, listener: () => void, onRemove?: () => void): () => void {
       this.listener = listener;
+      this.removal = onRemove ?? null;
       return (): void => {
         this.disposed += 1;
       };
@@ -891,6 +894,41 @@ describe('BinaryDocuments on-disk changes', () => {
 
     expect(await documents.save(tab.id)).toBe(false);
     expect(documents.dirtyDocumentsFor(tab.id)).toHaveLength(1);
+  });
+
+  describe('a file deleted outside Studio (#1598)', () => {
+    it('aCleanDocument_staysOpen_markedDeleted_onItsTabToo', () => {
+      watch.removal?.();
+
+      expect(documents.get(tab.id)?.deleted()).toBe(true);
+      TestBed.tick();
+      expect(TestBed.inject(Tabs).get(tab.id)?.deleted).toBe(true);
+    });
+
+    it('anEditedDocument_keepsItsEdits_butWillNotWriteThemOverNothing', async () => {
+      const entry: BinaryDocumentEntry | undefined = documents.get(tab.id);
+      entry?.overwrite(0, 9);
+
+      watch.removal?.();
+
+      expect(entry?.byteAt(0)).toBe(9);
+      expect(entry?.dirty()).toBe(true);
+      expect(await documents.save(tab.id)).toBe(false);
+      expect(disk.writes).toEqual([]);
+      expect(entry?.dirty()).toBe(true);
+    });
+
+    it('theFileComingBack_clearsTheMark_andIsAChangeLikeAny', async () => {
+      watch.removal?.();
+
+      disk.modified += 1;
+      watch.listener?.();
+
+      await vi.waitFor((): void => {
+        expect(conflicts.cleanReloads).toHaveLength(1);
+      });
+      expect(documents.get(tab.id)?.deleted()).toBe(false);
+    });
   });
 
   it('dirtyDocumentsFor_ignoresOtherTabs', () => {

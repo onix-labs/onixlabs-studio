@@ -87,7 +87,18 @@
           (keydown.space)="activate(panel.id)"
         >
           <app-icon class="dock-tab__icon" [icon]="panel.icon" />
-          <span class="dock-tab__label">{{ panel.title }}</span>
+          <span
+            class="dock-tab__label"
+            [class.dock-tab__label--deleted]="panel.deleted?.() === true"
+            >{{ panel.title }}</span
+          >
+          @if (panel.deleted?.()) {
+            <span
+              class="dock-tab__deleted"
+              i18n="A document tab's mark when its file was deleted from disk outside Studio"
+              >(deleted)</span
+            >
+          }
           <!-- A document with unsaved changes shows a dirty dot; the close button reveals over it on hover. -->
           @if (panel.dirty?.()) {
             <span

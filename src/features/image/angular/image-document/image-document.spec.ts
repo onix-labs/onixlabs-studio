@@ -43,6 +43,16 @@ let modified: number;
 let watchers: Map<string, () => void>;
 
 /**
+ * Holds the removal callbacks registered with the fake file watch, by path.
+ */
+let removals: Map<string, () => void>;
+
+/**
+ * Holds how many watches the fake file watch has been asked for.
+ */
+let watchCount: number;
+
+/**
  * Builds a fake transport for the channels image documents use: reading the file's size, writing it,
  * and the save and confirm-save dialogs.
  */
@@ -100,6 +110,8 @@ describe('ImageDocuments', () => {
     savePath = null;
     saveDialogDefaults = [];
     watchers = new Map<string, () => void>();
+    removals = new Map<string, () => void>();
+    watchCount = 0;
     raster = new FakeImageRaster();
     (window as unknown as { bridge: Bridge }).bridge = fakeBridge();
     TestBed.configureTestingModule({
@@ -108,9 +120,20 @@ describe('ImageDocuments', () => {
         {
           provide: FileWatch,
           useValue: {
-            watchPath: (path: string, onChange: () => void): (() => void) => {
+            watchPath: (
+              path: string,
+              onChange: () => void,
+              onRemove?: () => void,
+            ): (() => void) => {
+              watchCount += 1;
               watchers.set(path, onChange);
-              return (): void => void watchers.delete(path);
+              if (onRemove !== undefined) {
+                removals.set(path, onRemove);
+              }
+              return (): void => {
+                watchers.delete(path);
+                removals.delete(path);
+              };
             },
           },
         },
@@ -413,5 +436,49 @@ describe('ImageDocuments', () => {
     await flush();
 
     expect(TestBed.inject(FileConflicts).activeConflict()?.documentId).toBe('/ws/photo.png');
+  });
+
+  describe('a file deleted outside Studio (#1598)', () => {
+    it('anUneditedImage_staysOpen_markedDeleted_onItsTabToo', async () => {
+      const { tab, document } = await openLoaded('/ws/photo.png');
+
+      removals.get('/ws/photo.png')?.();
+      await flush();
+
+      expect(document.deleted()).toBe(true);
+      expect(document.revision()).toBe(0);
+      expect(tabs.get(tab.id)?.deleted).toBe(true);
+    });
+
+    it('anEditedImage_keepsItsEdits_andSavingThemPutsTheFileBack', async () => {
+      const { document } = await openLoaded('/ws/photo.png');
+      await document.apply({ kind: 'rotate', clockwise: true });
+
+      removals.get('/ws/photo.png')?.();
+      expect(document.deleted()).toBe(true);
+      expect(document.dirty()).toBe(true);
+      const watchesBefore: number = watchCount;
+
+      expect(await documents.save('/ws/photo.png')).toBe(true);
+      // Watched afresh, as a watch on a folder that went with the file is gone.
+      expect(watchCount).toBe(watchesBefore + 1);
+      expect(watchers.has('/ws/photo.png')).toBe(true);
+      expect(writes.map((write: { path: string }): string => write.path)).toEqual([
+        '/ws/photo.png',
+      ]);
+      expect(document.deleted()).toBe(false);
+    });
+
+    it('theFileComingBack_clearsTheMark_andIsAChangeLikeAny', async () => {
+      const { document } = await openLoaded('/ws/photo.png');
+      removals.get('/ws/photo.png')?.();
+
+      modified += 1;
+      watchers.get('/ws/photo.png')?.();
+      await flush();
+
+      expect(document.deleted()).toBe(false);
+      expect(document.revision()).toBe(1);
+    });
   });
 });

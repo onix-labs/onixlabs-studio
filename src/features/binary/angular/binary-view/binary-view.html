@@ -5,23 +5,34 @@
     [panelIcon]="Icon.BINARY"
     panelRole="main"
   >
-    <app-binary-editor
-      [size]="document.size()"
-      [bytesPerRow]="document.bytesPerRow()"
-      [byteAt]="byteAt"
-      [selection]="document.selection()"
-      [dataVersion]="document.dataVersion()"
-      [insertMode]="document.insertMode()"
-      [readOnly]="document.readOnly()"
-      [revealOffset]="document.revealOffset"
-      [revealVersion]="document.revealVersion()"
-      (visibleRangeChange)="onVisibleRange($event)"
-      (selectionChange)="onSelectionChange($event)"
-      (cursorChange)="onCursorChange($event)"
-      (op)="onOp($event)"
-      (toggleInsertMode)="document.insertMode.set(!document.insertMode())"
-      (unitSelect)="onUnitSelect($event)"
-    />
+    <div class="binary-view__editor">
+      @if (document.deleted()) {
+        <app-alert
+          class="binary-view__deleted"
+          tone="warning"
+          i18n="Shown above a binary file that was deleted from disk outside Studio"
+          >This file has been deleted from disk. Its edits can't be saved until it's
+          back.</app-alert
+        >
+      }
+      <app-binary-editor
+        [size]="document.size()"
+        [bytesPerRow]="document.bytesPerRow()"
+        [byteAt]="byteAt"
+        [selection]="document.selection()"
+        [dataVersion]="document.dataVersion()"
+        [insertMode]="document.insertMode()"
+        [readOnly]="document.readOnly()"
+        [revealOffset]="document.revealOffset"
+        [revealVersion]="document.revealVersion()"
+        (visibleRangeChange)="onVisibleRange($event)"
+        (selectionChange)="onSelectionChange($event)"
+        (cursorChange)="onCursorChange($event)"
+        (op)="onOp($event)"
+        (toggleInsertMode)="document.insertMode.set(!document.insertMode())"
+        (unitSelect)="onUnitSelect($event)"
+      />
+    </div>
   </ng-template>
 
   <ng-template

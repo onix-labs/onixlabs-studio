@@ -44,6 +44,7 @@ export class ImageOpener implements ImageFileOpener {
       role: 'document',
       component: ImageWellPanel,
       dirty: document.dirty,
+      deleted: document.deleted,
       confirmClose: (): Promise<boolean> => this.documents.confirmClose(id),
       // The workspace's Save and Save All reach the image through this; its text documents do not
       // hold it.
