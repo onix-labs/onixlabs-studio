@@ -14,7 +14,7 @@
 //   assets copied whole (Monaco), the licence taken for a dual-licensed package, and packages whose
 //   metadata or licence file is missing.
 //
-// Writes dist/onixlabs-studio/browser/licences.json (for the About dialog) and
+// Writes dist/onixlabs-studio/browser/licences.json (for the About dialog, texts and all) and
 // dist/licences/THIRD-PARTY-NOTICES.txt (the full texts, packaged beside the app). Exits 1 when a
 // licence is outside the allowlist, or a package has no licence text, so a Dependabot batch cannot
 // bring one in unnoticed.
@@ -109,6 +109,7 @@ writeOutputs({
   noticesFile: NOTICES_OUT,
   subject: { name: 'ONIXLabs Studio', version: product.version, licence: product.license },
   entries: [...components, ...packages],
+  withTexts: true,
 });
 
 stdout.write(

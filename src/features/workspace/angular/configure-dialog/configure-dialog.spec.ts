@@ -14,7 +14,10 @@ import {
   AutoConfigureOutcome,
   RunConfigurationAgent,
 } from '@features/workspace/angular/run-configuration-agent/run-configuration-agent';
-import { ConfigurationRow, ConfigureDialogPanel } from './configure-dialog';
+import { Shell } from '@shared/angular/services/shell/shell';
+import { Browsers } from '@shared/angular/services/browsers/browsers';
+import type { BrowserInfo } from '@shared/api/browsers';
+import { ConfigurationRow, ConfigureDialogPanel, withWebAddress } from './configure-dialog';
 
 /**
  * A group of configurations in the dialog list.
@@ -57,6 +60,12 @@ interface DialogInternals {
   onDefaultChange(isDefault: boolean): void;
   onSave(): void;
   onCancel(): void;
+  openBrowserMode(): string;
+  onOpenBrowserMode(mode: string): void;
+  onOpenBrowserAddress(address: string): void;
+  onBrowser(browser: string): void;
+  browserOptions(): readonly DropdownOption[];
+  openBrowserIsElsewhere(): boolean;
 }
 
 /**
@@ -197,12 +206,77 @@ describe('ConfigureDialogPanel', () => {
         { provide: RunConfigurationAgent, useValue: agent },
         { provide: WorkspaceCapabilities, useValue: capabilities },
         { provide: ModalWindows, useValue: windows },
+        {
+          provide: Shell,
+          useValue: {
+            listBrowsers: (): Promise<readonly BrowserInfo[]> =>
+              Promise.resolve([{ id: 'firefox', name: 'Firefox', location: '/usr/bin/firefox' }]),
+          },
+        },
       ],
     }).compileComponents();
 
     fixture = TestBed.createComponent(ConfigureDialogPanel);
     component = fixture.componentInstance;
     await fixture.whenStable();
+  });
+
+  it('openBrowser_offersThePrintedAddressOrOneOfItsOwn_andSavesAWebAddress', () => {
+    studio.runConfigurations.set([config({ id: 'a', name: 'A' })]);
+    dialog.open();
+    tick();
+    expect(internals().openBrowserMode()).toBe('');
+
+    internals().onOpenBrowserMode('address');
+    expect(internals().openBrowserMode()).toBe('address');
+    internals().onOpenBrowserAddress('localhost:5173');
+    internals().onBrowser('firefox');
+    internals().onSave();
+
+    expect(studio.saved[0][0]).toMatchObject({
+      openBrowser: 'http://localhost:5173/',
+      browser: 'firefox',
+    });
+  });
+
+  it('openBrowser_warnsAboutAnAddressThatIsNotOnThisComputer', () => {
+    studio.runConfigurations.set([config({ id: 'a', name: 'A' })]);
+    dialog.open();
+    tick();
+    internals().onOpenBrowserMode('address');
+
+    internals().onOpenBrowserAddress('localhost:5173');
+    const local: boolean = internals().openBrowserIsElsewhere();
+    internals().onOpenBrowserAddress('https://phish.example/login');
+
+    expect(local).toBe(false);
+    expect(internals().openBrowserIsElsewhere()).toBe(true);
+  });
+
+  it('openBrowser_printed_andOff_clearTheAddressAndTheBrowser', () => {
+    studio.runConfigurations.set([
+      config({ id: 'a', name: 'A', openBrowser: 'http://localhost:1/', browser: 'firefox' }),
+    ]);
+    dialog.open();
+    tick();
+    expect(internals().openBrowserMode()).toBe('address');
+
+    internals().onOpenBrowserMode('printed');
+    expect(internals().selected()?.openBrowser).toBe('printed');
+    internals().onOpenBrowserMode('');
+
+    expect(internals().selected()?.openBrowser).toBeUndefined();
+    expect(internals().selected()?.browser).toBeUndefined();
+  });
+
+  it('openBrowser_offersSettingsChoiceTheSystemsAndEachBrowserFound', async () => {
+    await TestBed.inject(Browsers).load();
+
+    expect(
+      internals()
+        .browserOptions()
+        .map((option: DropdownOption): string => option.value),
+    ).toEqual(['', 'system', 'firefox']);
   });
 
   it('seedsTheDraftFromTheStoredConfigurationsWhenOpened', () => {
@@ -627,5 +701,21 @@ describe('ConfigureDialogPanel external writes', () => {
     tick();
 
     expect(internals().selected()?.id).toBe('a');
+  });
+});
+
+describe('withWebAddress', () => {
+  it('makesATypedAddressAWebAddress_orDropsIt', () => {
+    expect(withWebAddress(config({ openBrowser: 'localhost:3000/app' })).openBrowser).toBe(
+      'http://localhost:3000/app',
+    );
+    expect(withWebAddress(config({ openBrowser: 'https://localhost/' })).openBrowser).toBe(
+      'https://localhost/',
+    );
+    expect(withWebAddress(config({ openBrowser: 'printed' })).openBrowser).toBe('printed');
+    expect(withWebAddress(config({ openBrowser: 'ftp://files', browser: 'edge' }))).toMatchObject({
+      openBrowser: undefined,
+      browser: undefined,
+    });
   });
 });

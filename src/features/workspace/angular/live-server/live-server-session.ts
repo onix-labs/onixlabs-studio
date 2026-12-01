@@ -157,12 +157,14 @@ export class LiveServerSession implements OnDestroy {
 
   /**
    * Opens this workspace's server's address in the browser again.
+   * @param browser The browser to open it in just this once (Browse With), or undefined for the one
+   * Settings › Browser chooses.
    * @returns Returns a promise that resolves once it has been handed to the browser.
    */
-  public async openAddress(): Promise<void> {
+  public async openAddress(browser?: string): Promise<void> {
     const server: LiveServerInfo | null = this.server();
     if (server !== null) {
-      await this.shell.openExternal(server.url, 'studio');
+      await this.shell.openExternal(server.url, 'studio', browser);
     }
   }
 

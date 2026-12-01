@@ -385,6 +385,22 @@ export interface PluginSummary {
    * describe what this installs", never as an absence of risk.
    */
   readonly origin: PluginOrigin | null;
+
+  /**
+   * Gets the licence the user takes the plugin under, as an SPDX expression, or undefined when its
+   * manifest does not say (#1612). Shown in the About dialog's Plugins section (#1614).
+   */
+  readonly licence?: string;
+
+  /**
+   * Gets the https URL of the plugin's source, or undefined when its manifest does not say.
+   */
+  readonly repository?: string;
+
+  /**
+   * Gets the https URL of the plugin's home page, or undefined when its manifest does not say.
+   */
+  readonly homepage?: string;
 }
 
 /**

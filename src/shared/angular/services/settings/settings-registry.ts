@@ -6,6 +6,7 @@ import type { CloneLayout } from '@shared/api/clone-channels';
 import { encodingLabel, TEXT_ENCODINGS, type TextEncoding } from '@shared/api/text-encodings';
 import type { RunPresentation } from '@shared/api/studio';
 import { DEFAULT_POLLING_INTERVAL } from '@shared/api/polling-folders';
+import { SYSTEM_BROWSER } from '@shared/api/browsers';
 import type {
   AiConnection,
   AiPermissionPosture,
@@ -593,6 +594,8 @@ export interface SettingsValues {
   readonly 'notifications.colour': NotificationColour;
   readonly 'notifications.whenMuted': MutedNotifications;
   readonly 'privacy.confirmExternalLinks': ConfirmExternalLinks;
+  readonly 'browser.browser': string;
+  readonly 'browser.customPath': string;
   readonly 'notifications.maxToasts': number;
   readonly 'notifications.rememberMute': boolean;
   readonly 'notifications.errorsStay': boolean;
@@ -1553,6 +1556,29 @@ export const SETTINGS_REGISTRY: readonly SectionDef[] = [
           'switched off. Notifications about something you just did always show.',
         control: { kind: 'custom', component: 'notification-types' },
         default: {},
+      },
+    ],
+  },
+  {
+    // The browser every web address Studio opens goes to (#1060): links in terminals, agent output and
+    // Markdown, the Live Server, pull requests and issues, help. Both rows are drawn by one component,
+    // since the browsers offered are the ones found on the machine.
+    id: 'browser',
+    label: $localize`:Settings page title, under Application:Browser`,
+    settings: [
+      {
+        key: 'browser.browser',
+        title: $localize`:Setting title, the browser web addresses open in:Browser`,
+        description: $localize`:Setting description:The browser web addresses open in: links in terminals, agent replies and Markdown, the Live Server, pull requests and issues. Browse With, on a link's menu, opens one in another browser just that once.`,
+        control: { kind: 'custom', component: 'browser-choice' },
+        default: SYSTEM_BROWSER,
+      },
+      {
+        key: 'browser.customPath',
+        title: $localize`:Setting title, the program used when the browser is set to Other:Browser Program`,
+        description: $localize`:Setting description:The browser program used when Browser is Other: an application, or an executable that takes a web address as its argument.`,
+        control: { kind: 'custom', component: 'browser-choice' },
+        default: '',
       },
     ],
   },

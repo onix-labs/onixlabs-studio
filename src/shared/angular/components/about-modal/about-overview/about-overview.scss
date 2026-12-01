@@ -1,0 +1,78 @@
+// The first section introduces the application, so it is a centred stack: the welcome screen's
+// identity block, scaled to the pane, above the facts.
+:host {
+  display: block;
+}
+
+.overview {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1rem;
+  padding-block: 1rem;
+}
+
+// The same logo beside the same weight and letter-spacing as the welcome screen and the setup wizard,
+// so the surfaces that introduce the application agree.
+.overview__identity {
+  display: flex;
+  align-items: center;
+  gap: 0.9rem;
+  user-select: none;
+}
+
+.overview__logo {
+  flex: none;
+  inline-size: 3.5rem;
+  block-size: 3.5rem;
+}
+
+.overview__title {
+  margin: 0;
+  font-size: 1.45rem;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+}
+
+.overview__description {
+  margin: 0;
+  max-inline-size: 26rem;
+  text-align: center;
+  font-size: 0.85rem;
+  line-height: 1.5;
+  color: var(--settings-muted-foreground-color);
+}
+
+// A table in everything but element: the label reads from the left and the value lands on the right,
+// so the numbers line up as a column the eye can scan.
+.overview__facts {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  inline-size: min(100%, 24rem);
+  margin: 0;
+  font-size: 0.85rem;
+}
+
+.overview__fact {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 1.5rem;
+
+  dt {
+    color: var(--settings-muted-foreground-color);
+  }
+
+  dd {
+    margin: 0;
+    font-family: var(--font-mono);
+    text-align: end;
+    overflow-wrap: anywhere;
+  }
+}
+
+.overview__actions {
+  display: flex;
+  justify-content: center;
+}
