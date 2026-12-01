@@ -1,7 +1,7 @@
-Index: docs/language-servers/adding-a-server.md
+Index: corpus/docs__language-servers__adding-a-server.md
 ===================================================================
---- docs/language-servers/adding-a-server.md	as written
-+++ docs/language-servers/adding-a-server.md	as saved
+--- corpus/docs__language-servers__adding-a-server.md	as written
++++ corpus/docs__language-servers__adding-a-server.md	as saved
 @@ -18,28 +18,28 @@
  what we installed":
  

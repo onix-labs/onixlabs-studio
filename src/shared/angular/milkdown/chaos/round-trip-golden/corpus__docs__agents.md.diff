@@ -1,7 +1,7 @@
-Index: docs/agents.md
+Index: corpus/docs__agents.md
 ===================================================================
---- docs/agents.md	as written
-+++ docs/agents.md	as saved
+--- corpus/docs__agents.md	as written
++++ corpus/docs__agents.md	as saved
 @@ -58,5 +58,5 @@
  ## If you drive the Bash tool here (it runs zsh)
  

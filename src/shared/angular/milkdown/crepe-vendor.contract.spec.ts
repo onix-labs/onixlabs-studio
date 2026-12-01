@@ -133,13 +133,17 @@ describe('Crepe vendor contract', () => {
       root: HTMLElement,
     ): Promise<HTMLElement> {
       // The handle mounts on the next frame.
-      const handle: HTMLElement = await vi.waitFor((): HTMLElement => {
-        const found: HTMLElement | null = root.querySelector<HTMLElement>('.milkdown-block-handle');
-        if (found?.draggable !== true) {
-          throw new Error('The block handle has not mounted');
-        }
-        return found;
-      });
+      const handle: HTMLElement = await vi.waitFor(
+        (): HTMLElement => {
+          const found: HTMLElement | null =
+            root.querySelector<HTMLElement>('.milkdown-block-handle');
+          if (found?.draggable !== true) {
+            throw new Error('The block handle has not mounted');
+          }
+          return found;
+        },
+        { timeout: 10_000 },
+      );
       // jsdom does no layout: the pointer is "over" the first block because these say so.
       const firstBlock: Node | null = view.nodeDOM(0);
       // jsdom has no elementFromPoint at all; given for the drag, taken away after it.

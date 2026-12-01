@@ -1,6 +1,5 @@
-import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join, relative } from 'node:path';
 import { createPatch } from 'diff';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { drainMilkdownTimers } from '../../testing/drain-milkdown-timers';
@@ -9,13 +8,22 @@ import { stubCrepeEnvironment } from '../../testing/stub-crepe-environment';
 import { markdownTortureSet } from './markdown-torture-set';
 
 /**
- * Holds the folder of golden diffs: one per document, each the reviewed record of what opening and
- * saving that document unedited changes about it.
+ * Holds the folder this spec's fixtures live in.
  */
-const GOLDEN_FOLDER: string = join(
-  process.cwd(),
-  'src/shared/angular/milkdown/chaos/round-trip-golden',
-);
+const CHAOS_FOLDER: string = join(process.cwd(), 'src/shared/angular/milkdown/chaos');
+
+/**
+ * Holds the frozen corpus: a snapshot of the repository's own markdown, taken once and never
+ * reformatted (it is in `.prettierignore`), so its golden diffs change only when the editor does —
+ * not every time someone edits the docs or adds a release note.
+ */
+const CORPUS_FOLDER: string = join(CHAOS_FOLDER, 'corpus');
+
+/**
+ * Holds the folder of golden diffs: one per corpus file and torture case, each the reviewed record of
+ * what opening and saving that document unedited changes about it.
+ */
+const GOLDEN_FOLDER: string = join(CHAOS_FOLDER, 'round-trip-golden');
 
 /**
  * Holds whether this run rewrites the golden diffs instead of comparing against them. Set
@@ -30,19 +38,48 @@ const UPDATING_GOLDENS: boolean = process.env['MARKDOWN_GOLDEN_UPDATE'] === '1';
 const DIFF_CONTEXT_LINES: number = 2;
 
 /**
- * Lists every markdown file the repository tracks — documentation, release notes, templates and
- * skills — as paths relative to its root.
+ * Holds the folders the live-markdown walk never enters: dependencies, build output, git's own, and
+ * other worktrees.
+ */
+const SKIPPED_FOLDERS: ReadonlySet<string> = new Set<string>([
+  'node_modules',
+  '.git',
+  '.angular',
+  'dist',
+  'dist-electron',
+  'release',
+  'coverage',
+  'worktrees',
+  'corpus',
+]);
+
+/**
+ * Lists the markdown under a folder, as paths relative to the repository root.
+ * @param folder The folder to walk.
  * @returns Returns the paths, sorted.
  */
-function repositoryMarkdownFiles(): readonly string[] {
-  const listed: string = execFileSync('git', ['ls-files', '-z', '--', '*.md'], {
-    cwd: process.cwd(),
-    encoding: 'utf8',
-  });
-  return listed
-    .split('\0')
-    .filter((path: string): boolean => path.length > 0)
-    .sort();
+function markdownUnder(folder: string): readonly string[] {
+  const found: string[] = [];
+  for (const entry of readdirSync(folder, { withFileTypes: true })) {
+    const path: string = join(folder, entry.name);
+    if (entry.isDirectory()) {
+      if (!SKIPPED_FOLDERS.has(entry.name)) {
+        found.push(...markdownUnder(path));
+      }
+    } else if (entry.name.endsWith('.md')) {
+      found.push(relative(process.cwd(), path));
+    }
+  }
+  return found.sort();
+}
+
+/**
+ * Reads a markdown file with Windows line endings made Unix ones, so a CRLF checkout reads the same.
+ * @param path The file's path.
+ * @returns Returns the text.
+ */
+function readMarkdown(path: string): string {
+  return readFileSync(path, 'utf8').replace(/\r\n/g, '\n');
 }
 
 /**
@@ -79,11 +116,11 @@ function goldenOf(name: string, source: string, saved: string): string {
 
 /**
  * Turns a document's name into its golden file's name.
- * @param name The document's name: a repository path, or a torture case's name.
+ * @param name The document's name: `corpus/<file>` or `torture/<case>`.
  * @returns Returns the golden file's name.
  */
 function goldenFileOf(name: string): string {
-  return `${name.replace(/^\./, 'dot-').replace(/[/\\]/g, '__')}.diff`;
+  return `${name.replace(/[/\\]/g, '__')}.diff`;
 }
 
 /**
@@ -112,48 +149,83 @@ function expectGolden(name: string, golden: string): void {
 }
 
 /**
- * Round-trips a document through the editor twice and checks both legs: the second trip changes
- * nothing (an opened-and-saved file is stable from then on), and the first trip's changes match the
- * reviewed golden diff.
+ * Round-trips a document through the editor twice, checking the second trip changes nothing — an
+ * opened-and-saved file is stable from then on.
  * @param name The document's name.
  * @param source The document as written.
+ * @returns Returns the first trip's output.
  */
-async function expectStableRoundTrip(name: string, source: string): Promise<void> {
+async function expectStableRoundTrip(name: string, source: string): Promise<string> {
   const once: string = await serializeThroughEditor(source);
   const twice: string = await serializeThroughEditor(once);
 
   expect(twice, `${name} changes again on its second open and save`).toBe(once);
-  expectGolden(name, goldenOf(name, source, once));
+  return once;
 }
 
 describe('markdown round-trip corpus (#1609)', () => {
+  const corpus: readonly string[] = readdirSync(CORPUS_FOLDER)
+    .filter((file: string): boolean => file.endsWith('.md'))
+    .sort();
+  const torture: readonly string[] = [...markdownTortureSet.keys()];
+
   beforeAll(stubCrepeEnvironment);
 
   // Every round trip boots an editor whose timer watchdogs outlive it; let them fire before teardown.
   afterAll(drainMilkdownTimers);
 
-  describe('the repository’s own markdown', () => {
-    const files: readonly string[] = repositoryMarkdownFiles();
-
-    it('finds_theRepositorysMarkdown', () => {
-      expect(files).toContain('README.md');
+  describe('the frozen corpus', () => {
+    it('holds_theSnapshotOfTheRepositorysMarkdown', () => {
+      expect(corpus).toContain('README.md');
     });
 
-    it.each(files)('roundTrip_%s_isStableAndMatchesItsGolden', async (path: string) => {
-      const source: string = readFileSync(join(process.cwd(), path), 'utf8');
+    it.each(corpus)('roundTrip_%s_isStableAndMatchesItsGolden', async (file: string) => {
+      const name: string = `corpus/${file}`;
+      const source: string = readMarkdown(join(CORPUS_FOLDER, file));
 
-      await expectStableRoundTrip(path, source);
+      const once: string = await expectStableRoundTrip(name, source);
+
+      expectGolden(name, goldenOf(name, source, once));
     });
   });
 
   describe('the torture set', () => {
-    it.each([...markdownTortureSet.keys()])(
-      'roundTrip_%s_isStableAndMatchesItsGolden',
-      async (name: string) => {
-        const source: string = markdownTortureSet.get(name) ?? '';
+    it.each(torture)('roundTrip_%s_isStableAndMatchesItsGolden', async (key: string) => {
+      const name: string = `torture/${key}`;
+      const source: string = markdownTortureSet.get(key) ?? '';
 
-        await expectStableRoundTrip(`torture/${name}`, source);
-      },
-    );
+      const once: string = await expectStableRoundTrip(name, source);
+
+      expectGolden(name, goldenOf(name, source, once));
+    });
+  });
+
+  describe('the goldens', () => {
+    it('everyGolden_belongsToACorpusFileOrTortureCase', () => {
+      const expected: ReadonlySet<string> = new Set<string>([
+        ...corpus.map((file: string): string => goldenFileOf(`corpus/${file}`)),
+        ...torture.map((key: string): string => goldenFileOf(`torture/${key}`)),
+      ]);
+
+      const orphans: readonly string[] = readdirSync(GOLDEN_FOLDER).filter(
+        (file: string): boolean => !expected.has(file),
+      );
+
+      expect(orphans, 'golden diffs whose document is gone; delete them').toEqual([]);
+    });
+  });
+
+  // The repository's live markdown changes with every doc edit and release note, so it is held only
+  // to stability — no golden to update each time.
+  describe('the repository’s live markdown', () => {
+    const live: readonly string[] = markdownUnder(process.cwd());
+
+    it('finds_theRepositorysMarkdown', () => {
+      expect(live).toContain('README.md');
+    });
+
+    it.each(live)('roundTrip_%s_isStable', async (path: string) => {
+      await expectStableRoundTrip(path, readMarkdown(join(process.cwd(), path)));
+    });
   });
 });

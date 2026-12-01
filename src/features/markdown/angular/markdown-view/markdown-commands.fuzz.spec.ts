@@ -23,6 +23,7 @@ import { drainMilkdownTimers } from '@shared/angular/testing/drain-milkdown-time
 import { FakeFenceMonaco } from '@shared/angular/testing/fake-fence-monaco';
 import { fakeCodeBlockDeps } from '@shared/angular/testing/fake-code-block-deps';
 import { fuzzBudgetOf } from '@shared/angular/testing/fuzz-budget-of';
+import { fuzzTimeoutOf } from '@shared/angular/testing/fuzz-timeout-of';
 import { stubCrepeEnvironment } from '@shared/angular/testing/stub-crepe-environment';
 import fc from 'fast-check';
 import type { MockInstance } from 'vitest';
@@ -202,9 +203,16 @@ const POSITION_SCALE: number = 1000;
 const FENCE_TEARDOWN_WAIT_MS: number = 200;
 
 /**
- * Holds how long a fuzz run may take, generous so a soak under `STUDIO_FUZZ_RUNS` is not cut short.
+ * Holds how long an editor may take to boot or rebuild before the wait gives up: well past vitest's
+ * one-second default, which a loaded CI runner can exceed.
  */
-const FUZZ_TIMEOUT_MS: number = 30 * 60 * 1000;
+const BOOT_TIMEOUT_MS: number = 10_000;
+
+/**
+ * Holds how long the test may take: two minutes for the CI-sized run, scaled by `STUDIO_FUZZ_RUNS`
+ * for a soak.
+ */
+const FUZZ_TIMEOUT_MS: number = fuzzTimeoutOf(120_000);
 
 /**
  * Builds a step.
@@ -422,9 +430,12 @@ class FuzzSession {
   public async start(): Promise<void> {
     this.fixture.componentRef.setInput('content', STARTING_DOCUMENT);
     this.fixture.detectChanges();
-    await vi.waitFor((): void => {
-      expect(this.readies).toBeGreaterThan(0);
-    });
+    await vi.waitFor(
+      (): void => {
+        expect(this.readies).toBeGreaterThan(0);
+      },
+      { timeout: BOOT_TIMEOUT_MS },
+    );
     const handler: MarkdownCommandHandler = buildMarkdownCommandHandler({
       clipboard: new MarkdownClipboard((): MarkdownEditor => this.pane),
       outline: new OutlineScrollSpy(
@@ -627,9 +638,12 @@ class FuzzSession {
       !this.settings.get('markdownEditor.convertEmoji'),
     );
     TestBed.tick();
-    await vi.waitFor((): void => {
-      expect(this.readies).toBeGreaterThan(before);
-    });
+    await vi.waitFor(
+      (): void => {
+        expect(this.readies).toBeGreaterThan(before);
+      },
+      { timeout: BOOT_TIMEOUT_MS },
+    );
     // A rebuilt editor starts a fresh history.
     this.undoBaseline = this.pane.getMarkdown();
   }
@@ -772,19 +786,20 @@ describe('markdown commands, fuzzed (#1609)', () => {
     await drainMilkdownTimers();
   });
 
-  // Faults the fuzz found, each stored as its shrunk run. Every one is skipped until its fault is
-  // fixed: un-skip it with the fix, and widen the generator where its comment says so.
+  // Faults the fuzz found (filed as #1660), each stored as its shrunk run. Every one is marked as
+  // failing, so the fix that mends it turns it red: change it to `it` with the fix, and widen the
+  // generator where its comment says so.
   describe('regressions', () => {
     // The table modal offers one row (the header alone), and inserting it leaves a table with no
     // body row, which the schema forbids: the document no longer validates. Seed 1609.
-    it.skip('insertTable_ofOneRow_keepsTheDocumentValid (#1609 finding 2)', async () => {
+    it.fails('insertTable_ofOneRow_keepsTheDocumentValid (#1660 finding 2)', async () => {
       await run([{ kind: 'table', rows: 1, columns: 1 }]);
     });
 
     // Raw text (the Insert Text command, which the emoji picker uses) goes in as it comes, line
     // breaks and all: across lines in a heading, the save splits the heading, and the bold around it
     // reopens as literal asterisks. Seed 1609.
-    it.skip('insertText_acrossLinesInABoldHeading_survivesASave (#1609 finding 3)', async () => {
+    it.fails('insertText_acrossLinesInABoldHeading_survivesASave (#1660 finding 3)', async () => {
       await run([
         { kind: 'command', name: 'toggleBold' },
         { kind: 'text', name: 'insertText', text: '| a | b |\n| - | - |\n| 1 | 2 |' },
@@ -795,14 +810,17 @@ describe('markdown commands, fuzzed (#1609)', () => {
     // with its closing delimiter straight before a letter ("~~...~~Title", "**x<sub>sub</sub>**Title").
     // Markdown cannot close a run there, so the reopened text shows the delimiters as literal
     // characters. Seeds 3 and 1 under STUDIO_FUZZ_RUNS=4.
-    it.skip('strikethrough_endingInPunctuationBeforeALetter_survivesASave (#1609 finding 4)', async () => {
-      await run([
-        { kind: 'command', name: 'toggleStrikethrough' },
-        { kind: 'type', text: '...' },
-      ]);
-    });
+    it.fails(
+      'strikethrough_endingInPunctuationBeforeALetter_survivesASave (#1660 finding 4)',
+      async () => {
+        await run([
+          { kind: 'command', name: 'toggleStrikethrough' },
+          { kind: 'type', text: '...' },
+        ]);
+      },
+    );
 
-    it.skip('bold_endingInSubscriptBeforeALetter_survivesASave (#1609 finding 4)', async () => {
+    it.fails('bold_endingInSubscriptBeforeALetter_survivesASave (#1660 finding 4)', async () => {
       await run([
         { kind: 'command', name: 'toggleBold' },
         { kind: 'type', text: 'x' },
@@ -812,7 +830,7 @@ describe('markdown commands, fuzzed (#1609)', () => {
 
     // Turning a tip alert into a note alert saves a note whose "[!NOTE]" marker reopens as text.
     // Seed 2 under STUDIO_FUZZ_RUNS=4.
-    it.skip('blockType_alertToAnotherAlert_survivesASave (#1609 finding 5)', async () => {
+    it.fails('blockType_alertToAnotherAlert_survivesASave (#1660 finding 5)', async () => {
       await run([
         { kind: 'blockType', blockType: 'alert-tip' },
         { kind: 'blockType', blockType: 'alert-note' },

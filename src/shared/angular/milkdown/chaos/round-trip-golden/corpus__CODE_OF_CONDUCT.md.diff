@@ -1,7 +1,7 @@
-Index: CODE_OF_CONDUCT.md
+Index: corpus/CODE_OF_CONDUCT.md
 ===================================================================
---- CODE_OF_CONDUCT.md	as written
-+++ CODE_OF_CONDUCT.md	as saved
+--- corpus/CODE_OF_CONDUCT.md	as written
++++ corpus/CODE_OF_CONDUCT.md	as saved
 @@ -16,19 +16,19 @@
  Examples of behavior that contributes to a positive environment for our community include:
  

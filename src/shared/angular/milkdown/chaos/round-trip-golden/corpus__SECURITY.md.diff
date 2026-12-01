@@ -1,7 +1,7 @@
-Index: SECURITY.md
+Index: corpus/SECURITY.md
 ===================================================================
---- SECURITY.md	as written
-+++ SECURITY.md	as saved
+--- corpus/SECURITY.md	as written
++++ corpus/SECURITY.md	as saved
 @@ -18,9 +18,9 @@
  providers on the user's behalf, so the areas of most interest are:
  

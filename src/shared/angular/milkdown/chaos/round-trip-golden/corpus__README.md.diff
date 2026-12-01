@@ -1,7 +1,7 @@
-Index: README.md
+Index: corpus/README.md
 ===================================================================
---- README.md	as written
-+++ README.md	as saved
+--- corpus/README.md	as written
++++ corpus/README.md	as saved
 @@ -1,3 +1,3 @@
 -![ONIX Labs](https://raw.githubusercontent.com/onix-labs/onixlabs-website/refs/heads/main/OnixLabs.Web/wwwroot/onixlabs/images/logo/logo-full-light.svg 'ONIX Labs')
 +![ONIX Labs](https://raw.githubusercontent.com/onix-labs/onixlabs-website/refs/heads/main/OnixLabs.Web/wwwroot/onixlabs/images/logo/logo-full-light.svg "ONIX Labs")

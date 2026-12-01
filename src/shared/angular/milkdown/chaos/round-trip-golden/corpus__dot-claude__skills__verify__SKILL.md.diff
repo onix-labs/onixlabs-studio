@@ -1,7 +1,7 @@
-Index: .claude/skills/verify/SKILL.md
+Index: corpus/dot-claude__skills__verify__SKILL.md
 ===================================================================
---- .claude/skills/verify/SKILL.md	as written
-+++ .claude/skills/verify/SKILL.md	as saved
+--- corpus/dot-claude__skills__verify__SKILL.md	as written
++++ corpus/dot-claude__skills__verify__SKILL.md	as saved
 @@ -1,6 +1,7 @@
 ----
 +***

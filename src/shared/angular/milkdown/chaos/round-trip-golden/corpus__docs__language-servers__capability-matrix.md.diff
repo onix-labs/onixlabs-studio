@@ -1,7 +1,7 @@
-Index: docs/language-servers/capability-matrix.md
+Index: corpus/docs__language-servers__capability-matrix.md
 ===================================================================
---- docs/language-servers/capability-matrix.md	as written
-+++ docs/language-servers/capability-matrix.md	as saved
+--- corpus/docs__language-servers__capability-matrix.md	as written
++++ corpus/docs__language-servers__capability-matrix.md	as saved
 @@ -8,9 +8,9 @@
  (see [Adding a language server](adding-a-server.md)).
  

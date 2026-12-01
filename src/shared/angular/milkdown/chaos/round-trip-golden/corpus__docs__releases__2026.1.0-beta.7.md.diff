@@ -1,7 +1,7 @@
-Index: docs/releases/2026.1.0-beta.7.md
+Index: corpus/docs__releases__2026.1.0-beta.7.md
 ===================================================================
---- docs/releases/2026.1.0-beta.7.md	as written
-+++ docs/releases/2026.1.0-beta.7.md	as saved
+--- corpus/docs__releases__2026.1.0-beta.7.md	as written
++++ corpus/docs__releases__2026.1.0-beta.7.md	as saved
 @@ -5,5 +5,5 @@
  **Commits:** 17 total, 17 excluding merges
  

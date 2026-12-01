@@ -11,6 +11,7 @@ import { drainMilkdownTimers } from '../../testing/drain-milkdown-timers';
 import { fakeCodeBlockDeps } from '../../testing/fake-code-block-deps';
 import { FakeFenceMonaco } from '../../testing/fake-fence-monaco';
 import { fuzzBudgetOf } from '../../testing/fuzz-budget-of';
+import { fuzzTimeoutOf } from '../../testing/fuzz-timeout-of';
 import { stubCrepeEnvironment } from '../../testing/stub-crepe-environment';
 import { MarkdownEditor } from './markdown-editor';
 
@@ -67,9 +68,10 @@ const SLOTS: number = 2;
 const SETTLE_MS: number = 400;
 
 /**
- * Holds how long a fuzz run may take, generous so a soak under `STUDIO_FUZZ_RUNS` is not cut short.
+ * Holds how long the test may take: two minutes for the CI-sized run, scaled by `STUDIO_FUZZ_RUNS`
+ * for a soak.
  */
-const FUZZ_TIMEOUT_MS: number = 30 * 60 * 1000;
+const FUZZ_TIMEOUT_MS: number = fuzzTimeoutOf(120_000);
 
 /**
  * Waits for a while.
@@ -334,6 +336,12 @@ function messagesOf(spy: MockInstance): readonly string[] {
   );
 }
 
+// Unlike the command fuzzer, this fuzz runs on real timers: its pauses race the editor's own async
+// work (building, the listener's debounce, a fence's teardown), so which interleavings a seed actually
+// produces depends on how loaded the machine is. A seed is reproducible in the steps it takes, not in
+// exactly where they land; a failure is still a real fault, since the invariants must hold for every
+// interleaving. When one fails, its steps are printed with the failure: pin them in the regressions
+// below, and soak with STUDIO_FUZZ_RUNS to look for more.
 describe('markdown editor lifecycle, fuzzed (#1609)', () => {
   let monaco: FakeFenceMonaco;
   let consoleErrors: MockInstance;
@@ -411,6 +419,21 @@ describe('markdown editor lifecycle, fuzzed (#1609)', () => {
    * @param steps The steps.
    */
   async function run(steps: readonly LifecycleStep[]): Promise<void> {
+    try {
+      await runChecked(steps);
+    } catch (error: unknown) {
+      // fast-check prints the shrunk counterexample too; this puts the steps beside the failure itself,
+      // ready to paste into the regressions below, for a replayed case as much as a fuzzed one.
+      const reason: string = error instanceof Error ? error.message : String(error);
+      throw new Error(`${reason}\nFailing steps: ${JSON.stringify(steps)}`, { cause: error });
+    }
+  }
+
+  /**
+   * Runs one sequence of steps, then tears everything down and checks nothing outlived it.
+   * @param steps The steps.
+   */
+  async function runChecked(steps: readonly LifecycleStep[]): Promise<void> {
     monaco = new FakeFenceMonaco();
     consoleErrors.mockClear();
     consoleWarnings.mockClear();

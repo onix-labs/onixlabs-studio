@@ -1,7 +1,7 @@
-Index: .github/PULL_REQUEST_TEMPLATE.md
+Index: corpus/dot-github__PULL_REQUEST_TEMPLATE.md
 ===================================================================
---- .github/PULL_REQUEST_TEMPLATE.md	as written
-+++ .github/PULL_REQUEST_TEMPLATE.md	as saved
+--- corpus/dot-github__PULL_REQUEST_TEMPLATE.md	as written
++++ corpus/dot-github__PULL_REQUEST_TEMPLATE.md	as saved
 @@ -14,10 +14,10 @@
  ## Checklist
  

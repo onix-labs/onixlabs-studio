@@ -24,6 +24,7 @@ import { bootStudioCrepe } from '../../testing/boot-studio-crepe';
 import type { BootedCrepe } from '../../testing/booted-crepe';
 import { drainMilkdownTimers } from '../../testing/drain-milkdown-timers';
 import { fuzzBudgetOf } from '../../testing/fuzz-budget-of';
+import { fuzzTimeoutOf } from '../../testing/fuzz-timeout-of';
 import { stubCrepeEnvironment } from '../../testing/stub-crepe-environment';
 
 /**
@@ -40,9 +41,10 @@ const PROSE_CHARACTERS: readonly string[] = [...'abcxyzABC019 ,?\'"'];
 const MARKDOWN_CHARACTERS: readonly string[] = [...PROSE_CHARACTERS, ...'*_~^`#[]()<>!&|\\-+.=$'];
 
 /**
- * Holds how long a property may run: generous, so a soak under `STUDIO_FUZZ_RUNS` is not cut short.
+ * Holds how long the test may take: two minutes for the CI-sized run, scaled by `STUDIO_FUZZ_RUNS`
+ * for a soak.
  */
-const PROPERTY_TIMEOUT_MS: number = 30 * 60 * 1000;
+const PROPERTY_TIMEOUT_MS: number = fuzzTimeoutOf(120_000);
 
 /**
  * Holds the addresses a generated link points at.
@@ -466,7 +468,7 @@ describe('markdown round trip, property-based (#1609)', () => {
   // escapes those characters need: today it drops some, so a second save differs from the first and
   // the text changes on reopening. The minimal cases are pinned in markdown-escape-regressions.spec.ts.
   it.skip(
-    'markdownCharacterDocument_loadsValid_andSavesStably (#1609: escapes dropped on save)',
+    'markdownCharacterDocument_loadsValid_andSavesStably (#1660 finding 1: escapes dropped on save)',
     () => {
       fc.assert(
         fc.property(rootArbitrary(MARKDOWN_CHARACTERS), (tree: Root): void => {
