@@ -15,7 +15,7 @@ import {
 } from '@angular/core';
 import { DockTabContext } from '@shared/angular/services/dock-layout/dock-tab-context';
 import { Tabs } from '@shared/angular/services/tabs/tabs';
-import type { Selection } from '@milkdown/kit/prose/state';
+import type { EditorState } from '@milkdown/kit/prose/state';
 import { MarkdownEditor } from '@shared/angular/components/markdown-editor/markdown-editor';
 import { Documents } from '@shared/angular/services/documents/documents';
 import { Log } from '@shared/angular/services/log/log';
@@ -124,9 +124,10 @@ export class MarkdownDocument implements OnInit, OnDestroy {
   public readonly contentChange: OutputEmitterRef<string> = output<string>();
 
   /**
-   * Emits the editor's current selection whenever it changes, so the owning leaf can reflect it.
+   * Emits the editor's state whenever its selection, stored marks or document change, so the owning
+   * leaf can reflect it.
    */
-  public readonly selectionChange: OutputEmitterRef<Selection> = output<Selection>();
+  public readonly stateChange: OutputEmitterRef<EditorState> = output<EditorState>();
 
   /**
    * Holds the document id captured at initialisation, so teardown releases exactly the document that
@@ -236,11 +237,11 @@ export class MarkdownDocument implements OnInit, OnDestroy {
   }
 
   /**
-   * Re-emits the pane's selection change to the owning leaf.
-   * @param selection The editor's current selection.
+   * Re-emits the pane's state change to the owning leaf.
+   * @param state The editor's new state.
    */
-  protected onSelectionChange(selection: Selection): void {
-    this.selectionChange.emit(selection);
+  protected onStateChange(state: EditorState): void {
+    this.stateChange.emit(state);
   }
 
   /**
