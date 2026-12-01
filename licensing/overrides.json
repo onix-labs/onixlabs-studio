@@ -164,8 +164,48 @@
       "repository": "https://github.com/microsoft/vscode",
       "homepage": "https://code.visualstudio.com",
       "scope": "component",
-      "notice": "The editor's colours for types, functions, variables and constants are those of Visual Studio Code's Dark+ and Light+ themes.",
+      "notice": "The Dark+ and Light+ syntax colours, the editor's defaults, are those of Visual Studio Code's Dark+ and Light+ themes.",
       "copyright": "Copyright (c) 2015 - present Microsoft Corporation",
+      "standardText": true
+    },
+    {
+      "name": "One Dark syntax colours",
+      "licence": "MIT",
+      "repository": "https://github.com/atom/atom",
+      "homepage": "https://github.com/atom/atom/tree/master/packages/one-dark-syntax",
+      "scope": "component",
+      "notice": "The One Dark syntax colours are those of Atom's One Dark syntax theme.",
+      "copyright": "Copyright (c) 2016 GitHub Inc.",
+      "standardText": true
+    },
+    {
+      "name": "Solarized syntax colours",
+      "licence": "MIT",
+      "repository": "https://github.com/altercation/solarized",
+      "homepage": "https://ethanschoonover.com/solarized/",
+      "scope": "component",
+      "notice": "The Solarized Dark and Solarized Light syntax colours are Ethan Schoonover's Solarized palette.",
+      "copyright": "Copyright (c) 2011 Ethan Schoonover",
+      "standardText": true
+    },
+    {
+      "name": "GitHub syntax colours",
+      "licence": "MIT",
+      "repository": "https://github.com/primer/github-vscode-theme",
+      "homepage": "https://github.com/primer/github-vscode-theme",
+      "scope": "component",
+      "notice": "The GitHub Dark and GitHub Light syntax colours are those of GitHub's Visual Studio Code theme.",
+      "copyright": "Copyright (c) 2020 Primer",
+      "standardText": true
+    },
+    {
+      "name": "Dracula syntax colours",
+      "licence": "MIT",
+      "repository": "https://github.com/dracula/visual-studio-code",
+      "homepage": "https://draculatheme.com",
+      "scope": "component",
+      "notice": "The Dracula syntax colours are those of the Dracula theme.",
+      "copyright": "Copyright (c) 2016 Dracula Theme",
       "standardText": true
     }
   ]

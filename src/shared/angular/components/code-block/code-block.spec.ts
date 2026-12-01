@@ -125,7 +125,10 @@ describe('CodeBlock', () => {
       TestBed.configureTestingModule({
         imports: [TestHost],
         providers: [
-          { provide: Monaco, useValue: { isLoaded: signal<boolean>(true) } },
+          {
+            provide: Monaco,
+            useValue: { isLoaded: signal<boolean>(true), activeSyntaxThemeId: signal<string>('') },
+          },
           {
             provide: MonacoHighlighter,
             useValue: {
@@ -151,6 +154,41 @@ describe('CodeBlock', () => {
       expect(colorized).toEqual(['npm test']);
       vi.advanceTimersByTime(500);
       expect(colorized).toEqual(['npm test', 'npm test --coverage']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('colorizesAgain_whenASyntaxColourThemeIsChosen (#1003)', () => {
+    // Colorized HTML names its colours by their place in the theme, so a new theme needs it made again.
+    const colorized: string[] = [];
+    const activeSyntaxThemeId: WritableSignal<string> = signal<string>('dark-plus');
+    TestBed.configureTestingModule({
+      imports: [TestHost],
+      providers: [
+        { provide: Monaco, useValue: { isLoaded: signal<boolean>(true), activeSyntaxThemeId } },
+        {
+          provide: MonacoHighlighter,
+          useValue: {
+            colorize: (code: string): Promise<string> => {
+              colorized.push(code);
+              return Promise.resolve(`<span>${code}</span>`);
+            },
+          },
+        },
+      ],
+    });
+    vi.useFakeTimers();
+    try {
+      const fixture: ComponentFixture<TestHost> = TestBed.createComponent(TestHost);
+      fixture.detectChanges();
+      expect(colorized).toEqual(['npm test']);
+
+      activeSyntaxThemeId.set('dracula');
+      fixture.detectChanges();
+      vi.advanceTimersByTime(500);
+
+      expect(colorized).toEqual(['npm test', 'npm test']);
     } finally {
       vi.useRealTimers();
     }
