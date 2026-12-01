@@ -60,7 +60,7 @@ function seedGrammarPlugin(userDataDir: string): void {
       name: 'E2E Grammars',
       description: 'Grammars, for end-to-end tests.',
       version: '1.0.0',
-      apiVersion: '1.34.0',
+      apiVersion: '1.35.0',
       // The payload beside the manifest is what resolves, so the URL is never fetched.
       provision: {
         kind: 'archive',

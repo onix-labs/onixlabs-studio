@@ -37,6 +37,7 @@ const CAPABILITIES: readonly HostingCapability[] = [
   'subIssues',
   'editSubIssues',
   'editPullRequest',
+  'issueTypes',
   'ciRuns',
   'ciRerun',
   'ciCancel',
@@ -212,6 +213,8 @@ async function answer(op: string, params: unknown): Promise<Outcome<unknown>> {
       return github.listCiRuns(repository, listOptions(params));
     case 'listLabels':
       return github.listLabels(repository);
+    case 'listIssueTypes':
+      return github.listIssueTypes(repository);
     case 'rerunCiRun':
       return typeof runId === 'string'
         ? github.runCommand(repository, runId, 'rerun')
@@ -223,8 +226,11 @@ async function answer(op: string, params: unknown): Promise<Outcome<unknown>> {
     case 'createIssue': {
       const title: unknown = field(params, 'title');
       const body: unknown = field(params, 'body');
-      return typeof title === 'string' && (body === undefined || typeof body === 'string')
-        ? github.createIssue(repository, title, body)
+      const type: unknown = field(params, 'type');
+      return typeof title === 'string' &&
+        (body === undefined || typeof body === 'string') &&
+        (type === undefined || typeof type === 'string')
+        ? github.createIssue(repository, title, body, type)
         : malformed(op);
     }
     case 'commentOnIssue': {
@@ -319,6 +325,7 @@ function issueEditOf(params: unknown): HostedIssueEdit | null {
   const title: unknown = field(params, 'title');
   const body: unknown = field(params, 'body');
   const milestone: unknown = field(params, 'milestone');
+  const type: unknown = field(params, 'type');
   const lists: Record<string, readonly string[] | undefined | null> = {
     addLabels: namesOf(params, 'addLabels'),
     removeLabels: namesOf(params, 'removeLabels'),
@@ -329,6 +336,7 @@ function issueEditOf(params: unknown): HostedIssueEdit | null {
     (title !== undefined && typeof title !== 'string') ||
     (body !== undefined && typeof body !== 'string') ||
     (milestone !== undefined && milestone !== null && typeof milestone !== 'string') ||
+    (type !== undefined && type !== null && typeof type !== 'string') ||
     Object.values(lists).some(
       (list: readonly string[] | undefined | null): boolean => list === null,
     )
@@ -339,6 +347,7 @@ function issueEditOf(params: unknown): HostedIssueEdit | null {
     ...(title === undefined ? {} : { title }),
     ...(body === undefined ? {} : { body }),
     ...(milestone === undefined ? {} : { milestone }),
+    ...(type === undefined ? {} : { type }),
   };
   for (const [key, list] of Object.entries(lists)) {
     if (list !== undefined) {

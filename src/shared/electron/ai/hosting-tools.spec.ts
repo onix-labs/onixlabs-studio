@@ -64,10 +64,18 @@ const EVERYTHING: readonly HostingCapability[] = [
   'subIssues',
   'editSubIssues',
   'editPullRequest',
+  'issueTypes',
   'ciRuns',
   'ciRerun',
   'ciCancel',
 ];
+
+/**
+ * The slice of a tool's input schema these specs call.
+ */
+interface Schema {
+  safeParse: (value: unknown) => { success: boolean; data?: unknown };
+}
 
 describe('offeredHostingTools', () => {
   it('offersOnlyWhatTheRepositoryAllows', () => {
@@ -90,6 +98,7 @@ describe('offeredHostingTools', () => {
       'listSubIssues',
       'listCiRuns',
       'listLabels',
+      'listIssueTypes',
     ]);
   });
 
@@ -127,6 +136,7 @@ describe('createHostingTools', () => {
       'hosting_list_sub_issues',
       'hosting_list_ci_runs',
       'hosting_list_labels',
+      'hosting_list_issue_types',
       'hosting_create_issue',
       'hosting_comment_on_issue',
       'hosting_set_issue_state',
@@ -150,6 +160,46 @@ describe('createHostingTools', () => {
     expect(schema.safeParse({ issue: 3, milestone: null }).success).toBe(true);
     expect(schema.safeParse({ issue: 3, addLabels: [] }).success).toBe(false);
     expect(schema.safeParse({ issue: 3, title: '' }).success).toBe(false);
+    expect(schema.safeParse({ issue: 3, type: 'Epic' }).success).toBe(true);
+    expect(schema.safeParse({ issue: 3, type: null }).success).toBe(true);
+    expect(schema.safeParse({ issue: 3, type: '' }).success).toBe(false);
+  });
+
+  it('offersTheTypesListing_onlyWhereTheRepositoryHasIssueTypes', async () => {
+    const withTypes: ToolSet = await createHostingTools(contextOf(hostingOf(EVERYTHING).hosting));
+    const without: ToolSet = await createHostingTools(
+      contextOf(hostingOf(EVERYTHING.filter((capability) => capability !== 'issueTypes')).hosting),
+    );
+
+    expect(Object.keys(withTypes)).toContain('hosting_list_issue_types');
+    expect(Object.keys(without)).not.toContain('hosting_list_issue_types');
+  });
+
+  it('offersTheTypeParameter_onlyWhereTheRepositoryHasIssueTypes', async () => {
+    // An agent is not invited to name a type that cannot be set.
+    const withTypes: ToolSet = await createHostingTools(contextOf(hostingOf(EVERYTHING).hosting));
+    const without: ToolSet = await createHostingTools(
+      contextOf(hostingOf(EVERYTHING.filter((capability) => capability !== 'issueTypes')).hosting),
+    );
+
+    for (const name of ['hosting_create_issue', 'hosting_update_issue']) {
+      expect(withTypes[name].description).toContain('hosting_list_issue_types');
+      expect(without[name].description).not.toContain('type');
+      expect(
+        (without[name].inputSchema as unknown as Schema).safeParse({
+          issue: 3,
+          title: 'Windows',
+          type: 'Epic',
+        }).data,
+      ).not.toHaveProperty('type');
+      expect(
+        (withTypes[name].inputSchema as unknown as Schema).safeParse({
+          issue: 3,
+          title: 'Windows',
+          type: 'Epic',
+        }).data,
+      ).toHaveProperty('type', 'Epic');
+    }
   });
 
   it('isEmpty_withoutAHostedRepository', async () => {
@@ -186,6 +236,37 @@ describe('runHostingTool', () => {
     expect(await runHostingTool(hosting, 'createIssue', { title: 'x' })).toBe(
       'GitHub did not do it: The write was declined.',
     );
+  });
+
+  it('refusesAType_whereIssueTypesAreNotSupported_withoutSendingAnything', async () => {
+    // #1634: an older plugin, or a repository without types, would otherwise drop the type unseen.
+    const { hosting, request } = hostingOf(
+      EVERYTHING.filter((capability) => capability !== 'issueTypes'),
+    );
+
+    const answer: string = await runHostingTool(hosting, 'createIssue', {
+      title: 'Windows',
+      type: 'Epic',
+    });
+    const cleared: string = await runHostingTool(hosting, 'updateIssue', { issue: 3, type: null });
+
+    expect(answer).toBe(
+      'GitHub did not do it: issue types are not supported for onix-labs/studio, by the repository or by the installed GitHub plugin. Leave the type out, and tell the user it needs setting by hand.',
+    );
+    expect(cleared).toBe(answer);
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it('sendsAType_whereIssueTypesAreSupported', async () => {
+    const { hosting, request } = hostingOf(EVERYTHING, { id: 1, ok: true, result: {} });
+
+    await runHostingTool(hosting, 'updateIssue', { issue: 3, type: 'Epic' });
+
+    expect(request).toHaveBeenCalledWith('updateIssue', {
+      repository: REPOSITORY,
+      issue: 3,
+      type: 'Epic',
+    });
   });
 
   it('shortensLongIssueBodies_inAListing', async () => {
@@ -228,6 +309,17 @@ describe('hostingPromptAppendix', () => {
     expect(appendix).toContain('rather than a command-line tool');
   });
 
+  it('asksTheUserFirst_beforeChangingTheHostAnotherWay_butLetsReadsCarryOn', () => {
+    // #1634: "use your other tools as usual" sent agents to `gh` to set issue types unasked.
+    const appendix: string = hostingPromptAppendix(
+      contextOf(hostingOf(['issues', 'createIssue']).hosting),
+    );
+
+    expect(appendix).toContain(
+      'To read something they do not cover, use your other tools as usual. To change something on GitHub they do not cover (releases, wikis, repository settings and the like), ask the user before using a command-line tool or the web API.',
+    );
+  });
+
   it('saysTheHostsCliIsBlocked_whenTheUserBlocksIt', () => {
     const context: AgentRunContext = {
       ...contextOf(hostingOf(['issues']).hosting),
@@ -243,8 +335,15 @@ describe('hostingPromptAppendix', () => {
   it('saysEditsAreCovered_onlyWhenAnEditToolIsOffered', () => {
     // The agent's habit is to reach for the CLI to label or link issues (#1156).
     expect(hostingPromptAppendix(contextOf(hostingOf(EVERYTHING).hosting))).toContain(
-      'Editing issues and pull requests is covered too',
+      'Editing issues and pull requests is covered too: titles, bodies, labels, assignees, milestones, sub-issues, issue types and drafts',
     );
+    expect(
+      hostingPromptAppendix(
+        contextOf(
+          hostingOf(EVERYTHING.filter((capability) => capability !== 'issueTypes')).hosting,
+        ),
+      ),
+    ).toContain('milestones, sub-issues and drafts');
     expect(hostingPromptAppendix(contextOf(hostingOf(['issues']).hosting))).not.toContain(
       'Editing issues',
     );

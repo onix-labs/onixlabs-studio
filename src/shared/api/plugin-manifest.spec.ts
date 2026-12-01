@@ -1669,7 +1669,7 @@ describe('language server settings (1.21.0, #1204)', () => {
   });
 });
 
-describe('grammars (1.34.0, #765)', () => {
+describe('grammars (1.35.0, #765)', () => {
   /**
    * Builds a manifest that contributes only the given grammars.
    * @param grammars The grammar entries.
@@ -1772,7 +1772,7 @@ describe('grammars (1.34.0, #765)', () => {
     expect(
       parsePluginManifest(
         { ...manifest(), contributes: { grammars: [{ language: 'less', grammar: 'a.json' }] } },
-        '1.33.0',
+        '1.34.0',
       ).manifest,
     ).toBeNull();
   });

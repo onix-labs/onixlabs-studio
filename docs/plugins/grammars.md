@@ -1,6 +1,6 @@
 # Contributing a grammar
 
-A plugin can colour a language by contributing a **grammar** (plugin API 1.34.0, #765), beside the
+A plugin can colour a language by contributing a **grammar** (plugin API 1.35.0, #765), beside the
 language servers, debug adapters and decoders it can already contribute. A grammar fixes or improves
 highlighting through the curated index, with no Studio release, and can bring a language Studio
 doesn't know yet.
@@ -12,7 +12,7 @@ reads it and refuses one that isn't sound, so nothing in it ever runs.
 ## The manifest
 
 ```jsonc
-"apiVersion": "1.34.0",
+"apiVersion": "1.35.0",
 "contributes": {
   "grammars": [
     { "language": "less", "extensions": [".less"], "grammar": "grammars/less.monarch.json" },

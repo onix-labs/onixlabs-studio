@@ -8,6 +8,7 @@ import {
   Service,
   signal,
   Signal,
+  untracked,
   WritableSignal,
 } from '@angular/core';
 import {
@@ -209,6 +210,12 @@ export class ImageDocument {
    * Gets a value indicating whether the image has edits that are not yet on disk.
    */
   public readonly dirty: WritableSignal<boolean> = signal<boolean>(false);
+
+  /**
+   * Gets a value indicating whether the file is gone from disk — deleted, or moved away, outside
+   * Studio. The image stays open with its edits; saving them puts the file back.
+   */
+  public readonly deleted: WritableSignal<boolean> = signal<boolean>(false);
 
   /**
    * Gets a value indicating whether there is an edit to undo.
@@ -523,6 +530,7 @@ export class ImageDocument {
     const written: boolean = await (path === this.path ? this.saveEcho.saving(writing) : writing);
     if (written && path === this.path) {
       this.fileSize.set(bytes.length);
+      this.deleted.set(false);
     }
     return written;
   }
@@ -645,12 +653,21 @@ export class ImageDocuments implements UnsavedWorkSource {
     if (!this.holders.has(tab.id)) {
       const document: ImageDocument = this.hold(tab.id, tab.id, path);
       this.tabs.rename(tab.id, document.fileName);
-      // Mirror the document's dirty flag onto its tab, as edited code and binary tabs show theirs.
+      // Mirror the document's dirty flag and deleted mark onto its tab, as code and binary tabs do.
       this.dirtyEffects.set(
         tab.id,
-        effect((): void => this.tabs.setDirty(tab.id, document.dirty()), {
-          injector: this.injector,
-        }),
+        effect(
+          (): void => {
+            const dirty: boolean = document.dirty();
+            const deleted: boolean = document.deleted();
+            // Untracked: setting the marks reads the tab list, which must not re-run this effect.
+            untracked((): void => {
+              this.tabs.setDirty(tab.id, dirty);
+              this.tabs.setDeleted(tab.id, deleted);
+            });
+          },
+          { injector: this.injector },
+        ),
       );
     }
     if (options?.background !== true) {
@@ -737,7 +754,9 @@ export class ImageDocuments implements UnsavedWorkSource {
     if (target === null) {
       return 'cancelled';
     }
+    const wasDeleted: boolean = document.deleted();
     if (await document.exportTo(target, options)) {
+      this.watchIfPutBack(document, wasDeleted);
       this.log.info('image.document', `Exported ${document.fileName}`, target);
       return 'exported';
     }
@@ -787,6 +806,7 @@ export class ImageDocuments implements UnsavedWorkSource {
       return true;
     }
     let result: ImageSaveResult;
+    const wasDeleted: boolean = document.deleted();
     try {
       result = await document.save();
     } catch (error: unknown) {
@@ -807,6 +827,7 @@ export class ImageDocuments implements UnsavedWorkSource {
       return false;
     }
     this.log.info('image.document', 'Saved image', document.path);
+    this.watchIfPutBack(document, wasDeleted);
     return true;
   }
 
@@ -841,12 +862,38 @@ export class ImageDocuments implements UnsavedWorkSource {
       },
     );
     this.documents.set(path, document);
-    this.watchDisposers.set(
-      path,
-      this.fileWatch.watchPath(path, (): void => void this.onDiskChange(document)),
-    );
+    this.watch(document);
     void document.load();
     return document;
+  }
+
+  /**
+   * Watches a document's file, replacing any watch it had.
+   * @param document The document.
+   */
+  private watch(document: ImageDocument): void {
+    this.watchDisposers.get(document.path)?.();
+    this.watchDisposers.set(
+      document.path,
+      this.fileWatch.watchPath(
+        document.path,
+        (): void => void this.onDiskChange(document),
+        (): void => this.onDiskRemoval(document),
+      ),
+    );
+  }
+
+  /**
+   * Watches a document's file afresh once a save has put it back after it was deleted, as a watch on a
+   * folder that went with the file is gone.
+   * @param document The document.
+   * @param wasDeleted Whether the file was gone before the save.
+   */
+  private watchIfPutBack(document: ImageDocument, wasDeleted: boolean): void {
+    if (wasDeleted && !document.deleted() && this.documents.get(document.path) === document) {
+      this.log.info('image.document', 'Image put back on disk', document.path);
+      this.watch(document);
+    }
   }
 
   /**
@@ -874,6 +921,11 @@ export class ImageDocuments implements UnsavedWorkSource {
     if (this.documents.get(document.path) !== document) {
       return;
     }
+    if (document.deleted()) {
+      // The file is back: what it holds now is a change like any other.
+      document.deleted.set(false);
+      this.log.info('image.document', 'Image is back on disk', document.path);
+    }
     if (echo) {
       // The file is as the image last saved it: a question still waiting has nothing left to decide.
       this.fileConflicts.clear(document.path);
@@ -896,6 +948,21 @@ export class ImageDocuments implements UnsavedWorkSource {
         reload: (): void => void document.reload(),
       },
     );
+  }
+
+  /**
+   * Handles a document's file going from disk — deleted, or moved away. The image stays open with its
+   * edits, edited or not, and is marked so the user knows.
+   * @param document The document whose file went.
+   */
+  private onDiskRemoval(document: ImageDocument): void {
+    if (this.documents.get(document.path) !== document || document.deleted()) {
+      return;
+    }
+    document.deleted.set(true);
+    // A question still waiting about an earlier change would reload a file that is no longer there.
+    this.fileConflicts.clear(document.path);
+    this.log.warn('image.document', 'Image was deleted from disk', document.path);
   }
 
   /**

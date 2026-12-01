@@ -49,6 +49,12 @@ export interface DockPanel {
   readonly dirty?: Signal<boolean>;
 
   /**
+   * Gets whether the panel's file is gone from disk, driving the tab's "deleted" mark. Present only
+   * for panels backed by a file.
+   */
+  readonly deleted?: Signal<boolean>;
+
+  /**
    * Gets whether the panel is a preview: a document shown for a look, which gives up its tab to the
    * next one previewed. Its tab reads in italics until it is kept. Absent for a panel that is never
    * one.

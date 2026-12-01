@@ -216,14 +216,19 @@ import { isTestAdapterCapability, TestAdapterCapability } from './test-adapter-p
  * switch on the server's page, and a value that is not what they describe is ignored rather than
  * refused.
  *
- * `1.34.0` adds the `grammars` contribution point (#765): a Monarch grammar for a language, shipped in
+ * `1.34.0` moves the hosting protocol to 1.6 (#1634), with the manifest's shape unchanged: the closed
+ * list of hosting capabilities gains `issueTypes`, so agents can set an issue's type through the plugin
+ * rather than the host's CLI. A manifest declaring it is refused by an older build, which is why this
+ * is a version. Adds only.
+ *
+ * `1.35.0` adds the `grammars` contribution point (#765): a Monarch grammar for a language, shipped in
  * the payload as pure JSON — every pattern a string, nothing executable — and validated as it is read,
- * so highlighting can be fixed through the curated index without a Studio release. An installed
- * grammar replaces Monaco's built-in one and core's for its language, and can bring a language Studio
- * did not know, with its file endings and display name. Adds only, on the same terms as every minor
+ * so highlighting can be fixed through the curated index without a Studio release. A grammar from the
+ * index replaces Monaco's built-in one and core's for its language; a sideloaded one may only bring a
+ * language Studio did not know, with its file endings and display name. Adds only, on the same terms as every minor
  * before it; the rule that a manifest contributing nothing is refused now counts grammars.
  */
-export const PLUGIN_API_VERSION: string = '1.34.0';
+export const PLUGIN_API_VERSION: string = '1.35.0';
 
 /**
  * Matches a plain three-part semver. Deliberately strict and deliberately local: the rule below is the
@@ -703,7 +708,7 @@ export interface ManifestLiveServer {
 }
 
 /**
- * Describes a syntax grammar a plugin contributes (1.34.0, #765): a Monarch grammar for one language,
+ * Describes a syntax grammar a plugin contributes (1.35.0, #765): a Monarch grammar for one language,
  * shipped in the plugin's payload as pure JSON, so highlighting can be fixed through the curated index
  * without a Studio release.
  *
@@ -1460,7 +1465,7 @@ export interface ManifestContributions {
   readonly liveServers?: readonly ManifestLiveServer[];
 
   /**
-   * Gets the syntax grammars contributed (1.34.0).
+   * Gets the syntax grammars contributed (1.35.0).
    */
   readonly grammars?: readonly ManifestGrammar[];
 }
@@ -2323,7 +2328,7 @@ const LANGUAGE_ID_PATTERN: RegExp = /^[a-z][a-z0-9]*([.+_-][a-z0-9]+)*$/;
 const EXTENSION_PATTERN: RegExp = /^\.[a-z0-9][a-z0-9.+_-]*$/;
 
 /**
- * Validates one grammar contribution (1.34.0). Only the entry is checked here; the grammar file it
+ * Validates one grammar contribution (1.35.0). Only the entry is checked here; the grammar file it
  * names is in the payload, and is validated when it is read from there.
  * @param entry The candidate entry, already known to be an object.
  * @param path The dotted path for failures.

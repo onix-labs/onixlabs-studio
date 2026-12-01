@@ -1,4 +1,5 @@
 import { RetainedModelSlot } from '@shared/angular/services/documents/retained-model';
+import { Alert } from '@shared/angular/components/alert/alert';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -40,7 +41,11 @@ import {
   CodeViewToggles,
   Documents,
 } from '@shared/angular/services/documents/documents';
-import { Breakpoint, Breakpoints } from '@shared/angular/services/debug/breakpoints';
+import {
+  Breakpoint,
+  BreakpointMove,
+  Breakpoints,
+} from '@shared/angular/services/debug/breakpoints';
 import { DebugLocation, Debugger } from '@shared/angular/services/debug/debugger';
 import { TextField } from '@shared/angular/components/forms/text-field/text-field';
 import { Toggle } from '@shared/angular/components/forms/toggle/toggle';
@@ -102,7 +107,7 @@ const CODE_EDITOR_OPTIONS: MonacoApi.editor.IEditorOptions = {
  */
 @Component({
   selector: 'app-code-document',
-  imports: [Button, ButtonRow, TextEditor, TextField, Toggle],
+  imports: [Alert, Button, ButtonRow, TextEditor, TextField, Toggle],
   templateUrl: './code-document.html',
   styleUrl: './code-document.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -243,6 +248,21 @@ export class CodeDocumentEditor implements OnInit, OnDestroy {
   );
 
   /**
+   * Gets whether the document's file is gone from disk, which the pane says above the editor.
+   */
+  protected readonly deleted: Signal<boolean> = computed(
+    (): boolean => this.backingDocument()?.deleted() === true,
+  );
+
+  /**
+   * Gets whether the document's file changed on disk past Large File Size Limit, so the pane cannot
+   * follow it, which the pane says above the editor.
+   */
+  protected readonly outgrown: Signal<boolean> = computed(
+    (): boolean => this.backingDocument()?.outgrown() === true,
+  );
+
+  /**
    * Holds the backing document, or null before initialisation.
    */
   private readonly backingDocument: WritableSignal<CodeDocument | null> =
@@ -377,6 +397,15 @@ export class CodeDocumentEditor implements OnInit, OnDestroy {
       }
       const path: string | null = document.filePath();
       controller.render(path === null ? [] : this.breakpoints.forPath(path));
+    });
+    // Once the document matches its file again (saved, or reloaded), a running session is given the
+    // breakpoints where their text now is.
+    effect((): void => {
+      const document: CodeDocument | null = this.backingDocument();
+      const path: string | null = document?.filePath() ?? null;
+      if (path !== null && document?.dirty() === false) {
+        untracked((): void => this.breakpoints.settle(path));
+      }
     });
     // Redraw the conflict rows when what they say changes: the sides' names, which way round the
     // markers were written, or whether the file is still conflicted (the Mark Resolved offer).
@@ -772,7 +801,48 @@ export class CodeDocumentEditor implements OnInit, OnDestroy {
    */
   protected onContentChange(text: string): void {
     this.documents.setContent(this.documentId(), text);
+    this.followBreakpoints();
     this.contentChange.emit(text);
+  }
+
+  /**
+   * Keeps the breakpoints on their text after the pane's text was replaced from outside. A replacement
+   * of only what differed carried the glyphs with their lines, so the breakpoints follow them; a
+   * wholesale one put the view back by position, so the glyphs are drawn back where the breakpoints
+   * are.
+   * @param wholesale Whether the replacement was wholesale.
+   */
+  protected onContentReplace(wholesale: boolean): void {
+    const controller: BreakpointGutterController | null = this.breakpointController();
+    const path: string | null = this.backingDocument()?.filePath() ?? null;
+    if (controller === null || path === null) {
+      return;
+    }
+    if (wholesale) {
+      controller.render(this.breakpoints.forPath(path));
+      return;
+    }
+    this.followBreakpoints();
+  }
+
+  /**
+   * Moves the file's breakpoints to the lines their glyphs were carried to by an edit, so the store,
+   * the debugger and a click on the glyph all agree with what the gutter shows.
+   */
+  private followBreakpoints(): void {
+    const controller: BreakpointGutterController | null = this.breakpointController();
+    const path: string | null = this.backingDocument()?.filePath() ?? null;
+    if (controller === null || path === null) {
+      return;
+    }
+    const moves: readonly BreakpointMove[] = controller.moves();
+    if (moves.length > 0) {
+      this.log.debug('code.document', 'Breakpoints follow their text', path, moves.length);
+      this.breakpoints.move(path, moves, this.backingDocument()?.dirty() === true);
+      // Drawn again at once rather than when the redraw effect next runs, so an edit straight after
+      // reads its moves against where the breakpoints now are.
+      controller.render(this.breakpoints.forPath(path));
+    }
   }
 
   /**

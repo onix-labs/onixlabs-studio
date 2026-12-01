@@ -33,6 +33,26 @@ function apply(text: string, edit: LspContentEdit): string {
 }
 
 describe('minimalReplaceEdit', () => {
+  it('anEmojiChangedForOneSharingItsFirstHalf_replacesTheWholeEmoji (#1598)', () => {
+    // 😀 and 😁 are both \uD83D followed by a different second half.
+    const edit: LspContentEdit | null = minimalReplaceEdit('say 😀 now', 'say 😁 now');
+
+    expect(edit).toEqual({
+      range: { start: { line: 0, character: 4 }, end: { line: 0, character: 6 } },
+      text: '😁',
+    });
+  });
+
+  it('anEmojiChangedForOneSharingItsSecondHalf_replacesTheWholeEmoji (#1598)', () => {
+    // 𝐀 (\uD835\uDC00) and 🐀 (\uD83D\uDC00) share their second half.
+    const edit: LspContentEdit | null = minimalReplaceEdit('x𝐀y', 'x🐀y');
+
+    expect(edit).toEqual({
+      range: { start: { line: 0, character: 1 }, end: { line: 0, character: 3 } },
+      text: '🐀',
+    });
+  });
+
   it('identicalTexts_returnsNull', () => {
     expect(minimalReplaceEdit('const a = 1;', 'const a = 1;')).toBeNull();
   });

@@ -20,6 +20,7 @@ import {
 import type * as MonacoApi from 'monaco-editor';
 import { FoldingPlaceholderController } from './folding-placeholder-controller';
 import { Monaco } from '@shared/angular/services/monaco/monaco';
+import { reloadEdit, type ReloadEdit } from './reload-edit';
 import {
   AutoIndent,
   InlayHintsMode,
@@ -326,6 +327,14 @@ export class TextEditor implements AfterViewInit, OnDestroy {
   public readonly contentChange: OutputEmitterRef<string> = output<string>();
 
   /**
+   * Emits after the editor's text was replaced from outside ({@link content} set to a text it did not
+   * hold: a reload from disk, a save that changed it). True when the change was wholesale and the view
+   * was put back by position, so marks on the lines did not ride the edit; false when only the span
+   * that differed was replaced, so they moved with their text.
+   */
+  public readonly contentReplace: OutputEmitterRef<boolean> = output<boolean>();
+
+  /**
    * Emits the caret position whenever it moves, and once when the editor is created.
    */
   public readonly cursorChange: OutputEmitterRef<TextEditorCursor> = output<TextEditorCursor>();
@@ -560,10 +569,11 @@ export class TextEditor implements AfterViewInit, OnDestroy {
       }
       if (!this.holdsContent(editor, content)) {
         this.ignoringChanges = true;
-        this.replaceContent(editor, content);
+        const wholesale: boolean = this.replaceContent(editor, content);
         this.ignoringChanges = false;
         this.largeFile.set(this.isLargeFile());
         this.applyIndentation();
+        this.contentReplace.emit(wholesale);
       }
       // The editor now holds this exact content, whichever branch ran; remembering it keeps the
       // echo-skip above truthful after an external update.
@@ -726,23 +736,34 @@ export class TextEditor implements AfterViewInit, OnDestroy {
 
   /**
    * Replaces the editor's text where it stands, so a save that changed it (or a reload) keeps the
-   * caret, the scroll position and the undo history that `setValue` would throw away.
+   * scroll position and the undo history that `setValue` would throw away. Only the span that differs
+   * is replaced, so the caret, breakpoints, folds and every other mark on the lines around it move with
+   * their text; and the edit is an undo step of its own, never merged with the user's typing either
+   * side of it. A change spanning most of the text (a formatter's rewrite) leaves nothing for the marks
+   * to ride, so the caret, scroll and folds are put back by position instead.
    * @param editor The editor.
    * @param content The new text.
+   * @returns Returns true when the change was wholesale and the view was put back by position.
    */
-  private replaceContent(editor: MonacoApi.editor.IStandaloneCodeEditor, content: string): void {
+  private replaceContent(editor: MonacoApi.editor.IStandaloneCodeEditor, content: string): boolean {
     const model: MonacoApi.editor.ITextModel | null = editor.getModel();
     const monaco: typeof MonacoApi | undefined = this.monaco.getMonaco();
     if (model === null || monaco === undefined) {
       editor.setValue(content);
-      return;
+      return true;
     }
-    const view: MonacoApi.editor.ICodeEditorViewState | null = editor.saveViewState();
-    model.pushEditOperations(
-      null,
-      [{ range: model.getFullModelRange(), text: content }],
-      (): null => null,
-    );
+    const edit: ReloadEdit | null = reloadEdit(model.getValue(), content);
+    const wholesale: boolean =
+      edit !== null &&
+      edit.range.endLineNumber - edit.range.startLineNumber + 1 > model.getLineCount() / 2;
+    const view: MonacoApi.editor.ICodeEditorViewState | null = wholesale
+      ? editor.saveViewState()
+      : null;
+    if (edit !== null) {
+      model.pushStackElement();
+      model.pushEditOperations(null, [{ range: edit.range, text: edit.text }], (): null => null);
+      model.pushStackElement();
+    }
     if (content.includes('\n')) {
       const eol: TextEditorEol = this.fixedEol() ?? (content.includes('\r\n') ? 'CRLF' : 'LF');
       model.setEOL(
@@ -752,6 +773,7 @@ export class TextEditor implements AfterViewInit, OnDestroy {
     if (view !== null) {
       editor.restoreViewState(view);
     }
+    return wholesale;
   }
 
   /**
