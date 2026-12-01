@@ -102,7 +102,8 @@ test.describe('markdown fidelity', () => {
     expect(fs.readFileSync(file, 'utf8')).toBe(saved);
 
     // Reopened from the disk, the document shows the edits.
-    await page.keyboard.press(`${MOD}+w`);
+    await documentTab(page, 'NOTES.md').hover();
+    await documentTab(page, 'NOTES.md').getByRole('button', { name: 'Close', exact: true }).click();
     await expect(documentTab(page, 'NOTES.md')).toBeHidden();
     await explorerRow(page, file).dblclick();
     await expect(editor.locator('.mermaid-block')).toHaveAttribute(
