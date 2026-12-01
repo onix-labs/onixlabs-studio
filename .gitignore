@@ -175,3 +175,6 @@ vite.config.ts.timestamp-*
 /plugins/*/obj
 /plugins/*/src/bin
 /plugins/*/src/obj
+
+# Claude Code agent worktrees — local working copies, never committed.
+/.claude/worktrees/
