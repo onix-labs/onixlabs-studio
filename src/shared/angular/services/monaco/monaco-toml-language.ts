@@ -52,6 +52,14 @@ const TOML_GRAMMAR: MonacoApi.languages.IMonarchLanguage = {
 };
 
 /**
+ * Gets the TOML grammar, so a plugin grammar that replaced it can hand the language back (#765).
+ * @returns Returns the grammar.
+ */
+export function tomlGrammar(): MonacoApi.languages.IMonarchLanguage {
+  return TOML_GRAMMAR;
+}
+
+/**
  * Registers the `toml` language and its Monarch grammar with Monaco, so a TOML file is highlighted and
  * reaches the language server that serves it. Idempotent and a no-op when Monaco has not loaded.
  * @param monaco The loaded Monaco namespace, or undefined when it has not loaded yet.

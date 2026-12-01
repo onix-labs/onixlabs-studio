@@ -1,4 +1,15 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import {
+  closeSync,
+  constants as fsConstants,
+  existsSync,
+  fstatSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  readSync,
+  realpathSync,
+  Stats,
+} from 'node:fs';
 import * as path from 'node:path';
 import {
   ManifestAgentHarness,
@@ -17,10 +28,12 @@ import {
   ManifestPackageManager,
   ManifestTestAdapter,
   ManifestLiveServer,
+  ManifestGrammar,
   parsePluginManifest,
   PluginManifest,
 } from '@shared/api/plugin-manifest';
-import { PluginContribution, PluginOrigin } from '@shared/api/plugin-channels';
+import { ContributedGrammar, PluginContribution, PluginOrigin } from '@shared/api/plugin-channels';
+import { GRAMMAR_MAX_BYTES, GrammarResult, parseMonarchGrammar } from '@shared/api/monarch-grammar';
 import { logger } from '../../logger';
 import { ContainerEngineDescriptor } from '../containers/container-engine';
 import type {
@@ -303,6 +316,13 @@ export interface PayloadOps {
    * Removes the payload's install.
    */
   remove(provisioner: LspProvisioner): Promise<void>;
+
+  /**
+   * Gets the directory the payload is installed in, whether or not it is installed yet, for a file in
+   * it that is not an entry point, such as a grammar (#765).
+   * @param provisioner The provisioner the payload installs through.
+   */
+  root(provisioner: LspProvisioner): string | null;
 }
 
 /**
@@ -416,6 +436,7 @@ export function payloadOps(
       // folder, rather than reporting a removal that did not happen.
       remove: (): Promise<void> =>
         Promise.reject(new HandPlacedPluginError(localRoot ?? path.dirname(local))),
+      root: (): string | null => localRoot ?? null,
     };
   }
   // The version on disk when one is recorded and differs, the offered one otherwise. Read per call:
@@ -435,6 +456,7 @@ export function payloadOps(
       isInstalled: (p: LspProvisioner): boolean => p.isTreeInstalled(installedTree()),
       ensure: (p: LspProvisioner): Promise<string | null> => p.ensureTree(tree),
       remove: (p: LspProvisioner): Promise<void> => p.removeTree(installedTree()),
+      root: (p: LspProvisioner): string | null => p.treeDirectory(installedTree()),
     };
   }
   const archive: ArchiveProvision | null = toProvision(manifest);
@@ -447,6 +469,7 @@ export function payloadOps(
       isInstalled: (): boolean => false,
       ensure: (): Promise<string | null> => Promise.resolve(null),
       remove: (): Promise<void> => Promise.resolve(),
+      root: (): string | null => null,
     };
   }
   const installedArchive: () => ArchiveProvision = (): ArchiveProvision =>
@@ -459,6 +482,7 @@ export function payloadOps(
     isInstalled: (p: LspProvisioner): boolean => p.isArchiveInstalled(installedArchive()),
     ensure: (p: LspProvisioner): Promise<string | null> => p.ensureArchive(archive),
     remove: (p: LspProvisioner): Promise<void> => p.removeArchive(installedArchive()),
+    root: (p: LspProvisioner): string | null => p.archiveDirectory(installedArchive()),
   };
 }
 
@@ -563,6 +587,16 @@ export function toContributions(manifest: PluginManifest): readonly PluginContri
       priority: server.priority,
     }),
   );
+  // A grammar has no id of its own: a plugin colours a language once, so the language names it.
+  const grammars: readonly PluginContribution[] = (manifest.contributes.grammars ?? []).map(
+    (grammar: ManifestGrammar): PluginContribution => ({
+      slot: 'grammar',
+      id: grammar.language,
+      displayName: grammar.displayName ?? grammar.language,
+      languages: [grammar.language],
+      priority: 0,
+    }),
+  );
   return [
     ...servers,
     ...adapters,
@@ -575,6 +609,7 @@ export function toContributions(manifest: PluginManifest): readonly PluginContri
     ...packageManagers,
     ...testAdapters,
     ...liveServers,
+    ...grammars,
   ];
 }
 
@@ -1120,6 +1155,196 @@ export function toLiveServerDescriptors(
           : { available: true, spec };
       },
     }),
+  );
+}
+
+/**
+ * Reads and validates the grammars a manifest contributes from its installed payload (#765).
+ *
+ * Only an installed plugin's grammars are read: one on offer but not installed colours nothing. A
+ * grammar file that is missing, too large, not JSON or not a sound grammar is refused, every reason
+ * logged, and the others the plugin contributes still load — a broken grammar costs its language,
+ * which stays on the grammar it had, and nothing else.
+ * @param manifest The validated manifest.
+ * @param provisioner Gets the provisioner the plugin's install went through.
+ * @param localRoot The sideloaded plugin's directory, or undefined when it was not sideloaded.
+ * @param installedVersion Resolves the installed version of a plugin.
+ * @returns Returns the grammars that validated.
+ */
+export function toGrammars(
+  manifest: PluginManifest,
+  provisioner: () => LspProvisioner,
+  localRoot?: string,
+  installedVersion?: InstalledVersion,
+): readonly ContributedGrammar[] {
+  const grammars: readonly ManifestGrammar[] = manifest.contributes.grammars ?? [];
+  if (grammars.length === 0) {
+    return [];
+  }
+  const ops: PayloadOps = payloadOps(manifest, localRoot, installedVersion);
+  const loaded: ContributedGrammar[] = [];
+  for (const grammar of grammars) {
+    // A sideloaded plugin's grammar beside its manifest is installed by being there, whatever its
+    // provision says.
+    const root: string | null =
+      localRoot !== undefined && existsSync(path.join(localRoot, grammar.grammar))
+        ? localRoot
+        : ops.isInstalled(provisioner())
+          ? ops.root(provisioner())
+          : null;
+    if (root === null) {
+      continue;
+    }
+    const result: GrammarResult = readGrammarFile(root, grammar.grammar);
+    if (result.grammar === null) {
+      for (const error of result.errors) {
+        logger.warn(
+          'PluginLoader',
+          `Refused the ${grammar.language} grammar of '${manifest.id}' (${grammar.grammar}): ${error.path} ${error.message}`,
+        );
+      }
+      continue;
+    }
+    loaded.push({
+      pluginId: manifest.id,
+      sideloaded: localRoot !== undefined,
+      language: grammar.language,
+      extensions: grammar.extensions,
+      ...(grammar.displayName === undefined ? {} : { displayName: grammar.displayName }),
+      grammar: result.grammar,
+    });
+  }
+  return loaded;
+}
+
+/**
+ * Holds the grammars already read and checked, by file and its modification, so a plugin change does
+ * not validate every grammar again (#765).
+ */
+const checkedGrammars: Map<string, GrammarResult> = new Map<string, GrammarResult>();
+
+/**
+ * Builds a refusal with one reason.
+ * @param message The reason.
+ * @returns Returns the refusal.
+ */
+function refused(message: string): GrammarResult {
+  return { grammar: null, errors: [{ path: 'grammar', message }] };
+}
+
+/**
+ * Reads a grammar file from a payload and validates it.
+ *
+ * The file is followed to where it really is and must still be inside the payload, and must be an
+ * ordinary file: a link to `/dev/zero`, a pipe or a directory would otherwise stall the main process
+ * reading it, or read something that is not the plugin's.
+ * @param root The payload's directory.
+ * @param relative The file's path within it.
+ * @returns Returns the grammar, or why it was refused.
+ */
+function readGrammarFile(root: string, relative: string): GrammarResult {
+  let file: string;
+  try {
+    const realRoot: string = realpathSync(root);
+    file = realpathSync(path.join(root, relative));
+    const inside: string = path.relative(realRoot, file);
+    // Compared by segment: a file named `..grammar.json` is inside, `../x` is not.
+    if (inside.length === 0 || inside.split(path.sep)[0] === '..' || path.isAbsolute(inside)) {
+      return refused("leads outside the plugin's payload");
+    }
+  } catch {
+    return refused('is not there');
+  }
+  // Opened once and checked through what was opened, so the file cannot be swapped for a link, a pipe
+  // or a device between the check and the read: no following a link at the last step, no waiting on
+  // a pipe to open, and never more read than a grammar may hold.
+  let descriptor: number;
+  try {
+    descriptor = openSync(
+      file,
+      fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0),
+    );
+  } catch {
+    return refused('is not there, or is a link');
+  }
+  try {
+    const stats: Stats = fstatSync(descriptor);
+    if (!stats.isFile()) {
+      return refused('is not an ordinary file');
+    }
+    if (stats.size > GRAMMAR_MAX_BYTES) {
+      return refused(`is larger than ${GRAMMAR_MAX_BYTES} bytes`);
+    }
+    const key: string = `${file}\u0000${stats.mtimeMs}\u0000${stats.size}`;
+    const known: GrammarResult | undefined = checkedGrammars.get(key);
+    if (known !== undefined) {
+      return known;
+    }
+    const buffer: Buffer = Buffer.alloc(GRAMMAR_MAX_BYTES + 1);
+    let length: number = 0;
+    for (;;) {
+      const read: number = readSync(descriptor, buffer, length, buffer.length - length, null);
+      if (read === 0) {
+        break;
+      }
+      length += read;
+      if (length > GRAMMAR_MAX_BYTES) {
+        return refused(`is larger than ${GRAMMAR_MAX_BYTES} bytes`);
+      }
+    }
+    const result: GrammarResult = checkGrammarText(buffer.toString('utf8', 0, length), file);
+    checkedGrammars.set(key, result);
+    return result;
+  } catch (error: unknown) {
+    logger.warn('PluginLoader', `Could not read ${file}`, error);
+    return refused('is not readable');
+  } finally {
+    closeSync(descriptor);
+  }
+}
+
+/**
+ * Parses a grammar file's text and validates it.
+ * @param text The text.
+ * @param file The file, for the log.
+ * @returns Returns the grammar, or why it was refused.
+ */
+function checkGrammarText(text: string, file: string): GrammarResult {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch (error: unknown) {
+    logger.warn('PluginLoader', `Could not parse ${file}`, error);
+    return refused('is not readable JSON');
+  }
+  try {
+    return parseMonarchGrammar(parsed);
+  } catch (error: unknown) {
+    return refused(
+      `could not be checked: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+}
+
+/**
+ * Ranks the grammars installed plugins contribute (#765), highest first, so which one colours a
+ * language never depends on the order plugins happened to be found in.
+ *
+ * A sideloaded plugin ranks above one from the curated index — what the user placed themselves beats
+ * what Studio fetched for them, the rule {@link mergeManifests} in `contributed.ts` already keeps — and
+ * between two from the same place, the plugin whose id sorts first ranks higher. Every grammar is kept:
+ * the renderer takes the highest-ranked one each language may have, once it knows which languages
+ * the editor has, since a sideloaded grammar may not replace one of those.
+ * @param grammars The grammars that validated, from every installed plugin.
+ * @returns Returns them ranked.
+ */
+export function rankGrammars(
+  grammars: readonly ContributedGrammar[],
+): readonly ContributedGrammar[] {
+  return [...grammars].sort(
+    (a: ContributedGrammar, b: ContributedGrammar): number =>
+      Number(!a.sideloaded) - Number(!b.sideloaded) ||
+      (a.pluginId < b.pluginId ? -1 : a.pluginId > b.pluginId ? 1 : 0),
   );
 }
 

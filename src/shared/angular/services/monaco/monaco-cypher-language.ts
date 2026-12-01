@@ -117,6 +117,14 @@ const CYPHER_GRAMMAR: MonacoApi.languages.IMonarchLanguage = {
 };
 
 /**
+ * Gets the Cypher grammar, so a plugin grammar that replaced it can hand the language back (#765).
+ * @returns Returns the grammar.
+ */
+export function cypherGrammar(): MonacoApi.languages.IMonarchLanguage {
+  return CYPHER_GRAMMAR;
+}
+
+/**
  * Registers the `cypher` language and its Monarch grammar with Monaco, so a Neo4j query document is
  * highlighted. Idempotent and a no-op when Monaco has not loaded.
  * @param monaco The loaded Monaco namespace, or undefined when it has not loaded yet.

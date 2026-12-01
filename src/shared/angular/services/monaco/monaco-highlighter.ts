@@ -4,6 +4,7 @@ import { Settings } from '@shared/angular/services/settings/settings';
 import { Log } from '@shared/angular/services/log/log';
 import { Theme } from '@shared/angular/services/theme/theme';
 import { Monaco } from './monaco';
+import { PluginGrammars } from './plugin-grammars';
 import { languageForExtension } from './monaco-languages';
 
 /**
@@ -66,9 +67,20 @@ export class MonacoHighlighter {
   private aliasToId: Map<string, string> | null = null;
 
   /**
+   * Holds how many languages Monaco knew when {@link aliasToId} was built: a plugin grammar can bring
+   * a language (#765), whose fences must then resolve to it.
+   */
+  private aliasLanguageCount: number = 0;
+
+  /**
    * Holds the theme service supplying the resolved light/dark mode.
    */
   private readonly theme: Theme = inject(Theme);
+
+  /**
+   * Holds the syntax grammars installed plugins contribute.
+   */
+  private readonly pluginGrammars: PluginGrammars = inject(PluginGrammars);
 
   /**
    * Holds the callbacks told when colorized code has gone stale.
@@ -90,6 +102,8 @@ export class MonacoHighlighter {
     effect((): void => {
       this.theme.resolvedMode();
       this.monaco.activeSyntaxThemeId();
+      // An installed or removed plugin grammar colours its fences differently too (#765).
+      this.pluginGrammars.grammars();
       if (started) {
         untracked((): void =>
           this.recolourListeners.forEach((listener: () => void): void => listener()),
@@ -159,12 +173,14 @@ export class MonacoHighlighter {
    * @returns Returns the alias map.
    */
   private ensureAliasMap(): Map<string, string> {
-    if (this.aliasToId !== null) {
+    const monaco: typeof MonacoApi | undefined = this.monaco.getMonaco();
+    const languages: readonly MonacoApi.languages.ILanguageExtensionPoint[] =
+      monaco?.languages.getLanguages() ?? [];
+    if (this.aliasToId !== null && languages.length === this.aliasLanguageCount) {
       return this.aliasToId;
     }
     const map: Map<string, string> = new Map<string, string>();
-    const monaco: typeof MonacoApi | undefined = this.monaco.getMonaco();
-    for (const language of monaco?.languages.getLanguages() ?? []) {
+    for (const language of languages) {
       map.set(language.id.toLowerCase(), language.id);
       for (const alias of language.aliases ?? []) {
         if (alias.length > 0) {
@@ -179,6 +195,7 @@ export class MonacoHighlighter {
     // rebuilt when Monaco becomes available.
     if (monaco !== undefined) {
       this.aliasToId = map;
+      this.aliasLanguageCount = languages.length;
       this.log.debug('MonacoHighlighter', `Built alias map with ${map.size} entries`);
     }
     return map;

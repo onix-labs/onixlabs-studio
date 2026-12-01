@@ -2538,6 +2538,11 @@ export class Icon {
   public static readonly SETUP_LIVE_SERVERS: Icon = new Icon('ph ph-broadcast');
 
   /**
+   * Gets the setup step for syntax-grammar plugins (#765).
+   */
+  public static readonly SETUP_GRAMMARS: Icon = new Icon('ph ph-highlighter');
+
+  /**
    * Gets the Tests panel's mark for a test that passed (#1352).
    */
   public static readonly TEST_PASSED: Icon = new Icon('ph-fill ph-check-circle');

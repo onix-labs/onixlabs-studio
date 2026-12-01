@@ -92,6 +92,7 @@ const SLOT_LABELS: Readonly<Record<PluginSlot, string>> = {
   'package-manager': 'Package manager',
   'test-adapter': 'Test framework',
   'live-server': 'Live server',
+  grammar: $localize`:Plugin Manager category of a contributed syntax-highlighting grammar:Grammar`,
 };
 
 /**
