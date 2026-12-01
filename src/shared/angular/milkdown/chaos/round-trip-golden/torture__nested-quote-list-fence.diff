@@ -1,0 +1,13 @@
+Index: torture/nested-quote-list-fence
+===================================================================
+--- torture/nested-quote-list-fence	as written
++++ torture/nested-quote-list-fence	as saved
+@@ -1,6 +1,6 @@
+ > Quote
+ >
+-> - item one
+->   - nested item
++> * item one
++>   * nested item
+ >
+ >     ```ts

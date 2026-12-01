@@ -1,0 +1,74 @@
+Index: docs/releases/2026.1.0-beta.8.md
+===================================================================
+--- docs/releases/2026.1.0-beta.8.md	as written
++++ docs/releases/2026.1.0-beta.8.md	as saved
+@@ -5,5 +5,5 @@
+ **Commits:** 15 total, 15 excluding merges
+ 
+----
++***
+ 
+ ## Summary
+@@ -20,9 +20,9 @@
+ [#1041](https://github.com/onix-labs/onixlabs-studio/issues/1041)):
+ 
+-- **Row menus** offer the version-control commands that fit the row: Show Differences, Revert
++* **Row menus** offer the version-control commands that fit the row: Show Differences, Revert
+   Changes, Undo Add, Mark Resolved, Add to Version Control, Ignore, Stop Tracking and Show History.
+-- **Multi-select** with ⌘-click, ⇧-click and ⇧↑/↓, with menus that act on every selected row.
+-- **Show Changed Files Only** narrows the tree to what version control sees as changed.
+-- **A status strip** along the bottom shows where the selection is.
++* **Multi-select** with ⌘-click, ⇧-click and ⇧↑/↓, with menus that act on every selected row.
++* **Show Changed Files Only** narrows the tree to what version control sees as changed.
++* **A status strip** along the bottom shows where the selection is.
+ 
+ The dock holds its shape. Tab groups have minimum sizes worked out from their tabs and panels, and
+@@ -32,5 +32,5 @@
+ F7 in a diff opens Studio's own accessible change reader.
+ 
+----
++***
+ 
+ ## Agents
+@@ -40,5 +40,5 @@
+ | `87b3d5ce` | A turn Claude starts to report a finished background task is always shown, however long it thinks, and so is any question it asks. Stop ends a turn for good. Idle sessions are kept while a task runs, a question is open or a turn is in flight ([#1071](https://github.com/onix-labs/onixlabs-studio/pull/1071)) |
+ 
+----
++***
+ 
+ ## Explorers and version control
+@@ -60,5 +60,5 @@
+ Double-click it, or press Enter, to open it.
+ 
+----
++***
+ 
+ ## Dock
+@@ -70,5 +70,5 @@
+ | `1a9277e8` | Menus opened from an auto-hidden panel (the Agent panel's Attach File, the Solution Explorer's Open in File System) no longer close the panel before their command runs ([#1058](https://github.com/onix-labs/onixlabs-studio/pull/1058))       |
+ 
+----
++***
+ 
+ ## Editor
+@@ -81,5 +81,5 @@
+ [#1036](https://github.com/onix-labs/onixlabs-studio/issues/1036).
+ 
+----
++***
+ 
+ ## Plugins
+@@ -87,10 +87,10 @@
+ These releases come in with this beta:
+ 
+-- **git 0.5.0** adds Ignore and Stop Tracking.
+-- **git 0.6.0** adds file and folder history, following a file across renames.
++* **git 0.5.0** adds Ignore and Stop Tracking.
++* **git 0.6.0** adds file and folder history, following a file across renames.
+ 
+ Both work with beta.7 and earlier too: older builds simply don't offer the new commands.
+ 
+----
++***
+ 
+ ## Build and dependencies

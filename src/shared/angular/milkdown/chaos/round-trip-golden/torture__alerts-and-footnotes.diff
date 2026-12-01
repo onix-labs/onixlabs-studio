@@ -1,0 +1,13 @@
+Index: torture/alerts-and-footnotes
+===================================================================
+--- torture/alerts-and-footnotes	as written
++++ torture/alerts-and-footnotes	as saved
+@@ -1,6 +1,8 @@
+ > [!NOTE]
++>
+ > Useful.
+ 
+ > [!WARNING]
++>
+ > Careful.
+ 

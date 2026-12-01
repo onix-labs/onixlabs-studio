@@ -1,0 +1,72 @@
+Index: CONTRIBUTING.md
+===================================================================
+--- CONTRIBUTING.md	as written
++++ CONTRIBUTING.md	as saved
+@@ -10,10 +10,10 @@
+ ## Ways to contribute
+ 
+-- **Report a bug** or **request a feature** through the
++* **Report a bug** or **request a feature** through the
+   [issue forms](https://github.com/onix-labs/onixlabs-studio/issues/new/choose). Search first — the
+   answer may already be in an issue.
+-- **Ask a question** in [Discussions](https://github.com/onix-labs/onixlabs-studio/discussions).
+-- **Report a vulnerability** privately — see [SECURITY.md](SECURITY.md). Never in a public issue.
+-- **Send a pull request.** For anything larger than a small fix, open an issue first so the approach
++* **Ask a question** in [Discussions](https://github.com/onix-labs/onixlabs-studio/discussions).
++* **Report a vulnerability** privately — see [SECURITY.md](SECURITY.md). Never in a public issue.
++* **Send a pull request.** For anything larger than a small fix, open an issue first so the approach
+   can be agreed before the work is done.
+ 
+@@ -24,6 +24,6 @@
+ ## Getting set up
+ 
+-- **Node.js 24** — the exact version is in `.nvmrc` (`nvm use`). Older majors are not supported.
+-- Platform build tools for native modules: `node-pty` is rebuilt against Electron on install.
++* **Node.js 24** — the exact version is in `.nvmrc` (`nvm use`). Older majors are not supported.
++* Platform build tools for native modules: `node-pty` is rebuilt against Electron on install.
+ 
+ ```bash
+@@ -79,8 +79,8 @@
+ ```
+ 
+-- **type** — one of `feat`, `fix`, `perf`, `refactor`, `chore`, `docs`, `test`, `build`, `ci`.
+-- **scope** — the area touched, lower-case: a feature (`agent`, `dock`, `plugins`, `workspace`,
++* **type** — one of `feat`, `fix`, `perf`, `refactor`, `chore`, `docs`, `test`, `build`, `ci`.
++* **scope** — the area touched, lower-case: a feature (`agent`, `dock`, `plugins`, `workspace`,
+   `terminal`, `lsp`, `git`, `shell`, `settings`, …) or `repo` for repository plumbing. Optional.
+-- **subject** — lower-case, no trailing full stop, and written as a statement of the behaviour after
++* **subject** — lower-case, no trailing full stop, and written as a statement of the behaviour after
+   the change rather than a description of the edit. `fix(dock): a collapsed gutter keeps its width`
+   says what a reader gains; `fix(dock): update gutter css` does not.
+@@ -93,15 +93,15 @@
+ The full conventions are on the wiki; the ones that most often come up in review:
+ 
+-- **TypeScript is strict** — every member has an explicit access modifier, every parameter, return and
++* **TypeScript is strict** — every member has an explicit access modifier, every parameter, return and
+   local is typed, and `any` does not appear. Every member, including private ones, has TSDoc that says
+   what it is for.
+-- **Angular** — standalone components, signals and `computed`, `OnPush`, `inject()`, built-in control
++* **Angular** — standalone components, signals and `computed`, `OnPush`, `inject()`, built-in control
+   flow. Feature templates use the shared **control atoms** (`app-button`, `app-input`, …) and never a
+   raw `<button>` or `<input>`.
+-- **Architecture invariants** — `shared` never names a feature; a feature imports only `@shared` and
++* **Architecture invariants** — `shared` never names a feature; a feature imports only `@shared` and
+   `@features`; new tab views register through a descriptor plus one line in `config.ts`. The renderer
+   never touches Node directly — everything crosses the Bridge IPC.
+-- **Comments say why**, not what. No commented-out code, no untracked `TODO`s.
+-- **Tests** are Vitest, AAA-structured, named `method_condition_expectation`, and exercise behaviour
++* **Comments say why**, not what. No commented-out code, no untracked `TODO`s.
++* **Tests** are Vitest, AAA-structured, named `method_condition_expectation`, and exercise behaviour
+   through the public API.
+ 
+@@ -112,8 +112,8 @@
+ must move with it, in the same PR:
+ 
+-- **Minor** — the contract only grows: a new optional field, a new contribution point, a new
++* **Minor** — the contract only grows: a new optional field, a new contribution point, a new
+   provisioning kind. Every manifest written against the previous version still validates and still
+   means what it meant.
+-- **Major** — an existing field changes meaning, is removed, or becomes required. Plugins written for
++* **Major** — an existing field changes meaning, is removed, or becomes required. Plugins written for
+   the old major are refused by the new one.
+ 

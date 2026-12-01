@@ -1,0 +1,7 @@
+Index: torture/emphasis-variants
+===================================================================
+--- torture/emphasis-variants	as written
++++ torture/emphasis-variants	as saved
+@@ -1,1 +1,1 @@
+-*star* _underscore_ **strong** __strong__ ***both*** ~~gone~~ ~single~ snake_case_word 2*3*4
++*star* _underscore_ **strong** __strong__ ***both*** ~~gone~~ ~~single~~ snake\_case\_word 2*3*4

@@ -1,0 +1,10 @@
+Index: torture/autolinks-and-images
+===================================================================
+--- torture/autolinks-and-images	as written
++++ torture/autolinks-and-images	as saved
+@@ -1,3 +1,3 @@
+-Visit <https://example.com> or https://bare.example.com or <me@example.com>.
++Visit <https://example.com> or <https://bare.example.com> or <me@example.com>.
+ 
+-![alt *text*](a%20b.png "Title")
++![alt text](a%20b.png "Title")

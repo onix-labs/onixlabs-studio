@@ -1,0 +1,115 @@
+Index: docs/releases/2026.1.0-beta.12.md
+===================================================================
+--- docs/releases/2026.1.0-beta.12.md	as written
++++ docs/releases/2026.1.0-beta.12.md	as saved
+@@ -5,5 +5,5 @@
+ **Commits:** 86 total, 85 excluding merges
+ 
+----
++***
+ 
+ ## Summary
+@@ -38,5 +38,5 @@
+ the System Monitor is a tabbed dashboard.
+ 
+----
++***
+ 
+ ## Installing and setup
+@@ -48,5 +48,5 @@
+ | `c6d1bc6c` | The plugin catalogue can list several releases of a plugin, and each build installs the newest one it can run ([#1525](https://github.com/onix-labs/onixlabs-studio/pull/1525))                                                                                                                                                                                                                                                            |
+ 
+----
++***
+ 
+ ## The dock
+@@ -68,5 +68,5 @@
+ and each starts from its built-in arrangement. Workspaces keep theirs.
+ 
+----
++***
+ 
+ ## Folder trust
+@@ -84,5 +84,5 @@
+ | `b24244ab` | A **Not Trusted** chip in the status strip says why panels are empty, and asks again when clicked; the disk itself and your home folder cannot be trusted ([#1506](https://github.com/onix-labs/onixlabs-studio/pull/1506))                                                                                                                                                     |
+ 
+----
++***
+ 
+ ## Notifications
+@@ -97,5 +97,5 @@
+ | `a86a4ea6` | Image downloads that finish or fail, and a container engine that stops or starts, say so ([#1512](https://github.com/onix-labs/onixlabs-studio/pull/1512))                                                                                                                                                                                                                                                                                  |
+ 
+----
++***
+ 
+ ## Agents
+@@ -106,5 +106,5 @@
+ | `8bf1a370` | Quick response row menus open on click and no longer stack up ([#1473](https://github.com/onix-labs/onixlabs-studio/pull/1473)); deleting or saving a quick response keeps the panel open, and saving with Enter no longer sends a reply ([#1474](https://github.com/onix-labs/onixlabs-studio/pull/1474))                                                                                                                       |
+ 
+----
++***
+ 
+ ## Source control
+@@ -116,5 +116,5 @@
+ | `5f84f6ee` | A Git operation that fails because your SSH key has a passphrase, or SSH does not know the server yet, says so and offers the command that fixes it, with Copy ([#1545](https://github.com/onix-labs/onixlabs-studio/pull/1545))                                                                 |
+ 
+----
++***
+ 
+ ## Languages, debugging and the editor
+@@ -128,5 +128,5 @@
+ | `f380daab` | C# errors keep up as projects change, and Solution Explorer spinners no longer stick ([#1478](https://github.com/onix-labs/onixlabs-studio/pull/1478))                                                                                                                                                                                                                                                               |
+ 
+----
++***
+ 
+ ## Database Explorer
+@@ -136,5 +136,5 @@
+ | `93c76c05` | A Plan tab beside Results and Messages shows a query's plan as a tree table or the raw plan, and SQL Server can explain queries ([#1539](https://github.com/onix-labs/onixlabs-studio/pull/1539)) |
+ 
+----
++***
+ 
+ ## Workspace and interface
+@@ -154,5 +154,5 @@
+ | `b80e1711` | The interface is being translated into French, Spanish and German ([#1523](https://github.com/onix-labs/onixlabs-studio/pull/1523)), Simplified Chinese and Arabic ([#1527](https://github.com/onix-labs/onixlabs-studio/pull/1527)); released builds stay in English, without the setting, until it is complete ([#1530](https://github.com/onix-labs/onixlabs-studio/pull/1530)) |
+ 
+----
++***
+ 
+ ## Plugins
+@@ -160,21 +160,21 @@
+ These releases come in with this beta. Install or update them from the Plugin Manager.
+ 
+-- **claude-harness 0.22.0** can be kept from an untrusted folder's own settings, hooks and tool
++* **claude-harness 0.22.0** can be kept from an untrusted folder's own settings, hooks and tool
+   servers ([#1520](https://github.com/onix-labs/onixlabs-studio/pull/1520),
+   [#1547](https://github.com/onix-labs/onixlabs-studio/pull/1547)).
+-- **git 0.10.0** (Delete Merged Branches,
++* **git 0.10.0** (Delete Merged Branches,
+   [#1541](https://github.com/onix-labs/onixlabs-studio/pull/1541),
+   [#1549](https://github.com/onix-labs/onixlabs-studio/pull/1549)) and **git 0.11.0** (locked SSH
+   keys and unknown SSH hosts, [#1545](https://github.com/onix-labs/onixlabs-studio/pull/1545)).
+-- **docker-engine 30.4.0** and **podman-engine 7.4.0** give the container
++* **docker-engine 30.4.0** and **podman-engine 7.4.0** give the container
+   notifications their names, images, exit codes and Compose projects, so a clean exit reads as
+   finished rather than as an error
+   ([#1512](https://github.com/onix-labs/onixlabs-studio/pull/1512),
+   [#1579](https://github.com/onix-labs/onixlabs-studio/pull/1579)).
+-- **go-tests 0.2.0** debugs a Go test from the Tests panel
++* **go-tests 0.2.0** debugs a Go test from the Tests panel
+   ([#1529](https://github.com/onix-labs/onixlabs-studio/pull/1529),
+   [#1579](https://github.com/onix-labs/onixlabs-studio/pull/1579)). It needs plugin API 1.30: beta.11
+   and later install it, and beta.10 and older no longer list Go Tests.
+-- **Live Server 0.1.0**, its first release: Open with Live Server
++* **Live Server 0.1.0**, its first release: Open with Live Server
+   ([#1526](https://github.com/onix-labs/onixlabs-studio/pull/1526),
+   [#1579](https://github.com/onix-labs/onixlabs-studio/pull/1579)).
+@@ -183,5 +183,5 @@
+ Claude in the Plugin Manager to use agents and Scan with AI there.
+ 
+----
++***
+ 
+ ## Build and CI

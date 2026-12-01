@@ -1,0 +1,77 @@
+Index: docs/releases/2026.1.0-beta.11.md
+===================================================================
+--- docs/releases/2026.1.0-beta.11.md	as written
++++ docs/releases/2026.1.0-beta.11.md	as saved
+@@ -5,5 +5,5 @@
+ **Commits:** 45 total, 45 excluding merges
+ 
+----
++***
+ 
+ ## Summary
+@@ -30,5 +30,5 @@
+ once.
+ 
+----
++***
+ 
+ ## Setup and plugins
+@@ -44,5 +44,5 @@
+ | `eefc948f` | xUnit projects under Microsoft.Testing.Platform ask for xUnit's own TRX report ([#1412](https://github.com/onix-labs/onixlabs-studio/pull/1412))                                                                                                                                                                   |
+ 
+----
++***
+ 
+ ## Agents
+@@ -60,5 +60,5 @@
+ | `713a1d59` | The agent tool strip drops its dividers ([#1463](https://github.com/onix-labs/onixlabs-studio/pull/1463)); markdown in your own message tints its bubble ([#1460](https://github.com/onix-labs/onixlabs-studio/pull/1460)); a question card's checkboxes are no longer clipped ([#1461](https://github.com/onix-labs/onixlabs-studio/pull/1461)) |
+ 
+----
++***
+ 
+ ## Source control
+@@ -70,5 +70,5 @@
+ | `1bbde3b1` | Merged local branches are dimmed and tagged Merged, and branches whose upstream is gone are marked ([#1443](https://github.com/onix-labs/onixlabs-studio/pull/1443))    |
+ 
+----
++***
+ 
+ ## Database Explorer
+@@ -80,5 +80,5 @@
+ | `81a31669` | Export results to Markdown, and copy selected rows as tab-separated text ([#1425](https://github.com/onix-labs/onixlabs-studio/pull/1425))                  |
+ 
+----
++***
+ 
+ ## Languages, debugging and the editor
+@@ -96,5 +96,5 @@
+ | `825d911c` | Every editor shortcut comes from the one keybindings registry ([#1444](https://github.com/onix-labs/onixlabs-studio/pull/1444))                               |
+ 
+----
++***
+ 
+ ## Workspace and interface
+@@ -108,5 +108,5 @@
+ | `db25ade5` | A toast's actions wrap instead of spilling outside it ([#1459](https://github.com/onix-labs/onixlabs-studio/pull/1459))                      |
+ 
+----
++***
+ 
+ ## Plugins
+@@ -114,7 +114,7 @@
+ These releases come in with this beta. Install or update them from the Plugin Manager.
+ 
+-- **claude-harness 0.21.0** adds the Certificate Checks permission and tells the agent when Go
++* **claude-harness 0.21.0** adds the Certificate Checks permission and tells the agent when Go
+   tools cannot verify TLS ([#1470](https://github.com/onix-labs/onixlabs-studio/pull/1470)).
+-- Released since beta.10 ([#1449](https://github.com/onix-labs/onixlabs-studio/pull/1449)):
++* Released since beta.10 ([#1449](https://github.com/onix-labs/onixlabs-studio/pull/1449)):
+   **claude-harness 0.20.0** (excluded commands; an explicit Allowed opens Local Network and Docker
+   Socket under Prompt All), **git 0.9.0**, **github 0.7.0** (agents edit issues and pull requests),
+@@ -125,5 +125,5 @@
+ Claude in the Plugin Manager to get Certificate Checks.
+ 
+----
++***
+ 
+ ## Build and CI

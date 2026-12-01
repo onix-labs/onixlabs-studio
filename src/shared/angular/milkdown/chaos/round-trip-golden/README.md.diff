@@ -1,0 +1,32 @@
+Index: README.md
+===================================================================
+--- README.md	as written
++++ README.md	as saved
+@@ -1,3 +1,3 @@
+-![ONIX Labs](https://raw.githubusercontent.com/onix-labs/onixlabs-website/refs/heads/main/OnixLabs.Web/wwwroot/onixlabs/images/logo/logo-full-light.svg 'ONIX Labs')
++![ONIX Labs](https://raw.githubusercontent.com/onix-labs/onixlabs-website/refs/heads/main/OnixLabs.Web/wwwroot/onixlabs/images/logo/logo-full-light.svg "ONIX Labs")
+ 
+ # ONIXLabs Studio
+@@ -121,8 +121,8 @@
+ coming rather than discovering it missing:
+ 
+-- **Container logs and shells** — reading a container's output and opening a shell inside it.
+-- **Cluster orchestration** — a view over deployed workloads, their health, and their logs.
+-- **A database explorer** — connections, schema browsing, and queries with results in a grid.
+-- **Signed releases** — until then, macOS and Windows will warn on first launch.
++* **Container logs and shells** — reading a container's output and opening a shell inside it.
++* **Cluster orchestration** — a view over deployed workloads, their health, and their logs.
++* **A database explorer** — connections, schema browsing, and queries with results in a grid.
++* **Signed releases** — until then, macOS and Windows will warn on first launch.
+ 
+ > [!WARNING]
+@@ -154,7 +154,7 @@
+ ### Prerequisites
+ 
+-- **Node.js 24** (the exact version is in `.nvmrc`) and npm.
++* **Node.js 24** (the exact version is in `.nvmrc`) and npm.
+ 
+-- Platform build tools for native modules — `node-pty` is rebuilt against Electron on install (via
++* Platform build tools for native modules — `node-pty` is rebuilt against Electron on install (via
+   `electron-rebuild`).
+ 
