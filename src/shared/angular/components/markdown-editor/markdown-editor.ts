@@ -771,6 +771,12 @@ export class MarkdownEditor implements AfterViewInit, OnChanges, OnDestroy {
             this.zone.run((): void => this.stateChange.emit(state));
           }
         },
+        reorderDeclined: (reason: string, failure?: string): void =>
+          this.log.debug(
+            'MarkdownEditor',
+            `Block drag left to the drop line: ${reason}`,
+            ...(failure === undefined ? [] : [failure]),
+          ),
         monaco: this.monaco,
         highlighter: this.highlighter,
         assist: {
@@ -1373,13 +1379,13 @@ export class MarkdownEditor implements AfterViewInit, OnChanges, OnDestroy {
   }
 
   /**
-   * Normalises a serialisation's trailing blank lines to a single newline, so two serialisations can
-   * be compared for edits that markdown can actually represent.
+   * Normalises a serialisation's trailing blank lines to a single line ending, so two serialisations
+   * can be compared for edits that markdown can actually represent. A CRLF file's are CRLF.
    * @param markdown The serialised markdown.
-   * @returns Returns the markdown with trailing newlines collapsed.
+   * @returns Returns the markdown with trailing line endings collapsed.
    */
   private withoutTrailingBlank(markdown: string): string {
-    return markdown.replace(/\n+$/, '\n');
+    return markdown.replace(/(?:\r?\n)+$/, '\n');
   }
 
   /**

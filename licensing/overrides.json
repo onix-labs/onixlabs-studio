@@ -12,6 +12,11 @@
     "BlueOak-1.0.0"
   ],
   "elections": {
+    "format": {
+      "licence": "MIT",
+      "offered": "(MIT)",
+      "reason": "Names MIT in the old licenses array, which reads as (MIT); there is nothing else to choose. Bundled through remark-frontmatter (fault)."
+    },
     "dompurify": {
       "licence": "Apache-2.0",
       "offered": "(MPL-2.0 OR Apache-2.0)",
@@ -32,6 +37,11 @@
     "khroma": {
       "licence": "MIT",
       "reason": "Its package.json has no license field; the licence file it ships is MIT."
+    },
+    "format": {
+      "standardText": true,
+      "copyright": "Copyright 2010 - 2014 Sami Samhuri",
+      "reason": "Ships no licence file; its package.json, readme and source say MIT. Bundled through remark-frontmatter (fault)."
     },
     "remark-math": {
       "standardText": true,

@@ -7,7 +7,11 @@ import type {
   HostingResponse,
   HostingResult,
 } from '@shared/api/hosting-protocol';
-import { HOSTING_OP_CAPABILITY, HOSTING_WRITE_OPS } from '@shared/api/hosting-protocol';
+import {
+  HOSTING_OP_CAPABILITY,
+  HOSTING_WRITE_OPS,
+  ISSUE_TYPE_NAME_LIMIT,
+} from '@shared/api/hosting-protocol';
 import { logger } from '@shared/electron/logger';
 import { hostingOpToolName } from '../hosting/hosting-write-gate';
 import type { AgentHosting, AgentRunContext } from './agent-provider';
@@ -32,6 +36,12 @@ interface HostingToolSpec {
    * Gets what the model is told the tool does.
    */
   readonly description: string;
+
+  /**
+   * Gets what the model is told about the tool's `type` parameter, which it has only where the plugin
+   * and the repository have issue types (#1634).
+   */
+  readonly typeHint?: string;
 }
 
 /**
@@ -47,7 +57,7 @@ const HOSTING_TOOLS: readonly HostingToolSpec[] = [
   {
     op: 'listIssues',
     description:
-      "List the repository's open issues, most recently updated first, with their labels, assignees and (shortened) bodies.",
+      "List the repository's open issues, most recently updated first, with their labels, assignees, type and (shortened) bodies.",
   },
   {
     op: 'listIssueComments',
@@ -56,7 +66,7 @@ const HOSTING_TOOLS: readonly HostingToolSpec[] = [
   },
   {
     op: 'listSubIssues',
-    description: "List an issue's sub-issues.",
+    description: "List an issue's sub-issues, with their types.",
   },
   {
     op: 'listCiRuns',
@@ -68,9 +78,15 @@ const HOSTING_TOOLS: readonly HostingToolSpec[] = [
       "List the labels the repository's issues and pull requests can carry. Choose from these when labelling.",
   },
   {
+    op: 'listIssueTypes',
+    description:
+      "List the types the repository's issues can be, such as Bug or Epic. Choose from these when setting an issue's type.",
+  },
+  {
     op: 'createIssue',
     description:
       'Open an issue in the repository. The body is markdown. The user may be asked to approve this first.',
+    typeHint: 'Pass type to set its type (see hosting_list_issue_types).',
   },
   {
     op: 'commentOnIssue',
@@ -86,6 +102,8 @@ const HOSTING_TOOLS: readonly HostingToolSpec[] = [
     op: 'updateIssue',
     description:
       "Edit an issue, or a pull request's issue side (they share a number): its title, body, labels, assignees or milestone. Only what you pass changes; labels and assignees are added or removed by name, never replaced. Labels must already exist (see hosting_list_labels). The user may be asked to approve this first.",
+    typeHint:
+      'Pass type to set its type by name (see hosting_list_issue_types), or null to clear it.',
   },
   {
     op: 'addSubIssue',
@@ -126,6 +144,12 @@ const EDIT_OPS: readonly HostingOp[] = [
   'removeSubIssue',
   'updatePullRequest',
 ];
+
+/**
+ * The operations that can name an issue's type, which only a plugin and repository with issue types
+ * take (#1634).
+ */
+const TYPED_OPS: readonly HostingOp[] = ['createIssue', 'updateIssue'];
 
 /**
  * Gets the operations a run is offered: those its repository allows and, for a write, only outside
@@ -174,6 +198,9 @@ export async function createHostingTools(context: AgentRunContext): Promise<Tool
     .regex(/^\d+$/)
     .describe('The CI run id, as listed.');
   const names: ReturnType<typeof z.array> = z.array(z.string().min(1)).min(1);
+  // Only a plugin and repository with issue types are offered the parameter (#1634), so an agent is
+  // not invited to name a type that cannot be set.
+  const typed: boolean = hosting.capabilities.includes('issueTypes');
   const schemas: Readonly<Record<HostingOp, ReturnType<typeof z.object> | undefined>> = {
     initialize: undefined,
     authStatus: undefined,
@@ -190,9 +217,20 @@ export async function createHostingTools(context: AgentRunContext): Promise<Tool
     listSubIssues: z.object({ issue }),
     listCiRuns: z.object({}),
     listLabels: z.object({}),
+    listIssueTypes: z.object({}),
     createIssue: z.object({
       title: z.string().min(1).describe("The issue's title."),
       body: z.string().optional().describe("The issue's body, as markdown."),
+      ...(typed
+        ? {
+            type: z
+              .string()
+              .min(1)
+              .max(ISSUE_TYPE_NAME_LIMIT)
+              .optional()
+              .describe("The issue's type, by name, such as Epic. It must already exist."),
+          }
+        : {}),
     }),
     commentOnIssue: z.object({
       issue,
@@ -222,6 +260,19 @@ export async function createHostingTools(context: AgentRunContext): Promise<Tool
         .nullable()
         .optional()
         .describe("The milestone's title to set, or null to clear it."),
+      ...(typed
+        ? {
+            type: z
+              .string()
+              .min(1)
+              .max(ISSUE_TYPE_NAME_LIMIT)
+              .nullable()
+              .optional()
+              .describe(
+                'The type to set, by name, such as Epic, or null to clear it. It must already exist.',
+              ),
+          }
+        : {}),
     }),
     addSubIssue: z.object({
       issue: issue.describe('The parent issue.'),
@@ -264,7 +315,7 @@ export async function createHostingTools(context: AgentRunContext): Promise<Tool
       continue;
     }
     tools[hostingOpToolName(spec.op)] = tool({
-      description: `${spec.description} (${hosting.provider}: ${hosting.repository.owner}/${hosting.repository.name})`,
+      description: `${spec.description}${typed && spec.typeHint !== undefined ? ` ${spec.typeHint}` : ''} (${hosting.provider}: ${hosting.repository.owner}/${hosting.repository.name})`,
       inputSchema,
       execute: (args: Record<string, unknown>): Promise<string> =>
         runHostingTool(hosting, spec.op, args),
@@ -285,6 +336,15 @@ export async function runHostingTool(
   op: HostingOp,
   args: Record<string, unknown>,
 ): Promise<string> {
+  // A plugin or repository without issue types is offered no type parameter (#1634); one passed
+  // anyway is refused here in plain words, rather than as a capability's name from the host.
+  if (
+    TYPED_OPS.includes(op) &&
+    args['type'] !== undefined &&
+    !hosting.capabilities.includes('issueTypes')
+  ) {
+    return `${hosting.provider} did not do it: issue types are not supported for ${hosting.repository.owner}/${hosting.repository.name}, by the repository or by the installed ${hosting.provider} plugin. Leave the type out, and tell the user it needs setting by hand.`;
+  }
   const params: HostingParams<typeof op> = {
     repository: hosting.repository,
     ...args,
@@ -332,12 +392,15 @@ export function hostingPromptAppendix(context: AgentRunContext): string {
   return [
     `This workspace's repository is ${owner}/${name} on ${host}, served by Studio's ${hosting.provider} plugin. You have these tools for it:`,
     ...offered.map((spec: HostingToolSpec): string => `- ${hostingOpToolName(spec.op)}`),
-    `For these operations, use these tools rather than a command-line tool (such as the host's own CLI) or the web API: Studio asks the user before anything is changed on ${hosting.provider}, keeps a record, and applies the user's own sign-in. For anything they do not cover — releases, wikis, repository settings and the like — use your other tools as usual.`,
+    `For these operations, use these tools rather than a command-line tool (such as the host's own CLI) or the web API: Studio asks the user before anything is changed on ${hosting.provider}, keeps a record, and applies the user's own sign-in.`,
+    // An agent told to "use your other tools" for the rest changed the host through its CLI unasked
+    // (#1634). Reading stays free; a change the tools cannot make is the user's to allow.
+    `To read something they do not cover, use your other tools as usual. To change something on ${hosting.provider} they do not cover (releases, wikis, repository settings and the like), ask the user before using a command-line tool or the web API.`,
     // Every edit an agent once reached for the CLI to make (#1156), named, so the gap it remembers is
     // not assumed to still be there.
     ...(offered.some((spec: HostingToolSpec): boolean => EDIT_OPS.includes(spec.op))
       ? [
-          'Editing issues and pull requests is covered too: titles, bodies, labels, assignees, milestones, sub-issues and drafts all go through these tools.',
+          `Editing issues and pull requests is covered too: titles, bodies, labels, assignees, milestones, sub-issues${offered.some((spec: HostingToolSpec): boolean => spec.op === 'listIssueTypes') ? ', issue types' : ''} and drafts all go through these tools.`,
         ]
       : []),
     // The user keeps agents off the host's CLI (#853): said up front, so the agent does not try it and

@@ -89,8 +89,8 @@ describe('MarkdownEditor', () => {
     globalRef.ResizeObserver ??= StubObserver;
     globalRef.IntersectionObserver ??= StubObserver;
 
-    // jsdom's Range has no client-rect geometry; the virtual-cursor plugin asks for it whenever the
-    // selection moves with focus. Empty rects keep it happy without layout.
+    // jsdom's Range has no client-rect geometry; ProseMirror asks for it as it places or scrolls to
+    // the selection. Empty rects keep it happy without layout.
     Object.assign(Range.prototype, {
       getClientRects: (): DOMRectList => [] as unknown as DOMRectList,
       getBoundingClientRect: (): DOMRect => new DOMRect(0, 0, 0, 0),
@@ -368,15 +368,36 @@ describe('MarkdownEditor', () => {
   });
 
   it('boot_withNormalisingContent_doesNotReportAFalseEdit', async () => {
-    // Parsing `- one` restyles the marker to `* one`. The debounced init update carries that
-    // normalised serialisation after creation; reporting it would falsely dirty the document and
+    // Parsing collapses the blank lines between the paragraphs. The debounced init update carries
+    // that normalised serialisation after creation; reporting it would falsely dirty the document and
     // rewrite the file on a no-edit save.
-    const { fixture, contentChanges } = await bootEditor('- one\n- two\n');
+    const { fixture, contentChanges } = await bootEditor('one\n\n\n\ntwo\n\n- three\n');
     await afterDebounce();
     expect(contentChanges).toEqual([]);
     // The editor appends an empty trailing paragraph below the list (the click target below the
     // content), which serialises as a trailing blank line; the content itself must be unchanged.
-    expect(fixture.componentInstance.getMarkdown().trimEnd()).toBe('* one\n* two');
+    expect(fixture.componentInstance.getMarkdown().trimEnd()).toBe('one\n\ntwo\n\n- three');
+    fixture.destroy();
+  });
+
+  it('boot_aCrlfFileEndingInAList_doesNotReportAFalseEdit (#1608)', async () => {
+    // The trailing paragraph's blank line is a CRLF one in a CRLF file, and is plumbing all the same.
+    const { fixture, contentChanges } = await bootEditor('one\r\n\r\n- two\r\n');
+    await afterDebounce();
+    expect(contentChanges).toEqual([]);
+    fixture.destroy();
+  });
+
+  it('edit_inACrlfFile_reportsTheFileWithItsLineEndingsAndConventions (#1608)', async () => {
+    const source: string = 'intro\r\n\r\n- one\r\n- two\r\n\r\n---\r\n\r\nend\r\n';
+    const { fixture, contentChanges } = await bootEditor(source);
+    fixture.componentInstance.getCrepe()?.editor.action((ctx: Ctx): void => {
+      const view: EditorView = ctx.get(editorViewCtx);
+      view.dispatch(view.state.tr.insertText('!', 'intro'.length + 1));
+    });
+    fixture.componentInstance.flushPendingEdit();
+
+    expect(contentChanges).toEqual([source.replace('intro', 'intro!')]);
     fixture.destroy();
   });
 
@@ -416,7 +437,7 @@ describe('MarkdownEditor', () => {
 
   it('flushPendingEdit_withNothingTyped_reportsNothing', async () => {
     // Content the parse normalises is no edit, early or late.
-    const { fixture, contentChanges } = await bootEditor('- one\n- two\n');
+    const { fixture, contentChanges } = await bootEditor('one\n\n\n\ntwo\n\n- three\n');
 
     fixture.componentInstance.flushPendingEdit();
     await afterDebounce();
@@ -708,6 +729,83 @@ describe('MarkdownEditor', () => {
 
       expect(fixture.componentInstance.getMarkdown()).toContain('changed');
       fixture.destroy();
+    });
+  });
+
+  describe('block edits survive a save and reopen (#1608)', () => {
+    /**
+     * Opens a block's text editor as a click on the rendered block does, types the new text into it,
+     * and leaves it, which saves it.
+     * @param fixture The booted editor.
+     * @param blockSelector The rendered block.
+     * @param editorSelector The block's text editor.
+     * @param value The text to type.
+     */
+    function editBlock(
+      fixture: ComponentFixture<MarkdownEditor>,
+      blockSelector: string,
+      editorSelector: string,
+      value: string,
+    ): void {
+      const host: HTMLElement = fixture.nativeElement as HTMLElement;
+      host
+        .querySelector(blockSelector)
+        ?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+      const editor: HTMLTextAreaElement | null = host.querySelector(editorSelector);
+      if (editor === null) {
+        throw new Error('The block did not open for editing');
+      }
+      editor.value = value;
+      editor.dispatchEvent(new FocusEvent('blur'));
+    }
+
+    it('mermaidEdit_isSaved_andTheReopenedDocumentHoldsIt', async () => {
+      const source: string = 'intro\n\n```mermaid\ngraph TD\n  A --> B\n```\n\noutro\n';
+      const { fixture, contentChanges } = await bootEditor(source);
+
+      editBlock(
+        fixture,
+        '.mermaid-block.rendered',
+        'textarea.mermaid-editor',
+        'graph TD\n  A --> C',
+      );
+
+      const saved: string = 'intro\n\n```mermaid\ngraph TD\n  A --> C\n```\n\noutro\n';
+      expect(contentChanges).toEqual([saved]);
+      // The edit is in the document, not only on the screen: serialised afresh, it is still there.
+      expect(fixture.componentInstance.getMarkdown()).toBe(saved);
+      fixture.destroy();
+
+      const reopened: Awaited<ReturnType<typeof bootEditor>> = await bootEditor(saved);
+      const host: HTMLElement = reopened.fixture.nativeElement as HTMLElement;
+      expect(host.querySelector('.mermaid-block')?.getAttribute('data-value')).toBe(
+        'graph TD\n  A --> C',
+      );
+      expect(reopened.fixture.componentInstance.getMarkdown()).toBe(saved);
+      reopened.fixture.destroy();
+    });
+
+    it('htmlImageEdit_isSaved_andTheReopenedDocumentHoldsIt', async () => {
+      const source: string = 'intro\n\n<img src="pic.png" width="100">\n\noutro\n';
+      const { fixture, contentChanges } = await bootEditor(source);
+
+      editBlock(
+        fixture,
+        '.html-image-block.rendered',
+        'textarea.html-image-editor',
+        '<img src="pic.png" width="240">',
+      );
+
+      const saved: string = 'intro\n\n<img src="pic.png" width="240">\n\noutro\n';
+      expect(contentChanges).toEqual([saved]);
+      expect(fixture.componentInstance.getMarkdown()).toBe(saved);
+      fixture.destroy();
+
+      const reopened: Awaited<ReturnType<typeof bootEditor>> = await bootEditor(saved);
+      const host: HTMLElement = reopened.fixture.nativeElement as HTMLElement;
+      expect(host.querySelector('.html-image-block img')?.getAttribute('width')).toBe('240');
+      expect(reopened.fixture.componentInstance.getMarkdown()).toBe(saved);
+      reopened.fixture.destroy();
     });
   });
 

@@ -7,6 +7,7 @@ import {
   wrapInBulletListCommand,
 } from '@milkdown/preset-commonmark';
 import { insertTableCommand } from '@milkdown/preset-gfm';
+import type { Node as ProseMirrorNode } from '@milkdown/kit/prose/model';
 import { AllSelection } from '@milkdown/kit/prose/state';
 import type { EditorView } from '@milkdown/kit/prose/view';
 import { callCommand } from '@milkdown/utils';
@@ -128,6 +129,17 @@ describe('markdown features', () => {
     it('roundTrips_headings_unchanged', async () => {
       await expectRoundTrip('# One\n\n###### Six\n');
     });
+
+    it('roundTrips_underlinedHeadings_keepingTheUnderline (#1608)', async () => {
+      await expectRoundTrip(
+        'Title\n=====\n\nPart\n----\n\n### Three\n',
+        'Title\n=====\n\nPart\n----\n\n### Three\n',
+      );
+    });
+
+    it('roundTrips_closedAtxHeadings_keepingTheClosingHashes (#1608)', async () => {
+      await expectRoundTrip('# One #\n\n## Two ##\n');
+    });
   });
 
   describe('paragraphs and inline marks', () => {
@@ -158,8 +170,11 @@ describe('markdown features', () => {
       });
     });
 
-    it('roundTrips_aDivider_toTheCanonicalStarForm', async () => {
-      await expectRoundTrip('above\n\n---\n\nbelow\n', 'above\n\n***\n\nbelow\n');
+    it('roundTrips_aDivider_inTheFilesOwnForm (#1608)', async () => {
+      await expectRoundTrip('above\n\n---\n\nbelow\n');
+      await expectRoundTrip('above\n\n***\n\nbelow\n');
+      await expectRoundTrip('above\n\n* * *\n\nbelow\n');
+      await expectRoundTrip('above\n\n_____\n\nbelow\n');
     });
   });
 
@@ -184,10 +199,21 @@ describe('markdown features', () => {
       });
     });
 
-    it('roundTrips_lists_toTheCanonicalStarBullets', async () => {
-      await expectRoundTrip('- one\n- two\n', '* one\n* two\n');
+    it('roundTrips_lists_withTheFilesOwnBullets (#1608)', async () => {
+      await expectRoundTrip('- one\n- two\n');
+      await expectRoundTrip('* one\n* two\n');
+      await expectRoundTrip('+ one\n+ two\n');
       await expectRoundTrip('1. first\n2. second\n');
-      await expectRoundTrip('- [ ] open\n- [x] done\n', '* [ ] open\n* [x] done\n');
+      await expectRoundTrip('- [ ] open\n- [x] done\n');
+    });
+
+    it('roundTrips_orderedLists_withTheFilesOwnNumberingAndDelimiter (#1608)', async () => {
+      await expectRoundTrip('1. first\n1. second\n1. third\n');
+      await expectRoundTrip('1) first\n2) second\n');
+    });
+
+    it('roundTrips_aDashListBesideADashDivider_unchanged (#1608)', async () => {
+      await expectRoundTrip('- one\n- two\n\n---\n\n- three\n');
     });
 
     it('roundTrips_aNestedList_unchanged', async () => {
@@ -245,6 +271,10 @@ describe('markdown features', () => {
       await expectRoundTrip('```ts\nconst a = 1;\n```\n');
     });
 
+    it('roundTrips_aTildeFence_keepingItsTildes (#1608)', async () => {
+      await expectRoundTrip('~~~ts\nconst a = 1;\n~~~\n');
+    });
+
     it('roundTrips_aFenceContainingBackticks_byExtendingTheOuterFence', async () => {
       // The data-loss class: a fence whose body itself holds a three-backtick fence must serialise
       // with a longer outer fence and survive a reopen byte-for-byte.
@@ -262,6 +292,10 @@ describe('markdown features', () => {
     it('roundTrips_inlineAndBlockMath_unchanged', async () => {
       await expectRoundTrip('Euler: $e^{i\\pi} = -1$\n');
       await expectRoundTrip('$$\nx^2\n$$\n');
+    });
+
+    it('roundTrips_aLatexFence_asAFenceRatherThanAMathBlock (#1608)', async () => {
+      await expectRoundTrip('```latex\nx^2\n```\n');
     });
   });
 
@@ -330,16 +364,18 @@ describe('markdown features', () => {
       });
     });
 
-    it('roundTrips_anAlert_toTheUnescapedCanonicalForm', async () => {
+    it('roundTrips_anAlert_unescapedAndAsWritten (#1608)', async () => {
       // The marker must stay `[!NOTE]` — the escaped `\[!NOTE]` reads as literal text on GitHub —
-      // and the body must not grow blank quote lines with each open/save cycle.
-      await expectRoundTrip('> [!NOTE]\n> Useful context.\n', '> [!NOTE]\n>\n> Useful context.\n');
+      // and the body must not grow blank quote lines with each open/save cycle: an alert written
+      // with its body on the next line keeps it there, and one written with a blank line keeps that.
+      await expectRoundTrip('> [!NOTE]\n> Useful context.\n');
+      await expectRoundTrip('> [!NOTE]\n>\n> Useful context.\n');
+      await expectRoundTrip('> [!NOTE]\n> Useful *context*\n> over two lines.\n');
     });
 
     it('roundTrips_everyAlertType_withItsMarkerIntact', async () => {
       for (const type of ['NOTE', 'TIP', 'IMPORTANT', 'WARNING', 'CAUTION']) {
-        const serialised: string = await serialize(`> [!${type}]\n> Body.\n`);
-        expect(serialised).toBe(`> [!${type}]\n>\n> Body.\n`);
+        await expectRoundTrip(`> [!${type}]\n> Body.\n`);
       }
     });
   });
@@ -424,6 +460,214 @@ describe('markdown features', () => {
 
     it('roundTrips_theColourCode_unchanged', async () => {
       await expectRoundTrip('Use `#ff8800` here\n');
+    });
+  });
+
+  describe('front matter (#1608)', () => {
+    it('roundTrips_yamlFrontMatter_byteForByte', async () => {
+      await expectRoundTrip('---\ntitle: A page\ntags: [a, b]\n---\n\n# Heading\n');
+      await expectRoundTrip('---\ntitle: x\n---\n# Straight after\n');
+      await expectRoundTrip('---\n---\n\nEmpty front matter.\n');
+    });
+
+    it('roundTrips_tomlFrontMatter_byteForByte', async () => {
+      await expectRoundTrip('+++\ntitle = "A page"\n+++\n\nBody.\n');
+    });
+
+    it('renders_frontMatter_asAQuietBlockOfItsText', async () => {
+      await withEditor('---\ntitle: x\n---\n\nBody\n', ({ root }): void => {
+        const block: Element | null = root.querySelector(
+          'pre.front-matter[data-front-matter="yaml"]',
+        );
+        expect(block?.textContent).toBe('title: x');
+        expect(root.querySelector('hr')).toBeNull();
+        expect(root.querySelector('h2')).toBeNull();
+      });
+    });
+
+    it('editingTheFrontMatter_writesTheEditBack', async () => {
+      await withEditor('---\ntitle: x\n---\n\nBody\n', (editor: BootedEditor): void => {
+        editor.crepe.editor.action((ctx: Ctx): void => {
+          const view: EditorView = ctx.get(editorViewCtx);
+          view.dispatch(view.state.tr.insertText('\ndraft: true', 1 + 'title: x'.length));
+        });
+        expect(editor.crepe.getMarkdown()).toBe('---\ntitle: x\ndraft: true\n---\n\nBody\n');
+      });
+    });
+
+    it('frontMatter_cannotBeMovedBelowAnotherBlock', async () => {
+      await withEditor('---\ntitle: x\n---\n\nBody\n', (editor: BootedEditor): void => {
+        editor.crepe.editor.action((ctx: Ctx): void => {
+          const view: EditorView = ctx.get(editorViewCtx);
+          const paragraph: ProseMirrorNode = view.state.schema.nodes['paragraph'].create(
+            null,
+            view.state.schema.text('Above'),
+          );
+          view.dispatch(view.state.tr.insert(0, paragraph));
+        });
+        expect(editor.crepe.getMarkdown()).toBe('---\ntitle: x\n---\n\nBody\n');
+      });
+    });
+    it('aFenceLineTypedIntoFrontMatter_isRefused', async () => {
+      // `---` on a line of its own would close the front matter early: on reopening, the rest would
+      // read as the document (and an underline under the line before it).
+      for (const [file, fence, expected] of [
+        ['---\ntitle: x\n---\n\nBody\n', '---', '---\ntitle: x\n---x\n---\n\nBody\n'],
+        ['+++\ntitle = "x"\n+++\n\nBody\n', '+++', '+++\ntitle = "x"\n+++x\n+++\n\nBody\n'],
+      ]) {
+        await withEditor(file, (editor: BootedEditor): void => {
+          editor.crepe.editor.action((ctx: Ctx): void => {
+            const view: EditorView = ctx.get(editorViewCtx);
+            const end: number = 1 + (view.state.doc.firstChild?.content.size ?? 0);
+            view.dispatch(view.state.tr.insertText(`\n${fence}\nmore: y`, end));
+            // A line that only starts with the fence is fine.
+            view.dispatch(view.state.tr.insertText(`\n${fence}x`, end));
+          });
+          expect(editor.crepe.getMarkdown()).toBe(expected);
+        });
+      }
+    });
+
+    it('frontMatterPastedMidDocument_becomesACodeBlockInItsLanguage', async () => {
+      await withEditor('Top\n\nBody\n', (editor: BootedEditor): void => {
+        editor.crepe.editor.action((ctx: Ctx): void => {
+          const view: EditorView = ctx.get(editorViewCtx);
+          const frontMatter: ProseMirrorNode = view.state.schema.nodes['front_matter'].create(
+            { kind: 'yaml' },
+            view.state.schema.text('pasted: true'),
+          );
+          view.dispatch(view.state.tr.insert(view.state.doc.content.size, frontMatter));
+        });
+        expect(editor.crepe.getMarkdown()).toBe('Top\n\nBody\n\n```yaml\npasted: true\n```\n');
+      });
+    });
+  });
+
+  describe("the file's own conventions (#1608)", () => {
+    /**
+     * Boots the editor with a file, types one character at the end of the paragraph holding the
+     * marker text, and returns what the editor would save.
+     * @param markdown The file.
+     * @param marker Text in the paragraph to edit.
+     * @returns Returns the saved text.
+     */
+    async function editOnce(markdown: string, marker: string): Promise<string> {
+      const editor: BootedEditor = await boot(markdown);
+      try {
+        editor.crepe.editor.action((ctx: Ctx): void => {
+          const view: EditorView = ctx.get(editorViewCtx);
+          let at: number | null = null;
+          view.state.doc.descendants((node: ProseMirrorNode, position: number): void => {
+            if (at === null && node.isText && node.text?.includes(marker) === true) {
+              at = position + (node.text?.indexOf(marker) ?? 0) + marker.length;
+            }
+          });
+          if (at === null) {
+            throw new Error(`No text ${marker}`);
+          }
+          view.dispatch(view.state.tr.insertText('!', at));
+        });
+        return editor.crepe.getMarkdown();
+      } finally {
+        await editor.dispose();
+      }
+    }
+
+    it('aDashCrlfFile_isUnchangedOutsideTheEditedLine', async () => {
+      const file: string = [
+        '---',
+        'title: Notes',
+        '---',
+        '',
+        'Intro',
+        '=====',
+        '',
+        '- one',
+        '- two',
+        '  - nested',
+        '',
+        '---',
+        '',
+        '~~~js',
+        'const a_b = 1;',
+        '~~~',
+        '',
+        'A snake_case word and __strong__ _em_.',
+        '',
+      ].join('\r\n');
+
+      expect(await editOnce(file, 'word')).toBe(file.replace('word', 'word!'));
+    });
+
+    it('aStarLfFile_isUnchangedOutsideTheEditedLine', async () => {
+      const file: string = '# Title\n\n* one\n* two\n\n***\n\n```js\nx\n```\n\nEnd\n';
+      expect(await editOnce(file, 'End')).toBe(file.replace('End', 'End!'));
+    });
+
+    it('anIntrawordUnderscore_isNotEscaped', async () => {
+      await expectRoundTrip('a snake_case_name\n');
+    });
+
+    it('newMarksInsideAWord_inAnUnderscoreFile_useStars_andSurviveAReopen', async () => {
+      // In a file whose emphasis is `_`, new marks are `_` too; inside a word `_` cannot open or
+      // close, so there they are written with `*`, or they would reopen as plain text.
+      const editor: BootedEditor = await boot('x _em_ and __st__ then foobarbaz\n');
+      let saved: string;
+      try {
+        editor.crepe.editor.action((ctx: Ctx): void => {
+          const view: EditorView = ctx.get(editorViewCtx);
+          const from: number = 1 + 'x em and st then foo'.length;
+          const to: number = from + 'bar'.length;
+          const marks: EditorView['state']['schema']['marks'] = view.state.schema.marks;
+          view.dispatch(
+            view.state.tr
+              .addMark(from, to, marks['strong'].create())
+              .addMark(from, to, marks['emphasis'].create()),
+          );
+        });
+        saved = editor.crepe.getMarkdown();
+      } finally {
+        await editor.dispose();
+      }
+      expect(saved).toBe('x _em_ and __st__ then foo***bar***baz\n');
+      await withEditor(saved, ({ root }): void => {
+        expect(root.querySelector('p strong em, p em strong')?.textContent).toBe('bar');
+      });
+    });
+
+    it('newMarksBetweenWords_inAnUnderscoreFile_useUnderscores', async () => {
+      await withEditor('_em_ first\n\nthen bar\n', (editor: BootedEditor): void => {
+        editor.crepe.editor.action((ctx: Ctx): void => {
+          const view: EditorView = ctx.get(editorViewCtx);
+          const from: number = view.state.doc.content.size - 1 - 'bar'.length;
+          const to: number = view.state.doc.content.size - 1;
+          view.dispatch(
+            view.state.tr.addMark(from, to, view.state.schema.marks['emphasis'].create()),
+          );
+        });
+        expect(editor.crepe.getMarkdown()).toBe('_em_ first\n\nthen _bar_\n');
+      });
+    });
+
+    it('aCrlfFile_neverDoublesACarriageReturn', async () => {
+      // A carriage return of its own, typed or pasted into a code block, must not become `\r\r\n`.
+      const editor: BootedEditor = await boot('a\r\n\r\n```\r\nb\r\n```\r\n');
+      try {
+        editor.crepe.editor.action((ctx: Ctx): void => {
+          const view: EditorView = ctx.get(editorViewCtx);
+          // Inside the fence, after its "b".
+          let end: number = 0;
+          view.state.doc.forEach((node: ProseMirrorNode, offset: number): void => {
+            if (node.type.name === 'code_block') {
+              end = offset + 1 + node.content.size;
+            }
+          });
+          view.dispatch(view.state.tr.insertText('\r\nc', end));
+        });
+        expect(editor.crepe.getMarkdown()).toBe('a\r\n\r\n```\r\nb\r\nc\r\n```\r\n');
+      } finally {
+        await editor.dispose();
+      }
     });
   });
 

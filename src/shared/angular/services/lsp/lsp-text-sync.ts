@@ -102,6 +102,17 @@ export function minimalReplaceEdit(oldText: string, newText: string): LspContent
     suffix -= 1;
   }
 
+  // Never split a surrogate pair either: an emoji changed for another shares its high half, and an
+  // edit starting between the halves would carry a lone low surrogate, which an editor widens its
+  // range over but not its text, leaving a broken character. The two texts agree up to the prefix
+  // and from the suffix, so the old text says where the pairs fall.
+  if (prefix > 0 && isHighSurrogate(oldText.charCodeAt(prefix - 1))) {
+    prefix -= 1;
+  }
+  if (suffix > 0 && isLowSurrogate(oldText.charCodeAt(oldText.length - suffix))) {
+    suffix -= 1;
+  }
+
   return {
     range: {
       start: positionAt(oldText, prefix),
@@ -109,6 +120,24 @@ export function minimalReplaceEdit(oldText: string, newText: string): LspContent
     },
     text: newText.slice(prefix, newText.length - suffix),
   };
+}
+
+/**
+ * Determines whether a UTF-16 code unit is the first half of a surrogate pair.
+ * @param unit The code unit.
+ * @returns Returns true for a high surrogate.
+ */
+function isHighSurrogate(unit: number): boolean {
+  return unit >= 0xd800 && unit <= 0xdbff;
+}
+
+/**
+ * Determines whether a UTF-16 code unit is the second half of a surrogate pair.
+ * @param unit The code unit.
+ * @returns Returns true for a low surrogate.
+ */
+function isLowSurrogate(unit: number): boolean {
+  return unit >= 0xdc00 && unit <= 0xdfff;
 }
 
 /**

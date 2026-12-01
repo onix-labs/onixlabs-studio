@@ -11,17 +11,20 @@ import type {
   MarkdownOpenLinks,
   MarkdownRichPaste,
 } from '@shared/angular/services/settings/settings-registry';
-import { blockReorderPlugin } from './block-reorder-plugin';
+import { createBlockReorderPlugin } from './block-reorder-plugin';
+import type { ReorderDeclined } from './block-reorder-plugin';
 import { createCaretPlugin } from './caret-plugin';
 import { collapsePlugin } from './collapse-plugin';
 import { colorPreviewPlugin } from './color-preview-plugin';
 import { dividerSelectPlugin } from './divider-select-plugin';
 import { emojiPlugin } from './emoji-plugin';
 import { footnotePlugin } from './footnote-plugin';
+import { frontMatterPlugin } from './front-matter-plugin';
 import { blockquoteToAlertPlugin, githubAlertPlugin } from './github-alert-plugin';
 import { htmlImagePlugin, htmlImageNode } from './html-image-plugin';
 import { imageTitlePlugin } from './image-title-plugin';
 import { createLinkOpenPlugin } from './link-open-plugin';
+import { detectMarkdownConventions, markdownConventionsPlugin } from './markdown-conventions';
 import { basicRichPastePlugin, imageFilesOf, pasteClipboardText } from './markdown-paste';
 import { fileToDataUrl } from './media-source';
 import { mermaidPlugin } from './mermaid-plugin';
@@ -204,6 +207,12 @@ export interface StudioCrepeOptions {
    * has it — or undefined when nothing follows the editor's state.
    */
   readonly stateChanged?: (state: EditorState) => void;
+
+  /**
+   * Hears why a block drag was left to Crepe's drop line rather than reordered, or undefined when
+   * nothing is told.
+   */
+  readonly reorderDeclined?: ReorderDeclined;
 }
 
 /**
@@ -234,9 +243,6 @@ export function createStudioCrepe(options: StudioCrepeOptions): Crepe {
   const store: (file: File) => Promise<string> = options.storeImage ?? fileToDataUrl;
   const imageFailed: (file: File, cause: unknown) => void =
     options.imageFailed ?? ((): void => undefined);
-  // The browser's caret blinks one way, so any other style draws its own, which also stands in for the
-  // virtual cursor Crepe shows at the edge of a mark.
-  const drawsCaret: boolean = behaviour.cursorBlinking !== 'blink';
   const crepe: Crepe = new Crepe({
     root: options.root,
     defaultValue: options.defaultValue,
@@ -259,7 +265,9 @@ export function createStudioCrepe(options: StudioCrepeOptions): Crepe {
         ...(behaviour.blockHandles ? {} : { blockHandle: { shouldShow: (): boolean => false } }),
         ...(behaviour.slashMenu ? {} : { textGroup: null, listGroup: null, advancedGroup: null }),
       },
-      [Crepe.Feature.Cursor]: { virtual: !drawsCaret },
+      // The caret plugin owns the caret in every window; the feature keeps the gap cursor and drop
+      // indicator (#1607).
+      [Crepe.Feature.Cursor]: { virtual: false },
       [Crepe.Feature.Placeholder]: { text: 'Start writing...' },
       [Crepe.Feature.CodeMirror]: { previewOnlyByDefault: true },
       // Embed a pasted or dropped image as a self-contained data URL so it persists across a save
@@ -306,6 +314,10 @@ export function createStudioCrepe(options: StudioCrepeOptions): Crepe {
     }));
   });
 
+  // Written back in the file's own conventions, read from the text it opens with (#1608). After
+  // Crepe's features, so its schema for code blocks gives way to the one that keeps a latex fence.
+  crepe.editor.use(markdownConventionsPlugin(detectMarkdownConventions(options.defaultValue)));
+  crepe.editor.use(frontMatterPlugin);
   crepe.editor.use(pasteCleanPlugin);
   if (behaviour.richPaste === 'basic') {
     crepe.editor.use(basicRichPastePlugin);
@@ -342,13 +354,11 @@ export function createStudioCrepe(options: StudioCrepeOptions): Crepe {
   if (behaviour.convertEmoji) {
     crepe.editor.use(emojiPlugin);
   }
-  crepe.editor.use(blockReorderPlugin);
+  crepe.editor.use(createBlockReorderPlugin(options.reorderDeclined));
   if (behaviour.smartPunctuation) {
     crepe.editor.use(smartPunctuationPlugin);
   }
-  if (drawsCaret) {
-    crepe.editor.use(createCaretPlugin(behaviour.cursorBlinking));
-  }
+  crepe.editor.use(createCaretPlugin(behaviour.cursorBlinking));
   if (options.openLink !== undefined) {
     crepe.editor.use(createLinkOpenPlugin(behaviour.openLinks, options.openLink));
   }

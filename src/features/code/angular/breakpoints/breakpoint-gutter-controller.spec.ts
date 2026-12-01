@@ -39,6 +39,7 @@ interface EditorHarness {
     options?: { right?: boolean; alt?: boolean; type?: number; lane?: number },
   ): void;
   glyphs(): CapturedGlyph[];
+  shift(lines: number): void;
 }
 
 /**
@@ -47,15 +48,23 @@ interface EditorHarness {
  */
 function createHarness(): EditorHarness {
   let written: MonacoApi.editor.IModelDeltaDecoration[] = [];
+  // How far an edit above every glyph has carried them, as Monaco's tracked ranges would.
+  let shifted: number = 0;
   let mouseListener: ((event: MonacoApi.editor.IEditorMouseEvent) => void) | null = null;
 
   const collection: MonacoApi.editor.IEditorDecorationsCollection = {
     set: (decorations: MonacoApi.editor.IModelDeltaDecoration[]): void => {
       written = decorations;
+      shifted = 0;
     },
     clear: (): void => {
       written = [];
     },
+    getRanges: (): unknown[] =>
+      written.map((decoration: MonacoApi.editor.IModelDeltaDecoration): unknown => ({
+        startLineNumber:
+          (decoration.range as unknown as { startLineNumber: number }).startLineNumber + shifted,
+      })),
   } as unknown as MonacoApi.editor.IEditorDecorationsCollection;
 
   const editor: MonacoApi.editor.IStandaloneCodeEditor = {
@@ -98,6 +107,9 @@ function createHarness(): EditorHarness {
         },
         event: { rightButton: options.right ?? false, altKey: options.alt ?? false },
       } as unknown as MonacoApi.editor.IEditorMouseEvent);
+    },
+    shift: (lines: number): void => {
+      shifted = lines;
     },
     glyphs: (): CapturedGlyph[] =>
       written.map((decoration: MonacoApi.editor.IModelDeltaDecoration): CapturedGlyph => ({
@@ -243,5 +255,24 @@ describe('BreakpointGutterController', () => {
     );
     controller.render([breakpoint({ line: 2 })]);
     expect(harness.glyphs()[0].lane).not.toBe(GlyphMarginLane.Right);
+  });
+
+  it('moves_reportsTheBreakpointsWhoseGlyphsAnEditCarriedOff (#1598)', () => {
+    const harness: EditorHarness = createHarness();
+    const controller: BreakpointGutterController = new BreakpointGutterController(
+      harness.monaco,
+      harness.editor,
+      () => undefined,
+      () => undefined,
+    );
+    controller.render([breakpoint({ line: 3 }), breakpoint({ line: 7 })]);
+    expect(controller.moves()).toEqual([]);
+
+    harness.shift(2);
+
+    expect(controller.moves()).toEqual([
+      { from: 3, to: 5, breakpoint: breakpoint({ line: 3 }) },
+      { from: 7, to: 9, breakpoint: breakpoint({ line: 7 }) },
+    ]);
   });
 });

@@ -4633,6 +4633,9 @@ export const SETTINGS_REGISTRY: readonly SectionDef[] = [
   {
     id: 'vc-hosting',
     label: 'Hosting',
+    // Where a user looks when an agent used gh behind the hosting plugin's back (#1634); the switch
+    // itself lives with the agents' other permissions.
+    footer: $localize`:Hint beneath the Hosting settings, pointing to the AI setting that blocks the host's CLI:To stop agents running a code host's own command-line tool, such as gh for GitHub, turn on Keep Agents off the Code Host's Command-Line Tool in Artificial Intelligence › Security & Permissions.`,
     settings: [
       {
         key: 'versionControl.hostingRefreshSeconds',

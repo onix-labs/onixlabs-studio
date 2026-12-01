@@ -121,6 +121,15 @@
     }
   }
 
+  @if (document()?.deleted()) {
+    <app-alert
+      class="image-view__deleted"
+      tone="warning"
+      i18n="Shown above an image whose file was deleted from disk outside Studio"
+      >This image has been deleted from disk. Saving your edits puts it back.</app-alert
+    >
+  }
+
   <div
     #viewport
     class="image-view__viewport"

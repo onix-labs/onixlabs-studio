@@ -2,7 +2,7 @@ import { RetainedModelSlot } from './retained-model';
 import { computed, Signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 
-import { FileInfo, FileWriteResult } from '@shared/api/file-channels';
+import { FileInfo, FileSizeStamp, FileTooLarge, FileWriteResult } from '@shared/api/file-channels';
 import type { TextEncoding } from '@shared/api/text-encodings';
 import { Notifications } from '@shared/angular/services/notifications/notifications';
 import { DockPanelPlaceholder } from '@shared/angular/components/dock-layout/dock-panel-placeholder/dock-panel-placeholder';
@@ -569,34 +569,78 @@ describe('effectiveViewToggles', () => {
   });
 });
 
+/**
+ * The file as Studio's fake write leaves it.
+ */
+const OWN_WRITE: FileSizeStamp = { size: 60_000_000, modified: 1000 };
+
+/**
+ * The file grown past the large-file limit by something else.
+ */
+const SOMEONE_ELSES: FileTooLarge = {
+  path: SAMPLE_FILE.path,
+  tooLarge: true,
+  stamp: { size: 70_000_000, modified: 2000 },
+};
+
 describe('Documents, with files on disk (#1236)', () => {
   let documents: Documents;
   let settings: Settings;
   let written: string[];
   let watchers: Map<string, (info: FileInfo) => void>;
+  let removals: Map<string, () => void>;
+  let outgrowths: Map<string, (answer: FileTooLarge) => void>;
+  let watchCount: number;
+  let foldersCreated: boolean[];
 
   beforeEach(() => {
     localStorage.removeItem('settings');
     written = [];
     watchers = new Map<string, (info: FileInfo) => void>();
+    removals = new Map<string, () => void>();
+    outgrowths = new Map<string, (answer: FileTooLarge) => void>();
+    watchCount = 0;
+    foldersCreated = [];
     TestBed.configureTestingModule({
       providers: [
         provideUnsavedWork(Documents),
         {
           provide: FileSystem,
           useValue: {
-            write: (_path: string, content: string): Promise<{ success: boolean }> => {
+            write: (
+              _path: string,
+              content: string,
+              _hasBom?: boolean,
+              _encoding?: TextEncoding,
+              createFolder?: boolean,
+            ): Promise<FileWriteResult> => {
               written.push(content);
-              return Promise.resolve({ success: true });
+              foldersCreated.push(createFolder === true);
+              return Promise.resolve({ success: true, stamp: OWN_WRITE });
             },
           },
         },
         {
           provide: FileWatch,
           useValue: {
-            watch: (path: string, onChange: (info: FileInfo) => void): (() => void) => {
+            watch: (
+              path: string,
+              onChange: (info: FileInfo) => void,
+              onRemove?: () => void,
+              onTooLarge?: (answer: FileTooLarge) => void,
+            ): (() => void) => {
+              watchCount += 1;
               watchers.set(path, onChange);
-              return (): void => void watchers.delete(path);
+              if (onRemove !== undefined) {
+                removals.set(path, onRemove);
+              }
+              if (onTooLarge !== undefined) {
+                outgrowths.set(path, onTooLarge);
+              }
+              return (): void => {
+                watchers.delete(path);
+                removals.delete(path);
+              };
             },
           },
         },
@@ -791,6 +835,157 @@ describe('Documents, with files on disk (#1236)', () => {
     expect(TestBed.inject(FileConflicts).activeConflict()).toMatchObject({ documentId: tab.id });
   });
 
+  describe('a file deleted outside Studio (#1598)', () => {
+    it('anUneditedDocument_staysOpen_withItsText_markedDeleted', () => {
+      const tab: Tab = documents.openFileInfo(SAMPLE_FILE, 'code');
+
+      removals.get(SAMPLE_FILE.path)?.();
+
+      const document: CodeDocument | undefined = documents.get(tab.id);
+      expect(document?.deleted()).toBe(true);
+      expect(document?.content()).toBe(SAMPLE_FILE.content);
+      expect(document?.dirty()).toBe(false);
+      expect(TestBed.inject(Tabs).get(tab.id)?.deleted).toBe(true);
+    });
+
+    it('anEditedDocument_keepsItsEdits_markedDeleted_andDropsAWaitingQuestion', () => {
+      const tab: Tab = documents.openFileInfo(SAMPLE_FILE, 'code');
+      documents.setContent(tab.id, 'mine');
+      watchers.get(SAMPLE_FILE.path)?.({ ...SAMPLE_FILE, content: 'theirs' });
+      expect(TestBed.inject(FileConflicts).activeConflict()).not.toBeNull();
+
+      removals.get(SAMPLE_FILE.path)?.();
+
+      expect(documents.get(tab.id)?.deleted()).toBe(true);
+      expect(documents.get(tab.id)?.content()).toBe('mine');
+      expect(documents.get(tab.id)?.dirty()).toBe(true);
+      expect(TestBed.inject(FileConflicts).activeConflict()).toBeNull();
+    });
+
+    it('saving_putsTheFileBack_andClearsTheMark', async () => {
+      const tab: Tab = documents.openFileInfo(SAMPLE_FILE, 'code');
+      documents.setContent(tab.id, 'mine');
+      removals.get(SAMPLE_FILE.path)?.();
+      const watchesBefore: number = watchCount;
+
+      expect(await documents.save(tab.id)).toBe(true);
+
+      expect(written).toEqual(['mine']);
+      // With its folder, should that have gone too.
+      expect(foldersCreated).toEqual([true]);
+      expect(documents.get(tab.id)?.deleted()).toBe(false);
+      expect(TestBed.inject(Tabs).get(tab.id)?.deleted).toBe(false);
+      // Watched afresh: a watch on a folder that went with the file is gone with it.
+      expect(watchCount).toBe(watchesBefore + 1);
+    });
+
+    it('autoSave_neverPutsTheFileBack', async () => {
+      vi.useFakeTimers();
+      settings.set('textEditor.autoSave', 'delay');
+      const tab: Tab = documents.openFileInfo(SAMPLE_FILE, 'code');
+      removals.get(SAMPLE_FILE.path)?.();
+
+      documents.setContent(tab.id, 'typed after the delete');
+      await vi.advanceTimersByTimeAsync(AUTO_SAVE_DELAY_MS * 2);
+
+      expect(written).toEqual([]);
+      expect(documents.get(tab.id)?.deleted()).toBe(true);
+    });
+
+    it('theFileComingBack_clearsTheMark_andIsAChangeLikeAny', () => {
+      const tab: Tab = documents.openFileInfo(SAMPLE_FILE, 'code');
+      removals.get(SAMPLE_FILE.path)?.();
+
+      watchers.get(SAMPLE_FILE.path)?.({ ...SAMPLE_FILE, content: 'checked out again' });
+
+      expect(documents.get(tab.id)?.deleted()).toBe(false);
+      expect(TestBed.inject(Tabs).get(tab.id)?.deleted).toBe(false);
+      // Unedited, it follows the file as Reload Files Changed on Disk says (silently, by default).
+      expect(documents.get(tab.id)?.content()).toBe('checked out again');
+    });
+
+    it('theFileComingBack_toAnEditedDocument_asks', () => {
+      const tab: Tab = documents.openFileInfo(SAMPLE_FILE, 'code');
+      documents.setContent(tab.id, 'mine');
+      removals.get(SAMPLE_FILE.path)?.();
+
+      watchers.get(SAMPLE_FILE.path)?.({ ...SAMPLE_FILE, content: 'theirs' });
+
+      expect(documents.get(tab.id)?.deleted()).toBe(false);
+      expect(documents.get(tab.id)?.content()).toBe('mine');
+      expect(TestBed.inject(FileConflicts).activeConflict()).toMatchObject({ documentId: tab.id });
+    });
+
+    it('aWellDocument_isMarkedOnItsOwnSignal', () => {
+      const id: string = documents.createWellDocument(SAMPLE_FILE);
+
+      removals.get(SAMPLE_FILE.path)?.();
+
+      expect(documents.get(id)?.deleted()).toBe(true);
+    });
+
+    it('aRenameInStudio_pointsAtTheFileAgain_andClearsTheMark', () => {
+      const tab: Tab = documents.openFileInfo(SAMPLE_FILE, 'code');
+      removals.get(SAMPLE_FILE.path)?.();
+
+      documents.relocate(SAMPLE_FILE.path, '/ws/renamed.ts');
+
+      expect(documents.get(tab.id)?.deleted()).toBe(false);
+    });
+  });
+
+  describe('a file grown past the large-file limit (#1598)', () => {
+    it('isMarked_andAutoSaveLeavesIt_soTheNewerFileIsNotWrittenOver', async () => {
+      vi.useFakeTimers();
+      settings.set('textEditor.autoSave', 'delay');
+      const tab: Tab = documents.openFileInfo(SAMPLE_FILE, 'code');
+
+      outgrowths.get(SAMPLE_FILE.path)?.(SOMEONE_ELSES);
+      documents.setContent(tab.id, 'typed on');
+      await vi.advanceTimersByTimeAsync(AUTO_SAVE_DELAY_MS * 2);
+
+      expect(documents.get(tab.id)?.outgrown()).toBe(true);
+      expect(written).toEqual([]);
+    });
+
+    it('aSaveTheUserAsksFor_writesIt_andClearsTheMark', async () => {
+      const tab: Tab = documents.openFileInfo(SAMPLE_FILE, 'code');
+      outgrowths.get(SAMPLE_FILE.path)?.(SOMEONE_ELSES);
+
+      expect(await documents.save(tab.id)).toBe(true);
+
+      expect(written).toEqual([SAMPLE_FILE.content]);
+      expect(foldersCreated).toEqual([false]);
+      expect(documents.get(tab.id)?.outgrown()).toBe(false);
+    });
+
+    it('studiosOwnSave_takingTheFilePastTheLimit_isNoChange', async () => {
+      const tab: Tab = documents.openFileInfo(SAMPLE_FILE, 'code');
+      documents.setContent(tab.id, 'a lot more text');
+      await documents.save(tab.id);
+
+      outgrowths.get(SAMPLE_FILE.path)?.({
+        path: SAMPLE_FILE.path,
+        tooLarge: true,
+        stamp: OWN_WRITE,
+      });
+
+      expect(documents.get(tab.id)?.outgrown()).toBe(false);
+      outgrowths.get(SAMPLE_FILE.path)?.(SOMEONE_ELSES);
+      expect(documents.get(tab.id)?.outgrown()).toBe(true);
+    });
+
+    it('theFileReadableAgain_clearsTheMark', () => {
+      const tab: Tab = documents.openFileInfo(SAMPLE_FILE, 'code');
+      outgrowths.get(SAMPLE_FILE.path)?.(SOMEONE_ELSES);
+
+      watchers.get(SAMPLE_FILE.path)?.({ ...SAMPLE_FILE, content: 'smaller again' });
+
+      expect(documents.get(tab.id)?.outgrown()).toBe(false);
+      expect(documents.get(tab.id)?.content()).toBe('smaller again');
+    });
+  });
+
   it('aPendingConflict_clears_whenTheFileComesBackIntoLine (#1597)', () => {
     const tab: Tab = documents.openFileInfo(SAMPLE_FILE, 'code');
     const conflicts: FileConflicts = TestBed.inject(FileConflicts);
@@ -879,6 +1074,33 @@ describe('Documents, in an encoding (#1236)', () => {
 
     expect(await documents.save(tab.id)).toBe(true);
     expect(writes).toEqual([{ content: 'changed', hasBom: true, encoding: 'utf16le' }]);
+  });
+
+  it('save_includesTypingNotYetReported (#1608)', async () => {
+    // A save straight after a keystroke, before the markdown editor's pause has run out.
+    const tab: Tab = documents.openFileInfo(SAMPLE_FILE, 'markdown');
+    const unregister: () => void = documents.registerPendingEdits(tab.id, (): void =>
+      documents.setContent(tab.id, 'typed just now'),
+    );
+
+    expect(await documents.save(tab.id)).toBe(true);
+    expect(writes.map((write: { content: string }): string => write.content)).toEqual([
+      'typed just now',
+    ]);
+    unregister();
+  });
+
+  it('saveAll_savesADocumentWhoseOnlyEditIsTypingNotYetReported (#1608)', async () => {
+    const tab: Tab = documents.openFileInfo(SAMPLE_FILE, 'markdown');
+    const unregister: () => void = documents.registerPendingEdits(tab.id, (): void =>
+      documents.setContent(tab.id, 'typed just now'),
+    );
+
+    expect(await documents.saveAll()).toBe(true);
+    expect(writes.map((write: { content: string }): string => write.content)).toEqual([
+      'typed just now',
+    ]);
+    unregister();
   });
 
   it('aNewDocument_startsInDefaultEncoding_withAByteOrderMarkForUtf16', () => {

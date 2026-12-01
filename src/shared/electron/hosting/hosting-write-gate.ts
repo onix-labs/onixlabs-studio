@@ -1,5 +1,6 @@
 import type { AiPermissionPosture, AiToolPolicy } from '@shared/api/ai-types';
 import type { HostedRepositoryRef, HostingOp } from '@shared/api/hosting-protocol';
+import { ISSUE_TYPE_NAME_LIMIT } from '@shared/api/hosting-protocol';
 
 /**
  * Describes who is asking the hosting host to do something.
@@ -109,7 +110,7 @@ export function describeHostingWrite(provider: string, op: HostingOp, params: un
     case 'createRepository':
       return `${provider}: create the ${record['private'] === true ? 'private' : 'public'} repository ${text('account')}/${text('name')}`;
     case 'createIssue':
-      return `${provider}: open an issue “${text('title')}”${where}`;
+      return `${provider}: open an issue “${text('title')}”${where}${typeof record['type'] === 'string' ? ` (${describeType(record['type'])})` : ''}`;
     case 'commentOnIssue':
       return `${provider}: comment on #${text('issue')}${where}`;
     case 'setIssueState':
@@ -175,7 +176,24 @@ function describeIssueEdit(record: Record<string, unknown>): string {
   } else if (typeof record['milestone'] === 'string') {
     changes.push(`milestone “${record['milestone']}”`);
   }
+  if (record['type'] === null) {
+    changes.push('clear the type');
+  } else if (typeof record['type'] === 'string') {
+    changes.push(describeType(record['type']));
+  }
   return changes.length === 0 ? 'no changes' : changes.join('; ');
+}
+
+/**
+ * Says which type an issue is given, quoted as a milestone is, and cut short past the longest name
+ * Studio sends (#1634), so a name cannot crowd out the rest of the prompt.
+ * @param type The type's name.
+ * @returns Returns the change.
+ */
+function describeType(type: string): string {
+  const shown: string =
+    type.length > ISSUE_TYPE_NAME_LIMIT ? `${type.slice(0, ISSUE_TYPE_NAME_LIMIT)}…` : type;
+  return `set type “${shown}”`;
 }
 
 /**

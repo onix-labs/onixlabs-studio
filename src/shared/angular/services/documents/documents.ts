@@ -11,7 +11,7 @@ import {
   WritableSignal,
 } from '@angular/core';
 import { AppFocus } from '@shared/angular/services/app-focus/app-focus';
-import { FileInfo, FileWriteResult } from '@shared/api/file-channels';
+import { FileInfo, FileSizeStamp, FileTooLarge, FileWriteResult } from '@shared/api/file-channels';
 import type {
   EditorConfigCharset,
   EditorConfigProperties,
@@ -186,6 +186,18 @@ export interface CodeDocument {
   readonly readOnly: Signal<boolean>;
 
   /**
+   * Gets a value indicating whether the document's file is gone from disk — deleted, or moved away,
+   * outside Studio. The document stays open with its text; saving it puts the file back.
+   */
+  readonly deleted: Signal<boolean>;
+
+  /**
+   * Gets a value indicating whether the file changed on disk and is now past Large File Size Limit,
+   * so the open copy could not follow it: saving it writes over the newer file.
+   */
+  readonly outgrown: Signal<boolean>;
+
+  /**
    * Gets the view toggles this tab has set for itself. Writable by the ribbon and the document's
    * tool strip; it is view state of the open tab, never saved and never part of the file.
    */
@@ -242,6 +254,16 @@ interface DocumentEntry {
   readonly readOnly: WritableSignal<boolean>;
 
   /**
+   * Gets the writable flag saying the file is gone from disk.
+   */
+  readonly deleted: WritableSignal<boolean>;
+
+  /**
+   * Gets the writable flag saying the file changed past Large File Size Limit.
+   */
+  readonly outgrown: WritableSignal<boolean>;
+
+  /**
    * Holds the disposer that stops watching this document's file on disk, or null when not watched.
    */
   watchDisposer: (() => void) | null;
@@ -272,6 +294,12 @@ interface DocumentEntry {
    * to it is not mistaken for someone else's edit.
    */
   lastWritten: string | null;
+
+  /**
+   * Gets or sets the size and modified time of the file as Studio last wrote it, so a write of its own
+   * that took the file past the large-file limit is not taken for someone else's change.
+   */
+  lastWriteStamp: FileSizeStamp | null;
 }
 
 /**
@@ -516,10 +544,14 @@ export class Documents implements UnsavedWorkSource {
    */
   private async autoSave(id: string, whileTyping: boolean): Promise<void> {
     const entry: DocumentEntry | undefined = this.entries.get(id);
+    // A file gone from disk is put back, and one changed past the large-file limit written over, only
+    // by a save the user asks for, never by Auto Save.
     if (
       entry === undefined ||
       entry.filePath() === null ||
       entry.readOnly() ||
+      entry.deleted() ||
+      entry.outgrown() ||
       !entry.document.dirty() ||
       this.autoSaving.has(id)
     ) {
@@ -839,6 +871,8 @@ export class Documents implements UnsavedWorkSource {
       const extensionChanged: boolean = this.extname(current) !== this.extname(relocated);
       entry.filePath.set(relocated);
       entry.fileName.set(this.basename(relocated));
+      // Moved by Studio, so the file is where the document now points.
+      entry.deleted.set(false);
       if (extensionChanged) {
         this.redetectLanguage(id, entry);
       }
@@ -921,6 +955,10 @@ export class Documents implements UnsavedWorkSource {
    * @returns Returns true when every dirty document was saved (false when any failed or was cancelled).
    */
   public async saveAll(): Promise<boolean> {
+    // First, so a document whose only edit is typing not yet reported counts as edited.
+    for (const flush of [...this.pendingEdits.values()]) {
+      flush();
+    }
     let saved: boolean = true;
     for (const document of this.dirtyDocuments()) {
       if (!(await this.save(document.id))) {
@@ -978,6 +1016,9 @@ export class Documents implements UnsavedWorkSource {
       this.log.debug('Documents', `Not saving read-only '${entry.fileName()}'`, id);
       return false;
     }
+    // Typing the editor has not reported yet (the markdown editor waits 200 ms) is part of what is
+    // saved: a save straight after a keystroke would otherwise write the text without it (#1608).
+    this.pendingEdits.get(id)?.();
     const filePath: string | null = entry.filePath();
     if (filePath === null) {
       return this.saveAs(id);
@@ -988,6 +1029,12 @@ export class Documents implements UnsavedWorkSource {
     const content: string | null = await this.writeApplyingRules(entry, filePath, whileTyping);
     if (content !== null) {
       entry.original.set(content);
+      entry.outgrown.set(false);
+      if (entry.deleted()) {
+        // The save put the file back. Watched again, as a watch on a folder that went with it is gone.
+        entry.deleted.set(false);
+        this.watchEntry(id);
+      }
       this.syncTab(id);
       this.recordRecent(entry);
       this.log.info('Documents', `Saved '${entry.fileName()}'`, id, filePath);
@@ -1005,6 +1052,7 @@ export class Documents implements UnsavedWorkSource {
     if (entry === undefined || entry.readOnly()) {
       return false;
     }
+    this.pendingEdits.get(id)?.();
     const suggested: string = entry.filePath() ?? this.suggestedFileName(entry);
     const targetPath: string | null = await this.fileSystem.saveDialog(suggested);
     if (targetPath === null) {
@@ -1030,6 +1078,8 @@ export class Documents implements UnsavedWorkSource {
       entry.fileName.set(this.basename(targetPath));
       entry.language.set(language);
       entry.original.set(content);
+      entry.deleted.set(false);
+      entry.outgrown.set(false);
       this.syncTab(id);
       this.watchEntry(id);
       this.recordRecent(entry);
@@ -1100,6 +1150,8 @@ export class Documents implements UnsavedWorkSource {
     entry.hasBom.set(info.hasBom ?? false);
     entry.content.set(info.content);
     entry.original.set(info.content);
+    entry.deleted.set(false);
+    entry.outgrown.set(false);
     // What was last written is no longer the file's text, so the file going back to it is a change.
     entry.lastWritten = null;
     this.syncTab(id);
@@ -1214,13 +1266,17 @@ export class Documents implements UnsavedWorkSource {
    * @returns Returns true when it was written.
    */
   private async write(entry: DocumentEntry, path: string, content: string): Promise<boolean> {
+    // A file deleted with its folder is put back with its folder.
     const result: FileWriteResult = await this.fileSystem.write(
       path,
       content,
       entry.hasBom(),
       entry.encoding(),
+      entry.deleted() && path === entry.filePath(),
     );
-    if (!result.success) {
+    if (result.success) {
+      entry.lastWriteStamp = result.stamp ?? null;
+    } else {
       this.log.warn('Documents', `Save failed for '${entry.fileName()}'`, path, result.error);
       this.notifications.notify({
         severity: 'error',
@@ -1270,6 +1326,8 @@ export class Documents implements UnsavedWorkSource {
     const encoding: WritableSignal<TextEncoding> = signal<TextEncoding>(defaultEncoding);
     const hasBom: WritableSignal<boolean> = signal<boolean>(defaultEncoding.startsWith('utf16'));
     const readOnly: WritableSignal<boolean> = signal<boolean>(false);
+    const deleted: WritableSignal<boolean> = signal<boolean>(false);
+    const outgrown: WritableSignal<boolean> = signal<boolean>(false);
     const editorConfig: WritableSignal<EditorConfigProperties | null> =
       signal<EditorConfigProperties | null>(null);
     // A read-only document is never dirty, so it never asks to be saved on close or by Save All.
@@ -1286,6 +1344,8 @@ export class Documents implements UnsavedWorkSource {
       hasBom: hasBom.asReadonly(),
       editorConfig: editorConfig.asReadonly(),
       readOnly: readOnly.asReadonly(),
+      deleted: deleted.asReadonly(),
+      outgrown: outgrown.asReadonly(),
       view: signal<CodeViewToggles>({}),
     };
     return {
@@ -1298,18 +1358,22 @@ export class Documents implements UnsavedWorkSource {
       encoding,
       hasBom,
       readOnly,
+      deleted,
+      outgrown,
       watchDisposer: null,
       editorConfigDisposer: null,
       modelSlot: new RetainedModelSlot(),
       editorConfig,
       encodingBeforeEditorConfig: null,
       lastWritten: null,
+      lastWriteStamp: null,
     };
   }
 
   /**
    * Watches the document's file on disk, reloading it on change (or, when there are unsaved edits,
-   * leaving them untouched). Re-registers against the current path; disposes any prior watch.
+   * leaving them untouched) and marking it when the file goes. Re-registers against the current path;
+   * disposes any prior watch.
    * @param id The document identifier.
    */
   private watchEntry(id: string): void {
@@ -1321,8 +1385,11 @@ export class Documents implements UnsavedWorkSource {
     entry.watchDisposer = null;
     const filePath: string | null = entry.filePath();
     if (filePath !== null) {
-      entry.watchDisposer = this.fileWatch.watch(filePath, (info: FileInfo): void =>
-        this.onDiskChange(id, info),
+      entry.watchDisposer = this.fileWatch.watch(
+        filePath,
+        (info: FileInfo): void => this.onDiskChange(id, info),
+        (): void => this.onDiskRemoval(id),
+        (answer: FileTooLarge): void => this.onDiskOutgrown(id, answer),
       );
     }
     void this.refreshEditorConfig(id);
@@ -1395,6 +1462,14 @@ export class Documents implements UnsavedWorkSource {
     if (entry === undefined) {
       return;
     }
+    if (entry.deleted()) {
+      // The file is back (a checkout, an undo of the delete): what it holds now is a change like any.
+      entry.deleted.set(false);
+      this.syncTab(id);
+      this.log.info('Documents', `'${entry.fileName()}' is back on disk`, id);
+    }
+    // Read again, so within the large-file limit once more.
+    entry.outgrown.set(false);
     // The watcher tells the encoding from the bytes; a document reopened in another reads its file in
     // that one, or every change would look like new text.
     const encoding: TextEncoding = entry.encoding();
@@ -1437,6 +1512,46 @@ export class Documents implements UnsavedWorkSource {
   }
 
   /**
+   * Handles a watched document's file going from disk — deleted, or moved away. The document stays
+   * open with its text, edited or not, and is marked so the user knows; a save puts the file back.
+   * @param id The document identifier.
+   */
+  private onDiskRemoval(id: string): void {
+    const entry: DocumentEntry | undefined = this.entries.get(id);
+    if (entry === undefined || entry.deleted()) {
+      return;
+    }
+    entry.deleted.set(true);
+    entry.outgrown.set(false);
+    // A question still waiting about an earlier change would reload a version the disk no longer has.
+    this.fileConflicts.clear(id);
+    this.syncTab(id);
+    this.log.warn('Documents', `'${entry.fileName()}' was deleted from disk`, id);
+  }
+
+  /**
+   * Handles a watched document's file changing on disk past Large File Size Limit, which is not read
+   * as text. The open copy no longer matches the file, so it is marked, and Auto Save leaves it: only
+   * a save the user asks for, having seen the mark, writes over the newer file. Studio's own save
+   * taking the file past the limit is no change, and is left alone.
+   * @param id The document identifier.
+   * @param answer What the file is now.
+   */
+  private onDiskOutgrown(id: string, answer: FileTooLarge): void {
+    const entry: DocumentEntry | undefined = this.entries.get(id);
+    const written: FileSizeStamp | null | undefined = entry?.lastWriteStamp;
+    const ownWrite: boolean =
+      written?.size === answer.stamp.size && written.modified === answer.stamp.modified;
+    if (entry === undefined || entry.outgrown() || ownWrite) {
+      return;
+    }
+    entry.outgrown.set(true);
+    // A question still waiting would reload a version older than the file now is.
+    this.fileConflicts.clear(id);
+    this.log.warn('Documents', `'${entry.fileName()}' changed past the large-file limit`, id);
+  }
+
+  /**
    * Reloads a document from disk content, replacing its content and last-saved baseline so the
    * document is clean and the live editor refreshes.
    * @param id The document identifier.
@@ -1455,9 +1570,9 @@ export class Documents implements UnsavedWorkSource {
   }
 
   /**
-   * Reflects a document's file name and dirty state onto its owning tab. A well document has no
-   * top-level tab; its dock panel is the tab, and only its title is reflected there — the panel's
-   * dirty marker reads the document's own signal.
+   * Reflects a document's file name, dirty state and deleted mark onto its owning tab. A well document
+   * has no top-level tab; its dock panel is the tab, and only its title is reflected there — the
+   * panel's dirty and deleted markers read the document's own signals.
    * @param id The owning tab identifier.
    */
   private syncTab(id: string): void {
@@ -1479,6 +1594,9 @@ export class Documents implements UnsavedWorkSource {
     }
     if ((tab.dirty ?? false) !== dirty) {
       this.tabs.setDirty(id, dirty);
+    }
+    if ((tab.deleted ?? false) !== entry.deleted()) {
+      this.tabs.setDeleted(id, entry.deleted());
     }
   }
 

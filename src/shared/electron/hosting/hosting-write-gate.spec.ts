@@ -126,6 +126,29 @@ describe('describeHostingWrite', () => {
     );
   });
 
+  it('saysWhichTypeIsSetOrCleared', () => {
+    // #1634: an issue's type is approved like its labels, by name.
+    expect(
+      describeHostingWrite('GitHub', 'createIssue', { repository, title: 'Windows', type: 'Epic' }),
+    ).toBe('GitHub: open an issue “Windows” in onix-labs/studio (set type “Epic”)');
+    expect(
+      describeHostingWrite('GitHub', 'updateIssue', { repository, issue: 12, type: 'Feature' }),
+    ).toBe('GitHub: edit #12 in onix-labs/studio (set type “Feature”)');
+    expect(
+      describeHostingWrite('GitHub', 'updateIssue', { repository, issue: 12, type: null }),
+    ).toBe('GitHub: edit #12 in onix-labs/studio (clear the type)');
+  });
+
+  it('cutsAnOverlongTypeShort_soItCannotCrowdOutThePrompt', () => {
+    expect(
+      describeHostingWrite('GitHub', 'updateIssue', {
+        repository,
+        issue: 12,
+        type: 'x'.repeat(100),
+      }),
+    ).toBe(`GitHub: edit #12 in onix-labs/studio (set type “${'x'.repeat(64)}…”)`);
+  });
+
   it('copesWithMalformedParameters_ratherThanThrowing', () => {
     expect(describeHostingWrite('GitHub', 'createIssue', null)).toBe('GitHub: open an issue “?”');
   });
