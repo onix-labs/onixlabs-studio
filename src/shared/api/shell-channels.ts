@@ -37,4 +37,10 @@ export enum ShellChannel {
    * containing folder (invoke).
    */
   RevealPath = 'shell:reveal-path',
+
+  /**
+   * Opens Chromium's notices, the file Electron installs with the application crediting Chromium,
+   * Node.js, V8, FFmpeg and what they carry; resolves to false when the file is not there (invoke).
+   */
+  OpenChromiumNotices = 'shell:open-chromium-notices',
 }

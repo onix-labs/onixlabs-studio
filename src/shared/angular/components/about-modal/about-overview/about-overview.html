@@ -1,0 +1,56 @@
+<div class="overview">
+  <header class="overview__identity">
+    <img class="overview__logo" src="icon.svg" alt="" draggable="false" />
+    <h2 class="overview__title">ONIXLabs Studio</h2>
+  </header>
+  <p class="overview__description" i18n="The About dialog's description of the application">
+    An Agentic Development Environment — a workbench where humans and AI agents develop together.
+  </p>
+  <dl class="overview__facts">
+    <div class="overview__fact">
+      <dt i18n="The About dialog's label for Studio's version">Version</dt>
+      <dd data-testid="about-version">{{ facts().studio }}</dd>
+    </div>
+    <div class="overview__fact">
+      <dt i18n="The About dialog's label for when the build ran">Built</dt>
+      <dd data-testid="about-build-date">
+        @if (buildDate(); as date) {
+          {{ date }}
+        } @else {
+          <span i18n="The About dialog's build date, for a build run from source">
+            Development build
+          </span>
+        }
+      </dd>
+    </div>
+    <div class="overview__fact">
+      <dt i18n="The About dialog's label for the source control commit the build was made from">
+        Commit
+      </dt>
+      <dd data-testid="about-commit" [attr.title]="facts().commit">{{ commit() ?? '—' }}</dd>
+    </div>
+    <div class="overview__fact">
+      <dt i18n="The About dialog's label for the plugin API version">Plugin API</dt>
+      <dd>{{ facts().pluginApi }}</dd>
+    </div>
+    <div class="overview__fact">
+      <dt i18n="The About dialog's label for the plugin catalogue's revision">
+        Catalogue Revision
+      </dt>
+      <dd>{{ revision() }}</dd>
+    </div>
+    <div class="overview__fact">
+      <dt i18n="The About dialog's label for the operating system and processor">Platform</dt>
+      <dd>{{ facts().platform }}</dd>
+    </div>
+  </dl>
+  <div class="overview__actions">
+    <app-button
+      variant="ghost"
+      [label]="copied() ? copiedLabel : copyLabel"
+      tooltip="Copy these versions, ready to paste into an issue"
+      i18n-tooltip="The tooltip of the About dialog's Copy button"
+      (click)="copy()"
+    />
+  </div>
+</div>
