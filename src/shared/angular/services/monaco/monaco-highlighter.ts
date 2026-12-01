@@ -83,12 +83,13 @@ export class MonacoHighlighter {
   public constructor() {
     void this.monaco.ensureLoaded().catch((): void => undefined);
     // Colorized HTML names its colours by their place in the theme's colour list, so HTML made under
-    // one theme shows the wrong colours under the next: a change of light/dark mode or of syntax
-    // colour theme (#1003) asks for it to be made again. The first run is the starting state.
+    // one theme shows the wrong colours under the next: a change of light/dark mode or of the syntax
+    // colour theme in force (#1003) asks for it to be made again. A theme chosen for the other mode
+    // changes nothing on screen, so it asks for nothing. The first run is the starting state.
     let started: boolean = false;
     effect((): void => {
       this.theme.resolvedMode();
-      this.monaco.syntaxThemes();
+      this.monaco.activeSyntaxThemeId();
       if (started) {
         untracked((): void =>
           this.recolourListeners.forEach((listener: () => void): void => listener()),

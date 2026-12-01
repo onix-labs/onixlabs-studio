@@ -1,8 +1,10 @@
+import { effect } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import type * as MonacoApi from 'monaco-editor';
 import type { FindMode } from '@shared/angular/components/find-panel/find-request';
 import type { GoToMode } from '@shared/angular/services/go-to/go-to-model';
 import { Settings, TextEditorSettings } from '@shared/angular/services/settings/settings';
+import { Theme } from '@shared/angular/services/theme/theme';
 
 import { buildHeuristicSemanticTokens, MonarchToken, Monaco } from './monaco';
 import {
@@ -240,6 +242,34 @@ describe('Monaco', () => {
       TestBed.inject(Settings).set('textEditor.syntaxColours.dark', 'github-light');
 
       expect(monaco.syntaxThemes().dark.id).toBe('dark-plus');
+    });
+
+    it('activeSyntaxThemeId_isTheThemeForTheModeShowing', () => {
+      const settings: Settings = TestBed.inject(Settings);
+      settings.set('textEditor.syntaxColours.dark', 'dracula');
+      settings.set('textEditor.syntaxColours.light', 'github-light');
+      const theme: Theme = TestBed.inject(Theme);
+
+      theme.setMode('dark');
+      expect(monaco.activeSyntaxThemeId()).toBe('dracula');
+      theme.setMode('light');
+      expect(monaco.activeSyntaxThemeId()).toBe('github-light');
+    });
+
+    it('activeSyntaxThemeId_whenTheOtherModesThemeIsChosen_doesNotChange', () => {
+      TestBed.inject(Theme).setMode('light');
+      const seen: string[] = [];
+      TestBed.runInInjectionContext((): void => {
+        effect((): void => {
+          seen.push(monaco.activeSyntaxThemeId());
+        });
+      });
+      TestBed.tick();
+
+      TestBed.inject(Settings).set('textEditor.syntaxColours.dark', 'one-dark');
+      TestBed.tick();
+
+      expect(seen).toEqual(['light-plus']);
     });
 
     it('choosingASyntaxTheme_reRegistersTheEditorThemesAtOnce', () => {

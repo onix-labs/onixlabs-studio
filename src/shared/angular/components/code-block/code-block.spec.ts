@@ -127,7 +127,7 @@ describe('CodeBlock', () => {
         providers: [
           {
             provide: Monaco,
-            useValue: { isLoaded: signal<boolean>(true), syntaxThemes: signal<object>({}) },
+            useValue: { isLoaded: signal<boolean>(true), activeSyntaxThemeId: signal<string>('') },
           },
           {
             provide: MonacoHighlighter,
@@ -162,11 +162,11 @@ describe('CodeBlock', () => {
   it('colorizesAgain_whenASyntaxColourThemeIsChosen (#1003)', () => {
     // Colorized HTML names its colours by their place in the theme, so a new theme needs it made again.
     const colorized: string[] = [];
-    const syntaxThemes: WritableSignal<object> = signal<object>({ dark: 'dark-plus' });
+    const activeSyntaxThemeId: WritableSignal<string> = signal<string>('dark-plus');
     TestBed.configureTestingModule({
       imports: [TestHost],
       providers: [
-        { provide: Monaco, useValue: { isLoaded: signal<boolean>(true), syntaxThemes } },
+        { provide: Monaco, useValue: { isLoaded: signal<boolean>(true), activeSyntaxThemeId } },
         {
           provide: MonacoHighlighter,
           useValue: {
@@ -184,7 +184,7 @@ describe('CodeBlock', () => {
       fixture.detectChanges();
       expect(colorized).toEqual(['npm test']);
 
-      syntaxThemes.set({ dark: 'dracula' });
+      activeSyntaxThemeId.set('dracula');
       fixture.detectChanges();
       vi.advanceTimersByTime(500);
 

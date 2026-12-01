@@ -423,6 +423,15 @@ export class Monaco {
   }));
 
   /**
+   * Gets the identifier of the syntax colour theme in force: the one chosen for the mode Studio is
+   * showing. Changes only when the code on screen would look different, so choosing a theme for the
+   * other mode leaves the surfaces that redraw colorized code alone.
+   */
+  public readonly activeSyntaxThemeId: Signal<string> = computed(
+    (): string => this.syntaxThemes()[this.theme.resolvedMode()].id,
+  );
+
+  /**
    * Initialises the service, asking for the heuristic tokens again when Semantic Highlighting changes,
    * repainting every window's editors when a syntax colour theme is chosen, and binding Studio's editor
    * commands afresh whenever a chord in the registry changes.
