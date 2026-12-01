@@ -241,9 +241,6 @@ export function createStudioCrepe(options: StudioCrepeOptions): Crepe {
   const store: (file: File) => Promise<string> = options.storeImage ?? fileToDataUrl;
   const imageFailed: (file: File, cause: unknown) => void =
     options.imageFailed ?? ((): void => undefined);
-  // The browser's caret blinks one way, so any other style draws its own, which also stands in for the
-  // virtual cursor Crepe shows at the edge of a mark.
-  const drawsCaret: boolean = behaviour.cursorBlinking !== 'blink';
   const crepe: Crepe = new Crepe({
     root: options.root,
     defaultValue: options.defaultValue,
@@ -266,7 +263,9 @@ export function createStudioCrepe(options: StudioCrepeOptions): Crepe {
         ...(behaviour.blockHandles ? {} : { blockHandle: { shouldShow: (): boolean => false } }),
         ...(behaviour.slashMenu ? {} : { textGroup: null, listGroup: null, advancedGroup: null }),
       },
-      [Crepe.Feature.Cursor]: { virtual: !drawsCaret },
+      // The caret plugin owns the caret in every window; the feature keeps the gap cursor and drop
+      // indicator (#1607).
+      [Crepe.Feature.Cursor]: { virtual: false },
       [Crepe.Feature.Placeholder]: { text: 'Start writing...' },
       [Crepe.Feature.CodeMirror]: { previewOnlyByDefault: true },
       // Embed a pasted or dropped image as a self-contained data URL so it persists across a save
@@ -353,9 +352,7 @@ export function createStudioCrepe(options: StudioCrepeOptions): Crepe {
   if (behaviour.smartPunctuation) {
     crepe.editor.use(smartPunctuationPlugin);
   }
-  if (drawsCaret) {
-    crepe.editor.use(createCaretPlugin(behaviour.cursorBlinking));
-  }
+  crepe.editor.use(createCaretPlugin(behaviour.cursorBlinking));
   if (options.openLink !== undefined) {
     crepe.editor.use(createLinkOpenPlugin(behaviour.openLinks, options.openLink));
   }

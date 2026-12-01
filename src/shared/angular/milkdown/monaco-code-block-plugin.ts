@@ -26,17 +26,18 @@
  * belongs to its own document.
  */
 
-import { $view } from '@milkdown/kit/utils';
+import { $prose, $view } from '@milkdown/kit/utils';
 import { codeBlockSchema } from '@milkdown/kit/preset/commonmark';
 import type { MilkdownPlugin } from '@milkdown/ctx';
-import { NodeSelection, TextSelection } from '@milkdown/kit/prose/state';
+import { NodeSelection, Plugin, PluginKey, TextSelection } from '@milkdown/kit/prose/state';
 import type { EditorState, Selection, Transaction } from '@milkdown/kit/prose/state';
-import type { Node as ProseMirrorNode } from '@milkdown/kit/prose/model';
+import type { Node as ProseMirrorNode, ResolvedPos } from '@milkdown/kit/prose/model';
 import type { EditorView, NodeView, NodeViewConstructor } from '@milkdown/kit/prose/view';
 import type * as MonacoApi from 'monaco-editor';
 import type { Monaco } from '@shared/angular/services/monaco/monaco';
 import type { MonacoHighlighter } from '@shared/angular/services/monaco/monaco-highlighter';
 import { FIND_PASSTHROUGH_CONTEXT_KEY } from '@shared/angular/services/monaco/monaco-find-commands';
+import { arrowDirection } from './arrow-direction';
 
 /**
  * The services a {@link MonacoCodeBlockView} needs: the Monaco loader/theme service and the shared
@@ -227,10 +228,10 @@ class MonacoCodeBlockView implements NodeView {
   private editorDisposers: MonacoApi.IDisposable[] = [];
 
   /**
-   * Holds whether a mount is in flight, so two near-simultaneous triggers (a click and a selection,
-   * say) do not both create an editor while Monaco loads.
+   * Holds the mount in flight, so two near-simultaneous triggers (a click and a selection, say) share
+   * one editor while Monaco loads, and the later one still sees it through.
    */
-  private mounting: boolean = false;
+  private mountInFlight: Promise<void> | null = null;
 
   /**
    * Holds whether an edit is being applied to the editor from the document, so the editor's own
@@ -391,6 +392,7 @@ class MonacoCodeBlockView implements NodeView {
       const monaco: typeof MonacoApi | null = this.monaco;
       const model: MonacoApi.editor.ITextModel | null = editor?.getModel() ?? null;
       if (editor === null || monaco === null || model === null) {
+        this.stepOutOfUnmountedFence();
         return;
       }
       // The document already holds this selection; the caret's own report of it, on focus, would
@@ -538,16 +540,56 @@ class MonacoCodeBlockView implements NodeView {
    */
   private async mountEditor(focus: boolean): Promise<void> {
     this.cancelTeardown();
-    if (this.editor !== null) {
-      if (focus) {
-        this.editor.focus();
-      }
+    if (this.editor === null && this.view.editable) {
+      this.mountInFlight ??= this.mountOnce();
+      await this.mountInFlight;
+    }
+    if (focus) {
+      this.editor?.focus();
+    }
+  }
+
+  /**
+   * Runs one mount, clearing the record of it once it settles so a failed one can be retried.
+   * @returns Returns a promise that resolves once the mount attempt completes.
+   */
+  private async mountOnce(): Promise<void> {
+    try {
+      await this.mount();
+    } finally {
+      this.mountInFlight = null;
+    }
+  }
+
+  /**
+   * Moves a selection that the fence holds out to the text after it, when the fence has no editor to
+   * take it (Monaco could not load, or the document is read-only). Left inside the opaque block, the
+   * selection would show no caret anywhere (#1607).
+   */
+  private stepOutOfUnmountedFence(): void {
+    const pos: number | undefined = this.getPos();
+    const { from, to }: Selection = this.view.state.selection;
+    if (
+      pos === undefined ||
+      this.view.isDestroyed ||
+      from <= pos ||
+      to >= pos + this.node.nodeSize
+    ) {
       return;
     }
-    if (!this.view.editable || this.mounting) {
-      return;
-    }
-    this.mounting = true;
+    const after: Selection = TextSelection.near(
+      this.view.state.doc.resolve(pos + this.node.nodeSize),
+      1,
+    );
+    this.view.dispatch(this.view.state.tr.setSelection(after));
+  }
+
+  /**
+   * Mounts the live editor over the fence, if Monaco can load. Replaces the static placeholder and
+   * wires the change/height/blur/keyboard handlers.
+   * @returns Returns a promise that resolves once the mount attempt completes.
+   */
+  private async mount(): Promise<void> {
     let monaco: typeof MonacoApi | null;
     try {
       // The instance for this fence's own window: the main window's, or one loaded into the child
@@ -555,8 +597,6 @@ class MonacoCodeBlockView implements NodeView {
       monaco = await this.deps.monaco.ensureLoadedIn(this.dom.ownerDocument);
     } catch {
       monaco = null;
-    } finally {
-      this.mounting = false;
     }
     // The node view may have been torn down, or another mount may have won, while Monaco loaded.
     if (monaco === null || this.editor !== null || !this.dom.isConnected) {
@@ -608,9 +648,6 @@ class MonacoCodeBlockView implements NodeView {
     ];
 
     this.syncHeight();
-    if (focus) {
-      editor.focus();
-    }
   }
 
   /**
@@ -993,17 +1030,75 @@ class MonacoCodeBlockView implements NodeView {
 }
 
 /**
- * Builds the Milkdown plugin that registers the Monaco `code_block` node view. Must be used after the
- * Crepe features load so it overrides (rather than races) their CodeMirror node view via Milkdown's
- * last-registration-wins node-view merge.
- * @param deps The Monaco services the node view needs.
- * @returns Returns the Milkdown plugin.
+ * Carries an arrow key from the text beside a fence into it. The idle fence is an opaque block the
+ * browser's own caret cannot enter, so without this Up from the line below a fence went nowhere (or
+ * past it); with it, the selection lands at the fence's near end and the fence mounts its editor there.
+ * @param view The editor view.
+ * @param event The key event.
+ * @returns Returns true when the key was handled.
  */
-export function createMonacoCodeBlockPlugin(deps: MonacoCodeBlockDeps): MilkdownPlugin {
-  return $view(
-    codeBlockSchema.node,
-    (): NodeViewConstructor =>
-      (node: ProseMirrorNode, view: EditorView, getPos: () => number | undefined): NodeView =>
-        new MonacoCodeBlockView(node, view, getPos, deps),
+export function enterFenceByArrow(view: EditorView, event: KeyboardEvent): boolean {
+  const selection: Selection = view.state.selection;
+  const direction: -1 | 1 | undefined = arrowDirection(view, event.key);
+  if (
+    event.altKey ||
+    event.ctrlKey ||
+    event.metaKey ||
+    event.shiftKey ||
+    event.isComposing ||
+    direction === undefined ||
+    !(selection instanceof TextSelection) ||
+    !selection.empty ||
+    selection.$head.parent.type.spec.code === true
+  ) {
+    return false;
+  }
+  const edge: 'up' | 'down' | 'left' | 'right' =
+    event.key === 'ArrowUp'
+      ? 'up'
+      : event.key === 'ArrowDown'
+        ? 'down'
+        : event.key === 'ArrowLeft'
+          ? 'left'
+          : 'right';
+  if (!view.endOfTextblock(edge)) {
+    return false;
+  }
+  const beside: number = direction < 0 ? selection.$head.before() : selection.$head.after();
+  const $beside: ResolvedPos = view.state.doc.resolve(beside);
+  const fence: ProseMirrorNode | null = direction < 0 ? $beside.nodeBefore : $beside.nodeAfter;
+  if (fence?.type.spec.code !== true) {
+    return false;
+  }
+  // Just inside the fence: the end of its code going back, the start going forward.
+  const inside: number = direction < 0 ? beside - 1 : beside + 1;
+  view.dispatch(
+    view.state.tr.setSelection(TextSelection.create(view.state.doc, inside)).scrollIntoView(),
   );
+  return true;
+}
+
+/**
+ * Builds the Milkdown plugins that register the Monaco `code_block` node view and carry the arrow keys
+ * into a fence. Must be used after the Crepe features load so the view overrides (rather than races)
+ * their CodeMirror node view via Milkdown's last-registration-wins node-view merge.
+ * @param deps The Monaco services the node view needs.
+ * @returns Returns the Milkdown plugins.
+ */
+export function createMonacoCodeBlockPlugin(deps: MonacoCodeBlockDeps): MilkdownPlugin[] {
+  return [
+    $view(
+      codeBlockSchema.node,
+      (): NodeViewConstructor =>
+        (node: ProseMirrorNode, view: EditorView, getPos: () => number | undefined): NodeView =>
+          new MonacoCodeBlockView(node, view, getPos, deps),
+    ),
+    $prose(
+      (): Plugin =>
+        new Plugin({
+          key: new PluginKey('markdown-fence-entry'),
+          props: { handleKeyDown: enterFenceByArrow },
+        }),
+    ),
+  ];
 }

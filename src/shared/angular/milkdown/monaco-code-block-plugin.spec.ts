@@ -5,7 +5,11 @@ import { commonmark } from '@milkdown/kit/preset/commonmark';
 import { NodeSelection, TextSelection } from '@milkdown/kit/prose/state';
 import type { EditorView } from '@milkdown/kit/prose/view';
 import { drainMilkdownTimers } from '../testing/drain-milkdown-timers';
-import { createMonacoCodeBlockPlugin, MonacoCodeBlockDeps } from './monaco-code-block-plugin';
+import {
+  createMonacoCodeBlockPlugin,
+  enterFenceByArrow,
+  MonacoCodeBlockDeps,
+} from './monaco-code-block-plugin';
 
 /**
  * Builds fake Monaco services for the node view: Monaco never "loads", so the view stays on its
@@ -805,6 +809,101 @@ describe('MonacoCodeBlock node view', () => {
       expect(api.editors[0]?.selection.end).toBe(4);
       expect(view.state.selection.from).toBe(inside);
       expect(view.state.selection.to).toBe(inside + 2);
+    });
+
+    it('selectionCarriedIn_whileAMountIsInFlight_isPlacedOnceItLands (#1607)', async () => {
+      let finishLoad: (loaded: FakeMonacoApi) => void = (): void => undefined;
+      await boot(
+        '```ts\nabcdef\n```\n',
+        liveDeps(
+          api,
+          {},
+          undefined,
+          (): Promise<FakeMonacoApi> =>
+            new Promise<FakeMonacoApi>((resolve: (loaded: FakeMonacoApi) => void): void => {
+              finishLoad = resolve;
+            }),
+        ),
+      );
+      part('.milkdown-monaco-code-block__body').dispatchEvent(
+        new MouseEvent('mousedown', { bubbles: true, cancelable: true }),
+      );
+      const inside: number = fencePosition() + 3;
+
+      view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, inside)));
+      view.focus();
+      finishLoad(api);
+      await vi.waitFor((): void => {
+        expect(api.editors[0]?.selection.start).toBe(2);
+      });
+
+      expect(api.editors).toHaveLength(1);
+      expect(document.activeElement).toBe(api.editors[0]?.surface);
+    });
+
+    it('selectionCarriedIn_whenMonacoCannotLoad_stepsOutAfterTheFence (#1607)', async () => {
+      await boot(
+        '```ts\nabcdef\n```\n\nafter\n',
+        liveDeps(api, {}, undefined, (): Promise<FakeMonacoApi> =>
+          Promise.reject(new Error('offline')),
+        ),
+      );
+      const inside: number = fencePosition() + 3;
+
+      view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, inside)));
+      view.focus();
+
+      await vi.waitFor((): void => {
+        expect(view.state.selection.$head.parent.textContent).toBe('after');
+      });
+      expect(view.state.selection.empty).toBe(true);
+    });
+
+    it('arrowBack_fromTheStartOfTheTextAfterAFence_entersTheFenceAtItsEnd (#1607)', async () => {
+      await boot('```ts\nabcdef\n```\n\nafter\n');
+      const after: number = fencePosition() + view.state.doc.child(0).nodeSize + 1;
+      view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, after)));
+
+      const handled: boolean = enterFenceByArrow(
+        view,
+        new KeyboardEvent('keydown', { key: 'ArrowLeft' }),
+      );
+
+      expect(handled).toBe(true);
+      expect(view.state.selection.$head.parent.type.name).toBe('code_block');
+      expect(view.state.selection.head).toBe(after - 2);
+    });
+
+    it('arrowForward_fromTheEndOfTheTextBeforeAFence_entersTheFenceAtItsStart (#1607)', async () => {
+      await boot('before\n\n```ts\nabcdef\n```\n');
+      view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 7)));
+
+      const handled: boolean = enterFenceByArrow(
+        view,
+        new KeyboardEvent('keydown', { key: 'ArrowRight' }),
+      );
+
+      expect(handled).toBe(true);
+      expect(view.state.selection.head).toBe(fencePosition() + 1);
+    });
+
+    it('anArrow_awayFromATextblocksEdge_orBesideNoFence_isLeftAlone (#1607)', async () => {
+      await boot('before\n\n```ts\nabcdef\n```\n\nafter\n');
+      view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 3)));
+
+      const midText: boolean = enterFenceByArrow(
+        view,
+        new KeyboardEvent('keydown', { key: 'ArrowRight' }),
+      );
+      view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 1)));
+      const noFenceBefore: boolean = enterFenceByArrow(
+        view,
+        new KeyboardEvent('keydown', { key: 'ArrowLeft' }),
+      );
+
+      expect(midText).toBe(false);
+      expect(noFenceBefore).toBe(false);
+      expect(view.state.selection.head).toBe(1);
     });
 
     it('pressingTheCode_movesTheDocumentSelectionIntoTheFence', async () => {

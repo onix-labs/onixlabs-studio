@@ -89,8 +89,8 @@ describe('MarkdownEditor', () => {
     globalRef.ResizeObserver ??= StubObserver;
     globalRef.IntersectionObserver ??= StubObserver;
 
-    // jsdom's Range has no client-rect geometry; the virtual-cursor plugin asks for it whenever the
-    // selection moves with focus. Empty rects keep it happy without layout.
+    // jsdom's Range has no client-rect geometry; ProseMirror asks for it as it places or scrolls to
+    // the selection. Empty rects keep it happy without layout.
     Object.assign(Range.prototype, {
       getClientRects: (): DOMRectList => [] as unknown as DOMRectList,
       getBoundingClientRect: (): DOMRect => new DOMRect(0, 0, 0, 0),
