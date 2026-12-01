@@ -2871,6 +2871,46 @@ export class Icon {
   public static readonly OPEN_SOURCE: Icon = new Icon('ph-duotone ph-file-code');
 
   /**
+   * Gets the icon of the About dialog's About section.
+   */
+  public static readonly ABOUT_OVERVIEW: Icon = new Icon('ph ph-info');
+
+  /**
+   * Gets the icon of the About dialog's Licence section.
+   */
+  public static readonly ABOUT_LICENCE: Icon = new Icon('ph ph-scales');
+
+  /**
+   * Gets the icon of the About dialog's Components section.
+   */
+  public static readonly ABOUT_COMPONENTS: Icon = new Icon('ph ph-cpu');
+
+  /**
+   * Gets the icon of the About dialog's Third-Party Software section.
+   */
+  public static readonly ABOUT_THIRD_PARTY: Icon = new Icon('ph ph-package');
+
+  /**
+   * Gets the icon of the About dialog's Fonts and Artwork section.
+   */
+  public static readonly ABOUT_ARTWORK: Icon = new Icon('ph ph-paint-brush');
+
+  /**
+   * Gets the icon of the About dialog's Plugins section.
+   */
+  public static readonly ABOUT_PLUGINS: Icon = new Icon('ph ph-puzzle-piece');
+
+  /**
+   * Gets the icon of a link to a component's source, in the About dialog.
+   */
+  public static readonly ABOUT_SOURCE: Icon = new Icon('ph ph-code');
+
+  /**
+   * Gets the icon of a link to a component's home page, in the About dialog.
+   */
+  public static readonly ABOUT_HOMEPAGE: Icon = new Icon('ph ph-house');
+
+  /**
    * Initialises a new instance of the {@link Icon} class.
    * @param classList The CSS class list that renders the icon.
    */

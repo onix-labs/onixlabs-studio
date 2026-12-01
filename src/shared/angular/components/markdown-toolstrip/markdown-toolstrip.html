@@ -49,6 +49,7 @@
     [icon]="Icon.BOLD_BOLD"
     ariaLabel="Bold"
     tooltip="Bold"
+    [pressed]="format().bold"
     (click)="onBold()"
   />
   <app-button
@@ -56,6 +57,7 @@
     [icon]="Icon.ITALIC_BOLD"
     ariaLabel="Italic"
     tooltip="Italic"
+    [pressed]="format().italic"
     (click)="onItalic()"
   />
   <app-button
@@ -63,6 +65,7 @@
     [icon]="Icon.STRIKETHROUGH_BOLD"
     ariaLabel="Strikethrough"
     tooltip="Strikethrough"
+    [pressed]="format().strikethrough"
     (click)="onStrikethrough()"
   />
   <app-button
@@ -70,6 +73,7 @@
     [icon]="Icon.CODE_INLINE_BOLD"
     ariaLabel="Inline code"
     tooltip="Inline code"
+    [pressed]="format().inlineCode"
     (click)="onInlineCode()"
   />
   <span class="markdown-toolstrip__divider" aria-hidden="true"></span>
@@ -78,6 +82,7 @@
     [icon]="Icon.BULLET_LIST_BOLD"
     ariaLabel="Bullet list"
     tooltip="Bullet list"
+    [pressed]="format().bulletList"
     (click)="onBulletList()"
   />
   <app-button
@@ -85,6 +90,7 @@
     [icon]="Icon.NUMBERED_LIST_BOLD"
     ariaLabel="Numbered list"
     tooltip="Numbered list"
+    [pressed]="format().orderedList"
     (click)="onOrderedList()"
   />
   <app-button
@@ -92,6 +98,7 @@
     [icon]="Icon.TASK_LIST_BOLD"
     ariaLabel="Task list"
     tooltip="Task list"
+    [pressed]="format().taskList"
     (click)="onTaskList()"
   />
   <span class="markdown-toolstrip__divider" aria-hidden="true"></span>
