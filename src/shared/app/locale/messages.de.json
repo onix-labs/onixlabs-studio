@@ -20,6 +20,7 @@
     "13298838762421710": "Erste Adresse, die das Programm ausgibt",
     "1334203379148802937": "Die Zeilen, die der Planer von diesem Schritt erwartet hat",
     "1338005974789269237": "Bearbeiten",
+    "1354102650772044125": "Um Agenten daran zu hindern, das Befehlszeilenwerkzeug eines Code-Hosts auszuführen, etwa gh für GitHub, aktivieren Sie „Keep Agents off the Code Host's Command-Line Tool“ unter Artificial Intelligence › Security & Permissions.",
     "1359092845802014498": "Aufklappen",
     "1430934086498979328": "Neuer Agent",
     "1448699823526598474": "Verteilte Dienste und Bereitstellungen in all Ihren Umgebungen verwalten.",
