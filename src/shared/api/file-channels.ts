@@ -9,12 +9,14 @@ import type { TextEncoding } from './text-encodings';
  */
 export enum FileChannel {
   /**
-   * Reads a file from disk (renderer→main, invoke).
+   * Reads a file from disk (renderer→main, invoke). An optional third argument, Large File Size Limit
+   * in megabytes, answers a {@link FileTooLarge} for a file past it rather than reading it whole.
    */
   Read = 'file:read',
 
   /**
-   * Writes contents to a file on disk (renderer→main, invoke).
+   * Writes contents to a file on disk (renderer→main, invoke). A fifth argument of true creates the
+   * file's folder when it is missing.
    */
   Write = 'file:write',
 
@@ -149,6 +151,36 @@ export interface DirectoryEntryChange {
 }
 
 /**
+ * Answers a read asked to stay within Large File Size Limit for a file past it, which is not read.
+ */
+export interface FileTooLarge {
+  /**
+   * Gets the absolute path of the file.
+   */
+  readonly path: string;
+
+  /**
+   * Marks the answer as a file too large to read as text.
+   */
+  readonly tooLarge: true;
+
+  /**
+   * Gets the file's size and modified time, so a file Studio itself has just written past the limit
+   * is not taken for someone else's change.
+   */
+  readonly stamp: FileSizeStamp;
+}
+
+/**
+ * Determines whether a read's answer is a file too large to read as text.
+ * @param answer The answer.
+ * @returns Returns true when the file was too large.
+ */
+export function isFileTooLarge(answer: FileInfo | FileTooLarge | null): answer is FileTooLarge {
+  return answer !== null && 'tooLarge' in answer;
+}
+
+/**
  * Describes a file read from disk.
  */
 export interface FileInfo {
@@ -211,6 +243,27 @@ export interface FileWriteResult {
    * Gets the error message, when the write failed.
    */
   readonly error?: string;
+
+  /**
+   * Gets the written file's size and modified time, when successful, so the watcher reporting the
+   * write back can be told from someone else's change.
+   */
+  readonly stamp?: FileSizeStamp;
+}
+
+/**
+ * Describes a file's size and modified time, as they stood at one moment.
+ */
+export interface FileSizeStamp {
+  /**
+   * Gets the file's size in bytes.
+   */
+  readonly size: number;
+
+  /**
+   * Gets when the file was last modified, in milliseconds since the epoch.
+   */
+  readonly modified: number;
 }
 
 /**

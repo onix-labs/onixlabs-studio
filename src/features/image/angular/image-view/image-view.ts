@@ -20,6 +20,7 @@ import {
 } from '@angular/core';
 import { Tabs } from '@shared/angular/services/tabs/tabs';
 import { EncodableImageType, ENCODABLE_IMAGE_TYPES } from '@shared/api/image-formats';
+import { Alert } from '@shared/angular/components/alert/alert';
 import { Button } from '@shared/angular/components/forms/button/button';
 import { ButtonRow } from '@shared/angular/components/forms/button-row/button-row';
 import { Checkbox } from '@shared/angular/components/forms/checkbox/checkbox';
@@ -155,7 +156,7 @@ type Drag =
  */
 @Component({
   selector: 'app-image-view',
-  imports: [Button, ButtonRow, Checkbox, Dropdown, NumberField, PanelToolbar, Slider],
+  imports: [Alert, Button, ButtonRow, Checkbox, Dropdown, NumberField, PanelToolbar, Slider],
   // One per view: the status strip reads this view's own context through its injector.
   providers: [ImageStatus],
   templateUrl: './image-view.html',
