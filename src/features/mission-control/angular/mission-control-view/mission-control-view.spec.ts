@@ -7,6 +7,7 @@ import {
   AGENT_HOST,
   AgentHost,
   AgentHosts,
+  WindowAgentHosts,
 } from '@shared/angular/services/agent-hosts/agent-hosts';
 import { AgentConversation } from '@shared/angular/services/agent-conversation/agent-conversation';
 import { Settings } from '@shared/angular/services/settings/settings';
@@ -51,7 +52,10 @@ describe('MissionControlView', () => {
     TestBed.configureTestingModule({
       imports: [MissionControlView],
       providers: [
-        { provide: AgentHosts, useValue: { hosts } },
+        {
+          provide: AgentHosts,
+          useValue: { inWindow: (): Partial<WindowAgentHosts> => ({ hosts }) },
+        },
         {
           provide: Settings,
           useValue: {

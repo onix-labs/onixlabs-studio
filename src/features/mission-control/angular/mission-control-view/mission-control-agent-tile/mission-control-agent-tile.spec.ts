@@ -10,7 +10,10 @@ import {
 import { RunConfiguration } from '@shared/api/studio';
 import { AgentConversation } from '@shared/angular/services/agent-conversation/agent-conversation';
 import { Tabs } from '@shared/angular/services/tabs/tabs';
-import { MissionControl } from '@features/mission-control/angular/mission-control/mission-control';
+import {
+  MissionControl,
+  MissionControlState,
+} from '@features/mission-control/angular/mission-control/mission-control';
 import { MissionControlTiles } from '../mission-control-tiles';
 import { MissionControlAgentTile } from './mission-control-agent-tile';
 
@@ -109,7 +112,7 @@ function setUp(
     // Read by the chat the tile mounts, which follows the tail whenever a surface asks for it.
     tailRequest: signal<number>(0),
   };
-  const missionControlStub: Partial<MissionControl> = {
+  const missionControlStub: Partial<MissionControlState> = {
     hideEmpty: hideEmpty.asReadonly(),
     hideIdle: hideIdle.asReadonly(),
     hideWorking: hideWorking.asReadonly(),
@@ -128,7 +131,10 @@ function setUp(
       { provide: AGENT_HOST, useValue: hostStub as AgentHost },
       { provide: Agent, useValue: agentStub },
       { provide: AgentConversation, useValue: conversationStub },
-      { provide: MissionControl, useValue: missionControlStub },
+      {
+        provide: MissionControl,
+        useValue: { inWindow: (): Partial<MissionControlState> => missionControlStub },
+      },
       { provide: Tabs, useValue: tabsStub },
       { provide: MissionControlTiles, useValue: tilesStub },
     ],

@@ -50,24 +50,20 @@ interface Box {
 }
 
 /**
- * Finds the open document's line holding a text.
- * @param page The main application window.
- * @param text The text.
- * @returns Returns the line.
- */
-function editorLine(page: Page, text: string): Locator {
-  return editorLines(page).locator('.view-line', { hasText: text });
-}
-
-/**
- * Measures an element, failing the test when it is not laid out. Waits for it to show first: an editor
- * that has just opened may still be laying out its margins as its text appears.
+ * Measures an element once it is laid out, failing the test when it never is. It is asked again until
+ * it is: an editor that has just opened may still be laying out its margins, or be re-rendered, between
+ * finding the element and measuring it.
  * @param locator The element.
  * @returns Returns its box.
  */
 async function boxOf(locator: Locator): Promise<Box> {
-  await expect(locator).toBeVisible();
-  const box: Box | null = await locator.boundingBox();
+  let box: Box | null = null;
+  await expect
+    .poll(async (): Promise<Box | null> => {
+      box = await locator.boundingBox();
+      return box;
+    })
+    .not.toBeNull();
   if (box === null) {
     throw new Error('The element is not laid out');
   }
@@ -289,38 +285,45 @@ test.describe('a folder as a workspace', () => {
     await openFolderFromWelcome(app, page, scratch);
     await explorerRow(page, path.dirname(alpha)).click();
     await explorerRow(page, alpha).dblclick();
-    const three: Locator = editorLine(page, 'const three');
+    // Kept, not previewed: the first click of a double-click previews the file, and keeping it may
+    // render its editor afresh, so nothing is measured until it is kept.
+    await expect(documentTab(page, 'alpha.ts')).not.toHaveClass(/dock-tab--preview/);
+    // Everything is found in the editor showing the file, never another one on the page.
+    const editor: Locator = page.locator('.monaco-editor:visible', {
+      has: page.locator('.view-line', { hasText: 'const three' }),
+    });
+    const three: Locator = editor.locator('.view-line', { hasText: 'const three' });
     await expect(three).toBeVisible();
     // A breakpoint on the third line, from its glyph margin, and the caret at that line's end.
-    const glyphMargin: Locator = page.locator('.monaco-editor:visible .glyph-margin').first();
+    const glyphMargin: Locator = editor.locator('.glyph-margin');
     const marginBox: Box = await boxOf(glyphMargin);
     const lineBox: Box = await boxOf(three);
     await page.mouse.click(marginBox.x + marginBox.width / 2, lineBox.y + lineBox.height / 2);
-    const glyph: Locator = page.locator('.monaco-editor:visible .breakpoint-glyph').first();
+    const glyph: Locator = editor.locator('.breakpoint-glyph');
     await expect(glyph).toBeVisible();
     await three.click();
     await page.keyboard.press('End');
 
     fs.writeFileSync(alpha, 'const zero = 0;\nconst one = 1;\nconst two = 2;\nconst three = 3;\n');
-    await expect(editorLines(page)).toContainText('const zero');
+    await expect(editor.locator('.view-lines')).toContainText('const zero');
 
     // Both followed the line down rather than staying on the third.
     await expect
       .poll(async (): Promise<number> => middleOf(await boxOf(glyph)))
       .toBeCloseTo(middleOf(await boxOf(three)), -1);
-    const caret: Locator = page.locator('.monaco-editor:visible .cursors-layer .cursor').first();
+    const caret: Locator = editor.locator('.cursors-layer .cursor');
     expect(middleOf(await boxOf(caret))).toBeCloseTo(middleOf(await boxOf(three)), -1);
 
     // The breakpoint itself moved, not just its glyph: a click on the glyph takes it away rather than
     // adding a second.
     await page.mouse.click(marginBox.x + marginBox.width / 2, middleOf(await boxOf(three)));
-    await expect(page.locator('.monaco-editor:visible .breakpoint-glyph')).toHaveCount(0);
+    await expect(editor.locator('.breakpoint-glyph')).toHaveCount(0);
 
     // The reload is an undo step of its own: one undo takes it back, whole.
     await three.click();
     await page.keyboard.press(`${MOD}+z`);
-    await expect(editorLines(page)).not.toContainText('const zero');
-    await expect(editorLines(page)).toContainText('const three');
+    await expect(editor.locator('.view-lines')).not.toContainText('const zero');
+    await expect(editor.locator('.view-lines')).toContainText('const three');
   });
 
   test.describe('closing a document with unsaved changes', () => {

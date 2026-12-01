@@ -540,6 +540,21 @@ test.describe('tools moved to their own window (#1587)', () => {
   });
 });
 
+/**
+ * Sends a prompt and waits for the fake agent's echo of it.
+ * @param chat The conversation surface.
+ * @param prompt The prompt.
+ */
+async function ask(chat: Locator, prompt: string): Promise<void> {
+  await chat.getByRole('textbox', { name: 'Message the agent' }).fill(prompt);
+  await chat.getByRole('button', { name: 'Send', exact: true }).click();
+  // The first turn waits for the agent to start.
+  await expect(chat.getByRole('log', { name: 'Conversation' })).toContainText(`echo: ${prompt}`, {
+    timeout: 30_000,
+  });
+  await expect(chat.getByRole('button', { name: 'Stop' })).toBeHidden();
+}
+
 test.describe('an agent moved to its own window (#1587)', () => {
   test.use({ seedUserData: { write: (dir: string): void => seedFakeHarness(dir) } });
 
@@ -548,22 +563,6 @@ test.describe('an agent moved to its own window (#1587)', () => {
     await adoptFakeHarnessConnection(await modalWindow(app));
     await withTabWindows(app, page);
     await (await modalWindow(app)).getByText('New Agent').click();
-
-    /**
-     * Sends a prompt and waits for the fake agent's echo of it.
-     * @param chat The conversation surface.
-     * @param prompt The prompt.
-     */
-    async function ask(chat: Locator, prompt: string): Promise<void> {
-      await chat.getByRole('textbox', { name: 'Message the agent' }).fill(prompt);
-      await chat.getByRole('button', { name: 'Send', exact: true }).click();
-      // The first turn waits for the agent to start.
-      await expect(chat.getByRole('log', { name: 'Conversation' })).toContainText(
-        `echo: ${prompt}`,
-        { timeout: 30_000 },
-      );
-      await expect(chat.getByRole('button', { name: 'Stop' })).toBeHidden();
-    }
 
     await ask(page.locator('app-agent-chat'), 'before the move');
     // A window keeps at least one tab, so the agent's has company.
@@ -578,5 +577,48 @@ test.describe('an agent moved to its own window (#1587)', () => {
       'echo: before the move',
     );
     await ask(moved, 'after the move');
+  });
+
+  test('missionControl_isOneAWindow_showingOnlyThatWindowsAgents', async ({ app, page }) => {
+    await adoptFakeHarnessConnection(await modalWindow(app));
+    await withTabWindows(app, page);
+    await (await modalWindow(app)).getByText('New Agent').click();
+    await ask(page.locator('app-agent-chat'), 'stays here');
+    // A second agent, asked nothing until it is alone in a window of its own: an inactive tab's chat
+    // stays mounted, so two in one window cannot be told apart by what is on screen.
+    await page.getByRole('button', { name: 'Welcome' }).click();
+    await (await modalWindow(app)).getByText('New Agent').click();
+    await expect(page.locator('app-agent-chat')).toHaveCount(2);
+
+    // The second agent, the one in front, moves to a window of its own.
+    const opened: Promise<Page> = app.waitForEvent('window', {
+      predicate: (window: Page): boolean => window.url().includes('studio-panel'),
+    });
+    await page
+      .locator('app-title-strip-tab', { has: page.locator('[role="tab"][data-tab-type="agent"]') })
+      .last()
+      .click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Open Tab in New Window' }).click();
+    const window: Page = await opened;
+    await ask(window.locator('app-agent-chat'), 'goes there');
+
+    /**
+     * Gets the agents a window's Mission Control shows.
+     * @param surface The window.
+     * @returns Returns its Mission Control's columns.
+     */
+    const columns: (surface: Page) => Locator = (surface: Page): Locator =>
+      surface.locator('app-mission-control-view app-mission-control-agent-tile:visible');
+
+    await page.getByRole('button', { name: 'Mission Control', exact: true }).click();
+    await expect(columns(page)).toHaveCount(1);
+    await expect(columns(page)).toContainText('echo: stays here');
+
+    await window.getByRole('button', { name: 'Mission Control', exact: true }).click();
+    await expect(columns(window)).toHaveCount(1);
+    await expect(columns(window)).toContainText('echo: goes there');
+    // The first window keeps its own Mission Control.
+    await expect(page.locator('[role="tab"][data-tab-type="mission-control"]')).toHaveCount(1);
+    await expect(window.locator('[role="tab"][data-tab-type="mission-control"]')).toHaveCount(1);
   });
 });

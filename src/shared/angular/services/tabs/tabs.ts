@@ -32,6 +32,21 @@ const SINGLETON_TAB_TYPES: ReadonlySet<TabType> = new Set<TabType>([
 ]);
 
 /**
+ * Specifies the singleton tab types there is one of in each Studio window rather than one in all
+ * (#1587): Mission Control shows the agents of the window it is in.
+ */
+const PER_WINDOW_TAB_TYPES: ReadonlySet<TabType> = new Set<TabType>(['mission-control']);
+
+/**
+ * Returns whether a tab type is one per Studio window, so a window has its own (#1587).
+ * @param type The tab type to test.
+ * @returns Returns true when each window has its own.
+ */
+export function isPerWindowTabType(type: TabType): boolean {
+  return PER_WINDOW_TAB_TYPES.has(type);
+}
+
+/**
  * Specifies the tab types pinned to the front of the strip, in their fixed left-to-right order. A
  * pinned tab is immovable and always sits ahead of every ordinary tab, and never lands out of this
  * order: Settings is leftmost, Mission Control next. Ordinary tabs follow, in the order opened.
@@ -187,15 +202,19 @@ export class Tabs {
     options?: OpenOptions & { readonly windowId?: string },
   ): Tab {
     if (SINGLETON_TAB_TYPES.has(type)) {
+      const windowId: string = options?.windowId ?? this.focusedWindowId();
+      // Mission Control is one per window (#1587): each shows the agents of its own window, so the
+      // one asked for is the one in that window, made there when it has none.
+      const perWindow: boolean = PER_WINDOW_TAB_TYPES.has(type);
       const existing: Tab | undefined = this.tabList().find(
-        (tab: Tab): boolean => tab.type === type,
+        (tab: Tab): boolean =>
+          tab.type === type && (!perWindow || this.windowOf(tab.id) === windowId),
       );
       if (existing !== undefined) {
         this.log.debug('Tabs', `Activating existing singleton tab '${type}'`, existing.id);
-        // Settings and Mission Control belong to no window in particular (#1587): asked for in
-        // another window, they move there. The tools there is one of stay where they are, and their
-        // window comes forward instead.
-        const windowId: string = options?.windowId ?? this.focusedWindowId();
+        // Settings belongs to no window in particular (#1587): asked for in another window, it moves
+        // there. The tools there is one of stay where they are, and their window comes forward
+        // instead.
         if (
           options?.background !== true &&
           isPinnedTabType(type) &&

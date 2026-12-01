@@ -71,6 +71,13 @@ export interface AgentHost {
   readonly tabId: string | null;
 
   /**
+   * Gets the identifier of the Studio window the host is shown in (#1587), so a surface such as
+   * Mission Control lists only its own window's agents. A tab moving to another window re-creates its
+   * views, which register again from there.
+   */
+  readonly windowId: string;
+
+  /**
    * Gets the display label the host is attributed to (the tab title, or a panel name), read reactively
    * so a renamed tab updates.
    */
@@ -118,6 +125,44 @@ export interface AgentHost {
  * tile's injector alongside the host's live {@link Agent} and {@link AgentConversation}.
  */
 export const AGENT_HOST: InjectionToken<AgentHost> = new InjectionToken<AgentHost>('AGENT_HOST');
+
+/**
+ * The live agent hosts of one Studio window (#1587), and what a surface such as Mission Control does to
+ * them all at once.
+ */
+export interface WindowAgentHosts {
+  /**
+   * Gets the window's live hosts, in the registry's display order.
+   */
+  readonly hosts: Signal<readonly AgentHost[]>;
+
+  /**
+   * Gets the number of the window's hosts whose agent is running.
+   */
+  readonly runningCount: Signal<number>;
+
+  /**
+   * Gets the window's hosts whose provider supports Remote Control.
+   */
+  readonly remoteCapableHosts: Signal<readonly AgentHost[]>;
+
+  /**
+   * Gets whether every remote-capable host in the window is exposed via Remote Control; false when
+   * none can be.
+   */
+  readonly allRemoteControlled: Signal<boolean>;
+
+  /**
+   * Exposes every remote-capable host in the window via Remote Control, or stops exposing them.
+   * @param enabled Whether the sessions are exposed.
+   */
+  setRemoteControlAll(enabled: boolean): void;
+
+  /**
+   * Stops every running host in the window.
+   */
+  stopAll(): void;
+}
 
 /**
  * The app-wide registry of live agent conversation hosts. Every mounted agent conversation registers
@@ -193,20 +238,19 @@ export class AgentHosts {
     ]);
     this.log.info('AgentHosts', 'Host registered', full.id, full.tabId);
     return (): void => {
-      this.hostList.update((current: readonly AgentHost[]): readonly AgentHost[] =>
-        current.filter((existing: AgentHost): boolean => existing !== full),
-      );
-      this.log.info('AgentHosts', 'Host unregistered', full.id);
-      // The next surface onto the same agent takes its place.
+      // The next surface onto the same agent takes its place, in its place: a tab moving to another
+      // window keeps its column where the user put it (#1587).
       const next: AgentHost | undefined = this.reserve.find(
         (waiting: AgentHost): boolean => waiting.agent === full.agent,
       );
+      this.hostList.update((current: readonly AgentHost[]): readonly AgentHost[] =>
+        current.flatMap((existing: AgentHost): AgentHost[] =>
+          existing !== full ? [existing] : next === undefined ? [] : [next],
+        ),
+      );
+      this.log.info('AgentHosts', 'Host unregistered', full.id);
       if (next !== undefined) {
         this.reserve = this.reserve.filter((waiting: AgentHost): boolean => waiting !== next);
-        this.hostList.update((current: readonly AgentHost[]): readonly AgentHost[] => [
-          ...current,
-          next,
-        ]);
         this.log.info('AgentHosts', 'Host registered from reserve', next.id, next.tabId);
       }
     };
@@ -282,5 +326,58 @@ export class AgentHosts {
         host.agent.stop();
       }
     }
+  }
+
+  /**
+   * Holds each window's view of the hosts, made once per window.
+   */
+  private readonly windows: Map<string, WindowAgentHosts> = new Map<string, WindowAgentHosts>();
+
+  /**
+   * Gets the live hosts of one Studio window, and what can be done to them all at once (#1587).
+   * @param windowId The window's identifier.
+   * @returns Returns the window's hosts.
+   */
+  public inWindow(windowId: string): WindowAgentHosts {
+    let view: WindowAgentHosts | undefined = this.windows.get(windowId);
+    if (view === undefined) {
+      const hosts: Signal<readonly AgentHost[]> = computed((): readonly AgentHost[] =>
+        this.hostList().filter((host: AgentHost): boolean => host.windowId === windowId),
+      );
+      const remoteCapableHosts: Signal<readonly AgentHost[]> = computed((): readonly AgentHost[] =>
+        hosts().filter((host: AgentHost): boolean => host.agent.supportsRemoteControl()),
+      );
+      view = {
+        hosts,
+        runningCount: computed(
+          (): number => hosts().filter((host: AgentHost): boolean => host.agent.isRunning()).length,
+        ),
+        remoteCapableHosts,
+        allRemoteControlled: computed((): boolean => {
+          const capable: readonly AgentHost[] = remoteCapableHosts();
+          return (
+            capable.length > 0 &&
+            capable.every((host: AgentHost): boolean => host.agent.remoteControlEnabled())
+          );
+        }),
+        setRemoteControlAll: (enabled: boolean): void => {
+          const capable: readonly AgentHost[] = remoteCapableHosts();
+          this.log.info('AgentHosts', 'Setting remote control in window', windowId, enabled);
+          for (const host of capable) {
+            host.agent.setRemoteControlEnabled(enabled);
+          }
+        },
+        stopAll: (): void => {
+          this.log.info('AgentHosts', 'Stopping running hosts in window', windowId);
+          for (const host of hosts()) {
+            if (host.agent.isRunning()) {
+              host.agent.stop();
+            }
+          }
+        },
+      };
+      this.windows.set(windowId, view);
+    }
+    return view;
   }
 }

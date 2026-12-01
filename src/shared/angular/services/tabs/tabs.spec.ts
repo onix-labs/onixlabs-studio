@@ -1,7 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 
 import { Tab, TabType } from './tab';
-import { MAIN_WINDOW_ID, Tabs } from './tabs';
+import { isPerWindowTabType, MAIN_WINDOW_ID, Tabs } from './tabs';
 
 describe('Tabs', () => {
   let service: Tabs;
@@ -515,6 +515,27 @@ describe('Tabs', () => {
       expect(service.open('containers')).toBe(containers);
       expect(service.windowOf(containers.id)).toBe(MAIN_WINDOW_ID);
       expect(service.focusedWindow()).toBe(MAIN_WINDOW_ID);
+    });
+
+    it('missionControl_isOnePerWindow_andAskingForItInAWindowOpensThatWindowsOwn', () => {
+      const first: Tab = service.open('mission-control');
+      const other: Tab = service.open('code');
+      service.moveToWindow(other.id, 'w2');
+      service.focusWindow('w2');
+
+      const second: Tab = service.open('mission-control');
+
+      // Each window has its own, and the first window's stays where it is.
+      expect(second).not.toBe(first);
+      expect(service.windowOf(first.id)).toBe(MAIN_WINDOW_ID);
+      expect(service.windowOf(second.id)).toBe('w2');
+      expect(idsIn('w2')).toEqual([second.id, other.id]);
+      // Asked for again in either window, that window's own comes forward.
+      expect(service.open('mission-control', undefined, { windowId: 'w2' })).toBe(second);
+      expect(service.open('mission-control', undefined, { windowId: MAIN_WINDOW_ID })).toBe(first);
+      expect(service.activeTabIdIn(MAIN_WINDOW_ID)()).toBe(first.id);
+      expect(isPerWindowTabType('mission-control')).toBe(true);
+      expect(isPerWindowTabType('settings')).toBe(false);
     });
   });
 });

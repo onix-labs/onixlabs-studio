@@ -7,7 +7,7 @@ import { AgentConversation } from '@shared/angular/services/agent-conversation/a
 import { AgentHosts, HostRunLauncher } from '@shared/angular/services/agent-hosts/agent-hosts';
 import { AgentRequests } from '@shared/angular/services/agent-requests/agent-requests';
 import { Tab } from '@shared/angular/services/tabs/tab';
-import { Tabs } from '@shared/angular/services/tabs/tabs';
+import { SHELL_WINDOW, Tabs } from '@shared/angular/services/tabs/tabs';
 
 /**
  * A deferred agent-host registration created in an injection context but completed once the owning
@@ -78,6 +78,8 @@ export function createAgentHostRegistrar(options: {
   const hosts: AgentHosts = inject(AgentHosts);
   const requests: AgentRequests = inject(AgentRequests);
   const tabs: Tabs = inject(Tabs);
+  // The window the view is shown in, which its host is registered under (#1587).
+  const windowId: string = inject(SHELL_WINDOW);
   const destroyRef: DestroyRef = inject(DestroyRef);
   const resolveBranch: (() => string | null) | undefined = options.branch;
   const runOptions:
@@ -130,6 +132,7 @@ export function createAgentHostRegistrar(options: {
       destroyRef.onDestroy(
         hosts.register({
           tabId,
+          windowId,
           label,
           branch,
           run,
