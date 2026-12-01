@@ -274,6 +274,9 @@ export class PluginManager {
       detail: state === 'installed' ? null : (descriptor.detail ?? null),
       origin: descriptor.origin ?? null,
       installedVersion: record?.version ?? null,
+      ...(descriptor.licence === undefined ? {} : { licence: descriptor.licence }),
+      ...(descriptor.repository === undefined ? {} : { repository: descriptor.repository }),
+      ...(descriptor.homepage === undefined ? {} : { homepage: descriptor.homepage }),
     };
   }
 

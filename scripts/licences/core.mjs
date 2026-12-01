@@ -355,17 +355,21 @@ export function createLicensing(overridesFile = join(REPO, 'licensing', 'overrid
 }
 
 /**
- * Writes the list (no texts) and the notices (every text).
+ * Writes the list and the notices (every text).
  * @param {object} options The outputs.
  * @param {string} options.jsonFile Where the list goes.
  * @param {string} options.noticesFile Where the notices go.
  * @param {{ name: string, version: string, licence: string }} options.subject What the notices are for.
  * @param {any[]} options.entries The components and packages.
+ * @param {boolean} [options.withTexts] Whether the list carries each entry's texts too. The app's does,
+ * for the About dialog, which shows the licence of the row chosen (#1614); a plugin's list does not,
+ * since its notices file already carries them and nothing reads its list's.
  */
-export function writeOutputs({ jsonFile, noticesFile, subject, entries }) {
-  const listed = entries.map(({ texts: _texts, ...entry }) => ({
+export function writeOutputs({ jsonFile, noticesFile, subject, entries, withTexts = false }) {
+  const listed = entries.map(({ texts, ...entry }) => ({
     ...entry,
     scopes: [...entry.scopes].sort(),
+    ...(withTexts ? { texts } : {}),
   }));
   mkdirSync(dirname(jsonFile), { recursive: true });
   writeFileSync(jsonFile, `${JSON.stringify({ product: subject, entries: listed }, null, 2)}\n`);

@@ -85,6 +85,18 @@ describe('Shell', () => {
     expect(calls).toEqual([{ channel: ShellChannel.RevealPath, args: ['/tmp/project/file.txt'] }]);
   });
 
+  it('openChromiumNotices_whenBridgePresent_invokesTheChannel', async () => {
+    stubBridge();
+
+    await TestBed.inject(Shell).openChromiumNotices();
+
+    expect(calls).toEqual([{ channel: ShellChannel.OpenChromiumNotices, args: [] }]);
+  });
+
+  it('openChromiumNotices_whenBridgeAbsent_reportsNothingOpened', async () => {
+    expect(await TestBed.inject(Shell).openChromiumNotices()).toBe(false);
+  });
+
   it('openExternal_whenBridgeAbsent_isASafeNoOp', async () => {
     // No bridge installed; the call must resolve without throwing and reach no transport.
     await TestBed.inject(Shell).openExternal('https://example.com');

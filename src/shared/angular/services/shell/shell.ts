@@ -89,4 +89,14 @@ export class Shell {
     this.log.info('Shell', 'Revealing path in file manager', path);
     await this.bridge?.invoke<void>(ShellChannel.RevealPath, path);
   }
+
+  /**
+   * Opens Chromium's notices, installed with the application, in the operating system's default
+   * handler for HTML.
+   * @returns Returns a promise that resolves to true when the file was found and handed to the system.
+   */
+  public async openChromiumNotices(): Promise<boolean> {
+    this.log.info('Shell', "Opening Chromium's notices");
+    return (await this.bridge?.invoke<boolean>(ShellChannel.OpenChromiumNotices)) === true;
+  }
 }
