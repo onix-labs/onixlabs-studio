@@ -30,6 +30,10 @@
  * - a bare URL is written as an autolink (`<https://…>`);
  * - runs of blank lines collapse to one, leading spaces of a paragraph go, and the file ends with
  *   exactly one line ending;
+ * - each convention is one per file, taken from its first use: a file mixing `-` and `*` lists, or
+ *   backtick and tilde fences, is written with the first one throughout;
+ * - a setext heading's underline is as long as its text;
+ * - an alert whose body starts with a list or other block gains a blank quote line after its marker;
  * - conventions are read once, as the editor is built: a change on disk loaded into an open editor
  *   keeps the conventions it opened with.
  * A file that uses none of a convention (no lists, say) gets the editor's default for it: `*`
