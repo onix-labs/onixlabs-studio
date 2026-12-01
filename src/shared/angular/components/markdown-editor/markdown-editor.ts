@@ -764,8 +764,13 @@ export class MarkdownEditor implements AfterViewInit, OnChanges, OnDestroy {
         storeImage: (file: File): Promise<string> => this.storeImage(file),
         imageFailed: (file: File, cause: unknown): void =>
           this.log.warn('MarkdownEditor', `Could not place pasted image ${file.name}`, cause),
-        stateChanged: (state: EditorState): void =>
-          this.zone.run((): void => this.stateChange.emit(state)),
+        // An editor still building when the pane goes reports its first state after the pane has
+        // gone; nobody is listening by then (#1609).
+        stateChanged: (state: EditorState): void => {
+          if (!this.paneDestroyed) {
+            this.zone.run((): void => this.stateChange.emit(state));
+          }
+        },
         reorderDeclined: (reason: string, failure?: string): void =>
           this.log.debug(
             'MarkdownEditor',

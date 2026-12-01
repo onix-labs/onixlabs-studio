@@ -1,0 +1,11 @@
+Index: corpus/docs__releases__2026.1.0-beta.10.md
+===================================================================
+--- corpus/docs__releases__2026.1.0-beta.10.md	as written
++++ corpus/docs__releases__2026.1.0-beta.10.md	as saved
+@@ -91,5 +91,5 @@
+ ---
+ 
+-## Language support: C#
++## Language support: C\#
+ 
+ | Commit     | Change                                                                                                                                                                                                                                                                                  |

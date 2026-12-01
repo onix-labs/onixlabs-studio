@@ -1,0 +1,68 @@
+Index: corpus/docs__language-servers__adding-a-server.md
+===================================================================
+--- corpus/docs__language-servers__adding-a-server.md	as written
++++ corpus/docs__language-servers__adding-a-server.md	as saved
+@@ -51,4 +51,5 @@
+   decision. Bump `revision` with every change, or a cached copy at the old revision ties with the seed,
+   and the seed wins.
++
+ - **Keep `apiVersion` as low as the entry allows.** A Studio older than the version refuses the entry
+   and loses the server. Fields it doesn't know are ignored. #1220, #1381 and #1398 all added settings
+@@ -56,4 +57,5 @@
+   `PLUGIN_API_VERSION` in `src/shared/api/plugin-manifest.ts` says when each arrived: `npm` provision
+   1.2.0, `members` 1.6.0, the `python` command 1.7.0, a `gz` archive 1.8.0.
++
+ - **When a new release has to raise `apiVersion`, list the previous one under `releases`.** An entry's
+   top-level fields are always its newest release: the only shape builds before #1467 read. Beside them,
+@@ -94,7 +96,9 @@
+ - **Keep the file's layout.** Rewriting it through `JSON.stringify` re-lays every other entry. Change
+   the entries you mean to change, and leave the rest byte for byte.
++
+ - A plugin that also has a folder under `plugins/` has its index entry as an exact copy of its
+   `plugin.json`. Repinning one touches four places: the lockfile, `plugin.json`'s `sha256`, the
+   index's copy of it, and the index `revision`. The language servers in the index have no folder.
++
+ - Run `node scripts/verify-plugin-index.mjs --all` before the unit specs. Without `--all` it checks
+   only this machine's platform, and a new archive entry pins five. It needs the network, so run it
+@@ -227,4 +231,5 @@
+ 
+ - **Never send `didOpen` twice.** Roslyn aborts; the manager tracks open documents per window (#1190).
++
+ - **A full-sync server needs the whole text.** taplo advertises `textDocumentSync: 1` and reads a
+   change's text as the whole document whatever range comes with it. Studio sent a ranged edit, so after
+@@ -232,10 +237,15 @@
+   went dark. Studio now sends such a server the whole text (#1206). Edit in the live check, then check
+   again.
++
+ - **A server can read a push flat.** taplo applies `didChangeConfiguration`'s `settings` as its section's
+   contents, where Studio pushes them nested under the section, and it never asks again after starting.
+   Its settings are all `startupOnly`.
++
+ - **A null answer can mean "unchanged".** Roslyn keeps its previous value, so Studio answers declared defaults (#1145).
++
+ - **A null answer can crash the server.** The CSS server threw on `null.validProperties` and gave no diagnostics at all (#1218). Svelte and the JSON server throw on `{ settings: null }` (#1219).
++
+ - **A feature can sit behind a setting or an init option:**
++
+   - the HTML, CSS and JSON formatters need `provideFormatter: true`;
+   - YAML's formatter needs `yaml.format.enable`;
+@@ -246,11 +256,19 @@
+ 
+ - **A server can ignore a change.** ty has no `didChangeConfiguration` handler, so its settings are `startupOnly`.
++
+ - **vscode-jsonrpc consumes `$/progress` itself:** use `onUnhandledProgress` (#1144).
++
+ - **Workspace diagnostics are long-held and streamed.** Analysis is done at the first pull completed after the load (#1182).
++
+ - **A window that joins late must be caught up** with the session's state (#1182).
++
+ - **A server that dies says why on stderr or in `window/logMessage`, and nowhere else.** Keep the tail; there's a crash policy (#1136).
++
+ - **Snippet edits need `adjustWhitespace: false`** (#1148).
++
+ - **Re-sync breakpoints after a debugger attaches** (#1150).
++
+ - **`window/showDocument`** for web pages goes through the content link opener; other schemes are refused (#1364).
++
+ - **Studio advertises workspace folders, so it must answer `workspace/workspaceFolders`.** A null answer means "none open" (#1398).
+ 

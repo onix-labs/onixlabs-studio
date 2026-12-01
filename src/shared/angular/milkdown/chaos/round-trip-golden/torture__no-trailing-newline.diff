@@ -1,0 +1,10 @@
+Index: torture/no-trailing-newline
+===================================================================
+--- torture/no-trailing-newline	as written
++++ torture/no-trailing-newline	as saved
+@@ -1,3 +1,3 @@
+ # Heading
+ 
+-Last line without newline
+\ No newline at end of file
++Last line without newline

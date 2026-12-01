@@ -1,0 +1,13 @@
+Index: torture/list-markers-and-spacing
+===================================================================
+--- torture/list-markers-and-spacing	as written
++++ torture/list-markers-and-spacing	as saved
+@@ -2,6 +2,6 @@
+ - list
+ 
+-+ plus
+-+ list
++* plus
++* list
+ 
+ 1) paren

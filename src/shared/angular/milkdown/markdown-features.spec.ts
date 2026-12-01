@@ -1,5 +1,4 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { Crepe } from '@milkdown/crepe';
 import type { Ctx } from '@milkdown/ctx';
 import { editorViewCtx } from '@milkdown/kit/core';
 import {
@@ -12,79 +11,19 @@ import type { Node as ProseMirrorNode } from '@milkdown/kit/prose/model';
 import { AllSelection } from '@milkdown/kit/prose/state';
 import type { EditorView } from '@milkdown/kit/prose/view';
 import { callCommand } from '@milkdown/utils';
+import { bootStudioCrepe } from '../testing/boot-studio-crepe';
+import type { BootedCrepe } from '../testing/booted-crepe';
 import { drainMilkdownTimers } from '../testing/drain-milkdown-timers';
-import { createStudioCrepe } from './create-studio-crepe';
-import type { MonacoCodeBlockDeps } from './monaco-code-block-plugin';
+import { serializeThroughEditor } from '../testing/serialize-through-editor';
 
 /**
- * Builds fake Monaco services for the code-block node view: Monaco never "loads", so fences stay on
- * their static placeholder path and never construct a real editor (which jsdom could not host).
- * @returns Returns the fake dependencies.
- */
-function fakeDeps(): Pick<MonacoCodeBlockDeps, 'monaco' | 'highlighter'> {
-  return {
-    monaco: {
-      ensureLoaded: (): Promise<void> => Promise.resolve(),
-      getMonaco: (): undefined => undefined,
-      getEditorOptions: (): object => ({}),
-      getThemeName: (): string => 'onix-dark-outline',
-    } as unknown as MonacoCodeBlockDeps['monaco'],
-    highlighter: {
-      colorize: (): Promise<string> => Promise.resolve(''),
-      resolveLanguageId: (): string => 'plaintext',
-      onRecolour: (): (() => void) => (): void => undefined,
-    } as unknown as MonacoCodeBlockDeps['highlighter'],
-  };
-}
-
-/**
- * A booted editor under test: the mounted root to query, the Crepe instance to serialise and command,
- * and a disposer that tears both down.
- */
-interface BootedEditor {
-  /**
-   * Gets the element the editor is mounted in, for DOM assertions.
-   */
-  readonly root: HTMLDivElement;
-
-  /**
-   * Gets the Crepe instance.
-   */
-  readonly crepe: Crepe;
-
-  /**
-   * Destroys the editor and removes its root from the document.
-   */
-  readonly dispose: () => Promise<void>;
-}
-
-/**
- * Boots the application's markdown editor — via the same factory the shared markdown-editor component
- * uses — with the given markdown as its initial content.
+ * Boots the application's markdown editor with the given markdown as its initial content.
  * @param markdown The initial markdown source.
  * @param resizableImages Whether Crepe's resizable image block is enabled; off unless a spec needs it.
  * @returns Returns the booted editor.
  */
-async function boot(markdown: string, resizableImages: boolean = false): Promise<BootedEditor> {
-  const root: HTMLDivElement = document.createElement('div');
-  document.body.appendChild(root);
-  const deps: Pick<MonacoCodeBlockDeps, 'monaco' | 'highlighter'> = fakeDeps();
-  const crepe: Crepe = createStudioCrepe({
-    root,
-    defaultValue: markdown,
-    resizableImages,
-    monaco: deps.monaco,
-    highlighter: deps.highlighter,
-  });
-  await crepe.create();
-  return {
-    root,
-    crepe,
-    dispose: async (): Promise<void> => {
-      await crepe.destroy();
-      root.remove();
-    },
-  };
+function boot(markdown: string, resizableImages: boolean = false): Promise<BootedCrepe> {
+  return bootStudioCrepe(markdown, { resizableImages });
 }
 
 /**
@@ -92,11 +31,8 @@ async function boot(markdown: string, resizableImages: boolean = false): Promise
  * @param markdown The markdown source.
  * @returns Returns the editor's serialisation of it.
  */
-async function serialize(markdown: string): Promise<string> {
-  const editor: BootedEditor = await boot(markdown);
-  const result: string = editor.crepe.getMarkdown();
-  await editor.dispose();
-  return result;
+function serialize(markdown: string): Promise<string> {
+  return serializeThroughEditor(markdown);
 }
 
 /**
@@ -120,9 +56,9 @@ async function expectRoundTrip(markdown: string, canonical: string = markdown): 
  */
 async function withEditor(
   markdown: string,
-  assertions: (editor: BootedEditor) => void | Promise<void>,
+  assertions: (editor: BootedCrepe) => void | Promise<void>,
 ): Promise<void> {
-  const editor: BootedEditor = await boot(markdown);
+  const editor: BootedCrepe = await boot(markdown);
   try {
     await assertions(editor);
   } finally {
@@ -135,7 +71,7 @@ async function withEditor(
  * @param editor The booted editor.
  * @param command The command runner (from {@link callCommand}).
  */
-function runOnWholeDocument(editor: BootedEditor, command: (ctx: Ctx) => unknown): void {
+function runOnWholeDocument(editor: BootedCrepe, command: (ctx: Ctx) => unknown): void {
   editor.crepe.editor.action((ctx: Ctx): void => {
     const view: EditorView = ctx.get(editorViewCtx);
     view.dispatch(view.state.tr.setSelection(new AllSelection(view.state.doc)));
@@ -489,7 +425,7 @@ describe('markdown features', () => {
 
     it('parses_anUntitledImage_intoTheResizableImageBlock', async () => {
       // Crepe's image block carries the title as its caption, and an untitled image has none.
-      const editor: BootedEditor = await boot('![alt text](pic.png)\n', true);
+      const editor: BootedCrepe = await boot('![alt text](pic.png)\n', true);
       try {
         expect(editor.crepe.getMarkdown()).toContain('(pic.png)');
       } finally {
@@ -550,7 +486,7 @@ describe('markdown features', () => {
     });
 
     it('editingTheFrontMatter_writesTheEditBack', async () => {
-      await withEditor('---\ntitle: x\n---\n\nBody\n', (editor: BootedEditor): void => {
+      await withEditor('---\ntitle: x\n---\n\nBody\n', (editor: BootedCrepe): void => {
         editor.crepe.editor.action((ctx: Ctx): void => {
           const view: EditorView = ctx.get(editorViewCtx);
           view.dispatch(view.state.tr.insertText('\ndraft: true', 1 + 'title: x'.length));
@@ -560,7 +496,7 @@ describe('markdown features', () => {
     });
 
     it('frontMatter_cannotBeMovedBelowAnotherBlock', async () => {
-      await withEditor('---\ntitle: x\n---\n\nBody\n', (editor: BootedEditor): void => {
+      await withEditor('---\ntitle: x\n---\n\nBody\n', (editor: BootedCrepe): void => {
         editor.crepe.editor.action((ctx: Ctx): void => {
           const view: EditorView = ctx.get(editorViewCtx);
           const paragraph: ProseMirrorNode = view.state.schema.nodes['paragraph'].create(
@@ -579,7 +515,7 @@ describe('markdown features', () => {
         ['---\ntitle: x\n---\n\nBody\n', '---', '---\ntitle: x\n---x\n---\n\nBody\n'],
         ['+++\ntitle = "x"\n+++\n\nBody\n', '+++', '+++\ntitle = "x"\n+++x\n+++\n\nBody\n'],
       ]) {
-        await withEditor(file, (editor: BootedEditor): void => {
+        await withEditor(file, (editor: BootedCrepe): void => {
           editor.crepe.editor.action((ctx: Ctx): void => {
             const view: EditorView = ctx.get(editorViewCtx);
             const end: number = 1 + (view.state.doc.firstChild?.content.size ?? 0);
@@ -593,7 +529,7 @@ describe('markdown features', () => {
     });
 
     it('frontMatterPastedMidDocument_becomesACodeBlockInItsLanguage', async () => {
-      await withEditor('Top\n\nBody\n', (editor: BootedEditor): void => {
+      await withEditor('Top\n\nBody\n', (editor: BootedCrepe): void => {
         editor.crepe.editor.action((ctx: Ctx): void => {
           const view: EditorView = ctx.get(editorViewCtx);
           const frontMatter: ProseMirrorNode = view.state.schema.nodes['front_matter'].create(
@@ -616,7 +552,7 @@ describe('markdown features', () => {
      * @returns Returns the saved text.
      */
     async function editOnce(markdown: string, marker: string): Promise<string> {
-      const editor: BootedEditor = await boot(markdown);
+      const editor: BootedCrepe = await boot(markdown);
       try {
         editor.crepe.editor.action((ctx: Ctx): void => {
           const view: EditorView = ctx.get(editorViewCtx);
@@ -675,7 +611,7 @@ describe('markdown features', () => {
     it('newMarksInsideAWord_inAnUnderscoreFile_useStars_andSurviveAReopen', async () => {
       // In a file whose emphasis is `_`, new marks are `_` too; inside a word `_` cannot open or
       // close, so there they are written with `*`, or they would reopen as plain text.
-      const editor: BootedEditor = await boot('x _em_ and __st__ then foobarbaz\n');
+      const editor: BootedCrepe = await boot('x _em_ and __st__ then foobarbaz\n');
       let saved: string;
       try {
         editor.crepe.editor.action((ctx: Ctx): void => {
@@ -700,7 +636,7 @@ describe('markdown features', () => {
     });
 
     it('newMarksBetweenWords_inAnUnderscoreFile_useUnderscores', async () => {
-      await withEditor('_em_ first\n\nthen bar\n', (editor: BootedEditor): void => {
+      await withEditor('_em_ first\n\nthen bar\n', (editor: BootedCrepe): void => {
         editor.crepe.editor.action((ctx: Ctx): void => {
           const view: EditorView = ctx.get(editorViewCtx);
           const from: number = view.state.doc.content.size - 1 - 'bar'.length;
@@ -715,7 +651,7 @@ describe('markdown features', () => {
 
     it('aCrlfFile_neverDoublesACarriageReturn', async () => {
       // A carriage return of its own, typed or pasted into a code block, must not become `\r\r\n`.
-      const editor: BootedEditor = await boot('a\r\n\r\n```\r\nb\r\n```\r\n');
+      const editor: BootedCrepe = await boot('a\r\n\r\n```\r\nb\r\n```\r\n');
       try {
         editor.crepe.editor.action((ctx: Ctx): void => {
           const view: EditorView = ctx.get(editorViewCtx);
@@ -737,28 +673,28 @@ describe('markdown features', () => {
 
   describe('formatting commands', () => {
     it('toggleStrong_onTheSelection_serialisesBoldMarks', async () => {
-      await withEditor('make me bold\n', (editor: BootedEditor): void => {
+      await withEditor('make me bold\n', (editor: BootedCrepe): void => {
         runOnWholeDocument(editor, callCommand(toggleStrongCommand.key));
         expect(editor.crepe.getMarkdown()).toBe('**make me bold**\n');
       });
     });
 
     it('insertHr_addsADivider', async () => {
-      await withEditor('text\n', (editor: BootedEditor): void => {
+      await withEditor('text\n', (editor: BootedCrepe): void => {
         runOnWholeDocument(editor, callCommand(insertHrCommand.key));
         expect(editor.crepe.getMarkdown()).toContain('***');
       });
     });
 
     it('insertTable_addsAGfmTable', async () => {
-      await withEditor('text\n', (editor: BootedEditor): void => {
+      await withEditor('text\n', (editor: BootedCrepe): void => {
         runOnWholeDocument(editor, callCommand(insertTableCommand.key));
         expect(editor.crepe.getMarkdown()).toContain('|');
       });
     });
 
     it('wrapInBulletList_wrapsTheBlock', async () => {
-      await withEditor('item\n', (editor: BootedEditor): void => {
+      await withEditor('item\n', (editor: BootedCrepe): void => {
         runOnWholeDocument(editor, callCommand(wrapInBulletListCommand.key));
         expect(editor.crepe.getMarkdown()).toContain('* item\n');
       });

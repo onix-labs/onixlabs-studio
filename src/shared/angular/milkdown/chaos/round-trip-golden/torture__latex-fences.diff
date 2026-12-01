@@ -1,0 +1,14 @@
+Index: torture/latex-fences
+===================================================================
+--- torture/latex-fences	as written
++++ torture/latex-fences	as saved
+@@ -7,7 +7,7 @@
+ ```
+ 
+-```LaTeX
++$$
+ \sum_{i=0}^n i
+-```
++$$
+ 
+ Inline $x^2$ maths.
