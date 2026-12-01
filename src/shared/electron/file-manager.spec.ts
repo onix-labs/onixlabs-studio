@@ -127,11 +127,14 @@ describe('FileManager', () => {
       });
     });
 
-    it('read_pastTheLimitAskedFor_answersNull_andWithinItReads (#1598)', async () => {
+    it('read_pastTheLimitAskedFor_saysSo_andWithinItReads (#1598)', async () => {
       const file: string = fixture('huge.log', 'x'.repeat(2 * 1024 * 1024));
       const decode: unknown = {};
 
-      expect(await invoke(FileChannel.Read, file, decode, 1)).toBeNull();
+      expect(await invoke(FileChannel.Read, file, decode, 1)).toEqual({
+        path: file,
+        tooLarge: true,
+      });
       expect(await invoke<FileInfo>(FileChannel.Read, file, decode, 5)).toMatchObject({
         path: file,
       });
@@ -326,6 +329,22 @@ describe('FileManager', () => {
 
       expect(result.success).toBe(false);
       expect(fs.existsSync(path.dirname(file))).toBe(false);
+    });
+
+    it('write_intoAMissingFolder_whenAskedToCreateIt_createsItAndWrites (#1598)', async () => {
+      const file: string = path.join(directory, 'gone', 'deeper', 'a.txt');
+
+      const result: FileWriteResult = await invoke(
+        FileChannel.Write,
+        file,
+        'put back',
+        false,
+        'utf8',
+        true,
+      );
+
+      expect(result).toEqual({ success: true, path: file });
+      expect(fs.readFileSync(file, 'utf8')).toBe('put back');
     });
 
     it('write_overADirectory_failsCleanly', async () => {

@@ -108,6 +108,7 @@
     "3947362301107599344": "Coller",
     "3959273384502676715": "La part du GPU utilisée par l’interface. Laissez ce réglage sur automatique, sauf si l’interface s’affiche mal ou est lente ; le modifier redémarre Studio.",
     "3963686832963131494": "Fournisseurs, modèles locaux, votre persona et vos compétences, au même endroit.",
+    "4023446351876547539": "Ce fichier a changé sur le disque et il est désormais trop volumineux pour être rechargé. L’enregistrer remplace le fichier plus récent.",
     "4036665081444954245": "Copier",
     "4074068189121336914": "il y a {$years} et {$months}",
     "408007084397636554": "Affichage",

@@ -13,7 +13,11 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import type * as MonacoApi from 'monaco-editor';
 
 import { TextEditor } from '@shared/angular/components/text-editor';
-import { Breakpoints } from '@shared/angular/services/debug/breakpoints';
+import {
+  Breakpoint,
+  BreakpointMove,
+  Breakpoints,
+} from '@shared/angular/services/debug/breakpoints';
 import { Debugger, DebugLocation } from '@shared/angular/services/debug/debugger';
 import { Documents } from '@shared/angular/services/documents/documents';
 import { Monaco } from '@shared/angular/services/monaco/monaco';
@@ -48,6 +52,7 @@ class StubTextEditor {
   public readonly isActive: InputSignal<boolean> = input<boolean>(false);
   public readonly ready: OutputEmitterRef<void> = output<void>();
   public readonly contentChange: OutputEmitterRef<string> = output<string>();
+  public readonly contentReplace: OutputEmitterRef<boolean> = output<boolean>();
   public readonly cursorChange: OutputEmitterRef<unknown> = output<unknown>();
   public readonly eolChange: OutputEmitterRef<unknown> = output<unknown>();
   public readonly indentationChange: OutputEmitterRef<string> = output<string>();
@@ -125,6 +130,7 @@ class StubTextEditor {
  */
 class FakeGutter {
   public readonly rendered: (readonly { line: number }[])[] = [];
+  public moved: readonly BreakpointMove[] = [];
   public toggle: (line: number) => void = (): void => undefined;
   public edit: (line: number) => void = (): void => undefined;
   public detached: number = 0;
@@ -139,6 +145,7 @@ class FakeGutter {
     return {
       render: (breakpoints: readonly { line: number }[]): void =>
         void this.rendered.push(breakpoints),
+      moves: (): readonly BreakpointMove[] => this.moved,
     };
   }
 
@@ -473,6 +480,35 @@ describe('CodeDocumentEditor, wired to a pane', () => {
 
       gutter.toggle(4);
       expect(breakpoints.forPath(path)).toEqual([]);
+    });
+
+    it('anEditCarryingAGlyph_movesItsBreakpointToo (#1598)', async () => {
+      await ready();
+      breakpoints.add(path, 3);
+      gutter.moved = [{ from: 3, to: 4 }];
+
+      pane().contentChange.emit('// a line above\nconst a = 1;\n');
+
+      expect(breakpoints.forPath(path).map((point: Breakpoint): number => point.line)).toEqual([4]);
+      // The store outlives the test bed.
+      breakpoints.remove(path, 4);
+    });
+
+    it('aReloadOfOnlyWhatChanged_movesTheBreakpoints_aWholesaleOneRedrawsThem (#1598)', async () => {
+      await ready();
+      breakpoints.add(path, 3);
+      gutter.moved = [{ from: 3, to: 5 }];
+
+      pane().contentReplace.emit(false);
+      expect(breakpoints.forPath(path).map((point: Breakpoint): number => point.line)).toEqual([5]);
+
+      const drawn: number = gutter.rendered.length;
+      gutter.moved = [{ from: 5, to: 1 }];
+      pane().contentReplace.emit(true);
+      // Drawn back where the breakpoint is, not moved to where a wholesale edit left its glyph.
+      expect(breakpoints.forPath(path).map((point: Breakpoint): number => point.line)).toEqual([5]);
+      expect(gutter.rendered.length).toBe(drawn + 1);
+      breakpoints.remove(path, 5);
     });
 
     it('gutterClick_inAnUnsavedDocument_doesNothing', async () => {

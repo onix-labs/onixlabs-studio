@@ -259,6 +259,24 @@ test.describe('a folder as a workspace', () => {
     await expect(page.locator('.code-deleted')).toBeHidden();
   });
 
+  test('externalDelete_ofTheFolder_thenSave_putsBothBack (#1598)', async ({
+    app,
+    page,
+    scratch,
+  }) => {
+    const alpha: string = writeProject(scratch);
+    await openFolderFromWelcome(app, page, scratch);
+    await openAlpha(page, alpha);
+
+    fs.rmSync(path.dirname(alpha), { recursive: true });
+    await expect(documentTab(page, 'alpha.ts').locator('.dock-tab__deleted')).toBeVisible();
+    await typeIntoEditor(page, 'kept');
+    await (await ribbonButton(page, 'Save')).click();
+
+    await expect(documentTab(page, 'alpha.ts').locator('.dock-tab__deleted')).toBeHidden();
+    expect(fs.readFileSync(alpha, 'utf8')).toContain('kept');
+  });
+
   test('externalChange_aboveTheCaret_keepsTheCaretAndABreakpointOnTheirText_asOneUndoStep (#1598)', async ({
     app,
     page,
@@ -291,7 +309,13 @@ test.describe('a folder as a workspace', () => {
     const caret: Locator = page.locator('.monaco-editor:visible .cursors-layer .cursor').first();
     expect(middleOf(await boxOf(caret))).toBeCloseTo(middleOf(await boxOf(three)), -1);
 
+    // The breakpoint itself moved, not just its glyph: a click on the glyph takes it away rather than
+    // adding a second.
+    await page.mouse.click(marginBox.x + marginBox.width / 2, middleOf(await boxOf(three)));
+    await expect(page.locator('.monaco-editor:visible .breakpoint-glyph')).toHaveCount(0);
+
     // The reload is an undo step of its own: one undo takes it back, whole.
+    await three.click();
     await page.keyboard.press(`${MOD}+z`);
     await expect(editorLines(page)).not.toContainText('const zero');
     await expect(editorLines(page)).toContainText('const three');

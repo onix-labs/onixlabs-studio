@@ -1,6 +1,6 @@
 import { inject, Service } from '@angular/core';
 import { Bridge } from '@shared/api/bridge';
-import { FileChannel, FileInfo } from '@shared/api/file-channels';
+import { FileChannel, FileInfo, FileTooLarge, isFileTooLarge } from '@shared/api/file-channels';
 import { Log } from '@shared/angular/services/log/log';
 import { FileSystem } from '../file-system/file-system';
 
@@ -24,6 +24,12 @@ interface PathWatchers {
    * Gets the callbacks invoked when the file is gone from disk.
    */
   readonly removalCallbacks: Set<() => void>;
+
+  /**
+   * Gets the callbacks invoked when the file changed and is now past Large File Size Limit, so it was
+   * not read.
+   */
+  readonly tooLargeCallbacks: Set<() => void>;
 }
 
 /**
@@ -75,17 +81,26 @@ export class FileWatch {
    * @param onChange Receives the freshly-read file on each change.
    * @param onRemove Invoked when the file is gone from disk (deleted, or moved away), if given. A file
    * that comes back is a change again.
+   * @param onTooLarge Invoked, if given, when the file changed but is now past Large File Size Limit,
+   * so it was not read again: the subscriber's copy no longer matches it.
    * @returns Returns a function that stops this subscription.
    */
   public watch(
     path: string,
     onChange: (info: FileInfo) => void,
     onRemove?: () => void,
+    onTooLarge?: () => void,
   ): () => void {
     const entry: PathWatchers = this.ensureWatched(path);
     entry.callbacks.add(onChange);
+    if (onTooLarge !== undefined) {
+      entry.tooLargeCallbacks.add(onTooLarge);
+    }
     return this.withRemoval(entry, onRemove, (): void => {
       entry.callbacks.delete(onChange);
+      if (onTooLarge !== undefined) {
+        entry.tooLargeCallbacks.delete(onTooLarge);
+      }
       this.releaseIfUnused(path);
     });
   }
@@ -161,6 +176,7 @@ export class FileWatch {
         callbacks: new Set<(info: FileInfo) => void>(),
         pathCallbacks: new Set<() => void>(),
         removalCallbacks: new Set<() => void>(),
+        tooLargeCallbacks: new Set<() => void>(),
       };
       this.watchers.set(path, entry);
       void this.bridge?.invoke(FileChannel.Watch, path);
@@ -200,9 +216,16 @@ export class FileWatch {
     if (entry.callbacks.size === 0) {
       return;
     }
-    // A file that has grown past Large File Size Limit is not read whole on every change: the open
-    // copy stays as it is.
-    const info: FileInfo | null = await this.fileSystem.readWithinLimit(path);
+    // A file that has grown past Large File Size Limit is not read whole on every change: those
+    // holding it are told, so a copy that no longer matches it is not saved over it unawares.
+    const info: FileInfo | FileTooLarge | null = await this.fileSystem.readWithinLimit(path);
+    if (isFileTooLarge(info)) {
+      this.log.debug('FileWatch', 'File changed past the large-file limit', path);
+      for (const callback of entry.tooLargeCallbacks) {
+        callback();
+      }
+      return;
+    }
     if (info === null) {
       return;
     }

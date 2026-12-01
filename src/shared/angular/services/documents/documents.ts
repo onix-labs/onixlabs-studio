@@ -192,6 +192,12 @@ export interface CodeDocument {
   readonly deleted: Signal<boolean>;
 
   /**
+   * Gets a value indicating whether the file changed on disk and is now past Large File Size Limit,
+   * so the open copy could not follow it: saving it writes over the newer file.
+   */
+  readonly outgrown: Signal<boolean>;
+
+  /**
    * Gets the view toggles this tab has set for itself. Writable by the ribbon and the document's
    * tool strip; it is view state of the open tab, never saved and never part of the file.
    */
@@ -251,6 +257,11 @@ interface DocumentEntry {
    * Gets the writable flag saying the file is gone from disk.
    */
   readonly deleted: WritableSignal<boolean>;
+
+  /**
+   * Gets the writable flag saying the file changed past Large File Size Limit.
+   */
+  readonly outgrown: WritableSignal<boolean>;
 
   /**
    * Holds the disposer that stops watching this document's file on disk, or null when not watched.
@@ -527,12 +538,14 @@ export class Documents implements UnsavedWorkSource {
    */
   private async autoSave(id: string, whileTyping: boolean): Promise<void> {
     const entry: DocumentEntry | undefined = this.entries.get(id);
-    // A file gone from disk is put back only by a save the user asks for, never by Auto Save.
+    // A file gone from disk is put back, and one changed past the large-file limit written over, only
+    // by a save the user asks for, never by Auto Save.
     if (
       entry === undefined ||
       entry.filePath() === null ||
       entry.readOnly() ||
       entry.deleted() ||
+      entry.outgrown() ||
       !entry.document.dirty() ||
       this.autoSaving.has(id)
     ) {
@@ -1003,6 +1016,7 @@ export class Documents implements UnsavedWorkSource {
     const content: string | null = await this.writeApplyingRules(entry, filePath, whileTyping);
     if (content !== null) {
       entry.original.set(content);
+      entry.outgrown.set(false);
       if (entry.deleted()) {
         // The save put the file back. Watched again, as a watch on a folder that went with it is gone.
         entry.deleted.set(false);
@@ -1051,6 +1065,7 @@ export class Documents implements UnsavedWorkSource {
       entry.language.set(language);
       entry.original.set(content);
       entry.deleted.set(false);
+      entry.outgrown.set(false);
       this.syncTab(id);
       this.watchEntry(id);
       this.recordRecent(entry);
@@ -1122,6 +1137,7 @@ export class Documents implements UnsavedWorkSource {
     entry.content.set(info.content);
     entry.original.set(info.content);
     entry.deleted.set(false);
+    entry.outgrown.set(false);
     // What was last written is no longer the file's text, so the file going back to it is a change.
     entry.lastWritten = null;
     this.syncTab(id);
@@ -1236,11 +1252,13 @@ export class Documents implements UnsavedWorkSource {
    * @returns Returns true when it was written.
    */
   private async write(entry: DocumentEntry, path: string, content: string): Promise<boolean> {
+    // A file deleted with its folder is put back with its folder.
     const result: FileWriteResult = await this.fileSystem.write(
       path,
       content,
       entry.hasBom(),
       entry.encoding(),
+      entry.deleted() && path === entry.filePath(),
     );
     if (!result.success) {
       this.log.warn('Documents', `Save failed for '${entry.fileName()}'`, path, result.error);
@@ -1293,6 +1311,7 @@ export class Documents implements UnsavedWorkSource {
     const hasBom: WritableSignal<boolean> = signal<boolean>(defaultEncoding.startsWith('utf16'));
     const readOnly: WritableSignal<boolean> = signal<boolean>(false);
     const deleted: WritableSignal<boolean> = signal<boolean>(false);
+    const outgrown: WritableSignal<boolean> = signal<boolean>(false);
     const editorConfig: WritableSignal<EditorConfigProperties | null> =
       signal<EditorConfigProperties | null>(null);
     // A read-only document is never dirty, so it never asks to be saved on close or by Save All.
@@ -1310,6 +1329,7 @@ export class Documents implements UnsavedWorkSource {
       editorConfig: editorConfig.asReadonly(),
       readOnly: readOnly.asReadonly(),
       deleted: deleted.asReadonly(),
+      outgrown: outgrown.asReadonly(),
       view: signal<CodeViewToggles>({}),
     };
     return {
@@ -1323,6 +1343,7 @@ export class Documents implements UnsavedWorkSource {
       hasBom,
       readOnly,
       deleted,
+      outgrown,
       watchDisposer: null,
       editorConfigDisposer: null,
       modelSlot: new RetainedModelSlot(),
@@ -1351,6 +1372,7 @@ export class Documents implements UnsavedWorkSource {
         filePath,
         (info: FileInfo): void => this.onDiskChange(id, info),
         (): void => this.onDiskRemoval(id),
+        (): void => this.onDiskOutgrown(id),
       );
     }
     void this.refreshEditorConfig(id);
@@ -1429,6 +1451,8 @@ export class Documents implements UnsavedWorkSource {
       this.syncTab(id);
       this.log.info('Documents', `'${entry.fileName()}' is back on disk`, id);
     }
+    // Read again, so within the large-file limit once more.
+    entry.outgrown.set(false);
     // The watcher tells the encoding from the bytes; a document reopened in another reads its file in
     // that one, or every change would look like new text.
     const encoding: TextEncoding = entry.encoding();
@@ -1481,10 +1505,28 @@ export class Documents implements UnsavedWorkSource {
       return;
     }
     entry.deleted.set(true);
+    entry.outgrown.set(false);
     // A question still waiting about an earlier change would reload a version the disk no longer has.
     this.fileConflicts.clear(id);
     this.syncTab(id);
     this.log.warn('Documents', `'${entry.fileName()}' was deleted from disk`, id);
+  }
+
+  /**
+   * Handles a watched document's file changing on disk past Large File Size Limit, which is not read
+   * as text. The open copy no longer matches the file, so it is marked, and Auto Save leaves it: only
+   * a save the user asks for, having seen the mark, writes over the newer file.
+   * @param id The document identifier.
+   */
+  private onDiskOutgrown(id: string): void {
+    const entry: DocumentEntry | undefined = this.entries.get(id);
+    if (entry === undefined || entry.outgrown()) {
+      return;
+    }
+    entry.outgrown.set(true);
+    // A question still waiting would reload a version older than the file now is.
+    this.fileConflicts.clear(id);
+    this.log.warn('Documents', `'${entry.fileName()}' changed past the large-file limit`, id);
   }
 
   /**

@@ -43,4 +43,11 @@ describe('reloadEdit (#1598)', () => {
       text: 'new text',
     });
   });
+
+  it('ofAnEmojiChanged_replacesTheWholeEmoji_neverHalfOfIt', () => {
+    expect(reloadEdit('// 😀', '// 😁')).toEqual({
+      range: { startLineNumber: 1, startColumn: 4, endLineNumber: 1, endColumn: 6 },
+      text: '😁',
+    });
+  });
 });

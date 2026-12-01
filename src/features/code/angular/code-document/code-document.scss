@@ -21,8 +21,10 @@ app-text-editor {
   min-block-size: 0;
 }
 
-// Says the file is gone from disk, above the editor, which gives up the height it takes.
-.code-deleted {
+// Says the file is gone from disk, or changed past the large-file limit, above the editor, which
+// gives up the height it takes.
+.code-deleted,
+.code-outgrown {
   flex: none;
   margin: 0.5rem;
   font-size: 0.85rem;

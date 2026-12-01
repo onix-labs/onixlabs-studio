@@ -108,6 +108,7 @@
     "3947362301107599344": "Paste",
     "3959273384502676715": "How much of the GPU the interface uses. Leave this automatic unless the interface renders oddly or lags; changing it restarts Studio.",
     "3963686832963131494": "Providers, local models, your persona and skills, in one place.",
+    "4023446351876547539": "This file has changed on disk and is now too large to reload. Saving it replaces the newer file.",
     "4036665081444954245": "Copy",
     "4074068189121336914": "{$years}, {$months} ago",
     "408007084397636554": "View",

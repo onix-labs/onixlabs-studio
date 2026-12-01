@@ -754,7 +754,9 @@ export class ImageDocuments implements UnsavedWorkSource {
     if (target === null) {
       return 'cancelled';
     }
+    const wasDeleted: boolean = document.deleted();
     if (await document.exportTo(target, options)) {
+      this.watchIfPutBack(document, wasDeleted);
       this.log.info('image.document', `Exported ${document.fileName}`, target);
       return 'exported';
     }
@@ -804,6 +806,7 @@ export class ImageDocuments implements UnsavedWorkSource {
       return true;
     }
     let result: ImageSaveResult;
+    const wasDeleted: boolean = document.deleted();
     try {
       result = await document.save();
     } catch (error: unknown) {
@@ -824,6 +827,7 @@ export class ImageDocuments implements UnsavedWorkSource {
       return false;
     }
     this.log.info('image.document', 'Saved image', document.path);
+    this.watchIfPutBack(document, wasDeleted);
     return true;
   }
 
@@ -858,16 +862,38 @@ export class ImageDocuments implements UnsavedWorkSource {
       },
     );
     this.documents.set(path, document);
+    this.watch(document);
+    void document.load();
+    return document;
+  }
+
+  /**
+   * Watches a document's file, replacing any watch it had.
+   * @param document The document.
+   */
+  private watch(document: ImageDocument): void {
+    this.watchDisposers.get(document.path)?.();
     this.watchDisposers.set(
-      path,
+      document.path,
       this.fileWatch.watchPath(
-        path,
+        document.path,
         (): void => void this.onDiskChange(document),
         (): void => this.onDiskRemoval(document),
       ),
     );
-    void document.load();
-    return document;
+  }
+
+  /**
+   * Watches a document's file afresh once a save has put it back after it was deleted, as a watch on a
+   * folder that went with the file is gone.
+   * @param document The document.
+   * @param wasDeleted Whether the file was gone before the save.
+   */
+  private watchIfPutBack(document: ImageDocument, wasDeleted: boolean): void {
+    if (wasDeleted && !document.deleted() && this.documents.get(document.path) === document) {
+      this.log.info('image.document', 'Image put back on disk', document.path);
+      this.watch(document);
+    }
   }
 
   /**

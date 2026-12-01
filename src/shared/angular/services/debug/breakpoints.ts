@@ -43,6 +43,21 @@ export interface Breakpoint {
 }
 
 /**
+ * Describes a breakpoint whose line moved with the text it was on.
+ */
+export interface BreakpointMove {
+  /**
+   * Gets the one-based line the breakpoint was on.
+   */
+  readonly from: number;
+
+  /**
+   * Gets the one-based line it is on now.
+   */
+  readonly to: number;
+}
+
+/**
  * The verification an adapter reports for a file's breakpoints after a `setBreakpoints` request, used
  * to reflect bound (verified) versus pending breakpoints back in the gutter.
  */
@@ -197,6 +212,31 @@ export class Breakpoints {
       // A changed definition is unverified until the adapter re-binds it.
       verified: false,
     });
+  }
+
+  /**
+   * Moves a file's breakpoints to the lines their text moved to, as an edit above them shifts it. A
+   * moved breakpoint is unverified until the adapter binds it again; two landing on one line become
+   * one, as a line holds one breakpoint.
+   * @param path The absolute file path.
+   * @param moves Where each moved breakpoint went.
+   */
+  public move(path: string, moves: readonly BreakpointMove[]): void {
+    const destinations: ReadonlyMap<number, number> = new Map<number, number>(
+      moves.map((move: BreakpointMove): [number, number] => [move.from, move.to]),
+    );
+    const taken: Set<number> = new Set<number>();
+    const next: Breakpoint[] = [];
+    for (const breakpoint of this.forPath(path)) {
+      const line: number = destinations.get(breakpoint.line) ?? breakpoint.line;
+      if (taken.has(line)) {
+        continue;
+      }
+      taken.add(line);
+      next.push(line === breakpoint.line ? breakpoint : { ...breakpoint, line, verified: false });
+    }
+    next.sort((left: Breakpoint, right: Breakpoint): number => left.line - right.line);
+    this.commit(path, next);
   }
 
   /**

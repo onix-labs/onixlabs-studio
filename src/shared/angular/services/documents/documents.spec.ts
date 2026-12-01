@@ -575,22 +575,33 @@ describe('Documents, with files on disk (#1236)', () => {
   let written: string[];
   let watchers: Map<string, (info: FileInfo) => void>;
   let removals: Map<string, () => void>;
+  let outgrowths: Map<string, () => void>;
   let watchCount: number;
+  let foldersCreated: boolean[];
 
   beforeEach(() => {
     localStorage.removeItem('settings');
     written = [];
     watchers = new Map<string, (info: FileInfo) => void>();
     removals = new Map<string, () => void>();
+    outgrowths = new Map<string, () => void>();
     watchCount = 0;
+    foldersCreated = [];
     TestBed.configureTestingModule({
       providers: [
         provideUnsavedWork(Documents),
         {
           provide: FileSystem,
           useValue: {
-            write: (_path: string, content: string): Promise<{ success: boolean }> => {
+            write: (
+              _path: string,
+              content: string,
+              _hasBom?: boolean,
+              _encoding?: TextEncoding,
+              createFolder?: boolean,
+            ): Promise<{ success: boolean }> => {
               written.push(content);
+              foldersCreated.push(createFolder === true);
               return Promise.resolve({ success: true });
             },
           },
@@ -602,11 +613,15 @@ describe('Documents, with files on disk (#1236)', () => {
               path: string,
               onChange: (info: FileInfo) => void,
               onRemove?: () => void,
+              onTooLarge?: () => void,
             ): (() => void) => {
               watchCount += 1;
               watchers.set(path, onChange);
               if (onRemove !== undefined) {
                 removals.set(path, onRemove);
+              }
+              if (onTooLarge !== undefined) {
+                outgrowths.set(path, onTooLarge);
               }
               return (): void => {
                 watchers.delete(path);
@@ -842,6 +857,8 @@ describe('Documents, with files on disk (#1236)', () => {
       expect(await documents.save(tab.id)).toBe(true);
 
       expect(written).toEqual(['mine']);
+      // With its folder, should that have gone too.
+      expect(foldersCreated).toEqual([true]);
       expect(documents.get(tab.id)?.deleted()).toBe(false);
       expect(TestBed.inject(Tabs).get(tab.id)?.deleted).toBe(false);
       // Watched afresh: a watch on a folder that went with the file is gone with it.
@@ -900,6 +917,42 @@ describe('Documents, with files on disk (#1236)', () => {
       documents.relocate(SAMPLE_FILE.path, '/ws/renamed.ts');
 
       expect(documents.get(tab.id)?.deleted()).toBe(false);
+    });
+  });
+
+  describe('a file grown past the large-file limit (#1598)', () => {
+    it('isMarked_andAutoSaveLeavesIt_soTheNewerFileIsNotWrittenOver', async () => {
+      vi.useFakeTimers();
+      settings.set('textEditor.autoSave', 'delay');
+      const tab: Tab = documents.openFileInfo(SAMPLE_FILE, 'code');
+
+      outgrowths.get(SAMPLE_FILE.path)?.();
+      documents.setContent(tab.id, 'typed on');
+      await vi.advanceTimersByTimeAsync(AUTO_SAVE_DELAY_MS * 2);
+
+      expect(documents.get(tab.id)?.outgrown()).toBe(true);
+      expect(written).toEqual([]);
+    });
+
+    it('aSaveTheUserAsksFor_writesIt_andClearsTheMark', async () => {
+      const tab: Tab = documents.openFileInfo(SAMPLE_FILE, 'code');
+      outgrowths.get(SAMPLE_FILE.path)?.();
+
+      expect(await documents.save(tab.id)).toBe(true);
+
+      expect(written).toEqual([SAMPLE_FILE.content]);
+      expect(foldersCreated).toEqual([false]);
+      expect(documents.get(tab.id)?.outgrown()).toBe(false);
+    });
+
+    it('theFileReadableAgain_clearsTheMark', () => {
+      const tab: Tab = documents.openFileInfo(SAMPLE_FILE, 'code');
+      outgrowths.get(SAMPLE_FILE.path)?.();
+
+      watchers.get(SAMPLE_FILE.path)?.({ ...SAMPLE_FILE, content: 'smaller again' });
+
+      expect(documents.get(tab.id)?.outgrown()).toBe(false);
+      expect(documents.get(tab.id)?.content()).toBe('smaller again');
     });
   });
 

@@ -1,7 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 
 import { Bridge } from '@shared/api/bridge';
-import { FileChannel, FileInfo } from '@shared/api/file-channels';
+import { FileChannel, FileInfo, FileTooLarge } from '@shared/api/file-channels';
 import { FileSystem } from '../file-system/file-system';
 import { FileWatch } from './file-watch';
 
@@ -188,21 +188,23 @@ describe('FileWatch', () => {
     expect(changed).toBe(0);
   });
 
-  it('watch_rereadsWithinTheLargeFileLimit (#1598)', async () => {
-    let limited: number = 0;
-    TestBed.inject(FileSystem).readWithinLimit = (): Promise<FileInfo | null> => {
-      limited += 1;
-      return Promise.resolve(null);
-    };
+  it('watch_ofAFileGrownPastTheLargeFileLimit_saysSo_withoutHandingOverItsText (#1598)', async () => {
+    TestBed.inject(FileSystem).readWithinLimit = (): Promise<FileTooLarge> =>
+      Promise.resolve({ path: '/ws/huge.log', tooLarge: true });
     let received: number = 0;
-    fileWatch.watch('/ws/huge.log', (): void => void (received += 1));
+    let tooLarge: number = 0;
+    fileWatch.watch(
+      '/ws/huge.log',
+      (): void => void (received += 1),
+      undefined,
+      (): void => void (tooLarge += 1),
+    );
 
     fireChange('/ws/huge.log');
     await flush();
 
-    // Past the limit the main process answers nothing, and the open copy is left as it is.
-    expect(limited).toBe(1);
     expect(received).toBe(0);
+    expect(tooLarge).toBe(1);
   });
 
   it('watchPresence_stopsWatchingWhenDisposed', () => {

@@ -5,6 +5,14 @@
     i18n="Shown above a code document whose file was deleted from disk outside Studio"
     >This file has been deleted from disk. Saving it puts it back.</app-alert
   >
+} @else if (outgrown()) {
+  <app-alert
+    class="code-outgrown"
+    tone="warning"
+    i18n="Shown above a code document whose file changed on disk and grew past the large-file limit"
+    >This file has changed on disk and is now too large to reload. Saving it replaces the newer
+    file.</app-alert
+  >
 }
 
 <app-text-editor
@@ -18,6 +26,7 @@
   [isActive]="isActive()"
   (ready)="onReady()"
   (contentChange)="onContentChange($event)"
+  (contentReplace)="onContentReplace($event)"
   (cursorChange)="onCursorChange($event)"
   (eolChange)="onEolChange($event)"
   (indentationChange)="indentationChange.emit($event)"

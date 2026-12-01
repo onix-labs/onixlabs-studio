@@ -41,7 +41,11 @@ import {
   CodeViewToggles,
   Documents,
 } from '@shared/angular/services/documents/documents';
-import { Breakpoint, Breakpoints } from '@shared/angular/services/debug/breakpoints';
+import {
+  Breakpoint,
+  BreakpointMove,
+  Breakpoints,
+} from '@shared/angular/services/debug/breakpoints';
 import { DebugLocation, Debugger } from '@shared/angular/services/debug/debugger';
 import { TextField } from '@shared/angular/components/forms/text-field/text-field';
 import { Toggle } from '@shared/angular/components/forms/toggle/toggle';
@@ -248,6 +252,14 @@ export class CodeDocumentEditor implements OnInit, OnDestroy {
    */
   protected readonly deleted: Signal<boolean> = computed(
     (): boolean => this.backingDocument()?.deleted() === true,
+  );
+
+  /**
+   * Gets whether the document's file changed on disk past Large File Size Limit, so the pane cannot
+   * follow it, which the pane says above the editor.
+   */
+  protected readonly outgrown: Signal<boolean> = computed(
+    (): boolean => this.backingDocument()?.outgrown() === true,
   );
 
   /**
@@ -780,7 +792,45 @@ export class CodeDocumentEditor implements OnInit, OnDestroy {
    */
   protected onContentChange(text: string): void {
     this.documents.setContent(this.documentId(), text);
+    this.followBreakpoints();
     this.contentChange.emit(text);
+  }
+
+  /**
+   * Keeps the breakpoints on their text after the pane's text was replaced from outside. A replacement
+   * of only what differed carried the glyphs with their lines, so the breakpoints follow them; a
+   * wholesale one put the view back by position, so the glyphs are drawn back where the breakpoints
+   * are.
+   * @param wholesale Whether the replacement was wholesale.
+   */
+  protected onContentReplace(wholesale: boolean): void {
+    const controller: BreakpointGutterController | null = this.breakpointController();
+    const path: string | null = this.backingDocument()?.filePath() ?? null;
+    if (controller === null || path === null) {
+      return;
+    }
+    if (wholesale) {
+      controller.render(this.breakpoints.forPath(path));
+      return;
+    }
+    this.followBreakpoints();
+  }
+
+  /**
+   * Moves the file's breakpoints to the lines their glyphs were carried to by an edit, so the store,
+   * the debugger and a click on the glyph all agree with what the gutter shows.
+   */
+  private followBreakpoints(): void {
+    const controller: BreakpointGutterController | null = this.breakpointController();
+    const path: string | null = this.backingDocument()?.filePath() ?? null;
+    if (controller === null || path === null) {
+      return;
+    }
+    const moves: readonly BreakpointMove[] = controller.moves();
+    if (moves.length > 0) {
+      this.log.debug('code.document', 'Breakpoints follow their text', path, moves.length);
+      this.breakpoints.move(path, moves);
+    }
   }
 
   /**

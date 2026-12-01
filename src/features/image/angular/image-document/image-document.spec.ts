@@ -48,6 +48,11 @@ let watchers: Map<string, () => void>;
 let removals: Map<string, () => void>;
 
 /**
+ * Holds how many watches the fake file watch has been asked for.
+ */
+let watchCount: number;
+
+/**
  * Builds a fake transport for the channels image documents use: reading the file's size, writing it,
  * and the save and confirm-save dialogs.
  */
@@ -106,6 +111,7 @@ describe('ImageDocuments', () => {
     saveDialogDefaults = [];
     watchers = new Map<string, () => void>();
     removals = new Map<string, () => void>();
+    watchCount = 0;
     raster = new FakeImageRaster();
     (window as unknown as { bridge: Bridge }).bridge = fakeBridge();
     TestBed.configureTestingModule({
@@ -119,6 +125,7 @@ describe('ImageDocuments', () => {
               onChange: () => void,
               onRemove?: () => void,
             ): (() => void) => {
+              watchCount += 1;
               watchers.set(path, onChange);
               if (onRemove !== undefined) {
                 removals.set(path, onRemove);
@@ -450,8 +457,12 @@ describe('ImageDocuments', () => {
       removals.get('/ws/photo.png')?.();
       expect(document.deleted()).toBe(true);
       expect(document.dirty()).toBe(true);
+      const watchesBefore: number = watchCount;
 
       expect(await documents.save('/ws/photo.png')).toBe(true);
+      // Watched afresh, as a watch on a folder that went with the file is gone.
+      expect(watchCount).toBe(watchesBefore + 1);
+      expect(watchers.has('/ws/photo.png')).toBe(true);
       expect(writes.map((write: { path: string }): string => write.path)).toEqual([
         '/ws/photo.png',
       ]);

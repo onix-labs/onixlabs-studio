@@ -311,6 +311,12 @@ describe('DiffEditor over a stand-in Monaco diff editor (#1012)', () => {
     await fixture.whenStable();
 
     expect(calls).toEqual(['set', 'save', 'set', 'restore where the user was']);
+
+    // Another file starts at its top.
+    fixture.componentRef.setInput('filePath', '/ws/other.ts');
+    fixture.componentRef.setInput('modified', 'another file');
+    await fixture.whenStable();
+    expect(calls.slice(4)).toEqual(['set']);
     fixture.destroy();
   });
 });

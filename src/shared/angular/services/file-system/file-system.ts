@@ -5,6 +5,7 @@ import {
   ConfirmDestructiveRequest,
   FileChannel,
   FileInfo,
+  FileTooLarge,
   FileWriteResult,
   SaveDialogChoice,
 } from '@shared/api/file-channels';
@@ -71,11 +72,12 @@ export class FileSystem {
    * Reads a file from disk as {@link read} does, but only while it is within Large File Size Limit: a
    * file open as text that has grown past it is not read whole again.
    * @param path The absolute path of the file to read.
-   * @returns Returns the file info, or null when it is past the limit, unavailable or unreadable.
+   * @returns Returns the file info; that it is past the limit; or null when it is unavailable or
+   * unreadable.
    */
-  public readWithinLimit(path: string): Promise<FileInfo | null> {
+  public readWithinLimit(path: string): Promise<FileInfo | FileTooLarge | null> {
     return (
-      this.bridge?.invoke<FileInfo | null>(
+      this.bridge?.invoke<FileInfo | FileTooLarge | null>(
         FileChannel.Read,
         path,
         textDecodeOptionsFrom(this.settings),
@@ -105,6 +107,8 @@ export class FileSystem {
    * @param hasBom Whether to prefix the contents with the encoding's byte-order mark. Defaults to
    * false.
    * @param encoding The encoding to write in. Defaults to UTF-8.
+   * @param createFolder Whether to create the file's folder when it is missing, as putting back a file
+   * deleted with its folder does. Defaults to false.
    * @returns Returns the result describing success or failure; a character the encoding cannot hold
    * fails the write, saying which.
    */
@@ -113,11 +117,18 @@ export class FileSystem {
     content: string,
     hasBom: boolean = false,
     encoding: TextEncoding = 'utf8',
+    createFolder: boolean = false,
   ): Promise<FileWriteResult> {
     this.log.trace('FileSystem', 'Writing file', path, encoding);
     return (
-      this.bridge?.invoke<FileWriteResult>(FileChannel.Write, path, content, hasBom, encoding) ??
-      Promise.resolve(UNAVAILABLE_WRITE)
+      this.bridge?.invoke<FileWriteResult>(
+        FileChannel.Write,
+        path,
+        content,
+        hasBom,
+        encoding,
+        createFolder,
+      ) ?? Promise.resolve(UNAVAILABLE_WRITE)
     );
   }
 

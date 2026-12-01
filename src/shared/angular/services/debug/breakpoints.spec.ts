@@ -109,6 +109,35 @@ describe('Breakpoints', () => {
     expect(byLine.get(5)?.verified).toBe(false);
   });
 
+  it('move_takesEachBreakpointToItsNewLine_unverified_andKeepsItsDefinition (#1598)', () => {
+    const breakpoints: Breakpoints = build();
+    breakpoints.add('/a.ts', 3, { condition: 'x > 1' });
+    breakpoints.add('/a.ts', 9);
+    breakpoints.applyVerification('/a.ts', [
+      { line: 3, verified: true },
+      { line: 9, verified: true },
+    ]);
+
+    breakpoints.move('/a.ts', [{ from: 3, to: 5 }]);
+
+    expect(breakpoints.forPath('/a.ts')).toEqual([
+      { line: 5, condition: 'x > 1', logMessage: undefined, enabled: true, verified: false },
+      { line: 9, condition: undefined, logMessage: undefined, enabled: true, verified: true },
+    ]);
+  });
+
+  it('move_ofTwoOntoOneLine_keepsOne (#1598)', () => {
+    const breakpoints: Breakpoints = build();
+    breakpoints.add('/a.ts', 3);
+    breakpoints.add('/a.ts', 4);
+
+    breakpoints.move('/a.ts', [{ from: 4, to: 3 }]);
+
+    expect(breakpoints.forPath('/a.ts').map((point: Breakpoint): number => point.line)).toEqual([
+      3,
+    ]);
+  });
+
   it('clearVerification_resetsEveryVerifiedFlag', () => {
     const breakpoints: Breakpoints = build();
     breakpoints.add('/a.ts', 5);

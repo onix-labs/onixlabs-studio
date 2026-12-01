@@ -10,12 +10,13 @@ import type { TextEncoding } from './text-encodings';
 export enum FileChannel {
   /**
    * Reads a file from disk (renderer→main, invoke). An optional third argument, Large File Size Limit
-   * in megabytes, answers null for a file past it rather than reading it whole.
+   * in megabytes, answers a {@link FileTooLarge} for a file past it rather than reading it whole.
    */
   Read = 'file:read',
 
   /**
-   * Writes contents to a file on disk (renderer→main, invoke).
+   * Writes contents to a file on disk (renderer→main, invoke). A fifth argument of true creates the
+   * file's folder when it is missing.
    */
   Write = 'file:write',
 
@@ -147,6 +148,30 @@ export interface DirectoryEntryChange {
    * Gets what happened to it.
    */
   readonly kind: DirectoryEntryChangeKind;
+}
+
+/**
+ * Answers a read asked to stay within Large File Size Limit for a file past it, which is not read.
+ */
+export interface FileTooLarge {
+  /**
+   * Gets the absolute path of the file.
+   */
+  readonly path: string;
+
+  /**
+   * Marks the answer as a file too large to read as text.
+   */
+  readonly tooLarge: true;
+}
+
+/**
+ * Determines whether a read's answer is a file too large to read as text.
+ * @param answer The answer.
+ * @returns Returns true when the file was too large.
+ */
+export function isFileTooLarge(answer: FileInfo | FileTooLarge | null): answer is FileTooLarge {
+  return answer !== null && 'tooLarge' in answer;
 }
 
 /**
