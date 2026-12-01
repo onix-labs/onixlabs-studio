@@ -1,10 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
-  GrammarError,
-  GrammarResult,
-  nestsUnboundedRepetition,
-  parseMonarchGrammar,
-} from './monarch-grammar';
+import { GrammarError, GrammarResult, parseMonarchGrammar } from './monarch-grammar';
 
 /**
  * Builds a small, sound grammar for a made-up language, which tests then break in one place at a time.
@@ -232,30 +227,125 @@ describe('parseMonarchGrammar', () => {
       'tokenizer.other',
     ]);
   });
-});
 
-describe('nestsUnboundedRepetition', () => {
-  it.each([
-    ['(a+)+$', true],
-    ['(a*)*b', true],
-    ['(?:\\w+\\s*)*;', true],
-    ['((ab)+c*)+d', true],
-    ['((a+)+)x', true],
-    ['(a+){2,}$', true],
-    ['(a+|b)+c', true],
-    ['(a+)+', false],
-    ['((a|b+)+)', false],
-    ['(\\w+\\s)*;', false],
-    ['(\\s*\\.\\s*[a-z]+)*(?=\\s*=)', false],
-    ['(?:(?:public|private)\\s+)*class', false],
-    ['(a{1,6})*', false],
-    ['(a|b)*', false],
-    ['(\\d+(\\.\\d+)?)', false],
-    ['[(a+)]+', false],
-    ['\\(a+\\)+', false],
-    ['(?=a+)b', false],
-    ['(a+)?', false],
-  ])('%s → %s', (pattern: string, expected: boolean) => {
-    expect(nestsUnboundedRepetition(pattern)).toBe(expected);
+  describe('the security review of #1652', () => {
+    it('refusesAChainOfIncludes_thatMonarchWouldExpandExponentially', () => {
+      // Each state includes the one below twice: 30 levels is 2^30 rules once expanded.
+      const tokenizer: Record<string, unknown> = { s0: [['a', 'x']] };
+      for (let level: number = 1; level <= 30; level++) {
+        tokenizer[`s${level}`] = [{ include: `@s${level - 1}` }, { include: `@s${level - 1}` }];
+      }
+      const started: number = Date.now();
+
+      const result: GrammarResult = parseMonarchGrammar({ tokenizer });
+
+      expect(Date.now() - started).toBeLessThan(1000);
+      expect(result.errors).toEqual([
+        {
+          path: 'tokenizer',
+          message: 'compiles to more than 8192 rules once its includes are expanded',
+        },
+      ]);
+    });
+
+    it('refusesIncludesThatLeadBackToThemselves', () => {
+      const result: GrammarResult = parseMonarchGrammar({
+        tokenizer: { root: [{ include: '@other' }], other: [{ include: '@root' }, ['a', 'x']] },
+      });
+
+      expect(result.errors[0]?.message).toBe('is included, directly or not, by itself');
+    });
+
+    it('refusesRulesThatMatchEmptyAndSendEachOtherBackAndForth', () => {
+      const switching: GrammarResult = parseMonarchGrammar({
+        tokenizer: {
+          root: [['', { token: 'x', switchTo: '@b' }]],
+          b: [['', { token: 'x', switchTo: '@root' }]],
+        },
+      });
+      const pushing: GrammarResult = parseMonarchGrammar({
+        tokenizer: { root: [['(?=.)', 'x', '@b']], b: [['', 'x', '@pop']] },
+      });
+
+      expect(paths(switching)).toEqual(['tokenizer.root[0]', 'tokenizer.b[0]']);
+      expect(paths(pushing)).toEqual(['tokenizer.root[0]']);
+      expect(switching.errors[0]?.message).toContain('can loop for ever');
+    });
+
+    it('refusesARematchThatMovesToANamedState_butNotOneThatPops', () => {
+      const result: GrammarResult = parseMonarchGrammar({
+        tokenizer: {
+          root: [['a', { token: '@rematch', next: '@b' }]],
+          b: [
+            ['a', { token: '@rematch', next: '@pop' }],
+            ['$', '', '@pop'],
+          ],
+        },
+      });
+
+      expect(paths(result)).toEqual(['tokenizer.root[0]']);
+    });
+
+    it('stopsFillingInReferences_onceThePatternIsTooLong_andSaysSo', () => {
+      const started: number = Date.now();
+
+      const result: GrammarResult = parseMonarchGrammar({
+        a: '@b'.repeat(4000),
+        b: '@c'.repeat(4000),
+        c: '@d'.repeat(4000),
+        d: 'x',
+        tokenizer: { root: [['@a', 'x']] },
+      });
+
+      expect(Date.now() - started).toBeLessThan(1000);
+      expect(result.errors).toEqual([
+        {
+          path: 'tokenizer.root[0][0]',
+          message: 'is longer than 16384 characters once its references are filled in',
+        },
+      ]);
+    });
+
+    it('checksAGuardPatternWithAnEndAnchor_likeAnyOther', () => {
+      const result: GrammarResult = parseMonarchGrammar(
+        grammar({ tokenizer: { root: [['[a-z!]+', { cases: { '~(a+)+!$': 'x' } }]] } }),
+      );
+
+      expect(result.errors[0]?.path).toBe('tokenizer.root[0][1].cases["~(a+)+!$"]');
+      expect(result.errors[0]?.message).toContain('can freeze the editor');
+    });
+
+    it.each([['~$1x'], ['!~a$#'], ['~$S2'], ['~$@name'], ['$1~$2']])(
+      'refusesAGuardThatPutsMatchedTextIntoAPattern (%s)',
+      (guard: string) => {
+        const result: GrammarResult = parseMonarchGrammar(
+          grammar({ tokenizer: { root: [['([a-z]+)', { cases: { [guard]: 'x' } }]] } }),
+        );
+
+        expect(result.errors[0]?.message).toContain(
+          'would run the document as a regular expression',
+        );
+      },
+    );
+
+    it('acceptsALiteralDollarInAGuard', () => {
+      expect(
+        parseMonarchGrammar(
+          grammar({ tokenizer: { root: [['[a-z$]+', { cases: { '~a$$': 'x' } }]] } }),
+        ).errors,
+      ).toEqual([]);
+    });
+
+    it('refusesLog_andStateNamesMonarchCouldMisread', () => {
+      const result: GrammarResult = parseMonarchGrammar({
+        tokenizer: { root: [['a', { token: 'x', log: 'hello' }]], '1st': [], 'bad state': [] },
+      });
+
+      expect(paths(result)).toEqual([
+        'tokenizer.root[0][1].log',
+        'tokenizer.1st',
+        'tokenizer.bad state',
+      ]);
+    });
   });
 });

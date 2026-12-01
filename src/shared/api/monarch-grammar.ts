@@ -1,3 +1,5 @@
+import { canMatchEmpty, regexRisk } from './regex-risk';
+
 // A Monarch grammar a plugin contributes (#765), validated as pure data. Keep this module
 // platform-neutral (no Node or DOM dependencies): the main process validates a grammar as it reads it
 // from an installed payload, and the renderer registers what passed with Monaco.
@@ -7,8 +9,9 @@
 // Monaco instance compiles the strings with its own `RegExp`. The validator refuses rather than
 // repairs, and reports every problem at once, as the manifest's does. What it checks is what Monaco's
 // own compiler would throw on, so a grammar that passes registers without error, plus the limits a
-// grammar run on the UI thread needs: bounded sizes, and no pattern of the nested-quantifier shape
-// that backtracks catastrophically.
+// grammar run on the UI thread needs: bounded sizes counted as Monarch expands them, no rule that can
+// loop without consuming input, and a lint (`regex-risk.ts`) that blocks the pattern shapes known to
+// backtrack catastrophically. The lint is not a guarantee; tokenizing in a worker is later work.
 
 /**
  * A JSON value, as a validated grammar holds them.
@@ -69,7 +72,9 @@ export const GRAMMAR_MAX_BYTES: number = 512 * 1024;
 const MAX_STATES: number = 256;
 
 /**
- * The most rules a grammar may hold across all its states.
+ * The most rules a grammar may hold across all its states, counted as Monarch compiles them: an
+ * `include` copies the included state's rules into the including one, so a chain of includes can
+ * multiply a small file into millions of rules.
  */
 const MAX_RULES: number = 8192;
 
@@ -116,8 +121,18 @@ const ACTION_FIELDS: ReadonlySet<string> = new Set<string>([
   'goBack',
   'bracket',
   'nextEmbedded',
-  'log',
 ]);
+
+/**
+ * Matches a state name: Monarch reads dots in one as nesting (`string.double`).
+ */
+const STATE_NAME_PATTERN: RegExp = /^[A-Za-z_][\w.-]*$/;
+
+/**
+ * Matches the targets that only move along the stack a grammar already built: popping can only
+ * shorten it and pushing the same state only lengthens it to Monarch's limit, so neither can loop.
+ */
+const STACK_TARGET_PATTERN: RegExp = /^@(pop|popall|push)$/;
 
 /**
  * Collects validation failures while walking an untrusted grammar.
@@ -182,218 +197,68 @@ function isObject(value: unknown): value is Record<string, unknown> {
  */
 function substitute(pattern: string, context: GrammarContext, path: string): string | null {
   let text: string = pattern.replace(/@@/g, '\uE000');
-  let failed: boolean = false;
   for (let round: number = 0; round < 5; round++) {
     let expanded: boolean = false;
-    text = text.replace(/@(\w+)/g, (_match: string, attribute: string): string => {
+    let failure: string | undefined;
+    // Counted as the references are filled in, not afterwards: attributes that refer to attributes
+    // grow a pattern geometrically, and a few kilobytes of grammar would otherwise build gigabytes.
+    let length: number = text.length;
+    text = text.replace(/@(\w+)/g, (match: string, attribute: string): string => {
+      if (failure !== undefined) {
+        return '';
+      }
       expanded = true;
       const value: unknown = context.source[attribute];
       if (typeof value !== 'string') {
-        context.errors.add(
-          path,
+        failure =
           value === undefined
             ? `refers to '@${attribute}', which the grammar does not define`
-            : `refers to '@${attribute}', which must be a string to be used in a pattern`,
-        );
-        failed = true;
+            : `refers to '@${attribute}', which must be a string to be used in a pattern`;
+        return '';
+      }
+      length += (value.length === 0 ? 0 : value.length + 4) - match.length;
+      if (length > MAX_PATTERN_LENGTH) {
+        failure = `is longer than ${MAX_PATTERN_LENGTH} characters once its references are filled in`;
         return '';
       }
       return value.length === 0 ? '' : `(?:${value})`;
     });
-    if (!expanded || failed) {
+    if (failure !== undefined) {
+      context.errors.add(path, failure);
+      return null;
+    }
+    if (!expanded) {
       break;
     }
   }
-  return failed ? null : text.replace(/\uE000/g, '@');
-}
-
-/**
- * Finds the end of a character class that opens at `start`, skipping escapes.
- * @param pattern The pattern.
- * @param start The index of the `[`.
- * @returns Returns the index of the closing `]`, or the pattern's length when it never closes.
- */
-function classEnd(pattern: string, start: number): number {
-  let index: number = start + 1;
-  if (pattern[index] === '^') {
-    index++;
-  }
-  // A `]` first in the class is a literal.
-  if (pattern[index] === ']') {
-    index++;
-  }
-  while (index < pattern.length && pattern[index] !== ']') {
-    index += pattern[index] === '\\' ? 2 : 1;
-  }
-  return index;
-}
-
-/**
- * Reads the quantifier at an index, if there is one.
- * @param pattern The pattern.
- * @param index The index just after an atom.
- * @returns Returns how far the quantifier runs and whether it is unbounded (`*`, `+`, `{n,}`), or
- * null when no quantifier follows.
- */
-function quantifierAt(
-  pattern: string,
-  index: number,
-): { readonly length: number; readonly unbounded: boolean } | null {
-  const character: string | undefined = pattern[index];
-  let length: number;
-  let unbounded: boolean;
-  if (character === '*' || character === '+') {
-    length = 1;
-    unbounded = true;
-  } else if (character === '?') {
-    length = 1;
-    unbounded = false;
-  } else if (character === '{') {
-    const braces: RegExpExecArray | null = /^\{(\d+)(,(\d*))?\}/.exec(pattern.slice(index));
-    if (braces === null) {
-      return null;
-    }
-    length = braces[0].length;
-    unbounded = braces[2] !== undefined && braces[3] === '';
-  } else {
-    return null;
-  }
-  // A lazy or possessive marker belongs to the quantifier.
-  if (pattern[index + length] === '?') {
-    length++;
-  }
-  return { length, unbounded };
-}
-
-/**
- * What the shape check knows about one open group of a pattern.
- */
-interface GroupShape {
-  /**
-   * Gets or sets whether the group's contents repeat without bound somewhere.
-   */
-  repeats: boolean;
-
-  /**
-   * Gets or sets whether every alternative finished so far holds a fixed atom: one that must match
-   * exactly once, such as the `.` in `(\w+\.)`.
-   */
-  branchesFixed: boolean;
-
-  /**
-   * Gets or sets whether the alternative being read holds a fixed atom.
-   */
-  branchFixed: boolean;
-
-  /**
-   * Gets whether the group is a lookaround, which matches no text of its own.
-   */
-  readonly lookaround: boolean;
-}
-
-/**
- * Determines whether a pattern repeats, without bound, a group that itself repeats without bound and
- * has nothing fixed to separate one repetition from the next, and then asks for more — `(a+)+$`,
- * `(\w+\s*)*;` — the shape that backtracks exponentially on a line that almost matches. Monarch
- * tokenizes on the UI thread, so one such pattern can freeze the editor on a single long line.
- *
- * Two nestings are allowed. One whose every alternative holds a fixed atom (`(\s*\.\s*\w+)*`,
- * `(?:(?:public|private)\s+)*`), because the atom marks where each repetition ends. And one that ends
- * the pattern: Monarch matches from where the line has got to and keeps the first match it finds, so
- * with nothing after it to fail, the greedy first attempt is the match — core's SCSS grammar reads a
- * selector that way. This is a shape check rather than a proof: it catches the textbook cases and the
- * plainly ambiguous ones, which is what a guard on the UI thread needs.
- * @param pattern The substituted pattern.
- * @returns Returns true when the pattern nests unbounded repetition that can backtrack exponentially.
- */
-export function nestsUnboundedRepetition(pattern: string): boolean {
-  const groups: GroupShape[] = [
-    { repeats: false, branchesFixed: true, branchFixed: false, lookaround: false },
-  ];
-  let index: number = 0;
-  while (index < pattern.length) {
-    const character: string = pattern[index];
-    const group: GroupShape = groups[groups.length - 1];
-    let next: number = index + 1;
-    let closed: GroupShape | null = null;
-    let zeroWidth: boolean = false;
-    if (character === '\\') {
-      next = index + 2;
-      zeroWidth = pattern[index + 1] === 'b' || pattern[index + 1] === 'B';
-    } else if (character === '[') {
-      next = classEnd(pattern, index) + 1;
-    } else if (character === '(') {
-      // A group's own prefix — `?:`, `?=`, `?!`, `?<=`, `?<!`, `?<name>` — is not a quantifier.
-      const prefix: RegExpExecArray | null = /^\?(?::|=|!|<=|<!|<[A-Za-z_$][\w$]*>)/.exec(
-        pattern.slice(index + 1),
-      );
-      groups.push({
-        repeats: false,
-        branchesFixed: true,
-        branchFixed: false,
-        lookaround: prefix !== null && /^\?(=|!|<=|<!)$/.test(prefix[0]),
-      });
-      index += 1 + (prefix === null ? 0 : prefix[0].length);
-      continue;
-    } else if (character === '|') {
-      group.branchesFixed &&= group.branchFixed;
-      group.branchFixed = false;
-      index++;
-      continue;
-    } else if (character === ')') {
-      closed = groups.length > 1 ? (groups.pop() ?? null) : null;
-    } else {
-      zeroWidth = character === '^' || character === '$';
-    }
-    const quantifier: { readonly length: number; readonly unbounded: boolean } | null =
-      quantifierAt(pattern, next);
-    const after: number = next + (quantifier?.length ?? 0);
-    const parent: GroupShape = groups[groups.length - 1];
-    if (closed !== null) {
-      const delimited: boolean = closed.branchesFixed && closed.branchFixed;
-      if (
-        quantifier?.unbounded === true &&
-        closed.repeats &&
-        !delimited &&
-        !/^\)*$/.test(pattern.slice(after))
-      ) {
-        return true;
-      }
-      parent.repeats ||= closed.repeats || quantifier?.unbounded === true;
-      parent.branchFixed ||= quantifier === null && delimited && !closed.lookaround;
-    } else {
-      parent.repeats ||= quantifier?.unbounded === true;
-      parent.branchFixed ||= quantifier === null && !zeroWidth;
-    }
-    index = after;
-  }
-  return false;
+  return text.replace(/\uE000/g, '@');
 }
 
 /**
  * Checks one pattern: its references resolve, it compiles as Monarch compiles it, and it is neither
- * oversized nor of the catastrophically backtracking shape.
+ * oversized nor of a shape the lint in `regex-risk.ts` blocks.
  * @param pattern The pattern as written.
  * @param context The grammar.
  * @param path The pattern's path, for failures.
  * @param anchored Whether Monarch anchors it to the whole of what it tests (a case's `~` guard).
+ * @returns Returns the pattern as Monarch compiles it, or undefined when it was refused.
  */
 function checkPattern(
   pattern: string,
   context: GrammarContext,
   path: string,
   anchored: boolean,
-): void {
+): string | undefined {
   const substituted: string | null = substitute(pattern, context, path);
   if (substituted === null) {
-    return;
+    return undefined;
   }
   if (substituted.length > MAX_PATTERN_LENGTH) {
     context.errors.add(path, `is longer than ${MAX_PATTERN_LENGTH} characters`);
-    return;
+    return undefined;
   }
-  // A `$S2` reference names part of the current state, filled in as the line is tokenized; any word
-  // stands in for it here.
+  // A `$S2` reference names part of the current state, filled in (escaped) as the line is tokenized;
+  // any word stands in for it here.
   const concrete: string = substituted.replace(/\$[sS]\d\d?/g, 'x');
   const body: string = concrete.startsWith('^') && !anchored ? concrete.slice(1) : concrete;
   try {
@@ -403,14 +268,14 @@ function checkPattern(
       path,
       `is not a valid regular expression: ${error instanceof Error ? error.message : String(error)}`,
     );
-    return;
+    return undefined;
   }
-  if (nestsUnboundedRepetition(body)) {
-    context.errors.add(
-      path,
-      'repeats a group that itself repeats without bound, which can freeze the editor',
-    );
+  const risk: string | undefined = regexRisk(body, context.flags, anchored);
+  if (risk !== undefined) {
+    context.errors.add(path, `${risk}, a shape that can freeze the editor`);
+    return undefined;
   }
+  return body;
 }
 
 /**
@@ -485,8 +350,99 @@ function checkGuard(guard: string, context: GrammarContext, path: string): void 
     }
     return;
   }
-  if ((op === '~' || op === '!~') && !/^(\w|\|)*$/.test(operand) && !operand.includes('$')) {
-    checkPattern(operand, context, path, true);
+  if ((op !== '~' && op !== '!~') || /^(\w|\|)*$/.test(operand)) {
+    return;
+  }
+  // Monarch fills these in from the line as it is tokenized, unescaped, so the document's own text
+  // would become part of a regular expression.
+  if (/\$(#|\d|[sS]\d|@)/.test(operand.replace(/\$\$/g, ''))) {
+    context.errors.add(
+      path,
+      'puts matched text into a pattern ($#, $1, $S2 or $@name), which would run the document as a regular expression',
+    );
+    return;
+  }
+  checkPattern(operand.replace(/\$\$/g, '$'), context, path, true);
+}
+
+/**
+ * Determines whether an action, or any branch of it, moves to a named state: a `next` other than
+ * `@pop`, `@popall` or `@push`, or a `switchTo`.
+ * @param action The action.
+ * @param next The rule's own third element, when it has one.
+ * @returns Returns true when it can.
+ */
+function movesToNamedState(action: unknown, next: unknown = undefined): boolean {
+  if (typeof next === 'string' && !STACK_TARGET_PATTERN.test(next)) {
+    return true;
+  }
+  if (Array.isArray(action)) {
+    return action.some((entry: unknown): boolean => movesToNamedState(entry));
+  }
+  if (!isObject(action)) {
+    return false;
+  }
+  if (isObject(action['cases'])) {
+    return Object.values(action['cases']).some((entry: unknown): boolean =>
+      movesToNamedState(entry),
+    );
+  }
+  const target: unknown = action['next'];
+  return (
+    action['switchTo'] !== undefined ||
+    (typeof target === 'string' && !STACK_TARGET_PATTERN.test(target))
+  );
+}
+
+/**
+ * Determines whether an action, or any branch of it, re-reads what it matched (`@rematch`), which
+ * consumes nothing.
+ * @param action The action.
+ * @returns Returns true when it can.
+ */
+function rematches(action: unknown): boolean {
+  if (action === '@rematch') {
+    return true;
+  }
+  if (Array.isArray(action)) {
+    return action.some(rematches);
+  }
+  if (!isObject(action)) {
+    return false;
+  }
+  return isObject(action['cases'])
+    ? Object.values(action['cases']).some(rematches)
+    : action['token'] === '@rematch';
+}
+
+/**
+ * Refuses a rule that can match without consuming input and then move to a named state. Monarch keeps
+ * going while the state changes, so two such rules sending each other back and forth loop for ever on
+ * the interface's thread.
+ * @param body The rule's pattern as Monarch compiles it, or undefined when it was refused.
+ * @param action The rule's action.
+ * @param next The rule's own third element, when it has one.
+ * @param context The grammar.
+ * @param path The rule's path, for failures.
+ */
+function checkProgress(
+  body: string | undefined,
+  action: unknown,
+  next: unknown,
+  context: GrammarContext,
+  path: string,
+): void {
+  if (body === undefined) {
+    return;
+  }
+  if (
+    (canMatchEmpty(body, context.flags) || rematches(action)) &&
+    movesToNamedState(action, next)
+  ) {
+    context.errors.add(
+      path,
+      'can match without consuming input and then moves to another state, which can loop for ever',
+    );
   }
 }
 
@@ -560,11 +516,12 @@ function checkAction(action: unknown, context: GrammarContext, path: string, dep
   if (bracket !== undefined && bracket !== '@open' && bracket !== '@close') {
     context.errors.add(`${path}.bracket`, "must be '@open' or '@close'");
   }
-  for (const key of ['nextEmbedded', 'log']) {
-    const value: unknown = action[key];
-    if (value !== undefined && (typeof value !== 'string' || value.length > MAX_STRING_LENGTH)) {
-      context.errors.add(`${path}.${key}`, 'must be a string');
-    }
+  const nextEmbedded: unknown = action['nextEmbedded'];
+  if (
+    nextEmbedded !== undefined &&
+    (typeof nextEmbedded !== 'string' || nextEmbedded.length > MAX_STRING_LENGTH)
+  ) {
+    context.errors.add(`${path}.nextEmbedded`, 'must be a string');
   }
 }
 
@@ -583,10 +540,11 @@ function checkRule(rule: unknown, context: GrammarContext, path: string): void {
     }
     const parts: readonly unknown[] = rule;
     const [pattern, action, next]: readonly unknown[] = parts;
+    let body: string | undefined;
     if (typeof pattern !== 'string') {
       context.errors.add(`${path}[0]`, 'must be a pattern written as a string');
     } else {
-      checkPattern(pattern, context, `${path}[0]`, false);
+      body = checkPattern(pattern, context, `${path}[0]`, false);
     }
     if (rule.length >= 2) {
       checkAction(action, context, `${path}[1]`, 0);
@@ -600,6 +558,7 @@ function checkRule(rule: unknown, context: GrammarContext, path: string): void {
       }
       checkTarget(next, context, `${path}[2]`, true);
     }
+    checkProgress(body, action, rule.length === 3 ? next : undefined, context, path);
     return;
   }
   if (!isObject(rule)) {
@@ -632,12 +591,81 @@ function checkRule(rule: unknown, context: GrammarContext, path: string): void {
     }
   }
   const pattern: unknown = rule['regex'];
+  let body: string | undefined;
   if (typeof pattern !== 'string') {
     context.errors.add(`${path}.regex`, 'must be a pattern written as a string');
   } else {
-    checkPattern(pattern, context, `${path}.regex`, false);
+    body = checkPattern(pattern, context, `${path}.regex`, false);
   }
   checkAction(rule['action'], context, `${path}.action`, 0);
+  checkProgress(body, rule['action'], undefined, context, path);
+}
+
+/**
+ * Names the state a rule includes, or undefined when it is not an include of a string.
+ * @param rule The rule.
+ * @returns Returns the included state's name.
+ */
+function includedState(rule: unknown): string | undefined {
+  if (!isObject(rule) || typeof rule['include'] !== 'string') {
+    return undefined;
+  }
+  const include: string = rule['include'];
+  return include.startsWith('@') ? include.slice(1) : include;
+}
+
+/**
+ * Counts the rules a tokenizer compiles to, with every `include` expanded as Monarch expands it, and
+ * refuses includes that lead back to themselves, which Monarch would follow without end.
+ * @param tokenizer The tokenizer's states.
+ * @param errors The failure collector.
+ */
+function checkIncludes(tokenizer: Readonly<Record<string, unknown>>, errors: GrammarErrors): void {
+  const counted: Map<string, number> = new Map<string, number>();
+  const visiting: Set<string> = new Set<string>();
+  let cyclic: boolean = false;
+  // Capped as it goes, so an exponential expansion is noticed without ever being built.
+  const count: (state: string) => number = (state: string): number => {
+    const known: number | undefined = counted.get(state);
+    if (known !== undefined) {
+      return known;
+    }
+    if (visiting.has(state)) {
+      if (!cyclic) {
+        errors.add(`tokenizer.${state}`, 'is included, directly or not, by itself');
+      }
+      cyclic = true;
+      return 0;
+    }
+    visiting.add(state);
+    const rules: unknown = tokenizer[state];
+    let total: number = 0;
+    for (const rule of Array.isArray(rules) ? rules : []) {
+      const included: string | undefined = includedState(rule);
+      total += included === undefined || !(included in tokenizer) ? 1 : count(included);
+      if (total > MAX_RULES) {
+        total = MAX_RULES + 1;
+        break;
+      }
+    }
+    visiting.delete(state);
+    counted.set(state, total);
+    return total;
+  };
+  let total: number = 0;
+  for (const state of Object.keys(tokenizer)) {
+    total += count(state);
+    if (cyclic) {
+      return;
+    }
+    if (total > MAX_RULES) {
+      errors.add(
+        'tokenizer',
+        `compiles to more than ${MAX_RULES} rules once its includes are expanded`,
+      );
+      return;
+    }
+  }
 }
 
 /**
@@ -744,21 +772,31 @@ export function parseMonarchGrammar(value: unknown): GrammarResult {
     flags: `${value['ignoreCase'] === true ? 'i' : ''}${value['unicode'] === true ? 'u' : ''}`,
     errors,
   };
-  let count: number = 0;
+  let written: number = 0;
   for (const [state, rules] of Object.entries(tokenizer)) {
     const path: string = `tokenizer.${state}`;
+    if (!STATE_NAME_PATTERN.test(state)) {
+      errors.add(
+        path,
+        'is not a state name: letters, digits, _, . and -, not starting with a digit',
+      );
+      continue;
+    }
     if (!Array.isArray(rules)) {
       errors.add(path, 'must be a list of rules');
       continue;
     }
-    count += rules.length;
-    if (count > MAX_RULES) {
+    written += rules.length;
+    if (written > MAX_RULES) {
       errors.add(path, `takes the grammar past ${MAX_RULES} rules`);
       break;
     }
     rules.forEach((rule: unknown, index: number): void =>
       checkRule(rule, context, `${path}[${index}]`),
     );
+  }
+  if (errors.items.length === 0) {
+    checkIncludes(tokenizer, errors);
   }
   return errors.items.length > 0
     ? { grammar: null, errors: errors.items }
