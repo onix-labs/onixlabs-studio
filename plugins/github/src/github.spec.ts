@@ -18,6 +18,7 @@ import {
   HostedCiRun,
   HostedIssue,
   HostedIssueComment,
+  HostedIssueType,
   HostedLabel,
   HostedPullRequest,
   HostedRepository,
@@ -672,7 +673,13 @@ describe('GitHubHosting', () => {
         return described.ok ? described.result.capabilities : [];
       };
 
-      expect(await read({ has_issues: true, permissions: { push: true } })).toEqual([
+      expect(
+        await read({
+          has_issues: true,
+          permissions: { push: true },
+          owner: { login: 'onix-labs', type: 'Organization' },
+        }),
+      ).toEqual([
         'pullRequests',
         'createPullRequest',
         'ciRuns',
@@ -686,7 +693,24 @@ describe('GitHubHosting', () => {
         'ciRerun',
         'ciCancel',
         'editPullRequest',
+        'issueTypes',
       ]);
+      // Issue types belong to organisations (#1634): a person's repository has none.
+      expect(
+        await read({
+          has_issues: true,
+          permissions: { push: true },
+          owner: { login: 'matthew', type: 'User' },
+        }),
+      ).not.toContain('issueTypes');
+      // GitHub sets a type only for a user who can push.
+      expect(
+        await read({
+          has_issues: true,
+          permissions: { triage: true },
+          owner: { login: 'onix-labs', type: 'Organization' },
+        }),
+      ).not.toContain('issueTypes');
       // #819's acceptance: Issues turned off on the repository.
       expect(await read({ has_issues: false, permissions: { push: false } })).toEqual([
         'pullRequests',
@@ -1473,6 +1497,142 @@ describe('editing (#1156)', () => {
     expect(http.requests.map((request) => request.method)).toEqual(['GET']);
     expect(edited).toMatchObject({ ok: false, code: 'refused' });
     expect(edited.ok ? '' : edited.error).toContain('v1.0');
+  });
+
+  describe('issue types (#1634)', () => {
+    const TYPES: readonly unknown[] = [
+      { name: 'Task', description: 'A specific piece of work', is_enabled: true },
+      { name: 'Epic', description: '', is_enabled: true },
+      { name: 'Retired', is_enabled: false },
+    ];
+    const TYPED: Record<string, unknown> = { ...ISSUE, type: { name: 'Epic' } };
+
+    it('listIssueTypes_readsTheOrganisations_enabledOnes', async () => {
+      const { github, http } = setup([{ match: '/issue-types', status: 200, body: TYPES }]);
+
+      const types: Outcome<readonly HostedIssueType[]> = await github.listIssueTypes(REPOSITORY);
+
+      expect(http.urls[0]).toBe('https://api.github.com/orgs/onix-labs/issue-types');
+      expect(types).toEqual({
+        ok: true,
+        result: [{ name: 'Task', description: 'A specific piece of work' }, { name: 'Epic' }],
+      });
+    });
+
+    it('listIssueTypes_whereThereAreNone_isRefusedWithTheReason', async () => {
+      // A person's repository, or an Enterprise Server without the feature: GitHub answers 404.
+      const { github } = setup([{ match: '/issue-types', status: 404, body: {} }]);
+
+      const types: Outcome<readonly HostedIssueType[]> = await github.listIssueTypes(REPOSITORY);
+
+      expect(types).toMatchObject({ ok: false, code: 'unsupported' });
+      expect(types.ok ? '' : types.error).toContain('Issue types belong to organisations');
+    });
+
+    it('createIssue_withAType_sendsTheOrganisationsSpelling', async () => {
+      const { github, http } = setup([
+        { match: '/issue-types', status: 200, body: TYPES },
+        { match: '/issues', status: 201, body: TYPED },
+      ]);
+
+      const created: Outcome<HostedIssue> = await github.createIssue(
+        REPOSITORY,
+        'Windows',
+        undefined,
+        'epic',
+      );
+
+      expect(sentBody(http, 1)).toEqual({ title: 'Windows', type: 'Epic' });
+      expect(created).toMatchObject({ ok: true, result: { number: 12, type: 'Epic' } });
+    });
+
+    it('createIssue_withATypeTheOrganisationDoesNotHave_opensNothing', async () => {
+      const { github, http } = setup([{ match: '/issue-types', status: 200, body: TYPES }]);
+
+      const created: Outcome<HostedIssue> = await github.createIssue(
+        REPOSITORY,
+        'Windows',
+        undefined,
+        'Retired',
+      );
+
+      expect(http.requests.map((request) => request.method)).toEqual(['GET']);
+      expect(created).toMatchObject({ ok: false, code: 'refused' });
+      expect(created.ok ? '' : created.error).toBe(
+        'onix-labs has no issue type “Retired”. Its issue types are: Task, Epic.',
+      );
+    });
+
+    it('createIssue_whoseTypeGitHubDropped_saysSo_andThatTheIssueWasOpened', async () => {
+      // GitHub drops a type from a user who cannot push, without an error.
+      const { github } = setup([
+        { match: '/issue-types', status: 200, body: TYPES },
+        { match: '/issues', status: 201, body: ISSUE },
+      ]);
+
+      const created: Outcome<HostedIssue> = await github.createIssue(
+        REPOSITORY,
+        'Windows',
+        undefined,
+        'Epic',
+      );
+
+      expect(created).toMatchObject({ ok: false, code: 'forbidden' });
+      expect(created.ok ? '' : created.error).toBe(
+        'GitHub opened #12 (https://github.com/onix-labs/onixlabs-studio/issues/12), but did not set its type to Epic. Setting a type needs push access to the repository.',
+      );
+    });
+
+    it('updateIssue_setsATypeByName_andClearsOneWithNull', async () => {
+      const { github, http } = setup([
+        { match: '/issue-types', status: 200, body: TYPES },
+        { match: '/issues/12', status: 200, body: TYPED },
+      ]);
+
+      const set: Outcome<HostedIssue> = await github.updateIssue(REPOSITORY, 12, { type: 'EPIC' });
+      http.setRoute({ match: '/issues/12', status: 200, body: ISSUE });
+      const cleared: Outcome<HostedIssue> = await github.updateIssue(REPOSITORY, 12, {
+        type: null,
+      });
+
+      expect(sentBody(http, 1)).toEqual({ type: 'Epic' });
+      expect(set).toMatchObject({ ok: true, result: { type: 'Epic' } });
+      // Clearing needs no listing.
+      expect(http.requests.map((request) => request.method)).toEqual(['GET', 'PATCH', 'PATCH']);
+      expect(sentBody(http, 2)).toEqual({ type: null });
+      expect(cleared.ok && cleared.result.type).toBeUndefined();
+    });
+
+    it('updateIssue_whoseTypeGitHubDidNotChange_isAFailure_notASuccess', async () => {
+      const { github } = setup([{ match: '/issues/12', status: 200, body: TYPED }]);
+
+      const cleared: Outcome<HostedIssue> = await github.updateIssue(REPOSITORY, 12, {
+        type: null,
+      });
+
+      expect(cleared).toMatchObject({ ok: false, code: 'forbidden' });
+      expect(cleared.ok ? '' : cleared.error).toContain('did not clear its type');
+    });
+
+    it('updateIssue_whereTheOwnerHasNoTypes_changesNothing', async () => {
+      const { github, http } = setup([{ match: '/issue-types', status: 404, body: {} }]);
+
+      const edited: Outcome<HostedIssue> = await github.updateIssue(REPOSITORY, 12, {
+        title: 'Windows',
+        type: 'Epic',
+      });
+
+      expect(http.requests.map((request) => request.method)).toEqual(['GET']);
+      expect(edited).toMatchObject({ ok: false, code: 'unsupported' });
+    });
+
+    it('listIssues_showsEachIssuesType', async () => {
+      const { github } = setup([{ match: '/issues', status: 200, body: [TYPED, ISSUE] }]);
+
+      const listed: Outcome<readonly HostedIssue[]> = await github.listIssues(REPOSITORY);
+
+      expect(listed.ok && listed.result.map((issue) => issue.type)).toEqual(['Epic', undefined]);
+    });
   });
 
   it.each([

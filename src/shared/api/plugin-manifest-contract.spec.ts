@@ -56,6 +56,9 @@ const FINGERPRINTS: Readonly<Record<string, string>> = {
   '1.31.0': '7cf9df66af80b69c25ac29c9ee74c16021d45997c62682a3a968e578b1f79517',
   '1.32.0': '018e03dde25bf518595f7dd98034b0fd396be555e8f8ff0eb7624647c450bb63',
   '1.33.0': 'd58e7f6a0ed09c4025aa00407796573d70497e1b476c4b6e421bc699c5c06902',
+  // The same shape as the version before it: what changed is the closed list of hosting capabilities
+  // (#1634).
+  '1.35.0': 'd58e7f6a0ed09c4025aa00407796573d70497e1b476c4b6e421bc699c5c06902',
 };
 
 /**

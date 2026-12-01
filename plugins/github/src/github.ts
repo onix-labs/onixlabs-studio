@@ -16,6 +16,7 @@ import {
   HostedIssue,
   HostedIssueComment,
   HostedIssueEdit,
+  HostedIssueType,
   HostedLabel,
   HostedPullRequest,
   HostedPullRequestEdit,
@@ -125,6 +126,7 @@ interface HostState {
 interface RawUser {
   readonly login?: unknown;
   readonly name?: unknown;
+  readonly type?: unknown;
 }
 
 /**
@@ -189,6 +191,16 @@ interface RawIssue {
   readonly closed_at?: unknown;
   readonly comments?: unknown;
   readonly milestone?: { readonly title?: unknown } | null;
+  readonly type?: { readonly name?: unknown } | null;
+}
+
+/**
+ * The raw issue-type shape, as much of it as this reads.
+ */
+interface RawIssueType {
+  readonly name?: unknown;
+  readonly description?: unknown;
+  readonly is_enabled?: unknown;
 }
 
 /**
@@ -572,7 +584,8 @@ export class GitHubHosting {
 
   /**
    * Says what a repository allows: Issues only when they are turned on, and re-running or cancelling
-   * CI only for a user who can push.
+   * CI only for a user who can push. Issue types belong to organisations, and GitHub sets one only for
+   * a user who can push, dropping it without a word for anyone else, so they are offered only then.
    * @param repository The repository.
    * @returns Returns the capabilities.
    */
@@ -602,6 +615,9 @@ export class GitHubHosting {
           // is offered on the pull requests of a repository with Issues turned off too.
           ...(canTriage ? (['editIssue'] as const) : []),
           ...(canPush ? (['ciRerun', 'ciCancel', 'editPullRequest'] as const) : []),
+          ...(issues && canPush && raw.owner?.type === 'Organization'
+            ? (['issueTypes'] as const)
+            : []),
         ],
       },
     };
@@ -744,27 +760,45 @@ export class GitHubHosting {
   }
 
   /**
-   * Opens an issue.
+   * Opens an issue. A type is checked against the organisation's before anything is sent, and against
+   * the issue GitHub answers with afterwards, since GitHub drops one it will not set rather than refuse.
    * @param repository The repository.
    * @param title Its title.
    * @param body Its body, as GitHub markdown, when it has one.
+   * @param type Its type's name, when it has one.
    * @returns Returns the issue opened.
    */
   public async createIssue(
     repository: HostedRepositoryRef,
     title: string,
     body: string | undefined,
+    type?: string,
   ): Promise<Outcome<HostedIssue>> {
     if (title.trim().length === 0) {
       return { ok: false, error: 'An issue needs a title.', code: 'refused' };
+    }
+    const known: Outcome<string | null> =
+      type === undefined ? { ok: true, result: null } : await this.knownIssueType(repository, type);
+    if (!known.ok) {
+      return known;
     }
     const sent: Outcome<unknown> = await this.send(
       repository.host,
       'POST',
       `${repoPath(repository)}/issues`,
-      { title, ...(body === undefined ? {} : { body }) },
+      {
+        title,
+        ...(body === undefined ? {} : { body }),
+        ...(known.result === null ? {} : { type: known.result }),
+      },
     );
-    return sent.ok ? { ok: true, result: toIssue(sent.result ?? {}) } : sent;
+    if (!sent.ok) {
+      return sent;
+    }
+    const opened: HostedIssue = toIssue(sent.result ?? {});
+    return known.result === null
+      ? { ok: true, result: opened }
+      : typeApplied(opened, known.result, `GitHub opened #${opened.number} (${opened.url})`);
   }
 
   /**
@@ -893,6 +927,81 @@ export class GitHubHosting {
   }
 
   /**
+   * Lists the types the repository's issues can be. GitHub keeps them on the organisation, so a
+   * repository a person owns has none, nor does an Enterprise Server without the feature; either is
+   * refused with the reason rather than answered with an empty list that looks like a choice.
+   * @param repository The repository.
+   * @returns Returns the enabled types.
+   */
+  public async listIssueTypes(
+    repository: HostedRepositoryRef,
+  ): Promise<Outcome<readonly HostedIssueType[]>> {
+    const listed: Outcome<unknown> = await this.get(
+      repository.host,
+      `/orgs/${encodeURIComponent(repository.owner)}/issue-types`,
+    );
+    if (!listed.ok) {
+      return listed.code === 'not-found'
+        ? {
+            ok: false,
+            error: `GitHub has no issue types for ${repository.owner}. Issue types belong to organisations, so a repository a person owns has none, and GitHub Enterprise Server may not offer them.`,
+            code: 'unsupported',
+          }
+        : listed;
+    }
+    const raw: readonly RawIssueType[] = Array.isArray(listed.result)
+      ? (listed.result as readonly RawIssueType[])
+      : [];
+    return {
+      ok: true,
+      result: raw
+        .filter((type: RawIssueType): boolean => type.is_enabled !== false)
+        .map((type: RawIssueType): HostedIssueType => {
+          const description: string = asString(type.description);
+          return {
+            name: asString(type.name),
+            ...(description.length === 0 ? {} : { description }),
+          };
+        })
+        .filter((type: HostedIssueType): boolean => type.name.length > 0),
+    };
+  }
+
+  /**
+   * Resolves an issue type's name to the organisation's own spelling, refusing one it does not have.
+   * Matched without regard to case, as labels are.
+   * @param repository The repository.
+   * @param name The type's name.
+   * @returns Returns the organisation's name for it, or why it was refused.
+   */
+  private async knownIssueType(
+    repository: HostedRepositoryRef,
+    name: string,
+  ): Promise<Outcome<string>> {
+    const listed: Outcome<readonly HostedIssueType[]> = await this.listIssueTypes(repository);
+    if (!listed.ok) {
+      return listed;
+    }
+    const names: readonly string[] = listed.result.map(
+      (type: HostedIssueType): string => type.name,
+    );
+    const match: string | undefined = names.find(
+      (candidate: string): boolean => candidate.toLowerCase() === name.trim().toLowerCase(),
+    );
+    if (match === undefined) {
+      return {
+        ok: false,
+        error:
+          names.length === 0
+            ? `${repository.owner} has no issue types turned on.`
+            : `${repository.owner} has no issue type “${name}”. Its issue types are: ${names.join(', ')}.`,
+        code: 'refused',
+      };
+    }
+    return { ok: true, result: match };
+  }
+
+  /**
    * Edits an issue, or a pull request's issue side, changing only what the edit names. Labels and
    * assignees are added to and removed from what the issue has now, so one it did not mention is kept;
    * a label or milestone the repository does not have is refused, naming those it does, rather than
@@ -955,6 +1064,16 @@ export class GitHubHosting {
       }
       patch['milestone'] = milestone.result;
     }
+    if (edit.type !== undefined) {
+      const type: Outcome<string | null> =
+        edit.type === null
+          ? { ok: true, result: null }
+          : await this.knownIssueType(repository, edit.type);
+      if (!type.ok) {
+        return type;
+      }
+      patch['type'] = type.result;
+    }
     if (Object.keys(patch).length === 0) {
       return { ok: false, error: 'The edit names nothing to change.', code: 'refused' };
     }
@@ -964,7 +1083,13 @@ export class GitHubHosting {
       `${repoPath(repository)}/issues/${issueNumber(issue)}`,
       patch,
     );
-    return sent.ok ? { ok: true, result: toIssue(sent.result ?? {}) } : sent;
+    if (!sent.ok) {
+      return sent;
+    }
+    const edited: HostedIssue = toIssue(sent.result ?? {});
+    return 'type' in patch
+      ? typeApplied(edited, patch['type'] as string | null, `GitHub saved the edit to #${issue}`)
+      : { ok: true, result: edited };
   }
 
   /**
@@ -1720,6 +1845,30 @@ function toIssue(issue: RawIssue): HostedIssue {
     ...(asString(issue.milestone?.title).length === 0
       ? {}
       : { milestone: asString(issue.milestone?.title) }),
+    ...(asString(issue.type?.name).length === 0 ? {} : { type: asString(issue.type?.name) }),
+  };
+}
+
+/**
+ * Checks GitHub set the type it was asked to, since it drops a type it will not set (for a user who
+ * cannot push) without an error: a write that did less than asked is reported, not passed off as done.
+ * @param issue The issue as GitHub answered.
+ * @param wanted The type asked for, or null when it was to be cleared.
+ * @param done What did happen, said first so the caller does not repeat it.
+ * @returns Returns the issue, or the failure.
+ */
+function typeApplied(
+  issue: HostedIssue,
+  wanted: string | null,
+  done: string,
+): Outcome<HostedIssue> {
+  if ((issue.type ?? null) === wanted) {
+    return { ok: true, result: issue };
+  }
+  return {
+    ok: false,
+    error: `${done}, but did not ${wanted === null ? 'clear its type' : `set its type to ${wanted}`}. Setting a type needs push access to the repository.`,
+    code: 'forbidden',
   };
 }
 

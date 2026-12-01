@@ -109,7 +109,7 @@ export function describeHostingWrite(provider: string, op: HostingOp, params: un
     case 'createRepository':
       return `${provider}: create the ${record['private'] === true ? 'private' : 'public'} repository ${text('account')}/${text('name')}`;
     case 'createIssue':
-      return `${provider}: open an issue “${text('title')}”${where}`;
+      return `${provider}: open an issue “${text('title')}”${where}${typeof record['type'] === 'string' ? ` (set type ${record['type']})` : ''}`;
     case 'commentOnIssue':
       return `${provider}: comment on #${text('issue')}${where}`;
     case 'setIssueState':
@@ -174,6 +174,11 @@ function describeIssueEdit(record: Record<string, unknown>): string {
     changes.push('clear the milestone');
   } else if (typeof record['milestone'] === 'string') {
     changes.push(`milestone “${record['milestone']}”`);
+  }
+  if (record['type'] === null) {
+    changes.push('clear the type');
+  } else if (typeof record['type'] === 'string') {
+    changes.push(`set type ${record['type']}`);
   }
   return changes.length === 0 ? 'no changes' : changes.join('; ');
 }

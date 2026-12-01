@@ -15,6 +15,7 @@
     "1317010926584314654": "无法打开 {$START_TAG_STRONG}{$INTERPOLATION}{$CLOSE_TAG_STRONG}。它可能已被移动、重命名或删除。 ",
     "1334203379148802937": "规划器预计该步骤产生的行数",
     "1338005974789269237": "编辑",
+    "1354102650772044125": "要阻止智能体运行代码托管平台自己的命令行工具（例如 GitHub 的 gh），请在 Artificial Intelligence › Security & Permissions 中打开“Keep Agents off the Code Host's Command-Line Tool”。",
     "1359092845802014498": "展开",
     "1430934086498979328": "新建智能体",
     "1448699823526598474": "管理各个环境中的分布式服务和部署。",

@@ -15,6 +15,7 @@
     "1317010926584314654": "Impossible d’ouvrir {$START_TAG_STRONG}{$INTERPOLATION}{$CLOSE_TAG_STRONG}. Il a peut-être été déplacé, renommé ou supprimé. ",
     "1334203379148802937": "Les lignes que le planificateur prévoyait pour cette étape",
     "1338005974789269237": "Édition",
+    "1354102650772044125": "Pour empêcher les agents d'exécuter l'outil en ligne de commande d'un hébergeur de code, comme gh pour GitHub, activez « Keep Agents off the Code Host's Command-Line Tool » dans Artificial Intelligence › Security & Permissions.",
     "1359092845802014498": "Développer",
     "1430934086498979328": "Nouvel agent",
     "1448699823526598474": "Gérez les services distribués et les déploiements dans tous vos environnements.",

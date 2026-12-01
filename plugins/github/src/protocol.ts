@@ -29,7 +29,11 @@
 // 1.5 (#887) adds a pull request's optional `headSha`, the commit its head pointed at, so a local
 // branch can be told merged by its pull request only while it still sits at that commit. An addition: a
 // 1.4 plugin sends none, and no branch is marked merged by its pull request.
-export const HOSTING_PROTOCOL_VERSION: string = '1.5';
+// 1.6 (#1634) adds issue types: `listIssueTypes`, an issue's optional `type`, and setting or clearing a
+// type through `createIssue` and `updateIssue`, all behind the `issueTypes` capability. Studio sends a
+// `type` only to a plugin that declares it, so a 1.5 plugin is still understood, and is never handed a
+// field it would drop without a word.
+export const HOSTING_PROTOCOL_VERSION: string = '1.6';
 
 /**
  * Names one optional capability a hosting plugin can advertise.
@@ -109,6 +113,12 @@ export type HostingCapability =
   | 'editPullRequest'
 
   /**
+   * Listing a repository's issue types, and setting or clearing an issue's type when opening or
+   * editing it (since protocol 1.6).
+   */
+  | 'issueTypes'
+
+  /**
    * Listing CI runs.
    */
   | 'ciRuns'
@@ -148,6 +158,7 @@ export const HOSTING_CAPABILITIES: readonly HostingCapability[] = [
   'subIssues',
   'editSubIssues',
   'editPullRequest',
+  'issueTypes',
   'ciRuns',
   'ciRerun',
   'ciCancel',
@@ -510,6 +521,26 @@ export interface HostedIssue {
    * Gets its milestone's title, when it has one.
    */
   readonly milestone?: string;
+
+  /**
+   * Gets its type's name, such as `Epic` or `Bug`, when it has one (since protocol 1.6).
+   */
+  readonly type?: string;
+}
+
+/**
+ * Describes a kind of issue a repository's issues can be, such as `Bug` or `Epic` (since protocol 1.6).
+ */
+export interface HostedIssueType {
+  /**
+   * Gets its name, which is how an issue names it.
+   */
+  readonly name: string;
+
+  /**
+   * Gets what it is for, when the host says.
+   */
+  readonly description?: string;
 }
 
 /**
@@ -568,6 +599,12 @@ export interface HostedIssueEdit {
    * Gets the milestone to set, by title, or null to clear it.
    */
   readonly milestone?: string | null;
+
+  /**
+   * Gets the type to set, by name, or null to clear it (since protocol 1.6, behind `issueTypes`). A
+   * plugin refuses a type the repository does not have.
+   */
+  readonly type?: string | null;
 }
 
 /**
@@ -835,10 +872,24 @@ export interface HostingOperations {
   };
 
   /**
-   * Opens an issue. Its body is the host's markdown.
+   * Lists the types a repository's issues can be (1.6, #1634), so opening or editing one can choose
+   * from them. Gated by `issueTypes`.
+   */
+  readonly listIssueTypes: {
+    readonly params: RepositoryParams;
+    readonly result: readonly HostedIssueType[];
+  };
+
+  /**
+   * Opens an issue. Its body is the host's markdown; `type` names its type, which only a plugin
+   * declaring `issueTypes` is sent (1.6, #1634).
    */
   readonly createIssue: {
-    readonly params: RepositoryParams & { readonly title: string; readonly body?: string };
+    readonly params: RepositoryParams & {
+      readonly title: string;
+      readonly body?: string;
+      readonly type?: string;
+    };
     readonly result: HostedIssue;
   };
 
@@ -991,6 +1042,7 @@ export const HOSTING_REPOSITORY_OPS: readonly HostingOp[] = [
   'listSubIssues',
   'listCiRuns',
   'listLabels',
+  'listIssueTypes',
   'rerunCiRun',
   'cancelCiRun',
   'createIssue',
@@ -1038,6 +1090,7 @@ export const HOSTING_READ_OPS: readonly HostingOp[] = [
   'listSubIssues',
   'listCiRuns',
   'listLabels',
+  'listIssueTypes',
   'listAgentTools',
 ];
 
@@ -1055,6 +1108,7 @@ export const HOSTING_OP_CAPABILITY: Readonly<Partial<Record<HostingOp, HostingCa
   listSubIssues: 'subIssues',
   listCiRuns: 'ciRuns',
   listLabels: 'issues',
+  listIssueTypes: 'issueTypes',
   rerunCiRun: 'ciRerun',
   cancelCiRun: 'ciCancel',
   createIssue: 'createIssue',
