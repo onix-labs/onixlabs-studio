@@ -116,6 +116,37 @@ export interface DirectoryChangeEvent {
    * withheld the changed paths); subscribers should refresh everything they have loaded.
    */
   readonly overflow: boolean;
+
+  /**
+   * Gets the changed entries themselves and what happened to each (#1602), so a subscriber can tell a
+   * file saved in place from one added or removed. Absent when the burst touched too many entries to
+   * list, or overflowed; a subscriber then goes by {@link directories} alone.
+   */
+  readonly entries?: readonly DirectoryEntryChange[];
+}
+
+/**
+ * Names what happened to a changed entry: it is there now after appearing, being renamed into place or
+ * replaced (`added`); it is gone (`removed`); or only its contents changed (`changed`).
+ *
+ * A file saved by writing a copy and renaming it over the original reports `added`, though it was
+ * there all along: a subscriber that knows the entry was there already treats it as `changed`.
+ */
+export type DirectoryEntryChangeKind = 'added' | 'removed' | 'changed';
+
+/**
+ * Describes one changed entry of a {@link DirectoryChangeEvent}.
+ */
+export interface DirectoryEntryChange {
+  /**
+   * Gets the entry's absolute path.
+   */
+  readonly path: string;
+
+  /**
+   * Gets what happened to it.
+   */
+  readonly kind: DirectoryEntryChangeKind;
 }
 
 /**

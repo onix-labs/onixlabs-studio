@@ -2,6 +2,11 @@ import { DatabaseValue, ResultColumn } from '@shared/api/database-engine-protoco
 import { cellText, plainValue } from '../database-values';
 
 /**
+ * Names a file format a result set is exported to, by its extension.
+ */
+export type ExportFormat = 'csv' | 'xlsx' | 'json' | 'md';
+
+/**
  * How a CSV export is written, from the user's settings.
  */
 export interface CsvOptions {
@@ -19,12 +24,25 @@ export interface CsvOptions {
    * Gets what a NULL is written as.
    */
   readonly nullText?: string;
+
+  /**
+   * Gets whether a text cell a spreadsheet would read as a formula is defused; on unless turned off.
+   */
+  readonly guardFormulas?: boolean;
 }
 
 /**
  * Turns a result set into a CSV document (RFC 4180): a header row of the column names, then one line
  * per row, CRLF-terminated, with any field holding the delimiter, a quote or a line break quoted. A
  * NULL cell is empty unless the options say otherwise; every other cell is written as it was sent.
+ *
+ * A spreadsheet runs a cell that starts with `=`, `+`, `-` or `@` (or a tab or carriage return ahead
+ * of one) as a formula, so data from a database could run code in whoever opens the file. Unless the
+ * options turn the guard off, such a cell is written with a leading apostrophe, which a spreadsheet
+ * reads as "this is text". Only text that could be a formula is guarded; a number never is, however it
+ * arrives: a cell typed as a number, a big integer or a boolean; text that is a plain number (`-5.00`,
+ * `+1.5`, `-1e3`), as PostgreSQL sends a `numeric`; a cell in a column of a numeric, money or interval
+ * type (PostgreSQL's `-$5.00`); and a date or time, which the engine typed and wrote itself.
  * @param columns The result's columns.
  * @param rows The rows.
  * @param options How to write it.
@@ -37,22 +55,102 @@ export function toCsv(
 ): string {
   const delimiter: string = options?.delimiter ?? ',';
   const nullText: string = options?.nullText ?? '';
+  const guard: (text: string) => string =
+    options?.guardFormulas === false ? (text: string): string => text : defuseFormula;
   const line: (fields: readonly string[]) => string = (fields: readonly string[]): string =>
     fields.map((field: string): string => csvField(field, delimiter)).join(delimiter);
   return [
     ...(options?.header === false
       ? []
-      : [line(columns.map((column: ResultColumn): string => column.name))]),
+      : [line(columns.map((column: ResultColumn): string => guard(column.name)))]),
     ...rows.map((row: readonly DatabaseValue[]): string =>
       line(
-        row.map((value: DatabaseValue): string =>
-          value === null ? nullText : cellText(value).text,
+        row.map((value: DatabaseValue, index: number): string =>
+          value === null
+            ? nullText
+            : isNumeric(value, columns[index])
+              ? cellText(value).text
+              : guard(cellText(value).text),
         ),
       ),
     ),
   ]
     .map((text: string): string => `${text}\r\n`)
     .join('');
+}
+
+/**
+ * Matches text that is a plain decimal number, signed or not, with an optional exponent.
+ */
+const NUMBER_LITERAL: RegExp = /^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/;
+
+/**
+ * The column types whose values are numbers, amounts or durations however the engine sends them —
+ * PostgreSQL sends a `numeric` and a `money` as text, to keep every digit — named as the engines name
+ * them, without a precision.
+ */
+const NUMERIC_TYPES: ReadonlySet<string> = new Set<string>([
+  'numeric',
+  'decimal',
+  'money',
+  'smallmoney',
+  'interval',
+  'real',
+  'float',
+  'float4',
+  'float8',
+  'double precision',
+  'smallint',
+  'integer',
+  'int',
+  'int2',
+  'int4',
+  'int8',
+  'bigint',
+  'tinyint',
+]);
+
+/**
+ * Determines whether a cell is a number, an amount, a date or a time — which a spreadsheet can never
+ * take for a formula however it starts — rather than text that might be one.
+ * @param value The cell.
+ * @param column Its column, whose type can say what the value is when the value is plain text.
+ * @returns Returns true when the cell must be written as it is.
+ */
+function isNumeric(value: DatabaseValue, column: ResultColumn | undefined): boolean {
+  if (typeof value === 'number' || typeof value === 'boolean') {
+    return true;
+  }
+  if (typeof value === 'string') {
+    return NUMBER_LITERAL.test(value) || isNumericType(column?.type);
+  }
+  return value !== null && (value.type === 'bigint' || value.type === 'temporal');
+}
+
+/**
+ * Determines whether a column's type holds numbers, amounts or durations.
+ * @param type The engine's name for the type, as `numeric(10,2)` or `NUMERIC`.
+ * @returns Returns true for one of {@link NUMERIC_TYPES}.
+ */
+function isNumericType(type: string | undefined): boolean {
+  return (
+    type !== undefined &&
+    NUMERIC_TYPES.has(
+      type
+        .replace(/\(.*\)$/, '')
+        .trim()
+        .toLowerCase(),
+    )
+  );
+}
+
+/**
+ * Defuses text a spreadsheet would run as a formula, by starting it with an apostrophe.
+ * @param text The cell's text.
+ * @returns Returns it safe to open, or as it was when it was already safe.
+ */
+function defuseFormula(text: string): string {
+  return /^[=+\-@\t\r]/.test(text) ? `'${text}` : text;
 }
 
 /**
@@ -69,8 +167,14 @@ function csvField(field: string, delimiter: string): string {
 
 /**
  * Turns a result set into a JSON document: an array with one object per row, keyed by column name.
- * Values are written as the plain JSON the Raw view shows, so a NULL stays null and a number a number.
- * A column name returned twice keeps its last value, as the Raw view's does.
+ * Values keep their types: a NULL stays null, a number a number and a boolean a boolean. What a
+ * JavaScript number cannot hold exactly is a string — a big integer, and a decimal, which the engines
+ * send as text — as is a date or time (as the engine wrote it) and a binary value (in hex, as `0x…`;
+ * the engine sends only its first sixteen bytes, so a longer one ends in `…`). A number JSON cannot
+ * write (NaN, ±Infinity) is a string too, rather than the null `JSON.stringify` would make it.
+ *
+ * A column name returned twice (`SELECT a.id, b.id`) would lose a value to the first, so each repeat
+ * is given a suffix — `id`, `id_2` — that no other column already has.
  * @param columns The result's columns.
  * @param rows The rows.
  * @returns Returns the JSON text.
@@ -79,16 +183,52 @@ export function toJson(
   columns: readonly ResultColumn[],
   rows: readonly (readonly DatabaseValue[])[],
 ): string {
-  const names: readonly string[] = columns.map((column: ResultColumn): string => column.name);
+  const names: readonly string[] = uniqueNames(
+    columns.map((column: ResultColumn): string => column.name),
+  );
   const objects: readonly unknown[] = rows.map((row: readonly DatabaseValue[]) =>
     Object.fromEntries(
-      row.map((value: DatabaseValue, index: number): [string, unknown] => [
-        names[index] ?? `${index}`,
-        plainValue(value),
+      names.map((name: string, index: number): [string, unknown] => [
+        name,
+        plainValue(row[index] ?? null),
       ]),
     ),
   );
-  return `${JSON.stringify(objects, null, 2)}\n`;
+  return `${JSON.stringify(objects, finiteNumbers, 2)}\n`;
+}
+
+/**
+ * Makes column names unique, so none overwrites another as an object's key: the first of a name keeps
+ * it, and each repeat takes the first `name_2`, `name_3`… that no column already has.
+ * @param names The names, in order.
+ * @returns Returns them made unique, in the same order.
+ */
+export function uniqueNames(names: readonly string[]): readonly string[] {
+  const taken: Set<string> = new Set<string>(names);
+  const seen: Set<string> = new Set<string>();
+  return names.map((name: string): string => {
+    if (!seen.has(name)) {
+      seen.add(name);
+      return name;
+    }
+    let suffix: number = 2;
+    while (taken.has(`${name}_${suffix}`)) {
+      suffix += 1;
+    }
+    const unique: string = `${name}_${suffix}`;
+    taken.add(unique);
+    return unique;
+  });
+}
+
+/**
+ * Writes a number JSON has no literal for as a string, for `JSON.stringify`.
+ * @param _key The key being written.
+ * @param value Its value.
+ * @returns Returns the value to write.
+ */
+function finiteNumbers(_key: string, value: unknown): unknown {
+  return typeof value === 'number' && !Number.isFinite(value) ? String(value) : value;
 }
 
 /**
@@ -105,6 +245,9 @@ export function toMarkdown(
   rows: readonly (readonly DatabaseValue[])[],
   nullText: string = '',
 ): string {
+  if (columns.length === 0) {
+    return '';
+  }
   const line: (fields: readonly string[]) => string = (fields: readonly string[]): string =>
     `| ${fields.map(markdownField).join(' | ')} |`;
   return [
@@ -136,23 +279,26 @@ function markdownField(field: string): string {
 }
 
 /**
- * Turns rows into tab-separated text with a header row, as a spreadsheet pastes it: one line per row,
- * a tab between cells. A tab or line break inside a cell becomes a space, since the format has no way
- * to quote one; a NULL cell is written as the given text.
+ * Turns rows into tab-separated text, as a spreadsheet pastes it: a header row when asked, then one
+ * line per row, a tab between cells. A tab or line break inside a cell becomes a space, since the
+ * format has no way to quote one; a NULL cell is written as the given text. Nothing is defused, as a
+ * CSV export's formulas are: what is copied is exactly what the grid holds.
  * @param columns The result's columns.
  * @param rows The rows.
  * @param nullText What a NULL is written as.
+ * @param header Whether the first line names the columns.
  * @returns Returns the text.
  */
 export function toTsv(
   columns: readonly ResultColumn[],
   rows: readonly (readonly DatabaseValue[])[],
   nullText: string = '',
+  header: boolean = true,
 ): string {
   const line: (fields: readonly string[]) => string = (fields: readonly string[]): string =>
-    fields.map((field: string): string => field.replace(/\t|\r\n|\r|\n/g, ' ')).join('\t');
+    fields.map(tsvField).join('\t');
   return [
-    line(columns.map((column: ResultColumn): string => column.name)),
+    ...(header ? [line(columns.map((column: ResultColumn): string => column.name))] : []),
     ...rows.map((row: readonly DatabaseValue[]): string =>
       line(
         columns.map((_column: ResultColumn, index: number): string => {
@@ -164,6 +310,26 @@ export function toTsv(
   ]
     .map((text: string): string => `${text}\n`)
     .join('');
+}
+
+/**
+ * Makes one value safe in a line of tab-separated text.
+ * @param field The value as text.
+ * @returns Returns it with its tabs and line breaks as spaces.
+ */
+function tsvField(field: string): string {
+  return field.replace(/\t|\r\n|\r|\n/g, ' ');
+}
+
+/**
+ * Turns one cell into the text a clipboard is given for it: as the grid shows it, before any local
+ * formatting, or the given text for a NULL.
+ * @param value The cell.
+ * @param nullText What a NULL is written as.
+ * @returns Returns the text.
+ */
+export function toCellText(value: DatabaseValue, nullText: string = ''): string {
+  return value === null ? nullText : cellText(value).text;
 }
 
 /**

@@ -285,15 +285,32 @@
                   emptyText="No rows"
                   (rowSelect)="onRowSelect($event)"
                 >
+                  <!-- Each cell opens the grid's right-click menu on itself, so Copy Value knows which
+                       value; the row number's opens it for the row alone. -->
                   <ng-template appTableRow let-row>
-                    <td class="results__index">{{ row.data.index }}</td>
+                    <td
+                      class="results__index"
+                      [cdkContextMenuTriggerFor]="gridMenu.panel() ?? null"
+                      [appMenuSubject]="row.id"
+                      (contextmenu)="onCellContextMenu(row)"
+                    >
+                      {{ row.data.index }}
+                    </td>
                     @for (cell of row.data.cells; track $index) {
-                      <td class="results__cell" [attr.data-kind]="cell.kind" [title]="cell.text">
+                      <td
+                        class="results__cell"
+                        [attr.data-kind]="cell.kind"
+                        [title]="cell.text"
+                        [cdkContextMenuTriggerFor]="gridMenu.panel() ?? null"
+                        [appMenuSubject]="{ row: row.id, column: $index }"
+                        (contextmenu)="onCellContextMenu(row)"
+                      >
                         {{ cell.text }}
                       </td>
                     }
                   </ng-template>
                 </app-table>
+                <app-menu #gridMenu [itemsFor]="gridMenuFor" (chosen)="onGridMenu($event)" />
               }
             }
 

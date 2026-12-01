@@ -60,6 +60,18 @@ describe('DotnetProjectSystem.capabilities (#1600)', () => {
     expect(width).toBeGreaterThanOrEqual(1);
     expect(width).toBeLessThanOrEqual(4);
   });
+
+  it('namesTheFilesBesidesAProjectsOwnThatChangeItsItems (#1602)', () => {
+    const system: DotnetProjectSystem = new DotnetProjectSystem();
+
+    expect(system.capabilities.evaluationInputs).toEqual([
+      'Directory.Build.props',
+      'Directory.Build.targets',
+      'Directory.Packages.props',
+      'global.json',
+    ]);
+    expect(system.capabilities.importedInputs).toEqual(['*.props', '*.targets', '*.projitems']);
+  });
 });
 
 describe('DotnetProjectSystem.resolveDebugTarget (#882)', () => {

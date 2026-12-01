@@ -128,6 +128,17 @@ describe('DirectoryWatcher', () => {
   }
 
   /**
+   * Moves the clock on, then waits for any notification being sent: a burst's entries are looked up
+   * on disk before it goes (#1602).
+   * @param ms How far to move the clock, in milliseconds.
+   * @returns Returns a promise that resolves once everything due has been sent.
+   */
+  async function advance(ms: number): Promise<void> {
+    await vi.advanceTimersByTimeAsync(ms);
+    await (manager as unknown as { delivery: Promise<void> }).delivery;
+  }
+
+  /**
    * Fires the native listener of the most recent watch.
    * @param filename The path reported, relative to the root.
    */
@@ -175,7 +186,7 @@ describe('DirectoryWatcher', () => {
     nativeEvent('src/b.ts');
     nativeEvent('docs/c.md');
     nativeEvent('top.txt');
-    await vi.advanceTimersByTimeAsync(200);
+    await advance(200);
 
     expect(sent).toHaveLength(1);
     expect(sent[0]).toMatchObject({ root, overflow: false });
@@ -189,7 +200,7 @@ describe('DirectoryWatcher', () => {
 
     for (let tick: number = 0; tick < 10; tick += 1) {
       nativeEvent(`dir${tick}/a`);
-      await vi.advanceTimersByTimeAsync(50);
+      await advance(50);
     }
 
     expect(sent).toHaveLength(2);
@@ -201,7 +212,7 @@ describe('DirectoryWatcher', () => {
     for (let index: number = 0; index < 512; index += 1) {
       nativeEvent(`dir${index}/a`);
     }
-    await vi.advanceTimersByTimeAsync(200);
+    await advance(200);
 
     expect(sent[0]?.overflow).toBe(false);
     expect(sent[0]?.directories).toHaveLength(512);
@@ -213,7 +224,7 @@ describe('DirectoryWatcher', () => {
     for (let index: number = 0; index < 600; index += 1) {
       nativeEvent(`dir${index}/a`);
     }
-    await vi.advanceTimersByTimeAsync(200);
+    await advance(200);
 
     expect(sent).toEqual([{ root, directories: [], overflow: true }]);
   });
@@ -221,10 +232,10 @@ describe('DirectoryWatcher', () => {
   it('overflow_isForgottenByTheNextWindow', async () => {
     await watch();
     nativeEvent(null);
-    await vi.advanceTimersByTimeAsync(200);
+    await advance(200);
 
     nativeEvent('src/a.ts');
-    await vi.advanceTimersByTimeAsync(200);
+    await advance(200);
 
     expect(sent[1]).toMatchObject({ overflow: false, directories: [path.join(root, 'src')] });
   });
@@ -235,7 +246,7 @@ describe('DirectoryWatcher', () => {
       await watch();
 
       nativeEvent(filename);
-      await vi.advanceTimersByTimeAsync(200);
+      await advance(200);
 
       expect(sent).toEqual([{ root, directories: [], overflow: true }]);
     },
@@ -247,7 +258,7 @@ describe('DirectoryWatcher', () => {
       await watch();
 
       nativeEvent(filename);
-      await vi.advanceTimersByTimeAsync(1000);
+      await advance(1000);
 
       expect(sent).toEqual([]);
     },
@@ -260,7 +271,45 @@ describe('DirectoryWatcher', () => {
       nativeEvent(`node_modules/p${index}/index.js`);
     }
     nativeEvent('src/a.ts');
-    await vi.advanceTimersByTimeAsync(200);
+    await advance(200);
+
+    expect(sent).toEqual([
+      {
+        root,
+        directories: [path.join(root, 'src')],
+        overflow: false,
+        entries: [{ path: path.join(root, 'src', 'a.ts'), kind: 'removed' }],
+      },
+    ]);
+  });
+
+  it('entries_sayWhetherEachWasAdded_removed_orOnlyChanged (#1602)', async () => {
+    await watch();
+    fs.writeFileSync(path.join(root, 'saved.cs'), '');
+    fs.writeFileSync(path.join(root, 'replaced.cs'), '');
+
+    fakes.watches.at(-1)?.listener('change', 'saved.cs');
+    // Written to a copy and renamed over the original: reported as come or gone, and there now.
+    fakes.watches.at(-1)?.listener('change', 'replaced.cs');
+    nativeEvent('replaced.cs');
+    // A temporary file that came and went inside the window.
+    nativeEvent('saved.cs.tmp');
+    await advance(200);
+
+    expect([...(sent[0]?.entries ?? [])]).toEqual([
+      { path: path.join(root, 'saved.cs'), kind: 'changed' },
+      { path: path.join(root, 'replaced.cs'), kind: 'added' },
+      { path: path.join(root, 'saved.cs.tmp'), kind: 'removed' },
+    ]);
+  });
+
+  it('entries_pastTheirCap_areLeftOut_whileTheDirectoriesStillShow (#1602)', async () => {
+    await watch();
+
+    for (let index: number = 0; index < 600; index += 1) {
+      nativeEvent(`src/f${index}.cs`);
+    }
+    await advance(200);
 
     expect(sent).toEqual([{ root, directories: [path.join(root, 'src')], overflow: false }]);
   });
@@ -269,7 +318,7 @@ describe('DirectoryWatcher', () => {
     await watch();
 
     nativeEvent('.git/HEAD');
-    await vi.advanceTimersByTimeAsync(200);
+    await advance(200);
 
     expect(sent).toHaveLength(1);
   });
@@ -327,7 +376,7 @@ describe('DirectoryWatcher', () => {
     nativeEvent('src/a.ts');
 
     await unwatch();
-    await vi.advanceTimersByTimeAsync(1000);
+    await advance(1000);
 
     expect(sent).toEqual([]);
   });
@@ -354,7 +403,7 @@ describe('DirectoryWatcher', () => {
     nativeEvent('src/a.ts');
 
     sender.destroy();
-    await vi.advanceTimersByTimeAsync(1000);
+    await advance(1000);
 
     expect(sent).toEqual([]);
   });
@@ -384,7 +433,7 @@ describe('DirectoryWatcher', () => {
     const closed: unknown = vi.spyOn(opened?.watcher, 'close');
 
     opened?.watcher.emit('error', new Error('root vanished'));
-    await vi.advanceTimersByTimeAsync(200);
+    await advance(200);
 
     expect(closed).toHaveBeenCalledOnce();
     expect(sent).toEqual([{ root, directories: [], overflow: true }]);
@@ -404,7 +453,7 @@ describe('DirectoryWatcher', () => {
     nativeEvent('src/a.ts');
 
     manager.disposeAll();
-    await vi.advanceTimersByTimeAsync(1000);
+    await advance(1000);
 
     expect(sent).toEqual([]);
   });
@@ -423,7 +472,7 @@ describe('DirectoryWatcher', () => {
     nativeEvent('src/a.ts');
     windowOpen = false;
 
-    await vi.advanceTimersByTimeAsync(200);
+    await advance(200);
 
     expect(sent).toEqual([]);
   });
@@ -470,7 +519,9 @@ describe('DirectoryWatcher', () => {
     expect(fakes.watches).toEqual([]);
     await vi.waitFor(
       (): void => {
-        expect(sent).toContainEqual({ root, directories: [root], overflow: false });
+        expect(sent).toContainEqual(
+          expect.objectContaining({ root, directories: [root], overflow: false }),
+        );
       },
       { timeout: 4000, interval: 50 },
     );

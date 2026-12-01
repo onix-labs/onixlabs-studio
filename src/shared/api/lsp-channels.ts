@@ -1,4 +1,5 @@
 import { LanguageSlotEntry } from './language-slot';
+import type { CodeLensKind, CodeLensValues } from './plugin-manifest';
 
 // Shared Language Server Protocol contract used between the Electron main process and the renderer.
 // Keep this module platform-neutral (no Node or DOM dependencies) so both compilation targets can
@@ -770,4 +771,26 @@ export interface LspServerSettingDescriptor {
    * the server's sessions — which the setting's description says.
    */
   readonly startupOnly?: boolean;
+
+  /**
+   * Gets the kind of code lens this switch shows (#1537), or undefined for a setting that is not one.
+   * Studio answers it from its code-lens switches for the language (#1215) — so the server neither
+   * computes lenses nobody sees nor hides ones the user asked for — and does not offer it on the
+   * server's page. A switch, with a boolean default and no choices, can be one, and so can a choice
+   * that says which of its values are on and off in {@link lensValues}.
+   */
+  readonly lensKind?: CodeLensKind;
+
+  /**
+   * Gets the language whose code-lens switches answer a {@link lensKind} switch, one of the server's
+   * languages; undefined for its first.
+   */
+  readonly lensLanguage?: string;
+
+  /**
+   * Gets what a {@link lensKind} setting offered as a choice is set to when its kind is shown and when
+   * it is not, both among its options — jdtls's implementation lenses are `all` or `none`; undefined
+   * for a switch, which is set to true and false.
+   */
+  readonly lensValues?: CodeLensValues;
 }

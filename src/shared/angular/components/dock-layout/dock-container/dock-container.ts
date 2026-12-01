@@ -213,7 +213,9 @@ export class DockContainer {
    */
   private applyWindowMinimum(): void {
     const host: HTMLElement = this.hostElement.nativeElement;
-    const root: HTMLElement | null = host.querySelector<HTMLElement>('app-dock-node');
+    const root: HTMLElement | null = host.querySelector<HTMLElement>(
+      ':scope > .dock-container > app-dock-node',
+    );
     if (root === null || host.ownerDocument !== document) {
       return;
     }

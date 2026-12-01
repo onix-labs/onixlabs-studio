@@ -120,6 +120,33 @@ describe('a dock with a main group (#1565)', () => {
     expect(lives).toEqual({ created: 1, destroyed: 0 });
   });
 
+  it('readingOrder_reachesItsContentBeforeEveryPanel_howeverTheLayoutChanges (#1576)', () => {
+    /**
+     * Gets whether the main content comes before every group's tab strip in the document.
+     * @returns Returns true when it does.
+     */
+    function comesFirst(): boolean {
+      const content: Element = host.querySelector('app-test-editor')!;
+      const groups: Element[] = [...host.querySelectorAll('app-dock-tab-group')];
+      return (
+        groups.length > 0 &&
+        groups.every(
+          (group: Element): boolean =>
+            (content.compareDocumentPosition(group) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
+        )
+      );
+    }
+
+    expect(comesFirst()).toBe(true);
+
+    dock.dockEdge('agent', 'left');
+    dock.splitStack(main().id, 'output', 'top', 'tool');
+    fixture.detectChanges();
+
+    expect(comesFirst()).toBe(true);
+    expect(lives).toEqual({ created: 1, destroyed: 0 });
+  });
+
   it('its_panelCannotBeClosedFloatedOrHidden', async () => {
     const before: DockNode = dock.layout();
 

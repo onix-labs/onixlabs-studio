@@ -1,11 +1,13 @@
-import type { LspServerSettingValue } from '@shared/api/lsp-channels';
+import type {
+  LspServerSettingDescriptor,
+  LspServerSettingOption,
+  LspServerSettingValue,
+  LspServerSummary,
+} from '@shared/api/lsp-channels';
+import type { CodeLensKind, CodeLensValues } from '@shared/api/plugin-manifest';
 import type { TextEditorSettings } from '@shared/angular/services/settings/settings';
 
-/**
- * The kinds of code lens a user can switch on and off (#1215), the same for every language: a count of
- * references, a count of implementations, Run and Debug for a test, and everything else.
- */
-export type CodeLensKind = 'references' | 'implementations' | 'tests' | 'other';
+export type { CodeLensKind } from '@shared/api/plugin-manifest';
 
 /**
  * The code-lens switches as one language resolves them: its overrides laid over the global settings.
@@ -114,131 +116,55 @@ export interface CodeLensServerSwitch {
   /**
    * Gets the server's own default, which the setting is cleared back to rather than stored.
    */
-  readonly serverDefault: boolean;
+  readonly serverDefault: LspServerSettingValue;
+
+  /**
+   * Gets what the setting is set to when its kind is shown: true for a switch, or a choice's value.
+   */
+  readonly on: LspServerSettingValue;
+
+  /**
+   * Gets what the setting is set to when its kind is hidden: false for a switch, or a choice's value.
+   */
+  readonly off: LspServerSettingValue;
 }
 
 /**
- * The server switches answered from the code-lens switches. Each one's row leaves its language's
- * server page: the switch is on Code › Code Lenses now, and in each language's overrides.
- * rust-analyzer's master and Run switches stay on its own page: its Run lens runs a test or a program
- * alike, so no one kind decides it, and Studio's own filter hides what the switches leave out.
+ * Gathers the servers' own lens switches (#1537): every switch — or choice with `lensValues` — a
+ * server declares with a `lensKind`,
+ * whether the server is built in or a plugin's, so a plugin's server takes part with no change to core.
+ * Each one's row leaves its server's page: the switch is on Code › Code Lenses now, and in each
+ * language's overrides. rust-analyzer's master and Run switches declare no kind and stay on its own
+ * page: its Run lens runs a test or a program alike, so no one kind decides it, and Studio's own filter
+ * hides what the switches leave out.
+ * @param servers The servers, as the registry lists them.
+ * @returns Returns the switches, in the servers' order and then their settings'.
  */
-export const CODE_LENS_SERVER_SWITCHES: readonly CodeLensServerSwitch[] = [
-  {
-    serverId: 'csharp',
-    section: 'csharp|code_lens.dotnet_enable_references_code_lens',
-    language: 'csharp',
-    kind: 'references',
-    serverDefault: true,
-  },
-  {
-    serverId: 'csharp',
-    section: 'csharp|code_lens.dotnet_enable_tests_code_lens',
-    language: 'csharp',
-    kind: 'tests',
-    serverDefault: true,
-  },
-  {
-    serverId: 'typescript',
-    section: 'typescript.referencesCodeLens.enabled',
-    language: 'typescript',
-    kind: 'references',
-    serverDefault: false,
-  },
-  {
-    serverId: 'typescript',
-    section: 'typescript.implementationsCodeLens.enabled',
-    language: 'typescript',
-    kind: 'implementations',
-    serverDefault: false,
-  },
-  {
-    serverId: 'typescript',
-    section: 'javascript.referencesCodeLens.enabled',
-    language: 'javascript',
-    kind: 'references',
-    serverDefault: false,
-  },
-  {
-    // svelte-language-server reads VS Code's TypeScript lens switches, pushed (#1214).
-    serverId: 'svelte-language-server',
-    section: 'typescript.referencesCodeLens.enabled',
-    language: 'svelte',
-    kind: 'references',
-    serverDefault: false,
-  },
-  {
-    serverId: 'svelte-language-server',
-    section: 'typescript.implementationsCodeLens.enabled',
-    language: 'svelte',
-    kind: 'implementations',
-    serverDefault: false,
-  },
-  {
-    serverId: 'java',
-    section: 'java.referencesCodeLens.enabled',
-    language: 'java',
-    kind: 'references',
-    serverDefault: true,
-  },
-  {
-    serverId: 'java',
-    section: 'java.implementationsCodeLens.enabled',
-    language: 'java',
-    kind: 'implementations',
-    serverDefault: false,
-  },
-  {
-    // lua-language-server's one switch for its lenses, which are reference counts (#1214).
-    serverId: 'lua-language-server',
-    section: 'Lua.codeLens.enable',
-    language: 'lua',
-    kind: 'references',
-    serverDefault: false,
-  },
-  {
-    serverId: 'go',
-    section: 'gopls.codelenses.test',
-    language: 'go',
-    kind: 'tests',
-    serverDefault: false,
-  },
-  {
-    serverId: 'rust',
-    section: 'rust-analyzer.lens.implementations.enable',
-    language: 'rust',
-    kind: 'implementations',
-    serverDefault: true,
-  },
-  {
-    serverId: 'rust',
-    section: 'rust-analyzer.lens.references.adt.enable',
-    language: 'rust',
-    kind: 'references',
-    serverDefault: false,
-  },
-  {
-    serverId: 'rust',
-    section: 'rust-analyzer.lens.references.method.enable',
-    language: 'rust',
-    kind: 'references',
-    serverDefault: false,
-  },
-  {
-    serverId: 'rust',
-    section: 'rust-analyzer.lens.references.trait.enable',
-    language: 'rust',
-    kind: 'references',
-    serverDefault: false,
-  },
-  {
-    serverId: 'rust',
-    section: 'rust-analyzer.lens.references.enumVariant.enable',
-    language: 'rust',
-    kind: 'references',
-    serverDefault: false,
-  },
-];
+export function codeLensServerSwitches(
+  servers: readonly LspServerSummary[],
+): CodeLensServerSwitch[] {
+  const switches: CodeLensServerSwitch[] = [];
+  for (const server of servers) {
+    for (const setting of server.settings ?? []) {
+      const kind: CodeLensKind | undefined = setting.lensKind;
+      const language: string | undefined = setting.lensLanguage ?? server.languages[0];
+      const values: CodeLensValues | null = lensValuesOf(setting);
+      if (kind === undefined || language === undefined || values === null) {
+        continue;
+      }
+      switches.push({
+        serverId: server.id,
+        section: setting.section,
+        language,
+        kind,
+        serverDefault: setting.default,
+        on: values.on,
+        off: values.off,
+      });
+    }
+  }
+  return switches;
+}
 
 /**
  * A change to one server switch's stored value.
@@ -262,25 +188,23 @@ export interface CodeLensServerSwitchChange {
 
 /**
  * Works out what the server switches must be stored as for the code-lens switches (#1215): each
- * switch's value is whether its language shows its kind, stored only where it differs from the
- * server's default. Only the changes are returned, so applying them twice changes nothing.
+ * switch's value is its on or off value as its language shows its kind or not, stored only where it
+ * differs from the server's default. Only the changes are returned, so applying them twice changes nothing.
+ * @param switches The servers' own lens switches, from {@link codeLensServerSwitches}.
  * @param switchesFor Resolves a language's code-lens switches.
  * @param stored Reads a server switch's stored value.
- * @param installed The servers installed, whose switches are kept in step.
  * @returns Returns the changes to store.
  */
 export function codeLensServerSwitchChanges(
+  switches: readonly CodeLensServerSwitch[],
   switchesFor: (language: string) => CodeLensSwitches,
   stored: (serverId: string, section: string) => LspServerSettingValue | undefined,
-  installed: ReadonlySet<string>,
 ): CodeLensServerSwitchChange[] {
   const changes: CodeLensServerSwitchChange[] = [];
-  for (const entry of CODE_LENS_SERVER_SWITCHES) {
-    if (!installed.has(entry.serverId)) {
-      continue;
-    }
+  for (const entry of switches) {
     const shown: boolean = showsCodeLensKind(switchesFor(entry.language), entry.kind);
-    const value: LspServerSettingValue | null = shown === entry.serverDefault ? null : shown;
+    const wanted: LspServerSettingValue = shown ? entry.on : entry.off;
+    const value: LspServerSettingValue | null = wanted === entry.serverDefault ? null : wanted;
     if ((stored(entry.serverId, entry.section) ?? null) !== value) {
       changes.push({ serverId: entry.serverId, section: entry.section, value });
     }
@@ -289,15 +213,31 @@ export function codeLensServerSwitchChanges(
 }
 
 /**
- * Determines whether a server setting is one of the switches answered from the code-lens switches, so
- * it is not offered on the server's own page.
- * @param serverId The server.
- * @param section The setting's section.
+ * Determines whether a server setting is one of its own lens switches (#1537), answered from the
+ * code-lens switches, so it is not offered on the server's page: a setting that declares its kind and
+ * can be set on and off.
+ * @param setting The setting, as the server declares it.
  * @returns Returns true when it is.
  */
-export function isCodeLensServerSwitch(serverId: string, section: string): boolean {
-  return CODE_LENS_SERVER_SWITCHES.some(
-    (entry: CodeLensServerSwitch): boolean =>
-      entry.serverId === serverId && entry.section === section,
+export function isCodeLensServerSwitch(setting: LspServerSettingDescriptor): boolean {
+  return setting.lensKind !== undefined && lensValuesOf(setting) !== null;
+}
+
+/**
+ * Gets what a lens setting is set to for on and off: true and false for a switch; for a choice, the
+ * `lensValues` it declares, when both are among its choices.
+ * @param setting The setting, as the server declares it.
+ * @returns Returns the values, or null when the setting is neither.
+ */
+function lensValuesOf(setting: LspServerSettingDescriptor): CodeLensValues | null {
+  if (setting.options === undefined) {
+    return typeof setting.default === 'boolean' ? { on: true, off: false } : null;
+  }
+  const values: CodeLensValues | undefined = setting.lensValues;
+  const offered: readonly LspServerSettingValue[] = setting.options.map(
+    (option: LspServerSettingOption): LspServerSettingValue => option.value,
   );
+  return values !== undefined && offered.includes(values.on) && offered.includes(values.off)
+    ? values
+    : null;
 }

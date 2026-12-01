@@ -1167,6 +1167,14 @@ class Program {
         this.windows.targetWindow(event.sender, name)?.isMaximized() ?? false,
     );
 
+    ipcMain.handle(
+      WindowChannel.ModalStandIn,
+      (event: IpcMainInvokeEvent, name: unknown): string | null =>
+        BrowserWindow.fromWebContents(event.sender) === null
+          ? null
+          : this.windows.modalStandIn(name),
+    );
+
     ipcMain.on(WindowChannel.Show, (event: IpcMainEvent): void => {
       this.windows.claimMainPresence();
       this.mainWantsHidden = false;
@@ -1557,6 +1565,7 @@ class Program {
           overrideBrowserWindowOptions: this.windows.modalWindowOptions(
             details.features,
             BrowserWindow.fromWebContents(contents),
+            details.frameName,
           ),
         };
       }
