@@ -881,6 +881,33 @@ describe('Documents, in an encoding (#1236)', () => {
     expect(writes).toEqual([{ content: 'changed', hasBom: true, encoding: 'utf16le' }]);
   });
 
+  it('save_includesTypingNotYetReported (#1608)', async () => {
+    // A save straight after a keystroke, before the markdown editor's pause has run out.
+    const tab: Tab = documents.openFileInfo(SAMPLE_FILE, 'markdown');
+    const unregister: () => void = documents.registerPendingEdits(tab.id, (): void =>
+      documents.setContent(tab.id, 'typed just now'),
+    );
+
+    expect(await documents.save(tab.id)).toBe(true);
+    expect(writes.map((write: { content: string }): string => write.content)).toEqual([
+      'typed just now',
+    ]);
+    unregister();
+  });
+
+  it('saveAll_savesADocumentWhoseOnlyEditIsTypingNotYetReported (#1608)', async () => {
+    const tab: Tab = documents.openFileInfo(SAMPLE_FILE, 'markdown');
+    const unregister: () => void = documents.registerPendingEdits(tab.id, (): void =>
+      documents.setContent(tab.id, 'typed just now'),
+    );
+
+    expect(await documents.saveAll()).toBe(true);
+    expect(writes.map((write: { content: string }): string => write.content)).toEqual([
+      'typed just now',
+    ]);
+    unregister();
+  });
+
   it('aNewDocument_startsInDefaultEncoding_withAByteOrderMarkForUtf16', () => {
     TestBed.inject(Settings).set('textEditor.defaultEncoding', 'utf16be');
     const tab: Tab = TestBed.inject(Tabs).open('code');

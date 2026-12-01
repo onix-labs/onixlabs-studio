@@ -6,7 +6,7 @@ import { documentTab, explorerRow, MOD, openFolderFromWelcome } from './helpers'
 
 /**
  * A file in conventions other than the editor's defaults: front matter, `-` bullets, a `---`
- * divider, a tilde fence and CRLF line endings, with a diagram and an HTML image to edit.
+ * divider, tilde fences and CRLF line endings, with a diagram and an HTML image to edit.
  */
 const NOTES: string = [
   '---',
@@ -27,10 +27,10 @@ const NOTES: string = [
   'const a_b = 1;',
   '~~~',
   '',
-  '```mermaid',
+  '~~~mermaid',
   'graph TD',
   '  A --> B',
-  '```',
+  '~~~',
   '',
   '<img src="pic.png" width="100">',
   '',
