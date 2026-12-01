@@ -884,8 +884,10 @@ export class DebugSession implements DebugHandler, OnDestroy {
     }
     const args: DebugProtocol.SetBreakpointsArguments = {
       source: { path },
+      // The line the session knows: a breakpoint moved in a document not yet saved stays where its
+      // text is in the file the session runs.
       breakpoints: enabled.map((breakpoint: Breakpoint): DebugProtocol.SourceBreakpoint => ({
-        line: breakpoint.line,
+        line: breakpoint.sessionLine ?? breakpoint.line,
         condition: breakpoint.condition,
         logMessage: breakpoint.logMessage,
       })),
@@ -1349,7 +1351,7 @@ function definitionSignature(all: ReadonlyMap<string, readonly Breakpoint[]>): s
   for (const [path, list] of all) {
     for (const breakpoint of list) {
       parts.push(
-        `${path}:${breakpoint.line}:${breakpoint.condition ?? ''}:${breakpoint.logMessage ?? ''}:${
+        `${path}:${breakpoint.sessionLine ?? breakpoint.line}:${breakpoint.condition ?? ''}:${breakpoint.logMessage ?? ''}:${
           breakpoint.enabled ? 1 : 0
         }`,
       );

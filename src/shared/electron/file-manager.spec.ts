@@ -4,7 +4,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FileChannel } from '@shared/api/file-channels';
-import type { FileInfo, FileWriteResult } from '@shared/api/file-channels';
+import type { FileInfo, FileSizeStamp, FileWriteResult } from '@shared/api/file-channels';
 import type { BrowserWindow } from 'electron';
 
 /**
@@ -63,6 +63,16 @@ vi.mock('electron', () => ({
 const { FileManager } = await import('./file-manager');
 const { TrustedPaths } = await import('./trusted-paths');
 const { WorkspaceContext } = await import('./workspace-context');
+
+/**
+ * Reads a file's size and modified time, as the file manager reports them.
+ * @param file The file.
+ * @returns Returns its stamp.
+ */
+function stampOf(file: string): FileSizeStamp {
+  const stats: fs.Stats = fs.statSync(file);
+  return { size: stats.size, modified: stats.mtimeMs };
+}
 
 describe('FileManager', () => {
   let directory: string;
@@ -134,6 +144,7 @@ describe('FileManager', () => {
       expect(await invoke(FileChannel.Read, file, decode, 1)).toEqual({
         path: file,
         tooLarge: true,
+        stamp: stampOf(file),
       });
       expect(await invoke<FileInfo>(FileChannel.Read, file, decode, 5)).toMatchObject({
         path: file,
@@ -233,7 +244,7 @@ describe('FileManager', () => {
 
       const result: FileWriteResult = await invoke(FileChannel.Write, file, 'short');
 
-      expect(result).toEqual({ success: true, path: file });
+      expect(result).toEqual({ success: true, path: file, stamp: stampOf(file) });
       expect(fs.readFileSync(file, 'utf8')).toBe('short');
     });
 
@@ -343,7 +354,7 @@ describe('FileManager', () => {
         true,
       );
 
-      expect(result).toEqual({ success: true, path: file });
+      expect(result).toEqual({ success: true, path: file, stamp: stampOf(file) });
       expect(fs.readFileSync(file, 'utf8')).toBe('put back');
     });
 

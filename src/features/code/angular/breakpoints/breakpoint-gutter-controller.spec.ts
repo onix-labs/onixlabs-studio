@@ -55,6 +55,7 @@ function createHarness(): EditorHarness {
   const collection: MonacoApi.editor.IEditorDecorationsCollection = {
     set: (decorations: MonacoApi.editor.IModelDeltaDecoration[]): void => {
       written = decorations;
+      shifted = 0;
     },
     clear: (): void => {
       written = [];
@@ -270,8 +271,8 @@ describe('BreakpointGutterController', () => {
     harness.shift(2);
 
     expect(controller.moves()).toEqual([
-      { from: 3, to: 5 },
-      { from: 7, to: 9 },
+      { from: 3, to: 5, breakpoint: breakpoint({ line: 3 }) },
+      { from: 7, to: 9, breakpoint: breakpoint({ line: 7 }) },
     ]);
   });
 });

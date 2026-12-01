@@ -109,7 +109,7 @@ describe('Breakpoints', () => {
     expect(byLine.get(5)?.verified).toBe(false);
   });
 
-  it('move_takesEachBreakpointToItsNewLine_unverified_andKeepsItsDefinition (#1598)', () => {
+  it('move_inADocumentMatchingItsFile_takesEachBreakpointToItsNewLine_unverified (#1598)', () => {
     const breakpoints: Breakpoints = build();
     breakpoints.add('/a.ts', 3, { condition: 'x > 1' });
     breakpoints.add('/a.ts', 9);
@@ -117,8 +117,9 @@ describe('Breakpoints', () => {
       { line: 3, verified: true },
       { line: 9, verified: true },
     ]);
+    const [three]: readonly Breakpoint[] = breakpoints.forPath('/a.ts');
 
-    breakpoints.move('/a.ts', [{ from: 3, to: 5 }]);
+    breakpoints.move('/a.ts', [{ from: 3, to: 5, breakpoint: three }], false);
 
     expect(breakpoints.forPath('/a.ts')).toEqual([
       { line: 5, condition: 'x > 1', logMessage: undefined, enabled: true, verified: false },
@@ -126,12 +127,58 @@ describe('Breakpoints', () => {
     ]);
   });
 
+  it('move_inAnUnsavedDocument_keepsTheLineTheSessionKnows_untilSettled (#1598)', () => {
+    const breakpoints: Breakpoints = build();
+    breakpoints.add('/a.ts', 3);
+    breakpoints.applyVerification('/a.ts', [{ line: 3, verified: true }]);
+
+    breakpoints.move(
+      '/a.ts',
+      [{ from: 3, to: 4, breakpoint: breakpoints.forPath('/a.ts')[0] }],
+      true,
+    );
+    breakpoints.move(
+      '/a.ts',
+      [{ from: 4, to: 6, breakpoint: breakpoints.forPath('/a.ts')[0] }],
+      true,
+    );
+
+    expect(breakpoints.forPath('/a.ts')).toMatchObject([
+      { line: 6, sessionLine: 3, verified: true },
+    ]);
+
+    breakpoints.settle('/a.ts');
+
+    expect(breakpoints.forPath('/a.ts')[0].sessionLine).toBeUndefined();
+    expect(breakpoints.forPath('/a.ts')[0]).toMatchObject({ line: 6, verified: false });
+  });
+
+  it('move_readAgainstAnOlderDrawing_isNotAppliedToAnotherBreakpoint (#1598)', () => {
+    const breakpoints: Breakpoints = build();
+    breakpoints.add('/a.ts', 4, { condition: 'first' });
+    breakpoints.add('/a.ts', 5, { condition: 'second' });
+    const drawnSecond: Breakpoint = { ...breakpoints.forPath('/a.ts')[1], line: 4 };
+
+    // Read when "second" was drawn on line 4; "first" is there now.
+    breakpoints.move('/a.ts', [{ from: 4, to: 6, breakpoint: drawnSecond }], false);
+
+    expect(
+      breakpoints
+        .forPath('/a.ts')
+        .map((point: Breakpoint): string => `${point.line}:${point.condition}`),
+    ).toEqual(['4:first', '5:second']);
+  });
+
   it('move_ofTwoOntoOneLine_keepsOne (#1598)', () => {
     const breakpoints: Breakpoints = build();
     breakpoints.add('/a.ts', 3);
     breakpoints.add('/a.ts', 4);
 
-    breakpoints.move('/a.ts', [{ from: 4, to: 3 }]);
+    breakpoints.move(
+      '/a.ts',
+      [{ from: 4, to: 3, breakpoint: breakpoints.forPath('/a.ts')[1] }],
+      false,
+    );
 
     expect(breakpoints.forPath('/a.ts').map((point: Breakpoint): number => point.line)).toEqual([
       3,

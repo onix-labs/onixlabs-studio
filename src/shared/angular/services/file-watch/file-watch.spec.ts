@@ -190,7 +190,11 @@ describe('FileWatch', () => {
 
   it('watch_ofAFileGrownPastTheLargeFileLimit_saysSo_withoutHandingOverItsText (#1598)', async () => {
     TestBed.inject(FileSystem).readWithinLimit = (): Promise<FileTooLarge> =>
-      Promise.resolve({ path: '/ws/huge.log', tooLarge: true });
+      Promise.resolve({
+        path: '/ws/huge.log',
+        tooLarge: true,
+        stamp: { size: 60_000_000, modified: 1 },
+      });
     let received: number = 0;
     let tooLarge: number = 0;
     fileWatch.watch(

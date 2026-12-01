@@ -9,6 +9,7 @@ import {
 } from 'electron';
 import { showMessageBox, showOpenDialog, showSaveDialog } from './dialog-parent';
 import { logger } from './logger';
+import type { Stats } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import {
@@ -196,9 +197,16 @@ export class FileManager {
       return null;
     }
     try {
-      if (limit !== undefined && (await fs.stat(filePath)).size > limit) {
-        logger.debug('FileManager.read', `Not reading ${filePath} as text: past ${limit} bytes`);
-        return { path: filePath, tooLarge: true };
+      if (limit !== undefined) {
+        const stats: Stats = await fs.stat(filePath);
+        if (stats.size > limit) {
+          logger.debug('FileManager.read', `Not reading ${filePath} as text: past ${limit} bytes`);
+          return {
+            path: filePath,
+            tooLarge: true,
+            stamp: { size: stats.size, modified: stats.mtimeMs },
+          };
+        }
       }
       const info: FileInfo = await this.readFileInfo(filePath, decode);
       logger.trace('FileManager.read', `Read ${filePath} (${info.content.length} chars)`);
@@ -256,7 +264,12 @@ export class FileManager {
         await fs.writeFile(filePath, bytes);
       });
       logger.info('FileManager', `Saved ${filePath}`);
-      return { success: true, path: filePath };
+      const stats: Stats = await fs.stat(filePath);
+      return {
+        success: true,
+        path: filePath,
+        stamp: { size: stats.size, modified: stats.mtimeMs },
+      };
     } catch (error: unknown) {
       logger.error('FileManager', `Failed to save ${filePath}`, error);
       return { success: false, error: error instanceof Error ? error.message : 'Unknown error' };

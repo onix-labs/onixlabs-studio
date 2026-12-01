@@ -11,7 +11,7 @@ import {
   WritableSignal,
 } from '@angular/core';
 import { AppFocus } from '@shared/angular/services/app-focus/app-focus';
-import { FileInfo, FileWriteResult } from '@shared/api/file-channels';
+import { FileInfo, FileSizeStamp, FileTooLarge, FileWriteResult } from '@shared/api/file-channels';
 import type {
   EditorConfigCharset,
   EditorConfigProperties,
@@ -294,6 +294,12 @@ interface DocumentEntry {
    * to it is not mistaken for someone else's edit.
    */
   lastWritten: string | null;
+
+  /**
+   * Gets or sets the size and modified time of the file as Studio last wrote it, so a write of its own
+   * that took the file past the large-file limit is not taken for someone else's change.
+   */
+  lastWriteStamp: FileSizeStamp | null;
 }
 
 /**
@@ -1260,7 +1266,9 @@ export class Documents implements UnsavedWorkSource {
       entry.encoding(),
       entry.deleted() && path === entry.filePath(),
     );
-    if (!result.success) {
+    if (result.success) {
+      entry.lastWriteStamp = result.stamp ?? null;
+    } else {
       this.log.warn('Documents', `Save failed for '${entry.fileName()}'`, path, result.error);
       this.notifications.notify({
         severity: 'error',
@@ -1350,6 +1358,7 @@ export class Documents implements UnsavedWorkSource {
       editorConfig,
       encodingBeforeEditorConfig: null,
       lastWritten: null,
+      lastWriteStamp: null,
     };
   }
 
@@ -1372,7 +1381,7 @@ export class Documents implements UnsavedWorkSource {
         filePath,
         (info: FileInfo): void => this.onDiskChange(id, info),
         (): void => this.onDiskRemoval(id),
-        (): void => this.onDiskOutgrown(id),
+        (answer: FileTooLarge): void => this.onDiskOutgrown(id, answer),
       );
     }
     void this.refreshEditorConfig(id);
@@ -1515,12 +1524,17 @@ export class Documents implements UnsavedWorkSource {
   /**
    * Handles a watched document's file changing on disk past Large File Size Limit, which is not read
    * as text. The open copy no longer matches the file, so it is marked, and Auto Save leaves it: only
-   * a save the user asks for, having seen the mark, writes over the newer file.
+   * a save the user asks for, having seen the mark, writes over the newer file. Studio's own save
+   * taking the file past the limit is no change, and is left alone.
    * @param id The document identifier.
+   * @param answer What the file is now.
    */
-  private onDiskOutgrown(id: string): void {
+  private onDiskOutgrown(id: string, answer: FileTooLarge): void {
     const entry: DocumentEntry | undefined = this.entries.get(id);
-    if (entry === undefined || entry.outgrown()) {
+    const written: FileSizeStamp | null | undefined = entry?.lastWriteStamp;
+    const ownWrite: boolean =
+      written?.size === answer.stamp.size && written.modified === answer.stamp.modified;
+    if (entry === undefined || entry.outgrown() || ownWrite) {
       return;
     }
     entry.outgrown.set(true);

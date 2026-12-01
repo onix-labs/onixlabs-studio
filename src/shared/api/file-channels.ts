@@ -163,6 +163,12 @@ export interface FileTooLarge {
    * Marks the answer as a file too large to read as text.
    */
   readonly tooLarge: true;
+
+  /**
+   * Gets the file's size and modified time, so a file Studio itself has just written past the limit
+   * is not taken for someone else's change.
+   */
+  readonly stamp: FileSizeStamp;
 }
 
 /**
@@ -237,6 +243,27 @@ export interface FileWriteResult {
    * Gets the error message, when the write failed.
    */
   readonly error?: string;
+
+  /**
+   * Gets the written file's size and modified time, when successful, so the watcher reporting the
+   * write back can be told from someone else's change.
+   */
+  readonly stamp?: FileSizeStamp;
+}
+
+/**
+ * Describes a file's size and modified time, as they stood at one moment.
+ */
+export interface FileSizeStamp {
+  /**
+   * Gets the file's size in bytes.
+   */
+  readonly size: number;
+
+  /**
+   * Gets when the file was last modified, in milliseconds since the epoch.
+   */
+  readonly modified: number;
 }
 
 /**

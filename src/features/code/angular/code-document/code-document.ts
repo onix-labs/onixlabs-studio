@@ -398,6 +398,15 @@ export class CodeDocumentEditor implements OnInit, OnDestroy {
       const path: string | null = document.filePath();
       controller.render(path === null ? [] : this.breakpoints.forPath(path));
     });
+    // Once the document matches its file again (saved, or reloaded), a running session is given the
+    // breakpoints where their text now is.
+    effect((): void => {
+      const document: CodeDocument | null = this.backingDocument();
+      const path: string | null = document?.filePath() ?? null;
+      if (path !== null && document?.dirty() === false) {
+        untracked((): void => this.breakpoints.settle(path));
+      }
+    });
     // Redraw the conflict rows when what they say changes: the sides' names, which way round the
     // markers were written, or whether the file is still conflicted (the Mark Resolved offer).
     effect((): void => {
@@ -829,7 +838,10 @@ export class CodeDocumentEditor implements OnInit, OnDestroy {
     const moves: readonly BreakpointMove[] = controller.moves();
     if (moves.length > 0) {
       this.log.debug('code.document', 'Breakpoints follow their text', path, moves.length);
-      this.breakpoints.move(path, moves);
+      this.breakpoints.move(path, moves, this.backingDocument()?.dirty() === true);
+      // Drawn again at once rather than when the redraw effect next runs, so an edit straight after
+      // reads its moves against where the breakpoints now are.
+      controller.render(this.breakpoints.forPath(path));
     }
   }
 

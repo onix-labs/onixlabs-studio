@@ -126,7 +126,7 @@ export class BreakpointGutterController {
     this.current.forEach((breakpoint: Breakpoint, index: number): void => {
       const to: number = ranges[index].startLineNumber;
       if (to !== breakpoint.line) {
-        moves.push({ from: breakpoint.line, to });
+        moves.push({ from: breakpoint.line, to, breakpoint });
       }
     });
     return moves;

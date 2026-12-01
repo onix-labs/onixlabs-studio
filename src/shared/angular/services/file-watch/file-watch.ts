@@ -29,7 +29,7 @@ interface PathWatchers {
    * Gets the callbacks invoked when the file changed and is now past Large File Size Limit, so it was
    * not read.
    */
-  readonly tooLargeCallbacks: Set<() => void>;
+  readonly tooLargeCallbacks: Set<(answer: FileTooLarge) => void>;
 }
 
 /**
@@ -82,14 +82,15 @@ export class FileWatch {
    * @param onRemove Invoked when the file is gone from disk (deleted, or moved away), if given. A file
    * that comes back is a change again.
    * @param onTooLarge Invoked, if given, when the file changed but is now past Large File Size Limit,
-   * so it was not read again: the subscriber's copy no longer matches it.
+   * so it was not read again: the subscriber's copy may no longer match it. Receives the file's size
+   * and modified time, so a subscriber can tell its own write.
    * @returns Returns a function that stops this subscription.
    */
   public watch(
     path: string,
     onChange: (info: FileInfo) => void,
     onRemove?: () => void,
-    onTooLarge?: () => void,
+    onTooLarge?: (answer: FileTooLarge) => void,
   ): () => void {
     const entry: PathWatchers = this.ensureWatched(path);
     entry.callbacks.add(onChange);
@@ -176,7 +177,7 @@ export class FileWatch {
         callbacks: new Set<(info: FileInfo) => void>(),
         pathCallbacks: new Set<() => void>(),
         removalCallbacks: new Set<() => void>(),
-        tooLargeCallbacks: new Set<() => void>(),
+        tooLargeCallbacks: new Set<(answer: FileTooLarge) => void>(),
       };
       this.watchers.set(path, entry);
       void this.bridge?.invoke(FileChannel.Watch, path);
@@ -222,7 +223,7 @@ export class FileWatch {
     if (isFileTooLarge(info)) {
       this.log.debug('FileWatch', 'File changed past the large-file limit', path);
       for (const callback of entry.tooLargeCallbacks) {
-        callback();
+        callback(info);
       }
       return;
     }

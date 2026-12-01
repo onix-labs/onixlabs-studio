@@ -130,7 +130,12 @@ class StubTextEditor {
  */
 class FakeGutter {
   public readonly rendered: (readonly { line: number }[])[] = [];
-  public moved: readonly BreakpointMove[] = [];
+  /**
+   * Gets or sets how many lines an edit above every glyph has carried them since they were last
+   * drawn, as Monaco's tracked ranges would.
+   */
+  public shifted: number = 0;
+  private drawn: readonly Breakpoint[] = [];
   public toggle: (line: number) => void = (): void => undefined;
   public edit: (line: number) => void = (): void => undefined;
   public detached: number = 0;
@@ -143,9 +148,19 @@ class FakeGutter {
     this.toggle = toggle;
     this.edit = edit;
     return {
-      render: (breakpoints: readonly { line: number }[]): void =>
-        void this.rendered.push(breakpoints),
-      moves: (): readonly BreakpointMove[] => this.moved,
+      render: (breakpoints: readonly Breakpoint[]): void => {
+        this.rendered.push(breakpoints);
+        this.drawn = breakpoints;
+        this.shifted = 0;
+      },
+      moves: (): readonly BreakpointMove[] =>
+        this.shifted === 0
+          ? []
+          : this.drawn.map((breakpoint: Breakpoint): BreakpointMove => ({
+              from: breakpoint.line,
+              to: breakpoint.line + this.shifted,
+              breakpoint,
+            })),
     };
   }
 
@@ -485,7 +500,8 @@ describe('CodeDocumentEditor, wired to a pane', () => {
     it('anEditCarryingAGlyph_movesItsBreakpointToo (#1598)', async () => {
       await ready();
       breakpoints.add(path, 3);
-      gutter.moved = [{ from: 3, to: 4 }];
+      await fixture.whenStable();
+      gutter.shifted = 1;
 
       pane().contentChange.emit('// a line above\nconst a = 1;\n');
 
@@ -497,18 +513,40 @@ describe('CodeDocumentEditor, wired to a pane', () => {
     it('aReloadOfOnlyWhatChanged_movesTheBreakpoints_aWholesaleOneRedrawsThem (#1598)', async () => {
       await ready();
       breakpoints.add(path, 3);
-      gutter.moved = [{ from: 3, to: 5 }];
+      await fixture.whenStable();
+      gutter.shifted = 2;
 
       pane().contentReplace.emit(false);
       expect(breakpoints.forPath(path).map((point: Breakpoint): number => point.line)).toEqual([5]);
 
       const drawn: number = gutter.rendered.length;
-      gutter.moved = [{ from: 5, to: 1 }];
+      gutter.shifted = -4;
       pane().contentReplace.emit(true);
       // Drawn back where the breakpoint is, not moved to where a wholesale edit left its glyph.
       expect(breakpoints.forPath(path).map((point: Breakpoint): number => point.line)).toEqual([5]);
       expect(gutter.rendered.length).toBe(drawn + 1);
       breakpoints.remove(path, 5);
+    });
+
+    it('twoEditsBeforeTheRedrawEffectRuns_keepEachBreakpointWithItsText (#1598)', async () => {
+      await ready();
+      breakpoints.add(path, 3, { condition: 'first' });
+      breakpoints.add(path, 4, { condition: 'second' });
+      await fixture.whenStable();
+
+      // Two lines typed above them, one after the other, with no tick between for the effect.
+      gutter.shifted = 1;
+      pane().contentChange.emit('// one\nconst a = 1;\n');
+      gutter.shifted = 1;
+      pane().contentChange.emit('// one\n// two\nconst a = 1;\n');
+
+      expect(
+        breakpoints
+          .forPath(path)
+          .map((point: Breakpoint): string => `${point.line}:${point.condition}`),
+      ).toEqual(['5:first', '6:second']);
+      breakpoints.remove(path, 5);
+      breakpoints.remove(path, 6);
     });
 
     it('gutterClick_inAnUnsavedDocument_doesNothing', async () => {
