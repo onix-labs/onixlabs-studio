@@ -1,6 +1,7 @@
 import { shell } from 'electron';
 import * as fs from 'node:fs/promises';
 import {
+  ContributedGrammar,
   PluginActionResult,
   PluginChannel,
   PluginSummary,
@@ -11,7 +12,7 @@ import { ContributionContext, MainContribution } from '../main-contribution';
 import { PluginContext, pluginCatalogue } from './plugin-catalogue';
 import { pluginInstallEvents } from './plugin-install-events';
 import { PluginManager } from './plugin-manager';
-import { contributedPlugins, pluginIndex, pluginStore } from './contributed';
+import { contributedGrammars, contributedPlugins, pluginIndex, pluginStore } from './contributed';
 import { setSideloading, sideloadDirectory, sideloadingState } from './sideloaded';
 
 /**
@@ -70,6 +71,12 @@ export interface PluginsHost {
   openPath(directory: string): Promise<string>;
 
   /**
+   * Reads the syntax grammars installed plugins contribute, validated.
+   * @returns Returns the grammars.
+   */
+  grammars(): readonly ContributedGrammar[];
+
+  /**
    * Counts the catalogue, for the log.
    * @returns Returns the first-party and contributed plugin counts, in words.
    */
@@ -105,6 +112,7 @@ const MACHINE: PluginsHost = {
   setSideloading,
   sideloadDirectory,
   openPath: (directory: string): Promise<string> => shell.openPath(directory),
+  grammars: contributedGrammars,
   describeCatalogue: (): string =>
     `${pluginCatalogue().length} first-party, ${contributedPlugins().length} contributed`,
 };
@@ -180,6 +188,11 @@ export class PluginsContribution implements MainContribution {
       await fs.mkdir(directory, { recursive: true });
       return this.host.openPath(directory);
     });
+    // The grammars installed plugins contribute (#765), asked for when Monaco loads and again after
+    // each change pushed above, so an install or removal recolours open editors without a restart.
+    context.handle(PluginChannel.Grammars, (): Promise<readonly ContributedGrammar[]> =>
+      Promise.resolve(this.host.grammars()),
+    );
     context.log.info(`Plugin catalogue ready (${this.host.describeCatalogue()})`);
     this.refreshIndex(context);
   }

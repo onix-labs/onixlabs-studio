@@ -1,4 +1,5 @@
 import { app } from 'electron';
+import { ContributedGrammar } from '@shared/api/plugin-channels';
 import { PluginManifest } from '@shared/api/plugin-manifest';
 import { logger } from '../../logger';
 import { DebugAdapterCatalogueEntry } from '../../debug/debug-adapter-registry';
@@ -23,6 +24,8 @@ import {
   toPackageManagerDescriptors,
   toTestAdapterDescriptors,
   toLiveServerDescriptors,
+  toGrammars,
+  chooseGrammars,
 } from './plugin-loader';
 import { sideloadedDirectories, sideloadedManifests } from './sideloaded';
 import { DecoderDescriptor } from '../../decoders/decoder-descriptor';
@@ -283,6 +286,24 @@ export function contributedLiveServers(
       local.get(manifest.id),
       installedVersion,
     ),
+  );
+}
+
+/**
+ * Gets the syntax grammars installed contributed plugins provide (#765), read from their payloads and
+ * validated, one per language.
+ *
+ * Read afresh on every call rather than cached, so an install or a removal changes what the renderer
+ * is given next without a restart.
+ * @returns Returns the grammars.
+ */
+export function contributedGrammars(): readonly ContributedGrammar[] {
+  const local: ReadonlyMap<string, string> = sideloadedDirectories();
+  return chooseGrammars(
+    contributedManifests().flatMap((manifest): readonly ContributedGrammar[] =>
+      toGrammars(manifest, payloadProvisioner, local.get(manifest.id), installedVersion),
+    ),
+    (pluginId: string): boolean => local.has(pluginId),
   );
 }
 

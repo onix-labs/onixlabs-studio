@@ -25,6 +25,7 @@ import {
   extensionForLanguage,
   LanguageInfo,
   languageForFileName,
+  setContributedLanguages,
   supportedLanguages,
 } from './monaco-languages';
 import { fileAssociations } from './file-associations';
@@ -46,6 +47,9 @@ import { registerSvelteLanguage } from './monaco-svelte-language';
 import { captureBuiltInFormatters } from './monaco-formatting-route';
 import { installFileLinkOpener } from './monaco-link-opener';
 import { registerTomlLanguage } from './monaco-toml-language';
+import { AppliedGrammar, applyPluginGrammars } from './monaco-plugin-grammars';
+import { PluginGrammars } from './plugin-grammars';
+import type { ContributedGrammar } from '@shared/api/plugin-channels';
 import { registerDocCommentRules } from './monaco-doc-comment-rules';
 import { registerBraceFolding } from './monaco-folding';
 import { installFindCommands } from './monaco-find-commands';
@@ -312,6 +316,11 @@ export class Monaco {
   private readonly childInstances: Set<typeof MonacoApi> = new Set<typeof MonacoApi>();
 
   /**
+   * Holds the window each child-window instance was loaded into, so a grammar change reaches it.
+   */
+  private readonly childRealms: Map<typeof MonacoApi, Window> = new Map<typeof MonacoApi, Window>();
+
+  /**
    * Holds predicates that suppress the heuristic semantic tokens for the models they own. A language
    * server registers one (via {@link suppressHeuristicTokensWhen}) so its accurate tokens are never
    * second-guessed by the heuristic for documents it serves.
@@ -389,6 +398,17 @@ export class Monaco {
   private autoInsert: AutoInsertHandler | null = null;
 
   /**
+   * Holds the syntax grammars installed plugins contribute (#765).
+   */
+  private readonly pluginGrammars: PluginGrammars = inject(PluginGrammars);
+
+  /**
+   * Holds, per Monaco instance, the plugin grammars registered with it, by language.
+   */
+  private readonly appliedGrammars: WeakMap<typeof MonacoApi, Map<string, AppliedGrammar>> =
+    new WeakMap<typeof MonacoApi, Map<string, AppliedGrammar>>();
+
+  /**
    * Holds the keybinding registry, which Studio's editor commands take their chords from (#1036).
    */
   private readonly keybindings: Keybindings = inject(Keybindings);
@@ -422,6 +442,19 @@ export class Monaco {
     effect((): void => {
       this.settings.foldingProviderChoices();
       this.foldingRefreshers.forEach((refresh: () => void): void => refresh());
+    });
+    // An installed or removed grammar recolours every window's editors at once (#765).
+    effect((): void => {
+      const grammars: readonly ContributedGrammar[] = this.pluginGrammars.grammars();
+      untracked((): void => {
+        setContributedLanguages(grammars);
+        if (window.monaco !== undefined) {
+          this.applyGrammars(window.monaco, undefined);
+        }
+        for (const [monaco, realm] of this.childRealms) {
+          this.applyGrammars(monaco, realm);
+        }
+      });
     });
     // An override, a cleared shortcut or a restored default reaches every editor at once (#1036).
     effect((): void => {
@@ -871,6 +904,9 @@ export class Monaco {
     registerGoModuleLanguages(window.monaco);
     registerTomlLanguage(window.monaco);
     registerSvelteLanguage(window.monaco);
+    if (window.monaco !== undefined) {
+      this.applyGrammars(window.monaco, undefined);
+    }
     registerDocCommentRules(window.monaco);
     this.foldingRefreshers.push(
       registerBraceFolding(
@@ -1149,6 +1185,31 @@ export class Monaco {
   }
 
   /**
+   * Brings an instance's plugin grammars in line with the ones installed now (#765).
+   * @param monaco The instance.
+   * @param realm The window it was loaded into, when it is not the main one.
+   */
+  private applyGrammars(monaco: typeof MonacoApi, realm: Window | undefined): void {
+    let applied: Map<string, AppliedGrammar> | undefined = this.appliedGrammars.get(monaco);
+    if (applied === undefined) {
+      applied = new Map<string, AppliedGrammar>();
+      this.appliedGrammars.set(monaco, applied);
+    }
+    applyPluginGrammars(
+      monaco,
+      this.pluginGrammars.grammars(),
+      applied,
+      realm,
+      (grammar: ContributedGrammar, error: unknown): void =>
+        this.log.warn(
+          'Monaco',
+          `Monaco refused the ${grammar.language} grammar of '${grammar.pluginId}'`,
+          error instanceof Error ? error.message : String(error),
+        ),
+    );
+  }
+
+  /**
    * Injects the Monaco AMD loader script and resolves once the editor module has loaded.
    * @returns Returns a promise that resolves when Monaco is on `window.monaco`.
    */
@@ -1181,6 +1242,7 @@ export class Monaco {
       registerGoModuleLanguages(monaco, target);
       registerTomlLanguage(monaco, target);
       registerSvelteLanguage(monaco, target);
+      this.applyGrammars(monaco, target);
       registerDocCommentRules(monaco);
       this.foldingRefreshers.push(
         registerBraceFolding(
@@ -1214,8 +1276,10 @@ export class Monaco {
       throw error;
     }
     this.childInstances.add(monaco);
+    this.childRealms.set(monaco, target);
     target.addEventListener('pagehide', (): void => {
       this.childInstances.delete(monaco);
+      this.childRealms.delete(monaco);
       this.childLoads.delete(target);
       this.editorKeybindings.delete(monaco);
     });

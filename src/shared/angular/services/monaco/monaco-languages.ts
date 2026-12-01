@@ -1,3 +1,4 @@
+import type { ContributedGrammar } from '@shared/api/plugin-channels';
 import { associatedLanguage, type FileAssociation } from './file-associations';
 
 /**
@@ -178,6 +179,38 @@ const FILENAME_TO_LANGUAGE: Readonly<Record<string, string>> = {
 const CONTENT_CHECKED_EXTENSIONS: ReadonlySet<string> = new Set<string>(['.config']);
 
 /**
+ * Holds the file endings installed plugins' grammars claim (#765), which win over
+ * {@link EXTENSION_TO_LANGUAGE}: a grammar for indented Sass claims `.sass`, which Studio's own table
+ * opens as SCSS.
+ */
+let contributedExtensions: ReadonlyMap<string, string> = new Map<string, string>();
+
+/**
+ * Holds the display names installed plugins' grammars give languages Studio does not name itself.
+ */
+let contributedNames: ReadonlyMap<string, string> = new Map<string, string>();
+
+/**
+ * Takes the languages installed plugins' grammars bring (#765) into the tables every resolver reads, in
+ * place of the ones taken before. Called as the grammars arrive and again whenever they change.
+ * @param grammars The installed grammars.
+ */
+export function setContributedLanguages(grammars: readonly ContributedGrammar[]): void {
+  const extensions: Map<string, string> = new Map<string, string>();
+  const names: Map<string, string> = new Map<string, string>();
+  for (const grammar of grammars) {
+    for (const extension of grammar.extensions) {
+      extensions.set(extension.toLowerCase(), grammar.language);
+    }
+    if (grammar.displayName !== undefined && LANGUAGE_NAMES[grammar.language] === undefined) {
+      names.set(grammar.language, grammar.displayName);
+    }
+  }
+  contributedExtensions = extensions;
+  contributedNames = names;
+}
+
+/**
  * Holds the default language used when an extension is unknown.
  */
 const DEFAULT_LANGUAGE: string = 'plaintext';
@@ -190,7 +223,9 @@ const DEFAULT_LANGUAGE: string = 'plaintext';
 export function languageForExtension(extension: string): string {
   const lower: string = extension.toLowerCase();
   const normalised: string = lower.startsWith('.') ? lower : `.${lower}`;
-  return EXTENSION_TO_LANGUAGE[normalised] ?? DEFAULT_LANGUAGE;
+  return (
+    contributedExtensions.get(normalised) ?? EXTENSION_TO_LANGUAGE[normalised] ?? DEFAULT_LANGUAGE
+  );
 }
 
 /**
@@ -259,8 +294,12 @@ export function readsAsXml(content: string): boolean {
  * language with no registered extension.
  */
 export function extensionForLanguage(language: string): string {
-  for (const [extension, mapped] of Object.entries(EXTENSION_TO_LANGUAGE)) {
-    if (mapped === language) {
+  for (const [extension, mapped] of [
+    ...Object.entries(EXTENSION_TO_LANGUAGE),
+    ...contributedExtensions.entries(),
+  ]) {
+    // An ending a grammar has taken for another language no longer names this one.
+    if (mapped === language && languageForExtension(extension) === language) {
       return extension;
     }
   }
@@ -291,9 +330,13 @@ export function resolveLanguageId(requested: string): string | null {
  * @returns Returns the supported languages.
  */
 export function supportedLanguages(): readonly LanguageInfo[] {
-  const ids: ReadonlySet<string> = new Set<string>(Object.values(EXTENSION_TO_LANGUAGE));
+  const ids: ReadonlySet<string> = new Set<string>([
+    ...Object.values(EXTENSION_TO_LANGUAGE),
+    ...contributedExtensions.values(),
+    ...contributedNames.keys(),
+  ]);
   return Array.from(ids, (id: string): LanguageInfo => ({
     id,
-    name: LANGUAGE_NAMES[id] ?? id,
+    name: LANGUAGE_NAMES[id] ?? contributedNames.get(id) ?? id,
   })).sort((a: LanguageInfo, b: LanguageInfo): number => a.name.localeCompare(b.name));
 }

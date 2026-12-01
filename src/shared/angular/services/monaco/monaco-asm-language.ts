@@ -41,6 +41,14 @@ const ASM_GRAMMAR: MonacoApi.languages.IMonarchLanguage = {
 };
 
 /**
+ * Gets the assembly grammar, so a plugin grammar that replaced it can hand the language back (#765).
+ * @returns Returns the grammar.
+ */
+export function asmGrammar(): MonacoApi.languages.IMonarchLanguage {
+  return ASM_GRAMMAR;
+}
+
+/**
  * Registers the `asm` language and its Monarch grammar with Monaco, so the disassembly editor renders
  * syntax-highlighted assembly. Idempotent and a no-op when Monaco has not loaded.
  * @param monaco The loaded Monaco namespace, or undefined when it has not loaded yet.

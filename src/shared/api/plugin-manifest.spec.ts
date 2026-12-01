@@ -1668,3 +1668,105 @@ describe('language server settings (1.21.0, #1204)', () => {
     ]);
   });
 });
+
+describe('grammars (1.34.0, #765)', () => {
+  /**
+   * Builds a manifest that contributes only the given grammars.
+   * @param grammars The grammar entries.
+   * @returns Returns the parse result.
+   */
+  function withGrammars(...grammars: readonly Record<string, unknown>[]): ManifestResult {
+    return parsePluginManifest({
+      ...manifest(),
+      id: 'stylesheet-grammars',
+      contributes: { grammars },
+    });
+  }
+
+  it('acceptsAPluginThatContributesNothingButAGrammar', () => {
+    const result: ManifestResult = withGrammars(
+      { language: 'less', extensions: ['.less'], grammar: 'grammars/less.monarch.json' },
+      {
+        language: 'sass',
+        extensions: ['.sass'],
+        grammar: 'grammars/sass.json',
+        displayName: 'Sass',
+      },
+    );
+
+    expect(result.errors).toEqual([]);
+    expect(result.manifest?.contributes.grammars).toEqual([
+      { language: 'less', extensions: ['.less'], grammar: 'grammars/less.monarch.json' },
+      {
+        language: 'sass',
+        extensions: ['.sass'],
+        grammar: 'grammars/sass.json',
+        displayName: 'Sass',
+      },
+    ]);
+  });
+
+  it('takesNoEndings_asRecolouringALanguageStudioAlreadyOpens', () => {
+    expect(
+      withGrammars({ language: 'css', grammar: 'css.json' }).manifest?.contributes.grammars,
+    ).toEqual([{ language: 'css', extensions: [], grammar: 'css.json' }]);
+  });
+
+  it('leavesGrammarsOut_ofAManifestThatContributesNone', () => {
+    expect(parsePluginManifest(manifest()).manifest?.contributes).not.toHaveProperty('grammars');
+  });
+
+  it('refusesAnEntryThatIsNotWhatItDescribes_reportingEveryField', () => {
+    const result: ManifestResult = withGrammars({
+      language: 'Less!',
+      extensions: ['less', '.LESS'],
+      grammar: '../outside.json',
+      displayName: '',
+    });
+
+    expect(result.manifest).toBeNull();
+    expect(result.errors.map((error: ManifestError): string => error.path)).toEqual([
+      'contributes.grammars[0].language',
+      'contributes.grammars[0].extensions',
+      'contributes.grammars[0].grammar',
+      'contributes.grammars[0].displayName',
+      // Nothing valid is left to contribute.
+      'contributes',
+    ]);
+  });
+
+  it('refusesAnEntryNamingNoGrammarFile_orAnAbsoluteOne', () => {
+    expect(
+      withGrammars({ language: 'less' }, { language: 'css', grammar: '/etc/css.json' }).errors.map(
+        (error: ManifestError): string => error.path,
+      ),
+    ).toEqual([
+      'contributes.grammars[0].grammar',
+      'contributes.grammars[1].grammar',
+      'contributes',
+    ]);
+  });
+
+  it('refusesTwoGrammarsForOneLanguage_inOnePlugin', () => {
+    const result: ManifestResult = withGrammars(
+      { language: 'less', grammar: 'a.json' },
+      { language: 'less', grammar: 'b.json' },
+    );
+
+    expect(result.errors).toEqual([
+      {
+        path: 'contributes.grammars[1].language',
+        message: "repeats 'less', which another grammar colours",
+      },
+    ]);
+  });
+
+  it('isRefusedByABuildThatPredatesIt', () => {
+    expect(
+      parsePluginManifest(
+        { ...manifest(), contributes: { grammars: [{ language: 'less', grammar: 'a.json' }] } },
+        '1.33.0',
+      ).manifest,
+    ).toBeNull();
+  });
+});

@@ -1,5 +1,6 @@
 import { FormatSlotEntry } from './format-slot';
 import { LanguageSlotEntry } from './language-slot';
+import type { MonarchGrammar } from './monarch-grammar';
 import { SlotEntry } from './slot';
 import type { VersionControlCapability } from './version-control-protocol';
 
@@ -55,6 +56,12 @@ export enum PluginChannel {
    * Notifies the renderer that a plugin's install state changed (main→renderer, send).
    */
   Changed = 'plugins:changed',
+
+  /**
+   * Gets the syntax grammars installed plugins contribute, validated (renderer→main, invoke). Asked
+   * again whenever {@link Changed} is pushed, since an install or removal changes them (#765).
+   */
+  Grammars = 'plugins:grammars',
 }
 
 /**
@@ -73,7 +80,8 @@ export type PluginSlot =
   | 'database-engine'
   | 'package-manager'
   | 'test-adapter'
-  | 'live-server';
+  | 'live-server'
+  | 'grammar';
 
 /**
  * The slots in the order the application presents them — the Plugin Manager's categories and the
@@ -81,7 +89,8 @@ export type PluginSlot =
  * `test-adapter` joined once the curated index carried test adapters (#1351, released in #1408).
  *
  * `live-server` is not listed yet: the curated index offers no live server until the first one is
- * released (#1062), and listing it would put an empty step in the wizard.
+ * released (#1062), and listing it would put an empty step in the wizard. Nor is `grammar` (#765), for
+ * the same reason.
  */
 export const PLUGIN_SLOTS: readonly PluginSlot[] = [
   'language-server',
@@ -118,12 +127,15 @@ export const PLUGIN_SLOT_LABELS: Readonly<Record<PluginSlot, string>> = {
   'package-manager': 'Package Managers',
   'test-adapter': 'Test Frameworks',
   'live-server': 'Live Servers',
+  // Unmarked, like its neighbours: this module is read by the main process too, which has no
+  // `$localize`.
+  grammar: 'Grammars',
 };
 
 /**
  * Names the slots keyed by language, as opposed to by format.
  */
-export type LanguagePluginSlot = 'language-server' | 'debug-adapter';
+export type LanguagePluginSlot = 'language-server' | 'debug-adapter' | 'grammar';
 
 /**
  * Describes one implementation a plugin contributes into a language-keyed slot. The identifier is what
@@ -270,6 +282,37 @@ export interface ContributedAiModel {
    * Gets the display name.
    */
   readonly label: string;
+}
+
+/**
+ * A syntax grammar an installed plugin contributes (#765), read from its payload and validated by the
+ * main process, as the renderer registers it with every Monaco instance.
+ */
+export interface ContributedGrammar {
+  /**
+   * Gets the plugin that contributes it.
+   */
+  readonly pluginId: string;
+
+  /**
+   * Gets the Monaco language identifier it colours.
+   */
+  readonly language: string;
+
+  /**
+   * Gets the file endings, lower-case with a leading dot, that open as its language.
+   */
+  readonly extensions: readonly string[];
+
+  /**
+   * Gets the language's display name, or undefined when the manifest gives none.
+   */
+  readonly displayName?: string;
+
+  /**
+   * Gets the validated Monarch grammar.
+   */
+  readonly grammar: MonarchGrammar;
 }
 
 /**
@@ -540,5 +583,9 @@ export function slotCandidates(
 export function isLanguageContribution(
   contribution: PluginContribution,
 ): contribution is LanguagePluginContribution {
-  return contribution.slot === 'language-server' || contribution.slot === 'debug-adapter';
+  return (
+    contribution.slot === 'language-server' ||
+    contribution.slot === 'debug-adapter' ||
+    contribution.slot === 'grammar'
+  );
 }

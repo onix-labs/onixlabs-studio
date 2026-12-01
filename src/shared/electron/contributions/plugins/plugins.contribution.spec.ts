@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  ContributedGrammar,
   PluginActionResult,
   PluginChannel,
   PluginSummary,
@@ -65,6 +66,7 @@ describe('PluginsContribution', () => {
   let handlers: Map<string, InvokeHandler>;
   let pushed: unknown[][];
   let logged: string[];
+  let grammars: readonly ContributedGrammar[];
 
   /**
    * Builds a host over the fakes.
@@ -88,6 +90,7 @@ describe('PluginsContribution', () => {
         opened.push(directory);
         return Promise.resolve('');
       },
+      grammars: (): readonly ContributedGrammar[] => grammars,
       describeCatalogue: (): string => '2 first-party, 1 contributed',
     };
   }
@@ -139,6 +142,7 @@ describe('PluginsContribution', () => {
     handlers = new Map<string, InvokeHandler>();
     pushed = [];
     logged = [];
+    grammars = [];
   });
 
   afterEach(() => {
@@ -191,6 +195,20 @@ describe('PluginsContribution', () => {
 
     expect(manager.installs).toEqual([]);
     expect(manager.uninstalls).toEqual([]);
+  });
+
+  it('givesTheRendererTheGrammarsInstalledNow_readAfreshEachTime', async () => {
+    activate();
+    const less: ContributedGrammar = {
+      pluginId: 'stylesheet-grammars',
+      language: 'less',
+      extensions: ['.less'],
+      grammar: { tokenizer: { root: [] } },
+    };
+
+    expect(await call(PluginChannel.Grammars)).toEqual([]);
+    grammars = [less];
+    expect(await call(PluginChannel.Grammars)).toEqual([less]);
   });
 
   it('reportsTheRevisionInForce', async () => {

@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { ManifestCommand, PLUGIN_API_VERSION, PluginManifest } from '@shared/api/plugin-manifest';
-import { PluginContribution, PluginOrigin } from '@shared/api/plugin-channels';
+import { ContributedGrammar, PluginContribution, PluginOrigin } from '@shared/api/plugin-channels';
 import { ArchiveProvision } from '../../provisioning/archive-provision';
 import { LockfileProvision } from '../../provisioning/lockfile-provision';
 import { LspProvisioner } from '../../lsp/lsp-provisioner';
@@ -37,6 +37,8 @@ import {
   toPackageManagerDescriptors,
   toTestAdapterDescriptors,
   toLiveServerDescriptors,
+  toGrammars,
+  chooseGrammars,
   validManifests,
 } from './plugin-loader';
 import {
@@ -1797,5 +1799,209 @@ describe('resolveInstalledVersion', () => {
 
   it('resolvesNothingWhenNothingIsInstalled', () => {
     expect(resolveInstalledVersion([], '2.0.0', '1.0.0')).toBeNull();
+  });
+});
+
+describe('grammars (#765)', () => {
+  /**
+   * A sound grammar for a made-up language.
+   */
+  const GRAMMAR: Record<string, unknown> = {
+    tokenPostfix: '.ini',
+    tokenizer: {
+      root: [
+        ['^\\[[^\\]]*\\]', 'tag'],
+        ['[;#].*$', 'comment'],
+      ],
+    },
+  };
+
+  let root: string;
+
+  beforeEach(() => {
+    root = mkdtempSync(path.join(tmpdir(), 'plugin-grammars-'));
+  });
+
+  afterEach(() => {
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  /**
+   * Builds a validated manifest contributing the given grammars, provisioned from an npm tree.
+   * @param grammars The grammar entries.
+   * @returns Returns the manifest.
+   */
+  function grammarManifest(...grammars: readonly Record<string, unknown>[]): PluginManifest {
+    const parsed: PluginManifest | null = discoverAndParse({
+      ...manifest(),
+      id: 'ini-grammar',
+      provision: {
+        kind: 'npm',
+        lockfileUrl: 'https://example.com/lock.json',
+        sha256: 'a'.repeat(64),
+      },
+      contributes: { grammars },
+    });
+    if (parsed === null) {
+      throw new Error('The fixture manifest did not validate.');
+    }
+    return parsed;
+  }
+
+  /**
+   * Writes a manifest to disk and reads it back through the loader, as a sideloaded one arrives.
+   * @param content The manifest.
+   * @returns Returns the validated manifest, or null.
+   */
+  function discoverAndParse(content: Record<string, unknown>): PluginManifest | null {
+    const directory: string = path.join(root, 'sideloaded', String(content['id']));
+    mkdirSync(directory, { recursive: true });
+    writeFileSync(path.join(directory, MANIFEST_FILE), JSON.stringify(content));
+    return validManifests(discoverPlugins(path.join(root, 'sideloaded')))[0] ?? null;
+  }
+
+  /**
+   * Writes a file into a payload directory.
+   * @param directory The payload directory.
+   * @param relative The file's path within it.
+   * @param content The file's content.
+   */
+  function writePayloadFile(directory: string, relative: string, content: unknown): void {
+    mkdirSync(path.dirname(path.join(directory, relative)), { recursive: true });
+    writeFileSync(
+      path.join(directory, relative),
+      typeof content === 'string' ? content : JSON.stringify(content),
+    );
+  }
+
+  it('listsEachGrammarAsAContributionForItsLanguage', () => {
+    const loaded: PluginManifest = grammarManifest(
+      { language: 'ini', extensions: ['.ini'], grammar: 'ini.json', displayName: 'INI' },
+      { language: 'css', grammar: 'css.json' },
+    );
+
+    expect(toContributions(loaded)).toEqual([
+      { slot: 'grammar', id: 'ini', displayName: 'INI', languages: ['ini'], priority: 0 },
+      { slot: 'grammar', id: 'css', displayName: 'css', languages: ['css'], priority: 0 },
+    ]);
+  });
+
+  it('readsAnInstalledPluginsGrammar_fromItsPayload', () => {
+    const payload: string = path.join(root, 'installed');
+    writePayloadFile(payload, 'grammars/ini.json', GRAMMAR);
+    const loaded: PluginManifest = grammarManifest({
+      language: 'ini',
+      extensions: ['.ini'],
+      grammar: 'grammars/ini.json',
+    });
+
+    const grammars: readonly ContributedGrammar[] = toGrammars(loaded, () =>
+      stubProvisioner(payload),
+    );
+
+    expect(grammars).toEqual([
+      { pluginId: 'ini-grammar', language: 'ini', extensions: ['.ini'], grammar: GRAMMAR },
+    ]);
+  });
+
+  it('readsASideloadedPluginsGrammar_besideItsManifest', () => {
+    const local: string = path.join(root, 'sideloaded', 'ini-grammar');
+    const loaded: PluginManifest = grammarManifest({ language: 'ini', grammar: 'ini.json' });
+    writePayloadFile(local, 'ini.json', GRAMMAR);
+
+    const grammars: readonly ContributedGrammar[] = toGrammars(
+      loaded,
+      () => stubProvisioner(null),
+      local,
+    );
+
+    expect(grammars.map((grammar: ContributedGrammar): string => grammar.language)).toEqual([
+      'ini',
+    ]);
+  });
+
+  it('readsNothing_forAPluginThatIsNotInstalled', () => {
+    const loaded: PluginManifest = grammarManifest({ language: 'ini', grammar: 'ini.json' });
+
+    expect(toGrammars(loaded, () => stubProvisioner(null))).toEqual([]);
+  });
+
+  it('findsAnArchivesGrammar_inItsInstallDirectory_notBesideItsEntryPoint', () => {
+    const payload: string = path.join(root, 'archive');
+    writePayloadFile(payload, 'grammars/ini.json', GRAMMAR);
+    const loaded: PluginManifest = {
+      ...grammarManifest({ language: 'ini', grammar: 'grammars/ini.json' }),
+    };
+    const archived: PluginManifest = {
+      ...loaded,
+      provision: {
+        kind: 'archive',
+        downloads: {
+          [`${process.platform}-${process.arch}`]: {
+            url: 'https://example.com/ini.tar.gz',
+            sha256: 'b'.repeat(64),
+            archive: 'tar.gz',
+            executablePath: 'grammars/ini.json',
+          },
+        },
+      },
+    };
+    const provisioner: LspProvisioner = {
+      ...stubProvisioner(path.join(payload, 'grammars/ini.json')),
+      archiveDirectory: (): string | null => payload,
+    } as unknown as LspProvisioner;
+
+    expect(toGrammars(archived, () => provisioner)).toHaveLength(1);
+  });
+
+  it('refusesABrokenGrammar_andStillLoadsThePluginsOthers', () => {
+    const payload: string = path.join(root, 'installed');
+    writePayloadFile(payload, 'ini.json', GRAMMAR);
+    writePayloadFile(payload, 'bad.json', { tokenizer: { root: [['(a+)+$', 'x']] } });
+    writePayloadFile(payload, 'text.json', 'not json');
+    const loaded: PluginManifest = grammarManifest(
+      { language: 'ini', grammar: 'ini.json' },
+      { language: 'less', grammar: 'bad.json' },
+      { language: 'css', grammar: 'text.json' },
+      { language: 'scss', grammar: 'missing.json' },
+    );
+
+    const grammars: readonly ContributedGrammar[] = toGrammars(loaded, () =>
+      stubProvisioner(payload),
+    );
+
+    expect(grammars.map((grammar: ContributedGrammar): string => grammar.language)).toEqual([
+      'ini',
+    ]);
+  });
+
+  describe('chooseGrammars', () => {
+    /**
+     * Builds a grammar a plugin contributes for a language.
+     * @param pluginId The plugin.
+     * @param language The language.
+     * @returns Returns the grammar.
+     */
+    function from(pluginId: string, language: string): ContributedGrammar {
+      return { pluginId, language, extensions: [], grammar: { tokenizer: { root: [] } } };
+    }
+
+    it('keepsOneGrammarPerLanguage_theFirstPluginByIdWinning', () => {
+      const chosen: readonly ContributedGrammar[] = chooseGrammars(
+        [from('zeta', 'less'), from('alpha', 'less'), from('zeta', 'css')],
+        (): boolean => false,
+      );
+
+      expect(chosen).toEqual([from('alpha', 'less'), from('zeta', 'css')]);
+    });
+
+    it('letsASideloadedPluginWin_overOneFromTheIndex', () => {
+      const chosen: readonly ContributedGrammar[] = chooseGrammars(
+        [from('alpha', 'less'), from('mine', 'less')],
+        (pluginId: string): boolean => pluginId === 'mine',
+      );
+
+      expect(chosen).toEqual([from('mine', 'less')]);
+    });
   });
 });

@@ -4,6 +4,7 @@ import {
   languageForExtension,
   languageForFileName,
   readsAsXml,
+  setContributedLanguages,
   supportedLanguages,
 } from './monaco-languages';
 import type { FileAssociation } from './file-associations';
@@ -199,6 +200,62 @@ describe('monaco-languages', () => {
       expect(languageForFileName('/ws/app.ts', undefined, associations)).toBe('typescript');
       expect(languageForFileName('/ws/web.Config', '<x/>', associations)).toBe('xml');
       expect(languageForFileName('/ws/odd.config', 'a=1', associations)).toBe('plaintext');
+    });
+  });
+
+  describe('languages a plugin grammar brings (#765)', () => {
+    afterEach(() => {
+      setContributedLanguages([]);
+    });
+
+    it('opensTheEndingsItClaims_asItsLanguage_overStudiosOwnTable', () => {
+      setContributedLanguages([
+        {
+          pluginId: 'sass-grammar',
+          language: 'sass',
+          extensions: ['.sass'],
+          displayName: 'Sass',
+          grammar: { tokenizer: { root: [] } },
+        },
+      ]);
+
+      expect(languageForFileName('/ws/main.sass')).toBe('sass');
+      expect(extensionForLanguage('sass')).toBe('.sass');
+      expect(supportedLanguages()).toContainEqual({ id: 'sass', name: 'Sass' });
+    });
+
+    it('leavesTheUsersAssociationsFirst', () => {
+      setContributedLanguages([
+        { pluginId: 'p', language: 'sass', extensions: ['.sass'], grammar: { tokenizer: {} } },
+      ]);
+      const associations: readonly FileAssociation[] = [{ pattern: '*.sass', language: 'scss' }];
+
+      expect(languageForFileName('/ws/main.sass', undefined, associations)).toBe('scss');
+    });
+
+    it('keepsStudiosNameForALanguageItAlreadyNames', () => {
+      setContributedLanguages([
+        {
+          pluginId: 'p',
+          language: 'css',
+          extensions: [],
+          displayName: 'Cascading Style Sheets',
+          grammar: { tokenizer: {} },
+        },
+      ]);
+
+      expect(supportedLanguages()).toContainEqual({ id: 'css', name: 'CSS' });
+    });
+
+    it('givesTheEndingsBack_whenThePluginGoes', () => {
+      setContributedLanguages([
+        { pluginId: 'p', language: 'sass', extensions: ['.sass'], grammar: { tokenizer: {} } },
+      ]);
+
+      setContributedLanguages([]);
+
+      expect(languageForExtension('.sass')).toBe('scss');
+      expect(extensionForLanguage('sass')).toBe('');
     });
   });
 });

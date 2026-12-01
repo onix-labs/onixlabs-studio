@@ -65,6 +65,12 @@ export class MonacoHighlighter {
   private aliasToId: Map<string, string> | null = null;
 
   /**
+   * Holds how many languages Monaco knew when {@link aliasToId} was built: a plugin grammar can bring
+   * a language (#765), whose fences must then resolve to it.
+   */
+  private aliasLanguageCount: number = 0;
+
+  /**
    * Constructs the highlighter, kicking off the shared Monaco load so highlighting becomes available
    * shortly after the first code fence renders, even when no code-editor tab has been opened.
    */
@@ -120,12 +126,14 @@ export class MonacoHighlighter {
    * @returns Returns the alias map.
    */
   private ensureAliasMap(): Map<string, string> {
-    if (this.aliasToId !== null) {
+    const monaco: typeof MonacoApi | undefined = this.monaco.getMonaco();
+    const languages: readonly MonacoApi.languages.ILanguageExtensionPoint[] =
+      monaco?.languages.getLanguages() ?? [];
+    if (this.aliasToId !== null && languages.length === this.aliasLanguageCount) {
       return this.aliasToId;
     }
     const map: Map<string, string> = new Map<string, string>();
-    const monaco: typeof MonacoApi | undefined = this.monaco.getMonaco();
-    for (const language of monaco?.languages.getLanguages() ?? []) {
+    for (const language of languages) {
       map.set(language.id.toLowerCase(), language.id);
       for (const alias of language.aliases ?? []) {
         if (alias.length > 0) {
@@ -140,6 +148,7 @@ export class MonacoHighlighter {
     // rebuilt when Monaco becomes available.
     if (monaco !== undefined) {
       this.aliasToId = map;
+      this.aliasLanguageCount = languages.length;
       this.log.debug('MonacoHighlighter', `Built alias map with ${map.size} entries`);
     }
     return map;
