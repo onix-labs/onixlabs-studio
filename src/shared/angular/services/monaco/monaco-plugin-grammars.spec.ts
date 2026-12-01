@@ -72,6 +72,7 @@ class FakeMonaco {
 function grammar(language: string, marker: string = 'a'): ContributedGrammar {
   return {
     pluginId: 'stylesheet-grammars',
+    sideloaded: false,
     language,
     extensions: [`.${language}`],
     displayName: language.toUpperCase(),
@@ -182,12 +183,21 @@ describe('applyPluginGrammars', () => {
 });
 
 describe('core grammars against the plugin grammar validator', () => {
+  // Core's SCSS grammar is left out: its identifier, kept from Monaco's own CSS family, repeats an
+  // escape whose hex digits can be split many ways, which backtracks exponentially on a line of
+  // escapes with no colon after (#1652's second review). The lint is right to refuse it, and the
+  // grammar is fixed when it moves to a plugin.
+  it('refusesCoresScssGrammar_whoseIdentifierBacktracks', () => {
+    const json: unknown = JSON.parse(JSON.stringify(scssGrammar()));
+
+    expect(parseMonarchGrammar(json).errors[0]?.message).toContain('length can vary');
+  });
+
   it.each([
     ['asm', asmGrammar],
     ['csharp', csharpGrammar],
     ['cypher', cypherGrammar],
     ['go.mod', goModuleGrammar],
-    ['scss', scssGrammar],
     ['svelte', svelteGrammar],
     ['toml', tomlGrammar],
   ])(

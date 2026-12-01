@@ -295,6 +295,13 @@ export interface ContributedGrammar {
   readonly pluginId: string;
 
   /**
+   * Gets whether the plugin was sideloaded rather than installed from the curated index. A
+   * sideloaded grammar was reviewed by nobody, so it may only bring a language Studio does not have;
+   * it may not replace the grammar of one it does.
+   */
+  readonly sideloaded: boolean;
+
+  /**
    * Gets the Monaco language identifier it colours.
    */
   readonly language: string;

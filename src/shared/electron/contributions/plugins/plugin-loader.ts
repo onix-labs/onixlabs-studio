@@ -1,4 +1,15 @@
-import { existsSync, readdirSync, readFileSync, realpathSync, Stats, statSync } from 'node:fs';
+import {
+  closeSync,
+  constants as fsConstants,
+  existsSync,
+  fstatSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  readSync,
+  realpathSync,
+  Stats,
+} from 'node:fs';
 import * as path from 'node:path';
 import {
   ManifestAgentHarness,
@@ -1196,6 +1207,7 @@ export function toGrammars(
     }
     loaded.push({
       pluginId: manifest.id,
+      sideloaded: localRoot !== undefined,
       language: grammar.language,
       extensions: grammar.extensions,
       ...(grammar.displayName === undefined ? {} : { displayName: grammar.displayName }),
@@ -1232,81 +1244,108 @@ function refused(message: string): GrammarResult {
  */
 function readGrammarFile(root: string, relative: string): GrammarResult {
   let file: string;
-  let stats: Stats;
   try {
     const realRoot: string = realpathSync(root);
     file = realpathSync(path.join(root, relative));
     const inside: string = path.relative(realRoot, file);
-    if (inside.length === 0 || inside.startsWith('..') || path.isAbsolute(inside)) {
+    // Compared by segment: a file named `..grammar.json` is inside, `../x` is not.
+    if (inside.length === 0 || inside.split(path.sep)[0] === '..' || path.isAbsolute(inside)) {
       return refused("leads outside the plugin's payload");
     }
-    stats = statSync(file);
   } catch {
     return refused('is not there');
   }
-  if (!stats.isFile()) {
-    return refused('is not an ordinary file');
-  }
-  if (stats.size > GRAMMAR_MAX_BYTES) {
-    return refused(`is larger than ${GRAMMAR_MAX_BYTES} bytes`);
-  }
-  const key: string = `${file}\u0000${stats.mtimeMs}\u0000${stats.size}`;
-  const known: GrammarResult | undefined = checkedGrammars.get(key);
-  if (known !== undefined) {
-    return known;
-  }
-  let parsed: unknown;
+  // Opened once and checked through what was opened, so the file cannot be swapped for a link, a pipe
+  // or a device between the check and the read: no following a link at the last step, no waiting on
+  // a pipe to open, and never more read than a grammar may hold.
+  let descriptor: number;
   try {
-    parsed = JSON.parse(readFileSync(file, 'utf8'));
+    descriptor = openSync(
+      file,
+      fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0),
+    );
+  } catch {
+    return refused('is not there, or is a link');
+  }
+  try {
+    const stats: Stats = fstatSync(descriptor);
+    if (!stats.isFile()) {
+      return refused('is not an ordinary file');
+    }
+    if (stats.size > GRAMMAR_MAX_BYTES) {
+      return refused(`is larger than ${GRAMMAR_MAX_BYTES} bytes`);
+    }
+    const key: string = `${file}\u0000${stats.mtimeMs}\u0000${stats.size}`;
+    const known: GrammarResult | undefined = checkedGrammars.get(key);
+    if (known !== undefined) {
+      return known;
+    }
+    const buffer: Buffer = Buffer.alloc(GRAMMAR_MAX_BYTES + 1);
+    let length: number = 0;
+    for (;;) {
+      const read: number = readSync(descriptor, buffer, length, buffer.length - length, null);
+      if (read === 0) {
+        break;
+      }
+      length += read;
+      if (length > GRAMMAR_MAX_BYTES) {
+        return refused(`is larger than ${GRAMMAR_MAX_BYTES} bytes`);
+      }
+    }
+    const result: GrammarResult = checkGrammarText(buffer.toString('utf8', 0, length), file);
+    checkedGrammars.set(key, result);
+    return result;
   } catch (error: unknown) {
     logger.warn('PluginLoader', `Could not read ${file}`, error);
-    return refused('is not readable JSON');
+    return refused('is not readable');
+  } finally {
+    closeSync(descriptor);
   }
-  let result: GrammarResult;
-  try {
-    result = parseMonarchGrammar(parsed);
-  } catch (error: unknown) {
-    result = refused(
-      `could not be checked: ${error instanceof Error ? error.message : String(error)}`,
-    );
-  }
-  checkedGrammars.set(key, result);
-  return result;
 }
 
 /**
- * Chooses which grammar colours each language when several installed plugins contribute one for it
- * (#765), so the outcome never depends on the order plugins happened to be found in.
- *
- * A sideloaded plugin wins over one from the curated index — what the user placed themselves beats
- * what Studio fetched for them, the rule {@link mergeManifests} in `contributed.ts` already keeps — and
- * between two from the same place, the plugin whose id sorts first wins. The losers are logged.
- * @param grammars The grammars that validated, from every installed plugin.
- * @param isSideloaded Tests whether a plugin was sideloaded.
- * @returns Returns one grammar per language.
+ * Parses a grammar file's text and validates it.
+ * @param text The text.
+ * @param file The file, for the log.
+ * @returns Returns the grammar, or why it was refused.
  */
-export function chooseGrammars(
+function checkGrammarText(text: string, file: string): GrammarResult {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch (error: unknown) {
+    logger.warn('PluginLoader', `Could not parse ${file}`, error);
+    return refused('is not readable JSON');
+  }
+  try {
+    return parseMonarchGrammar(parsed);
+  } catch (error: unknown) {
+    return refused(
+      `could not be checked: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+}
+
+/**
+ * Ranks the grammars installed plugins contribute (#765), highest first, so which one colours a
+ * language never depends on the order plugins happened to be found in.
+ *
+ * A sideloaded plugin ranks above one from the curated index — what the user placed themselves beats
+ * what Studio fetched for them, the rule {@link mergeManifests} in `contributed.ts` already keeps — and
+ * between two from the same place, the plugin whose id sorts first ranks higher. Every grammar is kept:
+ * the renderer takes the highest-ranked one each language may have, once it knows which languages
+ * the editor has, since a sideloaded grammar may not replace one of those.
+ * @param grammars The grammars that validated, from every installed plugin.
+ * @returns Returns them ranked.
+ */
+export function rankGrammars(
   grammars: readonly ContributedGrammar[],
-  isSideloaded: (pluginId: string) => boolean,
 ): readonly ContributedGrammar[] {
-  const ranked: ContributedGrammar[] = [...grammars].sort(
+  return [...grammars].sort(
     (a: ContributedGrammar, b: ContributedGrammar): number =>
-      Number(!isSideloaded(a.pluginId)) - Number(!isSideloaded(b.pluginId)) ||
+      Number(!a.sideloaded) - Number(!b.sideloaded) ||
       (a.pluginId < b.pluginId ? -1 : a.pluginId > b.pluginId ? 1 : 0),
   );
-  const chosen: Map<string, ContributedGrammar> = new Map<string, ContributedGrammar>();
-  for (const grammar of ranked) {
-    const winner: ContributedGrammar | undefined = chosen.get(grammar.language);
-    if (winner !== undefined) {
-      logger.warn(
-        'PluginLoader',
-        `Ignoring the ${grammar.language} grammar of '${grammar.pluginId}': '${winner.pluginId}' already colours it`,
-      );
-      continue;
-    }
-    chosen.set(grammar.language, grammar);
-  }
-  return [...chosen.values()];
 }
 
 /**

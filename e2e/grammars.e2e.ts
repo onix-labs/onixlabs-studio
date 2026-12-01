@@ -24,7 +24,8 @@ const DEMO_INI: Record<string, unknown> = {
 };
 
 /**
- * A grammar replacing Monaco's own for Less: every word is a token no built-in grammar emits.
+ * A grammar for Less, which a sideloaded plugin may not replace: every word is a token no built-in
+ * grammar emits, so whether it took is plain.
  */
 const LESS: Record<string, unknown> = {
   tokenizer: { root: [['[a-z-]+', 'string.e2e']] },
@@ -117,13 +118,17 @@ function tokenTypes(page: Page, language: string, text: string): Promise<string[
 
 /**
  * A plugin contributing only grammars recolours the editor with no core change (#765): a language
- * Studio did not know gains a grammar, Monaco's own grammar for a language it knows is replaced, and a
- * grammar that fails validation is refused, leaving the built-in one in force.
+ * Studio did not know gains a grammar; a sideloaded plugin may not replace the grammar of a language
+ * Studio has (only a plugin from the curated index may); and a grammar that fails validation is
+ * refused, leaving the built-in one in force.
  */
 test.describe('plugin grammars (#765)', () => {
   test.use({ seedUserData: { write: seedGrammarPlugin } });
 
-  test('aGrammarOnlyPlugin_colours_replaces_andIsRefusedWhenUnsound', async ({ app, page }) => {
+  test('aGrammarOnlyPlugin_coloursANewLanguage_butMayNotReplaceOneStudioHas_andIsRefusedWhenUnsound', async ({
+    app,
+    page,
+  }) => {
     await openTabFromWelcome(app, page, 'New Code File', 'app-code-view');
     await expect(page.locator('app-code-view .monaco-editor')).toBeVisible();
 
@@ -145,7 +150,9 @@ test.describe('plugin grammars (#765)', () => {
     );
     expect(languages.find((language) => language.id === 'demo-ini')?.aliases).toEqual(['Demo INI']);
 
-    expect((await tokenTypes(page, 'less', 'mix-blend-mode'))[0]).toEqual(['string.e2e.less']);
+    // Sideloaded, so reviewed by nobody: it may bring a language, not replace Less's grammar.
+    const less: string[][] = await tokenTypes(page, 'less', 'mix-blend-mode');
+    expect(less.flat().some((type: string): boolean => type.includes('e2e'))).toBe(false);
 
     const css: string[][] = await tokenTypes(page, 'css', 'aaaa { color: red; }');
     expect(css.flat().some((type: string): boolean => type.includes('e2e'))).toBe(false);

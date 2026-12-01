@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
@@ -38,7 +39,7 @@ import {
   toTestAdapterDescriptors,
   toLiveServerDescriptors,
   toGrammars,
-  chooseGrammars,
+  rankGrammars,
   validManifests,
 } from './plugin-loader';
 import {
@@ -1900,7 +1901,13 @@ describe('grammars (#765)', () => {
     );
 
     expect(grammars).toEqual([
-      { pluginId: 'ini-grammar', language: 'ini', extensions: ['.ini'], grammar: GRAMMAR },
+      {
+        pluginId: 'ini-grammar',
+        sideloaded: false,
+        language: 'ini',
+        extensions: ['.ini'],
+        grammar: GRAMMAR,
+      },
     ]);
   });
 
@@ -1998,33 +2005,55 @@ describe('grammars (#765)', () => {
     ]);
   });
 
-  describe('chooseGrammars', () => {
+  it('readsAFileWhoseNameStartsWithTwoDots_whichIsStillInside', () => {
+    const payload: string = path.join(root, 'installed');
+    writePayloadFile(payload, '..ini.json', GRAMMAR);
+    // The manifest refuses `..` in the path it names, so the name is reached through a link.
+    symlinkSync(path.join(payload, '..ini.json'), path.join(payload, 'ini.json'));
+
+    expect(
+      toGrammars(grammarManifest({ language: 'ini', grammar: 'ini.json' }), () =>
+        stubProvisioner(payload),
+      ),
+    ).toHaveLength(1);
+  });
+
+  it('refusesAPipe_withoutWaitingOnIt', () => {
+    if (process.platform === 'win32') {
+      return;
+    }
+    const payload: string = path.join(root, 'installed');
+    mkdirSync(payload, { recursive: true });
+    execFileSync('mkfifo', [path.join(payload, 'pipe.json')]);
+
+    expect(
+      toGrammars(grammarManifest({ language: 'ini', grammar: 'pipe.json' }), () =>
+        stubProvisioner(payload),
+      ),
+    ).toEqual([]);
+  });
+
+  describe('rankGrammars', () => {
     /**
      * Builds a grammar a plugin contributes for a language.
      * @param pluginId The plugin.
-     * @param language The language.
+     * @param sideloaded Whether the plugin was sideloaded.
      * @returns Returns the grammar.
      */
-    function from(pluginId: string, language: string): ContributedGrammar {
-      return { pluginId, language, extensions: [], grammar: { tokenizer: { root: [] } } };
+    function from(pluginId: string, sideloaded: boolean = false): ContributedGrammar {
+      return {
+        pluginId,
+        sideloaded,
+        language: 'less',
+        extensions: [],
+        grammar: { tokenizer: { root: [] } },
+      };
     }
 
-    it('keepsOneGrammarPerLanguage_theFirstPluginByIdWinning', () => {
-      const chosen: readonly ContributedGrammar[] = chooseGrammars(
-        [from('zeta', 'less'), from('alpha', 'less'), from('zeta', 'css')],
-        (): boolean => false,
-      );
-
-      expect(chosen).toEqual([from('alpha', 'less'), from('zeta', 'css')]);
-    });
-
-    it('letsASideloadedPluginWin_overOneFromTheIndex', () => {
-      const chosen: readonly ContributedGrammar[] = chooseGrammars(
-        [from('alpha', 'less'), from('mine', 'less')],
-        (pluginId: string): boolean => pluginId === 'mine',
-      );
-
-      expect(chosen).toEqual([from('mine', 'less')]);
+    it('ranksSideloadedFirst_thenByPluginId_keepingEveryGrammar', () => {
+      expect(
+        rankGrammars([from('zeta'), from('alpha'), from('mine', true), from('beta', true)]),
+      ).toEqual([from('beta', true), from('mine', true), from('alpha'), from('zeta')]);
     });
   });
 });

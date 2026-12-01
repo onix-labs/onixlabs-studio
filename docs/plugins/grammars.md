@@ -31,8 +31,9 @@ reads it and refuses one that isn't sound, so nothing in it ever runs.
 ### File endings
 
 A grammar may claim an ending Studio doesn't open as anything yet, or one Studio already opens as the
-grammar's own language. It can't take an ending Studio opens as another language: a grammar-only plugin
-claiming `.ts` would take TypeScript files away from their language server. The one exception is
+grammar's own language. It can't take an ending Studio or the editor opens as another language, nor
+`.markdown`, `.mdx`, `.jsonc` or `.json5`: a grammar-only plugin claiming `.ts` would take TypeScript
+files away from their language server. The one exception is
 `.sass`, which Studio opens as SCSS only for want of an indented-Sass grammar. When two grammars claim
 the same ending, the higher-ranked one keeps it (see "Two plugins for one language" below). A refused
 claim is logged, and the grammar still loads without it. The user's file associations win over all of
@@ -85,9 +86,10 @@ What Studio checks, refusing the grammar and logging every reason at once when a
   `include`, `next`, `switchTo` or `start` names exists. No state includes itself, directly or through
   others.
 - **No rule that can loop.** A rule whose pattern can match without consuming anything (an empty
-  pattern, `a*`, a lookahead, `$`), or whose token is `@rematch`, may only stay where it is or `@pop`,
-  `@popall` or `@push`. It may not `switchTo` or go `next` to a named state: two such rules can send
-  each other back and forth for ever.
+  pattern, `a*`, a lookahead, `$`, a `$S2` that can be empty), or whose token is `@rematch`, may only
+  stay where it is or `@pop`, `@popall` or `@push`. It may not `switchTo` or go `next` to a named state:
+  two such rules can send each other back and forth for ever. A `goBack` must step back less than the
+  rule's pattern always matches, since Monarch judges progress by the match, not by the position.
 - **Case patterns don't read the document as a regular expression.** A `~` or `!~` guard may not use
   `$#`, `$1`, `$S2` or `$@name`: Monarch fills those in from the line, unescaped. `$$` (a literal `$`)
   and a plain `$` anchor are fine.
@@ -98,13 +100,24 @@ What Studio checks, refusing the grammar and logging every reason at once when a
     can't match it, as the `.` in `(\w+\.)*`;
   - repeating alternatives that can begin with the same character: `(a|aa)+$`, `(\w|\d)+;`;
   - back-references (`\1`, `\k<name>`);
-  - a quantified group repeated by a count over 10: `(a+){30}`;
-  - three or more unbounded repetitions in a row over the same characters: `\w*\w*\w*!`.
+  - repeating a part whose length can vary with nothing fixed between the repetitions:
+    `(?:aa?)*$`, `(?:a{1,3})*$`;
+  - a quantified group repeated by a count over 10 (`(a+){30}`), or counted repetitions nested so
+    that their counts multiply past 100;
+  - unbounded repetitions in a row where the second can begin with what the first takes: `\w*\w*!`,
+    including through groups (`(?:\w*)(?:\w*)!`) and `@attribute` references;
+  - a group syntax the lint can't read (anything after `(?` other than `:`, a lookaround, a name or a
+    modifier group such as `(?i:…)`).
+
+  Characters the lint can't place, such as letters outside Latin, are taken to overlap everything,
+  which only ever refuses more.
 
   A repetition that ends the pattern and needs at most one round is allowed, because Monarch keeps the
   first match and nothing after it can fail. This is a lint that blocks known shapes, **not a
   guarantee**: a pattern it passes can still be slow on some line. Real isolation, tokenizing in a
-  worker, is later work. Studio can't lower Monaco's tokenization line limit for plugin languages alone
+  worker, is later work. The lint is strict enough to refuse core's own SCSS grammar (inherited from
+  Monaco's CSS family), whose identifier backtracks exponentially on a line of `\aaaaaa` escapes; that
+  grammar gets fixed when it moves to a plugin. Studio can't lower Monaco's tokenization line limit for plugin languages alone
   (Monaco only offers it for every language at once), so that limit stays at Monaco's 20,000 characters.
 
 - **Bounded sizes**: at most 256 states, 8,192 rules counted with every `include` expanded (an include
@@ -124,7 +137,9 @@ default text colour.
 
 ## How Studio uses it
 
-- An installed grammar **replaces** Monaco's built-in grammar, and Studio's own, for its language.
+- An installed grammar from the **curated index** may replace Monaco's built-in grammar, and Studio's
+  own, for its language. A **sideloaded** plugin's grammar, which nobody reviewed, may only bring a
+  language Studio doesn't have; one for a language Studio has is refused and logged.
   Uninstalling the plugin hands the language back: Studio's own grammar at once; Monaco's built-in one
   in windows opened afterwards, or after a restart, since registering the plugin grammar replaces the
   built-in grammar's loader in that window.

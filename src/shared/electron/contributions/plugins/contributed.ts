@@ -25,7 +25,7 @@ import {
   toTestAdapterDescriptors,
   toLiveServerDescriptors,
   toGrammars,
-  chooseGrammars,
+  rankGrammars,
 } from './plugin-loader';
 import { sideloadedDirectories, sideloadedManifests } from './sideloaded';
 import { DecoderDescriptor } from '../../decoders/decoder-descriptor';
@@ -291,7 +291,7 @@ export function contributedLiveServers(
 
 /**
  * Gets the syntax grammars installed contributed plugins provide (#765), read from their payloads and
- * validated, one per language.
+ * validated, ranked highest first.
  *
  * Read afresh on every call rather than cached, so an install or a removal changes what the renderer
  * is given next without a restart.
@@ -299,11 +299,10 @@ export function contributedLiveServers(
  */
 export function contributedGrammars(): readonly ContributedGrammar[] {
   const local: ReadonlyMap<string, string> = sideloadedDirectories();
-  return chooseGrammars(
+  return rankGrammars(
     contributedManifests().flatMap((manifest): readonly ContributedGrammar[] =>
       toGrammars(manifest, payloadProvisioner, local.get(manifest.id), installedVersion),
     ),
-    (pluginId: string): boolean => local.has(pluginId),
   );
 }
 

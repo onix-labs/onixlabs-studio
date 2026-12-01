@@ -201,6 +201,7 @@ describe('PluginsContribution', () => {
     activate();
     const less: ContributedGrammar = {
       pluginId: 'stylesheet-grammars',
+      sideloaded: false,
       language: 'less',
       extensions: ['.less'],
       grammar: { tokenizer: { root: [] } },

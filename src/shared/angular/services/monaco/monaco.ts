@@ -29,6 +29,7 @@ import {
   setContributedLanguages,
   supportedLanguages,
   type ContributedLanguages,
+  type EditorLanguages,
 } from './monaco-languages';
 import { fileAssociations } from './file-associations';
 import {
@@ -411,6 +412,13 @@ export class Monaco {
   private acceptedGrammars: readonly ContributedGrammar[] = [];
 
   /**
+   * Holds what the editor knew before any plugin grammar — its languages and their endings — read
+   * from the first Monaco instance to load, or undefined before one has. Plugin grammars are only
+   * taken once it is known, since which ones a plugin may claim depends on it.
+   */
+  private editorLanguages: EditorLanguages | undefined;
+
+  /**
    * Holds, per Monaco instance, the plugin grammars registered with it, by language.
    */
   private readonly appliedGrammars: WeakMap<typeof MonacoApi, Map<string, AppliedGrammar>> =
@@ -479,11 +487,9 @@ export class Monaco {
     });
     // An installed or removed grammar recolours every window's editors at once (#765).
     effect((): void => {
-      const grammars: readonly ContributedGrammar[] = this.pluginGrammars.grammars();
+      this.pluginGrammars.grammars();
       untracked((): void => {
-        const languages: ContributedLanguages = setContributedLanguages(grammars);
-        languages.refusals.forEach((refusal: string): void => this.log.warn('Monaco', refusal));
-        this.acceptedGrammars = languages.grammars;
+        this.takeGrammars();
         if (window.monaco !== undefined) {
           this.applyGrammars(window.monaco, undefined);
         }
@@ -942,6 +948,7 @@ export class Monaco {
     registerTomlLanguage(window.monaco);
     registerSvelteLanguage(window.monaco);
     if (window.monaco !== undefined) {
+      this.noteEditorLanguages(window.monaco);
       this.applyGrammars(window.monaco, undefined);
     }
     registerDocCommentRules(window.monaco);
@@ -1222,6 +1229,45 @@ export class Monaco {
   }
 
   /**
+   * Reads what the editor knows before any plugin grammar, from the first instance to load, and takes
+   * the installed grammars against it.
+   * @param monaco The instance, with core's own languages registered and no plugin grammar yet.
+   */
+  private noteEditorLanguages(monaco: typeof MonacoApi): void {
+    if (this.editorLanguages !== undefined) {
+      return;
+    }
+    const endings: Map<string, string> = new Map<string, string>();
+    const ids: Set<string> = new Set<string>();
+    for (const language of monaco.languages.getLanguages()) {
+      ids.add(language.id);
+      for (const extension of language.extensions ?? []) {
+        if (!endings.has(extension.toLowerCase())) {
+          endings.set(extension.toLowerCase(), language.id);
+        }
+      }
+    }
+    this.editorLanguages = { endings, ids };
+    this.takeGrammars();
+  }
+
+  /**
+   * Takes the installed grammars into the language tables, keeping only what each may claim, once
+   * the editor's own languages are known.
+   */
+  private takeGrammars(): void {
+    if (this.editorLanguages === undefined) {
+      return;
+    }
+    const languages: ContributedLanguages = setContributedLanguages(
+      this.pluginGrammars.grammars(),
+      this.editorLanguages,
+    );
+    languages.refusals.forEach((refusal: string): void => this.log.warn('Monaco', refusal));
+    this.acceptedGrammars = languages.grammars;
+  }
+
+  /**
    * Brings an instance's plugin grammars in line with the ones installed now (#765).
    * @param monaco The instance.
    * @param realm The window it was loaded into, when it is not the main one.
@@ -1279,6 +1325,7 @@ export class Monaco {
       registerGoModuleLanguages(monaco, target);
       registerTomlLanguage(monaco, target);
       registerSvelteLanguage(monaco, target);
+      this.noteEditorLanguages(monaco);
       this.applyGrammars(monaco, target);
       registerDocCommentRules(monaco);
       this.foldingRefreshers.push(

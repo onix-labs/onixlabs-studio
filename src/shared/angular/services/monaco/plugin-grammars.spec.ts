@@ -11,6 +11,7 @@ import { PluginGrammars } from './plugin-grammars';
 function grammar(language: string): ContributedGrammar {
   return {
     pluginId: 'stylesheet-grammars',
+    sideloaded: false,
     language,
     extensions: [],
     grammar: { tokenizer: { root: [] } },

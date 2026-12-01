@@ -197,6 +197,33 @@ let contributedNames: ReadonlyMap<string, string> = new Map<string, string>();
 const RECLAIMABLE_EXTENSIONS: ReadonlySet<string> = new Set<string>(['.sass']);
 
 /**
+ * Endings a grammar may not take for another language although Studio's own table does not name them,
+ * because the editor or the wider world reads them as these languages.
+ */
+const PROTECTED_EXTENSIONS: Readonly<Record<string, string>> = {
+  '.markdown': 'markdown',
+  '.mdx': 'markdown',
+  '.jsonc': 'json',
+  '.json5': 'json',
+};
+
+/**
+ * What the editor itself knows before any plugin grammar: the endings each of its languages claims,
+ * and the languages it has. Read from Monaco once it has loaded, after core's own languages.
+ */
+export interface EditorLanguages {
+  /**
+   * Gets the language each ending opens as in the editor.
+   */
+  readonly endings: ReadonlyMap<string, string>;
+
+  /**
+   * Gets the editor's own language ids.
+   */
+  readonly ids: ReadonlySet<string>;
+}
+
+/**
  * The installed grammars as Studio takes them: each with only the file endings it was allowed to
  * claim, and why the others were refused.
  */
@@ -219,48 +246,93 @@ export interface ContributedLanguages {
  * The grammars come ranked, highest first, so the first to claim an ending keeps it. An ending Studio
  * already opens as another language is refused, unless it is one Studio only opens that way for want
  * of a grammar.
+ * A sideloaded plugin's grammar, which nobody reviewed, may only bring a language Studio does not
+ * have; one for a language Studio has is refused whole. Of the rest, the highest-ranked grammar for a
+ * language colours it.
  * @param grammars The installed grammars, highest-ranked first.
+ * @param editor What the editor knows before any plugin grammar, once it has loaded.
  * @returns Returns the grammars with only the endings they may claim, and the refusals.
  */
 export function setContributedLanguages(
   grammars: readonly ContributedGrammar[],
+  editor: EditorLanguages = { endings: new Map<string, string>(), ids: new Set<string>() },
 ): ContributedLanguages {
   const extensions: Map<string, string> = new Map<string, string>();
   const names: Map<string, string> = new Map<string, string>();
   const refusals: string[] = [];
-  const accepted: ContributedGrammar[] = grammars.map(
-    (grammar: ContributedGrammar): ContributedGrammar => {
-      const kept: string[] = [];
-      for (const raw of grammar.extensions) {
-        const extension: string = raw.toLowerCase();
-        const builtIn: string | undefined = EXTENSION_TO_LANGUAGE[extension];
-        const claimed: string | undefined = extensions.get(extension);
-        if (claimed !== undefined) {
-          refusals.push(
-            `'${grammar.pluginId}' cannot claim ${extension} for ${grammar.language}: a higher-ranked grammar claims it for ${claimed}`,
-          );
-        } else if (
-          builtIn !== undefined &&
-          builtIn !== grammar.language &&
-          !RECLAIMABLE_EXTENSIONS.has(extension)
-        ) {
-          refusals.push(
-            `'${grammar.pluginId}' cannot claim ${extension} for ${grammar.language}: Studio opens it as ${builtIn}`,
-          );
-        } else {
-          extensions.set(extension, grammar.language);
-          kept.push(extension);
-        }
-      }
-      if (grammar.displayName !== undefined && LANGUAGE_NAMES[grammar.language] === undefined) {
-        names.set(grammar.language, grammar.displayName);
-      }
-      return { ...grammar, extensions: kept };
-    },
-  );
+  const own: ReadonlySet<string> = new Set<string>([
+    ...editor.ids,
+    ...Object.values(EXTENSION_TO_LANGUAGE),
+    ...Object.values(FILENAME_TO_LANGUAGE),
+    ...Object.keys(LANGUAGE_NAMES),
+  ]);
+  const accepted: ContributedGrammar[] = [];
+  for (const grammar of grammars) {
+    if (grammar.sideloaded && own.has(grammar.language)) {
+      refusals.push(
+        `'${grammar.pluginId}' is sideloaded, so it cannot replace the grammar of ${grammar.language}, a language Studio already has; only a plugin from the curated index can`,
+      );
+      continue;
+    }
+    const colouring: ContributedGrammar | undefined = accepted.find(
+      (other: ContributedGrammar): boolean => other.language === grammar.language,
+    );
+    if (colouring !== undefined) {
+      refusals.push(
+        `'${grammar.pluginId}' does not colour ${grammar.language}: the higher-ranked '${colouring.pluginId}' does`,
+      );
+      continue;
+    }
+    accepted.push(claimEndings(grammar, extensions, refusals, editor.endings));
+    if (grammar.displayName !== undefined && LANGUAGE_NAMES[grammar.language] === undefined) {
+      names.set(grammar.language, grammar.displayName);
+    }
+  }
   contributedExtensions = extensions;
   contributedNames = names;
   return { grammars: accepted, refusals };
+}
+
+/**
+ * Gives a grammar the file endings it may claim, recording them as claimed.
+ * @param grammar The grammar.
+ * @param extensions The endings claimed so far, by higher-ranked grammars; added to.
+ * @param refusals The refusals so far; added to.
+ * @param editorEndings The endings the editor itself opens as a language.
+ * @returns Returns the grammar with only the endings it may claim.
+ */
+function claimEndings(
+  grammar: ContributedGrammar,
+  extensions: Map<string, string>,
+  refusals: string[],
+  editorEndings: ReadonlyMap<string, string>,
+): ContributedGrammar {
+  const kept: string[] = [];
+  for (const raw of grammar.extensions) {
+    const extension: string = raw.toLowerCase();
+    const builtIn: string | undefined =
+      EXTENSION_TO_LANGUAGE[extension] ??
+      PROTECTED_EXTENSIONS[extension] ??
+      editorEndings.get(extension);
+    const claimed: string | undefined = extensions.get(extension);
+    if (claimed !== undefined) {
+      refusals.push(
+        `'${grammar.pluginId}' cannot claim ${extension} for ${grammar.language}: a higher-ranked grammar claims it for ${claimed}`,
+      );
+    } else if (
+      builtIn !== undefined &&
+      builtIn !== grammar.language &&
+      !RECLAIMABLE_EXTENSIONS.has(extension)
+    ) {
+      refusals.push(
+        `'${grammar.pluginId}' cannot claim ${extension} for ${grammar.language}: Studio opens it as ${builtIn}`,
+      );
+    } else {
+      extensions.set(extension, grammar.language);
+      kept.push(extension);
+    }
+  }
+  return { ...grammar, extensions: kept };
 }
 
 /**

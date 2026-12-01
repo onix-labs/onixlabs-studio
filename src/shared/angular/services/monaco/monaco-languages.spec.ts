@@ -1,5 +1,6 @@
 import {
   ContributedLanguages,
+  EditorLanguages,
   extensionForLanguage,
   LanguageInfo,
   languageForExtension,
@@ -214,6 +215,7 @@ describe('monaco-languages', () => {
       setContributedLanguages([
         {
           pluginId: 'sass-grammar',
+          sideloaded: false,
           language: 'sass',
           extensions: ['.sass'],
           displayName: 'Sass',
@@ -230,11 +232,18 @@ describe('monaco-languages', () => {
       const taken: ContributedLanguages = setContributedLanguages([
         {
           pluginId: 'p',
+          sideloaded: false,
           language: 'evil',
           extensions: ['.ts', '.evil'],
           grammar: { tokenizer: {} },
         },
-        { pluginId: 'q', language: 'less', extensions: ['.less'], grammar: { tokenizer: {} } },
+        {
+          pluginId: 'q',
+          sideloaded: false,
+          language: 'less',
+          extensions: ['.less'],
+          grammar: { tokenizer: {} },
+        },
       ]);
 
       expect(languageForExtension('.ts')).toBe('typescript');
@@ -247,10 +256,122 @@ describe('monaco-languages', () => {
       ]);
     });
 
+    it('refusesASideloadedGrammarForALanguageStudioHas_butTakesOneFromTheIndex', () => {
+      const editor: EditorLanguages = {
+        endings: new Map<string, string>(),
+        ids: new Set(['less']),
+      };
+
+      const taken: ContributedLanguages = setContributedLanguages(
+        [
+          {
+            pluginId: 'mine',
+            sideloaded: true,
+            language: 'less',
+            extensions: [],
+            grammar: { tokenizer: {} },
+          },
+          {
+            pluginId: 'mine',
+            sideloaded: true,
+            language: 'typescript',
+            extensions: [],
+            grammar: { tokenizer: {} },
+          },
+          {
+            pluginId: 'mine',
+            sideloaded: true,
+            language: 'demo',
+            extensions: ['.demo'],
+            grammar: { tokenizer: {} },
+          },
+          {
+            pluginId: 'index',
+            sideloaded: false,
+            language: 'css',
+            extensions: [],
+            grammar: { tokenizer: {} },
+          },
+        ],
+        editor,
+      );
+
+      expect(taken.grammars.map((grammar: ContributedGrammar): string => grammar.language)).toEqual(
+        ['demo', 'css'],
+      );
+      expect(taken.refusals).toHaveLength(2);
+    });
+
+    it('letsTheIndexGrammarColourALanguage_whenAHigherRankedSideloadedOneMayNot', () => {
+      const taken: ContributedLanguages = setContributedLanguages([
+        {
+          pluginId: 'mine',
+          sideloaded: true,
+          language: 'css',
+          extensions: [],
+          grammar: { tokenizer: {} },
+        },
+        {
+          pluginId: 'index',
+          sideloaded: false,
+          language: 'css',
+          extensions: [],
+          grammar: { tokenizer: {} },
+        },
+        {
+          pluginId: 'other',
+          sideloaded: false,
+          language: 'css',
+          extensions: [],
+          grammar: { tokenizer: {} },
+        },
+      ]);
+
+      expect(taken.grammars.map((grammar: ContributedGrammar): string => grammar.pluginId)).toEqual(
+        ['index'],
+      );
+      expect(taken.refusals).toHaveLength(2);
+    });
+
+    it('protectsEndingsTheEditorOrTheWorldReadsAsALanguage', () => {
+      const editor: EditorLanguages = {
+        endings: new Map<string, string>([['.mdown', 'markdown']]),
+        ids: new Set<string>(),
+      };
+
+      const taken: ContributedLanguages = setContributedLanguages(
+        [
+          {
+            pluginId: 'p',
+            sideloaded: false,
+            language: 'evil',
+            extensions: ['.markdown', '.mdx', '.jsonc', '.mdown', '.evil'],
+            grammar: { tokenizer: {} },
+          },
+        ],
+        editor,
+      );
+
+      expect(taken.grammars[0]?.extensions).toEqual(['.evil']);
+      expect(taken.refusals).toHaveLength(4);
+    });
+
     it('letsTheHigherRankedGrammarKeepAnEndingTwoClaim', () => {
       const taken: ContributedLanguages = setContributedLanguages([
-        { pluginId: 'first', language: 'one', extensions: ['.x'], grammar: { tokenizer: {} } },
-        { pluginId: 'second', language: 'two', extensions: ['.x'], grammar: { tokenizer: {} } },
+        {
+          pluginId: 'first',
+          sideloaded: false,
+          language: 'one',
+          extensions: ['.x'],
+          grammar: { tokenizer: {} },
+        },
+        {
+          pluginId: 'second',
+          sideloaded: false,
+          language: 'two',
+          extensions: ['.x'],
+          grammar: { tokenizer: {} },
+        },
       ]);
 
       expect(languageForExtension('.x')).toBe('one');
@@ -259,7 +380,13 @@ describe('monaco-languages', () => {
 
     it('leavesTheUsersAssociationsFirst', () => {
       setContributedLanguages([
-        { pluginId: 'p', language: 'sass', extensions: ['.sass'], grammar: { tokenizer: {} } },
+        {
+          pluginId: 'p',
+          sideloaded: false,
+          language: 'sass',
+          extensions: ['.sass'],
+          grammar: { tokenizer: {} },
+        },
       ]);
       const associations: readonly FileAssociation[] = [{ pattern: '*.sass', language: 'scss' }];
 
@@ -270,6 +397,7 @@ describe('monaco-languages', () => {
       setContributedLanguages([
         {
           pluginId: 'p',
+          sideloaded: false,
           language: 'css',
           extensions: [],
           displayName: 'Cascading Style Sheets',
@@ -282,7 +410,13 @@ describe('monaco-languages', () => {
 
     it('givesTheEndingsBack_whenThePluginGoes', () => {
       setContributedLanguages([
-        { pluginId: 'p', language: 'sass', extensions: ['.sass'], grammar: { tokenizer: {} } },
+        {
+          pluginId: 'p',
+          sideloaded: false,
+          language: 'sass',
+          extensions: ['.sass'],
+          grammar: { tokenizer: {} },
+        },
       ]);
 
       setContributedLanguages([]);
