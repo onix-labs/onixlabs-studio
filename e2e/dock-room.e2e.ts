@@ -1,28 +1,6 @@
 import { ElectronApplication, Locator, Page } from '@playwright/test';
 import { expect, test } from './fixtures';
-import { MOD, modalWindow, openTabFromWelcome, ribbonButton } from './helpers';
-
-/**
- * Where an element is on the page.
- */
-type Box = NonNullable<Awaited<ReturnType<Locator['boundingBox']>>>;
-
-/**
- * Sizes the main window.
- * @param app The launched application.
- * @param page The main application window.
- * @param width The width, in pixels.
- */
-async function setWidth(app: ElectronApplication, page: Page, width: number): Promise<void> {
-  await app.evaluate(({ BrowserWindow }, value: number): void => {
-    const window: Electron.BrowserWindow | undefined = BrowserWindow.getAllWindows().find(
-      (candidate: Electron.BrowserWindow): boolean => candidate.isVisible(),
-    );
-    window?.setMinimumSize(300, 300);
-    window?.setSize(value, 800);
-  }, width);
-  await expect.poll((): Promise<number> => page.evaluate((): number => innerWidth)).toBe(width);
-}
+import { Box, MOD, modalWindow, openTabFromWelcome, ribbonButton, setWidth } from './helpers';
 
 /**
  * Toggles a panel from the ribbon.

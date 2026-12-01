@@ -713,6 +713,21 @@ describe('Documents, with files on disk (#1236)', () => {
     unregister();
   });
 
+  it('ownSaveEchoingBack_doesNotAskTheEditorForPendingEdits (#1596)', () => {
+    // Asking makes the markdown editor commit an open diagram's text, which closes it mid-typing; a
+    // change that is no change has no reason to.
+    const tab: Tab = documents.openFileInfo(SAMPLE_FILE, 'markdown');
+    let asked: number = 0;
+    const unregister: () => void = documents.registerPendingEdits(tab.id, (): void => {
+      asked += 1;
+    });
+
+    watchers.get(SAMPLE_FILE.path)?.({ ...SAMPLE_FILE });
+
+    expect(asked).toBe(0);
+    unregister();
+  });
+
   it('registerPendingEdits_unregistered_isNoLongerAsked', () => {
     const tab: Tab = documents.openFileInfo(SAMPLE_FILE, 'markdown');
     let asked: number = 0;
@@ -905,6 +920,21 @@ describe('Documents, in an encoding (#1236)', () => {
     expect(document?.content()).toBe('naÃ¯ve');
     expect(document?.dirty()).toBe(false);
     expect(document?.encoding()).toBe('iso88591');
+  });
+
+  it('reopenWithEncoding_asksTheEditorForPendingEditsFirst (#1596)', async () => {
+    const tab: Tab = documents.openFileInfo({ ...SAMPLE_FILE, encoding: 'utf8' }, 'markdown');
+    let asked: number = 0;
+    const unregister: () => void = documents.registerPendingEdits(tab.id, (): void => {
+      asked += 1;
+    });
+    onDisk = { ...SAMPLE_FILE, content: 'naÃ¯ve', encoding: 'iso88591', hasBom: false };
+
+    await documents.reopenWithEncoding(tab.id, 'iso88591');
+
+    expect(asked).toBe(1);
+    expect(documents.get(tab.id)?.content()).toBe('naÃ¯ve');
+    unregister();
   });
 });
 

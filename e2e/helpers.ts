@@ -237,3 +237,25 @@ export function documentTab(page: Page, fileName: string): Locator {
     has: page.locator('.dock-tab__label', { hasText: fileName }),
   });
 }
+
+/**
+ * Where an element is on the page.
+ */
+export type Box = NonNullable<Awaited<ReturnType<Locator['boundingBox']>>>;
+
+/**
+ * Sizes the main window, allowing it narrower than its usual least width.
+ * @param app The launched application.
+ * @param page The main application window.
+ * @param width The width, in pixels.
+ */
+export async function setWidth(app: ElectronApplication, page: Page, width: number): Promise<void> {
+  await app.evaluate(({ BrowserWindow }, value: number): void => {
+    const window: Electron.BrowserWindow | undefined = BrowserWindow.getAllWindows().find(
+      (candidate: Electron.BrowserWindow): boolean => candidate.isVisible(),
+    );
+    window?.setMinimumSize(300, 300);
+    window?.setSize(value, 800);
+  }, width);
+  await expect.poll((): Promise<number> => page.evaluate((): number => innerWidth)).toBe(width);
+}

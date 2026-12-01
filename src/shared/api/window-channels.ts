@@ -33,6 +33,14 @@ export enum WindowChannel {
   IsMaximized = 'window:is-maximized',
 
   /**
+   * Names the window the named modal window was placed over instead of the window that raised it —
+   * the welcome screen standing in for a hidden main window, or the Studio window the user is in
+   * (renderer→main, invoke; resolves that window's name, or null when the modal sits over the window
+   * that raised it).
+   */
+  ModalStandIn = 'window:modal-stand-in',
+
+  /**
    * Sets whether the requesting window may be moved by dragging its draggable regions
    * (renderer→main, send).
    */

@@ -250,6 +250,11 @@ class MonacoCodeBlockView implements NodeView {
   private placeholderRequest: number = 0;
 
   /**
+   * Stops the highlighter telling this fence its placeholder's colours have gone stale.
+   */
+  private readonly stopRecolour: () => void;
+
+  /**
    * Constructs the node view.
    * @param node The code-block node.
    * @param view The editor view.
@@ -306,6 +311,13 @@ class MonacoCodeBlockView implements NodeView {
     this.dom.appendChild(this.body);
 
     this.renderPlaceholder();
+    // A new light/dark mode or syntax colour theme (#1003) leaves the placeholder's colours stale; a
+    // mounted editor follows the theme by itself.
+    this.stopRecolour = deps.highlighter.onRecolour((): void => {
+      if (this.editor === null) {
+        this.recolourPlaceholder();
+      }
+    });
   }
 
   /**
@@ -420,6 +432,7 @@ class MonacoCodeBlockView implements NodeView {
    * Tears the view down, releasing the editor and any timers.
    */
   public destroy(): void {
+    this.stopRecolour();
     this.cancelTeardown();
     this.disposeEditor();
   }
@@ -445,6 +458,30 @@ class MonacoCodeBlockView implements NodeView {
     if (placeholder !== null) {
       this.applyCodeFont(placeholder);
     }
+    this.colourPlaceholder(code, request);
+  }
+
+  /**
+   * Colours the placeholder afresh after a change of theme or mode, keeping the stale colours showing
+   * until the new ones arrive rather than dropping back to plain text first, so a page of fences does
+   * not flash. A fence showing its equation has no colours to refresh.
+   */
+  private recolourPlaceholder(): void {
+    const code: string = this.node.textContent;
+    if (this.showsEquation(code)) {
+      return;
+    }
+    this.colourPlaceholder(code, ++this.placeholderRequest);
+  }
+
+  /**
+   * Colorizes the code and puts the result into the placeholder, unless a later render or recolour has
+   * superseded the request, an editor has since mounted, or the colorizer had nothing to give.
+   * @param code The fence's code.
+   * @param request The request identity guarding against stale results.
+   */
+  private colourPlaceholder(code: string, request: number): void {
+    const numbered: boolean = this.deps.lineNumbers === true;
     void this.deps.highlighter
       .colorize(code, this.languageAttr())
       .then((html: string): void => {
