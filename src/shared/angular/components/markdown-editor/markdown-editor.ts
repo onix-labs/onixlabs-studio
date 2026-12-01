@@ -1374,13 +1374,13 @@ export class MarkdownEditor implements AfterViewInit, OnChanges, OnDestroy {
   }
 
   /**
-   * Normalises a serialisation's trailing blank lines to a single newline, so two serialisations can
-   * be compared for edits that markdown can actually represent.
+   * Normalises a serialisation's trailing blank lines to a single line ending, so two serialisations
+   * can be compared for edits that markdown can actually represent. A CRLF file's are CRLF.
    * @param markdown The serialised markdown.
-   * @returns Returns the markdown with trailing newlines collapsed.
+   * @returns Returns the markdown with trailing line endings collapsed.
    */
   private withoutTrailingBlank(markdown: string): string {
-    return markdown.replace(/\n+$/, '\n');
+    return markdown.replace(/(?:\r?\n)+$/, '\n');
   }
 
   /**

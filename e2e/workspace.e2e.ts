@@ -60,11 +60,13 @@ function editorLine(page: Page, text: string): Locator {
 }
 
 /**
- * Measures an element, failing the test when it is not laid out.
+ * Measures an element, failing the test when it is not laid out. Waits for it to show first: an editor
+ * that has just opened may still be laying out its margins as its text appears.
  * @param locator The element.
  * @returns Returns its box.
  */
 async function boxOf(locator: Locator): Promise<Box> {
+  await expect(locator).toBeVisible();
   const box: Box | null = await locator.boundingBox();
   if (box === null) {
     throw new Error('The element is not laid out');

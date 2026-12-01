@@ -454,6 +454,28 @@ app-markdown-editor .milkdown .ProseMirror {
     corner-shape: var(--app-corner-shape, squircle);
   }
 
+  // Front matter (#1608): the settings at the top of a file, kept quiet (small, monospace, muted) so
+  // it reads as the file's metadata rather than its content. Edited in place like any text.
+  pre.front-matter {
+    margin-block: 0 1em;
+    padding-block: 0.5rem;
+    padding-inline: 0.75rem;
+    border-inline-start: 2px solid var(--crepe-color-outline);
+    background: transparent;
+    color: var(--crepe-color-on-surface-variant);
+    font-family: var(--crepe-font-code);
+    font-size: 0.85em;
+    white-space: pre-wrap;
+
+    code {
+      padding: 0;
+      border: 0;
+      background: none;
+      color: inherit;
+      font: inherit;
+    }
+  }
+
   .html-image-block {
     margin: 1em 0;
 

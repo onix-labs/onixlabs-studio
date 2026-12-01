@@ -92,6 +92,11 @@ const ALERT_ICONS: Record<AlertType, Icon> = {
 interface AlertBlockNode {
   type: 'alertBlock';
   alertType: AlertType;
+  /**
+   * Whether the body starts on the line straight after the marker (`> [!NOTE]` then `> body`),
+   * rather than after a blank quote line.
+   */
+  compact: boolean;
   children: RootContent[];
 }
 
@@ -196,6 +201,7 @@ export const remarkGithubAlert: $Remark<'remarkGithubAlert', undefined> = $remar
           const alertNode: AlertBlockNode = {
             type: 'alertBlock',
             alertType,
+            compact: remainingText.length === FIRST_INDEX && bodyChildren.length > FIRST_INDEX,
             children: newContent,
           };
 
@@ -217,6 +223,7 @@ export const alertBlockNode: $Node = $node('alert_block', (): NodeSchema => ({
   defining: true,
   attrs: {
     alertType: { default: 'note' },
+    compact: { default: false },
   },
   parseDOM: [
     {
@@ -253,7 +260,7 @@ export const alertBlockNode: $Node = $node('alert_block', (): NodeSchema => ({
     match: (node: MarkdownNode): boolean => node.type === 'alertBlock',
     runner: (state: ParserState, node: MarkdownNode, type: NodeType): void => {
       const alertNode: AlertBlockNode = node as unknown as AlertBlockNode;
-      state.openNode(type, { alertType: alertNode.alertType });
+      state.openNode(type, { alertType: alertNode.alertType, compact: alertNode.compact });
 
       // Process children
       if (alertNode.children && alertNode.children.length > FIRST_INDEX) {
@@ -277,16 +284,28 @@ export const alertBlockNode: $Node = $node('alert_block', (): NodeSchema => ({
       // Open a blockquote
       state.openNode('blockquote');
 
-      // Add the alert marker as the first paragraph. Emitted as a raw html node: a text node would
-      // have its bracket escaped by the stringifier (`\[!NOTE]`), which GitHub renders as literal
-      // text instead of an alert.
+      // The marker is emitted as a raw html node: a text node would have its bracket escaped by the
+      // stringifier (`\[!NOTE]`), which GitHub renders as literal text instead of an alert. An alert
+      // written with its body on the next line is written back that way, the marker sharing the
+      // first paragraph (#1608); otherwise the marker is a paragraph of its own.
+      const marker: string = `[!${alertType}]`;
+      const first: ProseMirrorNode | null = node.firstChild;
+      const compact: boolean =
+        node.attrs['compact'] === true &&
+        first?.type.name === 'paragraph' &&
+        first.content.size > FIRST_INDEX;
       state.openNode('paragraph');
-      state.addNode('html', undefined, `[!${alertType}]`);
+      state.addNode('html', undefined, compact ? `${marker}\n` : marker);
+      if (compact && first !== null) {
+        state.next(first.content);
+      }
       state.closeNode();
 
       // Add the content
-      node.content.forEach((child: ProseMirrorNode): void => {
-        state.next(child);
+      node.content.forEach((child: ProseMirrorNode, _offset: number, index: number): void => {
+        if (!compact || index > FIRST_INDEX) {
+          state.next(child);
+        }
       });
 
       state.closeNode();

@@ -955,6 +955,10 @@ export class Documents implements UnsavedWorkSource {
    * @returns Returns true when every dirty document was saved (false when any failed or was cancelled).
    */
   public async saveAll(): Promise<boolean> {
+    // First, so a document whose only edit is typing not yet reported counts as edited.
+    for (const flush of [...this.pendingEdits.values()]) {
+      flush();
+    }
     let saved: boolean = true;
     for (const document of this.dirtyDocuments()) {
       if (!(await this.save(document.id))) {
@@ -1012,6 +1016,9 @@ export class Documents implements UnsavedWorkSource {
       this.log.debug('Documents', `Not saving read-only '${entry.fileName()}'`, id);
       return false;
     }
+    // Typing the editor has not reported yet (the markdown editor waits 200 ms) is part of what is
+    // saved: a save straight after a keystroke would otherwise write the text without it (#1608).
+    this.pendingEdits.get(id)?.();
     const filePath: string | null = entry.filePath();
     if (filePath === null) {
       return this.saveAs(id);
@@ -1045,6 +1052,7 @@ export class Documents implements UnsavedWorkSource {
     if (entry === undefined || entry.readOnly()) {
       return false;
     }
+    this.pendingEdits.get(id)?.();
     const suggested: string = entry.filePath() ?? this.suggestedFileName(entry);
     const targetPath: string | null = await this.fileSystem.saveDialog(suggested);
     if (targetPath === null) {
