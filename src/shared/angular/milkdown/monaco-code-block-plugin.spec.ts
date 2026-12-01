@@ -170,6 +170,8 @@ class FakeEditor {
   public blurListener: (() => void) | null = null;
   public sizeListener: (() => void) | null = null;
   public keyListener: ((event: FakeKey) => void) | null = null;
+  public focusListener: (() => void) | null = null;
+  public caretListener: (() => void) | null = null;
   public readonly surface: HTMLTextAreaElement;
 
   public constructor(
@@ -190,10 +192,12 @@ class FakeEditor {
 
   public setSelection(range: FakeRange): void {
     this.selection = new FakeSelection(range.from, range.to);
+    this.caretListener?.();
   }
 
   public focus(): void {
     this.surface.focus();
+    this.focusListener?.();
   }
 
   public getContentHeight(): number {
@@ -230,6 +234,20 @@ class FakeEditor {
     this.blurListener = listener;
     return new Registration((): void => {
       this.blurListener = null;
+    });
+  }
+
+  public onDidFocusEditorText(listener: () => void): Registration {
+    this.focusListener = listener;
+    return new Registration((): void => {
+      this.focusListener = null;
+    });
+  }
+
+  public onDidChangeCursorSelection(listener: () => void): Registration {
+    this.caretListener = listener;
+    return new Registration((): void => {
+      this.caretListener = null;
     });
   }
 
@@ -665,6 +683,39 @@ describe('MonacoCodeBlock node view', () => {
 
       expect(api.editors[0]?.selection.start).toBe(2);
       expect(api.editors[0]?.selection.end).toBe(4);
+      expect(view.state.selection.from).toBe(inside);
+      expect(view.state.selection.to).toBe(inside + 2);
+    });
+
+    it('pressingTheCode_movesTheDocumentSelectionIntoTheFence', async () => {
+      await boot('Before\n\n```ts\nabcdef\n```\n');
+      view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 2)));
+
+      await enterFence();
+
+      expect(view.state.selection.$from.parent.type.name).toBe('code_block');
+      expect(view.state.selection.from).toBe(fencePosition() + 1);
+    });
+
+    it('movingTheCaretInTheFence_movesTheDocumentSelectionWithIt', async () => {
+      await boot('```ts\nabcdef\n```\n');
+      const live: FakeEditor = await enterFence();
+
+      live.setSelection({ from: 1, to: 3 });
+
+      expect(view.state.selection.from).toBe(fencePosition() + 2);
+      expect(view.state.selection.to).toBe(fencePosition() + 4);
+    });
+
+    it('caretMoves_whileTheFenceIsUnfocused_leaveTheDocumentSelectionAlone', async () => {
+      await boot('Before\n\n```ts\nabcdef\n```\n');
+      const live: FakeEditor = await enterFence();
+      live.surface.blur();
+      view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 2)));
+
+      live.setSelection({ from: 1, to: 1 });
+
+      expect(view.state.selection.from).toBe(2);
     });
   });
 

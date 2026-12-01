@@ -1,6 +1,6 @@
 import { Locator } from '@playwright/test';
 import { expect, test } from './fixtures';
-import { openTabFromWelcome } from './helpers';
+import { MOD, openTabFromWelcome, ribbonButton } from './helpers';
 
 /**
  * Editing flows: typing into the markdown (Milkdown/ProseMirror) and code (Monaco) editors and
@@ -18,6 +18,29 @@ test.describe('editing', () => {
 
     await expect(page.locator('app-status-strip-container')).toContainText('4 words');
     await expect(editor).toContainText('hello brave new world');
+  });
+
+  test('markdownEditor_boldInANumberedList_pressesBoldAndNumbers', async ({ app, page }) => {
+    await openTabFromWelcome(app, page, 'New Markdown File', 'app-markdown-view');
+    const editor: Locator = page.locator('app-markdown-view .ProseMirror[contenteditable="true"]');
+    await expect(editor).toBeVisible();
+    const bold: Locator = await ribbonButton(page, 'Bold');
+    const numbers: Locator = await ribbonButton(page, 'Numbers');
+
+    await editor.click();
+    await page.keyboard.type('1. plain ');
+    await expect(numbers).toHaveAttribute('aria-pressed', 'true');
+    await expect(bold).toHaveAttribute('aria-pressed', 'false');
+
+    // Toggled at a collapsed caret, bold is only stored until typed: the button follows it anyway.
+    await page.keyboard.press(`${MOD}+b`);
+    await expect(bold).toHaveAttribute('aria-pressed', 'true');
+    await page.keyboard.type('bold');
+
+    await expect(editor.locator('ol strong')).toHaveText('bold');
+    await expect(bold).toHaveAttribute('aria-pressed', 'true');
+    await expect(numbers).toHaveAttribute('aria-pressed', 'true');
+    await expect(await ribbonButton(page, 'Bullets')).toHaveAttribute('aria-pressed', 'false');
   });
 
   test('codeEditor_typing_updatesBufferAndCaretPosition', async ({ app, page }) => {

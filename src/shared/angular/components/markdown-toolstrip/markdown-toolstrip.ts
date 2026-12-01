@@ -12,7 +12,7 @@ import {
   Signal,
   WritableSignal,
 } from '@angular/core';
-import type { Selection } from '@milkdown/kit/prose/state';
+import type { EditorState } from '@milkdown/kit/prose/state';
 import { redoCommand, undoCommand } from '@milkdown/kit/plugin/history';
 import {
   insertHrCommand,
@@ -31,12 +31,13 @@ import { Icon } from '@shared/angular/icons/icon';
 import { DockPanelSwitch } from '@shared/angular/services/dock-layout/dock-panel';
 import { toggleTaskList } from '@shared/angular/milkdown/markdown-task-list';
 import { Dropdown, DropdownOption } from '@shared/angular/components/forms/dropdown/dropdown';
+import { applyBlockType, BLOCK_TYPE_LABELS } from '@shared/angular/milkdown/markdown-block-type';
+import { formatStateAt } from '@shared/angular/milkdown/markdown-format-state';
 import {
-  applyBlockType,
-  BLOCK_TYPE_LABELS,
-  blockTypeAt,
-} from '@shared/angular/milkdown/markdown-block-type';
-import { MarkdownBlockType } from '@shared/angular/services/markdown-commands/markdown-commands';
+  MarkdownBlockType,
+  MarkdownFormatState,
+  PLAIN_FORMAT_STATE,
+} from '@shared/angular/services/markdown-commands/markdown-commands';
 import { CdkMenuTrigger } from '@angular/cdk/menu';
 import { Menu, MenuItem } from '@shared/angular/components/menu/menu';
 import {
@@ -155,14 +156,23 @@ export class MarkdownToolstrip {
   protected readonly blockTypeOptions: readonly DropdownOption[] = BLOCK_TYPE_OPTIONS;
 
   /**
-   * Holds the block type at the cursor — what the format dropdown shows (#882).
+   * Holds what applies at the cursor: the block type the format dropdown shows (#882), and the marks
+   * and lists that press their buttons (#1604) — derived as the markdown tab's ribbon derives it.
    */
-  protected readonly blockType: WritableSignal<MarkdownBlockType> =
-    signal<MarkdownBlockType>('paragraph');
+  protected readonly format: WritableSignal<MarkdownFormatState> =
+    signal<MarkdownFormatState>(PLAIN_FORMAT_STATE);
+
+  /**
+   * Gets the block type at the cursor — what the format dropdown shows.
+   */
+  protected readonly blockType: Signal<MarkdownBlockType> = computed(
+    (): MarkdownBlockType => this.format().blockType,
+  );
 
   /**
    * Initializes a new instance of the {@link MarkdownToolstrip} class, following the cursor of the
-   * pane it drives so the format dropdown shows what the cursor is in, as the ribbon's does.
+   * pane it drives so the format dropdown and the pressed buttons show what applies there, as the
+   * ribbon's do.
    */
   public constructor() {
     effect((onCleanup: (cleanup: () => void) => void): void => {
@@ -170,12 +180,12 @@ export class MarkdownToolstrip {
       if (pane === undefined) {
         return;
       }
-      const selection: Selection | undefined = pane.getEditorView()?.state.selection;
-      if (selection !== undefined) {
-        this.blockType.set(blockTypeAt(selection));
+      const state: EditorState | undefined = pane.getEditorView()?.state;
+      if (state !== undefined) {
+        this.format.set(formatStateAt(state));
       }
-      const subscription: OutputRefSubscription = pane.selectionChange.subscribe(
-        (next: Selection): void => this.blockType.set(blockTypeAt(next)),
+      const subscription: OutputRefSubscription = pane.stateChange.subscribe(
+        (next: EditorState): void => this.format.set(formatStateAt(next)),
       );
       onCleanup((): void => subscription.unsubscribe());
     });
@@ -191,7 +201,6 @@ export class MarkdownToolstrip {
       return;
     }
     applyBlockType(pane, value as MarkdownBlockType);
-    this.blockType.set(value as MarkdownBlockType);
   }
 
   /**

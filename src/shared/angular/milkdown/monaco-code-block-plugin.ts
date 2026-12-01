@@ -381,8 +381,10 @@ class MonacoCodeBlockView implements NodeView {
       if (editor === null || monaco === null || model === null) {
         return;
       }
-      editor.focus();
+      // The document already holds this selection; the caret's own report of it, on focus, would
+      // otherwise send the fence's previous caret back.
       this.applyingRemoteEdit = true;
+      editor.focus();
       editor.setSelection(
         monaco.Range.fromPositions(model.getPositionAt(anchor), model.getPositionAt(head)),
       );
@@ -563,6 +565,8 @@ class MonacoCodeBlockView implements NodeView {
       ),
       editor.onDidContentSizeChange((): void => this.syncHeight()),
       editor.onDidBlurEditorWidget((): void => this.scheduleTeardown()),
+      editor.onDidFocusEditorText((): void => this.followCaret()),
+      editor.onDidChangeCursorSelection((): void => this.followCaret()),
       editor.onKeyDown((event: MonacoApi.IKeyboardEvent): void => this.onKeyDown(event)),
     ];
 
@@ -665,6 +669,40 @@ class MonacoCodeBlockView implements NodeView {
       tr.setSelection(TextSelection.create(tr.doc, selFrom, selTo));
     }
     this.view.dispatch(tr);
+  }
+
+  /**
+   * Moves the document's selection to the fence's caret while the fence has focus, so what reads the
+   * document's selection — the ribbon's pressed buttons and format field — knows the caret is in a
+   * code block (#1604). Clicking into a fence focuses its editor without ProseMirror seeing a click.
+   * ProseMirror leaves the DOM selection alone while the fence's editor has focus, so the move does
+   * not pull the caret back out.
+   */
+  private followCaret(): void {
+    const editor: MonacoApi.editor.IStandaloneCodeEditor | null = this.editor;
+    const model: MonacoApi.editor.ITextModel | null = editor?.getModel() ?? null;
+    const selection: MonacoApi.Selection | null = editor?.getSelection() ?? null;
+    const pos: number | undefined = this.getPos();
+    if (
+      this.applyingRemoteEdit ||
+      model === null ||
+      selection === null ||
+      pos === undefined ||
+      !this.dom.contains(this.dom.ownerDocument.activeElement)
+    ) {
+      return;
+    }
+    const offset: number = pos + 1;
+    const end: number = offset + this.node.content.size;
+    const from: number = Math.min(offset + model.getOffsetAt(selection.getStartPosition()), end);
+    const to: number = Math.min(offset + model.getOffsetAt(selection.getEndPosition()), end);
+    const current: Selection = this.view.state.selection;
+    if (current.from === from && current.to === to) {
+      return;
+    }
+    this.view.dispatch(
+      this.view.state.tr.setSelection(TextSelection.create(this.view.state.doc, from, to)),
+    );
   }
 
   /**

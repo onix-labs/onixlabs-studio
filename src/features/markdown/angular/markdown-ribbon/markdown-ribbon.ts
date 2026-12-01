@@ -9,6 +9,7 @@ import {
 } from '@angular/core';
 import {
   MarkdownBlockType,
+  MarkdownFormatState,
   MarkdownCommands,
 } from '@shared/angular/services/markdown-commands/markdown-commands';
 import { Documents } from '@shared/angular/services/documents/documents';
@@ -568,6 +569,11 @@ export class MarkdownRibbon {
    * Gets the labels offered by the block style field, in display order.
    */
   protected readonly blockOptions: readonly string[] = Array.from(BLOCK_TYPE_LABELS.values());
+
+  /**
+   * Gets what applies at the editor's current selection, which presses the mark and list buttons.
+   */
+  protected readonly format: Signal<MarkdownFormatState> = this.commands.activeFormat;
 
   /**
    * Gets the label of the block type at the editor's current selection.
