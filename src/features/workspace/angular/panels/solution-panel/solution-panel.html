@@ -11,6 +11,22 @@
     (moreSelected)="onMoreAction($event)"
   />
 
+  <!-- A search covers the contents that have arrived; while projects are still loading it says so,
+       rather than letting the results look complete (#1602). -->
+  @if (searchCoverage(); as coverage) {
+    <p
+      class="solution-panel__note"
+      data-testid="solution-search-partial"
+      i18n="Solution Explorer, under the search box while some projects are still loading"
+    >
+      {coverage.pending, plural,
+        =1 {1 project is still loading.}
+        other {{{ coverage.pending }} projects are still loading.}
+      }
+      More matches may appear once loading finishes.
+    </p>
+  }
+
   <app-tree-view
     [rows]="rows()"
     [selectedId]="selectedKey()"
@@ -48,6 +64,9 @@
 
         @if (r.loading) {
           <app-icon class="tree-loading" [icon]="Icon.SPINNER" />
+        } @else if (r.error !== null) {
+          <!-- The row's tooltip says why; expanding the project, or Try Loading Again, retries. -->
+          <app-icon class="solution-panel__failed" [icon]="Icon.WARNING" />
         }
       }
     </ng-template>

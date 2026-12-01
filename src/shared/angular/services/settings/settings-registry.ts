@@ -990,6 +990,7 @@ export interface SettingsValues {
   readonly 'databaseExplorer.csvDelimiter': DatabaseCsvDelimiter;
   readonly 'databaseExplorer.csvHeaderRow': boolean;
   readonly 'databaseExplorer.csvByteOrderMark': boolean;
+  readonly 'databaseExplorer.csvFormulaGuard': boolean;
   readonly 'databaseExplorer.csvNull': DatabaseCsvNull;
   readonly 'databaseExplorer.lastEngine': string;
   readonly 'databaseExplorer.resultViews': Readonly<Record<string, DatabaseResultView>>;
@@ -6501,6 +6502,17 @@ export const SETTINGS_REGISTRY: readonly SectionDef[] = [
         key: 'databaseExplorer.csvByteOrderMark',
         title: 'CSV Byte-Order Mark',
         description: 'Start a CSV export with a byte-order mark, so Excel reads it as UTF-8.',
+        control: { kind: 'toggle' },
+        default: true,
+      },
+      {
+        key: 'databaseExplorer.csvFormulaGuard',
+        title: 'CSV Formula Guard',
+        description:
+          'Start a text cell that begins with =, +, -, @, a tab or a carriage return with an ' +
+          'apostrophe, so a spreadsheet opening the export shows it as text and never runs it as a ' +
+          'formula. Numbers, amounts, dates and times are never changed. Rows copied to the ' +
+          'clipboard are not guarded.',
         control: { kind: 'toggle' },
         default: true,
       },

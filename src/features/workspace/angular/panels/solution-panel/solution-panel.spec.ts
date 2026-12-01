@@ -18,7 +18,11 @@ import { ProjectActionOptions } from '@shared/angular/services/tasks/builds';
 import { DiffOpener } from '@shared/angular/services/diffs/diff-opener';
 import { DockPanel } from '@shared/angular/services/dock-layout/dock-panel';
 import { FileOpener } from '@shared/angular/services/file-opener/file-opener';
-import { SolutionModel, SolutionRow } from '@features/workspace/angular/project/solution-model';
+import {
+  SearchCoverage,
+  SolutionModel,
+  SolutionRow,
+} from '@features/workspace/angular/project/solution-model';
 import { Icon } from '@shared/angular/icons/icon';
 import { MenuItem } from '@shared/angular/components/menu/menu';
 import { Notifications } from '@shared/angular/services/notifications/notifications';
@@ -73,6 +77,9 @@ class FakeSolutionModel {
   public readonly showsGitStatus: WritableSignal<boolean> = signal<boolean>(true);
   public readonly collapsesEmptyFolders: WritableSignal<boolean> = signal<boolean>(false);
   public readonly nestsFiles: WritableSignal<boolean> = signal<boolean>(true);
+  public readonly searchCoverage: WritableSignal<SearchCoverage | null> =
+    signal<SearchCoverage | null>(null);
+  public readonly retried: SolutionRow[] = [];
   public readonly toggled: SolutionRow[] = [];
   public readonly queries: string[] = [];
   public expandAllCount: number = 0;
@@ -128,6 +135,10 @@ class FakeSolutionModel {
 
   public collapseAll(): void {
     this.collapseAllCount++;
+  }
+
+  public retry(row: SolutionRow): void {
+    this.retried.push(row);
   }
 
   public readonly createdFolders: string[] = [];
@@ -257,6 +268,7 @@ function makeRow(overrides: Partial<SolutionRow>): SolutionRow {
     path: null,
     scmPaths: overrides.path !== undefined && overrides.path !== null ? [overrides.path] : [],
     nestedPaths: [],
+    error: null,
     ...overrides,
   };
 }
@@ -401,6 +413,53 @@ describe('SolutionPanel', () => {
 
     expect(solution.toggled).toEqual([folder]);
     expect(opener.opened).toEqual([]);
+  });
+
+  it('search_whileProjectsAreStillLoading_saysTheResultsAreNotComplete (#1602)', () => {
+    solution.model.set(model);
+    fixture.detectChanges();
+    const note: () => HTMLElement | null = (): HTMLElement | null =>
+      (fixture.nativeElement as HTMLElement).querySelector(
+        '[data-testid="solution-search-partial"]',
+      );
+    expect(note()).toBeNull();
+
+    solution.searchCoverage.set({ pending: 3, total: 18 });
+    fixture.detectChanges();
+
+    expect(note()?.textContent).toContain('3 projects are still loading');
+  });
+
+  it('aProjectThatFailedToLoad_saysWhy_andOffersToTryAgain (#1602)', () => {
+    const failed: SolutionRow = makeRow({
+      key: 'p',
+      label: 'A',
+      kind: 'project',
+      expandable: true,
+      path: '/root/A/A.csproj',
+      error: 'Could not load',
+    });
+    solution.model.set(model);
+    solution.rows.set([failed]);
+    fixture.detectChanges();
+
+    const shown: readonly TreeRow[] = (
+      component as unknown as { rows: () => readonly TreeRow[] }
+    ).rows();
+    expect(shown[0]?.hint).toBe('Could not load');
+    expect(
+      (fixture.nativeElement as HTMLElement).querySelector('.solution-panel__failed'),
+    ).not.toBeNull();
+    expect(component.contextMenuFor(treeRow(failed))[0]?.id).toBe('retry-load');
+    expect(
+      component
+        .contextMenuFor(treeRow({ ...failed, error: null }))
+        .some((item: MenuItem): boolean => item.id === 'retry-load'),
+    ).toBe(false);
+
+    component.onContextAction({ itemId: 'retry-load', row: treeRow(failed) });
+
+    expect(solution.retried).toEqual([failed]);
   });
 
   it('showFilePreview_previewsAFileOnItsClick_andADoubleClickOpensIt', () => {

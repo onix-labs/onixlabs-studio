@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { signal, WritableSignal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { Icon } from '@shared/angular/icons/icon';
+import { ExportFormat } from '../database-export/result-export';
 import {
   ConnectionTarget,
   DatabaseExplorerCommandHandler,
@@ -30,6 +31,24 @@ class RecordingHandler implements DatabaseExplorerCommandHandler {
   public readonly locked: WritableSignal<boolean> = signal<boolean>(false);
   public readonly manualTransactions: WritableSignal<boolean> = signal<boolean>(false);
   public readonly transactionOpen: WritableSignal<boolean> = signal<boolean>(false);
+  public readonly canExport: WritableSignal<boolean> = signal<boolean>(false);
+  public readonly canCopy: WritableSignal<boolean> = signal<boolean>(false);
+
+  /**
+   * Records an export.
+   * @param format The format.
+   */
+  public exportResult(format: ExportFormat): void {
+    this.calls.push(`export:${format}`);
+  }
+
+  /**
+   * Records a copy of the selected rows.
+   * @param header Whether a header row came first.
+   */
+  public copyRows(header: boolean): void {
+    this.calls.push(header ? 'copyRowsWithHeader' : 'copyRows');
+  }
 
   /**
    * Records an execute.
@@ -173,6 +192,8 @@ function runEveryCommand(commands: DatabaseExplorerCommands): void {
   commands.setPassphrase();
   commands.removePassphrase();
   commands.unlockPassphrase();
+  commands.exportResult('json');
+  commands.copyRows(true);
 }
 
 describe('DatabaseExplorerCommands', () => {
@@ -213,8 +234,12 @@ describe('DatabaseExplorerCommands', () => {
     handler.panels.set(panels);
     handler.hasPassphrase.set(true);
     handler.locked.set(true);
+    handler.canExport.set(true);
+    handler.canCopy.set(true);
 
     expect(commands.canExecute()).toBe(true);
+    expect(commands.canExport()).toBe(true);
+    expect(commands.canCopy()).toBe(true);
     expect(commands.executing()).toBe(true);
     expect(commands.canExplain()).toBe(true);
     expect(commands.connectionTarget()).toBe(target);
@@ -244,6 +269,8 @@ describe('DatabaseExplorerCommands', () => {
       'setPassphrase',
       'removePassphrase',
       'unlockPassphrase',
+      'export:json',
+      'copyRowsWithHeader',
     ]);
   });
 

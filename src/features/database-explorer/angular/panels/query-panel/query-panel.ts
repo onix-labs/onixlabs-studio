@@ -14,14 +14,17 @@ import {
   viewChild,
   WritableSignal,
 } from '@angular/core';
-import { CdkMenuTrigger } from '@angular/cdk/menu';
+import { CdkContextMenuTrigger, CdkMenuTrigger } from '@angular/cdk/menu';
 import type * as MonacoApi from 'monaco-editor';
-import { Menu, MenuItem } from '@shared/angular/components/menu/menu';
+import { Menu, MenuChoice, MenuItem } from '@shared/angular/components/menu/menu';
+import { MenuSubject } from '@shared/angular/components/menu/menu-subject';
 import { FileSystem } from '@shared/angular/services/file-system/file-system';
 import { Notifications } from '@shared/angular/services/notifications/notifications';
 import { FileWriteResult } from '@shared/api/file-channels';
 import {
   CsvOptions,
+  ExportFormat,
+  toCellText,
   toCsv,
   toJson,
   toMarkdown,
@@ -83,7 +86,7 @@ import {
   DatabaseCompletions,
   QueryCompletion,
 } from '../../database-completions/database-completions';
-import { CellFormat, CellText, cellText, holdsGraph, plainValue } from '../../database-values';
+import { CellFormat, CellText, cellText, holdsGraph } from '../../database-values';
 import { DatabasePrompts } from '../../database-prompts/database-prompts';
 import { DatabaseQueryOpener } from '../../database-query-opener/database-query-opener';
 import {
@@ -197,6 +200,29 @@ const KEY_LABELS: Readonly<Record<ResultColumnKeyKind, string>> = {
 type ResultsTab = 'results' | 'messages' | 'plan';
 
 /**
+ * The results' export and copy text, marked for translation once and shared by the tool strip's menu
+ * and the grid's right-click menu.
+ */
+interface ResultText {
+  readonly exportCsv: string;
+  readonly exportXlsx: string;
+  readonly exportJson: string;
+  readonly exportMarkdown: string;
+  readonly export: string;
+  readonly copyCell: string;
+  readonly copyRows: string;
+  readonly copyRowsHeaders: string;
+}
+
+/**
+ * A grid cell a right-click menu opened on: its row's id and its column's index.
+ */
+interface GridCell {
+  readonly row: string;
+  readonly column: number;
+}
+
+/**
  * The Plan tab's own text, marked for translation once and bound by the template.
  */
 interface PlanText {
@@ -247,8 +273,10 @@ interface GridRow {
     SplitPanel,
     TabList,
     Button,
+    CdkContextMenuTrigger,
     CdkMenuTrigger,
     Menu,
+    MenuSubject,
     Dropdown,
     GraphView,
     PanelToolbar,
@@ -447,6 +475,20 @@ export class QueryPanel {
   };
 
   /**
+   * Gets the export and copy items' text.
+   */
+  private readonly resultText: ResultText = {
+    exportCsv: $localize`:A menu item exporting a result set to a CSV file:Export to CSV`,
+    exportXlsx: $localize`:A menu item exporting a result set to an Excel workbook:Export to XLSX`,
+    exportJson: $localize`:A menu item exporting a result set to a JSON file:Export to JSON`,
+    exportMarkdown: $localize`:A menu item exporting a result set to a Markdown table:Export to Markdown`,
+    export: $localize`:The results grid's right-click submenu of the formats a result set is exported to:Export`,
+    copyCell: $localize`:A results grid right-click item copying the one value clicked:Copy Value`,
+    copyRows: $localize`:A menu item copying the selected result rows as tab-separated text:Copy Selected Rows`,
+    copyRowsHeaders: $localize`:A menu item copying the selected result rows with a row of the column names first:Copy Selected Rows with Headers`,
+  };
+
+  /**
    * Holds which result set is showing, by index.
    */
   protected readonly resultIndex: WritableSignal<number> = signal<number>(0);
@@ -625,20 +667,51 @@ export class QueryPanel {
           { id: 'explain-separator', label: '', separator: true },
         ]
       : [];
+    return [...explain, ...this.exportItems(none), ...this.copyRowItems(none)];
+  });
+
+  /**
+   * Gets whether the result set showing can be exported: there is one, and the query is not running.
+   */
+  private readonly canExport: Signal<boolean> = computed(
+    (): boolean => this.resultSet() !== undefined && !this.running(),
+  );
+
+  /**
+   * Gets whether there are selected rows to copy.
+   */
+  private readonly canCopy: Signal<boolean> = computed(
+    (): boolean => this.canExport() && this.selectedRows().size > 0,
+  );
+
+  /**
+   * Builds the grid's right-click menu for the cell it opened on: Copy Value for that cell, the copies
+   * of the selected rows (which the right-click has made include the cell's row), then Export.
+   *
+   * Bound as a value rather than called from the template, because it is handed to the menu as its
+   * `itemsFor`, which the menu calls with the subject each time it opens.
+   * @param data The cell, as the trigger's subject.
+   * @returns Returns the menu's items.
+   */
+  protected readonly gridMenuFor: (data: unknown) => readonly MenuItem[] = (
+    data: unknown,
+  ): readonly MenuItem[] => {
+    const none: boolean = !this.canExport();
     return [
-      ...explain,
-      { id: EXPORT_CSV, label: 'Export to CSV', icon: Icon.EXPORT, disabled: none },
-      { id: EXPORT_XLSX, label: 'Export to XLSX', icon: Icon.EXPORT, disabled: none },
-      { id: EXPORT_JSON, label: 'Export to JSON', icon: Icon.EXPORT, disabled: none },
-      { id: EXPORT_MARKDOWN, label: 'Export to Markdown', icon: Icon.EXPORT, disabled: none },
+      ...(isGridCell(data)
+        ? [{ id: COPY_CELL, label: this.resultText.copyCell, icon: Icon.COPY, disabled: none }]
+        : []),
+      ...this.copyRowItems(none),
+      { id: 'export-separator', label: '', separator: true },
       {
-        id: COPY_ROWS,
-        label: 'Copy Selected Rows',
-        icon: Icon.COPY,
-        disabled: none || this.selectedRows().size === 0,
+        id: 'export',
+        label: this.resultText.export,
+        icon: Icon.EXPORT,
+        disabled: none,
+        children: this.exportItems(none),
       },
     ];
-  });
+  };
 
   /**
    * Gets the result set showing.
@@ -838,19 +911,8 @@ export class QueryPanel {
     if (set === undefined) {
       return '';
     }
-    const names: readonly string[] = set.columns.map((column): string => column.name);
-    return JSON.stringify(
-      set.rows.map((row: readonly DatabaseValue[]) =>
-        Object.fromEntries(
-          row.map((value: DatabaseValue, index: number): [string, unknown] => [
-            names[index] ?? `${index}`,
-            plainValue(value),
-          ]),
-        ),
-      ),
-      null,
-      2,
-    );
+    // The JSON export's own text, so what Raw shows is what Export to JSON writes.
+    return toJson(set.columns, set.rows).trimEnd();
   });
 
   /**
@@ -916,6 +978,17 @@ export class QueryPanel {
         this.opener.attachExplain(this.panel().id, (analyze: boolean): void =>
           this.explain(analyze),
         ),
+      );
+    });
+    // The ribbon's Export and Copy act on this panel exactly as its own menus do.
+    effect((onCleanup: (cleanup: () => void) => void): void => {
+      onCleanup(
+        this.opener.attachResults(this.panel().id, {
+          canExport: this.canExport,
+          canCopy: this.canCopy,
+          exportResult: (format: ExportFormat): void => void this.exportResult(format),
+          copyRows: (header: boolean): void => void this.copySelectedRows(header),
+        }),
       );
     });
     // A new plan opens the Plan tab. A panel opened again over a plan it already had opens on it only
@@ -1125,18 +1198,96 @@ export class QueryPanel {
     const format: ExportFormat | undefined = EXPORT_FORMATS[id];
     if (format !== undefined) {
       void this.exportResult(format);
-    } else if (id === COPY_ROWS) {
-      void this.copySelectedRows();
+    } else if (id === COPY_ROWS || id === COPY_ROWS_HEADERS) {
+      void this.copySelectedRows(id === COPY_ROWS_HEADERS);
     } else if (id === EXPLAIN || id === EXPLAIN_ANALYZE) {
       this.explain(id === EXPLAIN_ANALYZE);
     }
   }
 
   /**
-   * Copies the selected rows to the clipboard as tab-separated text with a header row, as a
-   * spreadsheet pastes it, in the order they appear in the grid.
+   * Runs an item from the grid's right-click menu.
+   * @param choice The item, with the cell the menu opened on.
    */
-  private async copySelectedRows(): Promise<void> {
+  protected onGridMenu(choice: MenuChoice): void {
+    if (choice.id === COPY_CELL && isGridCell(choice.data)) {
+      void this.copyCell(choice.data);
+      return;
+    }
+    this.onMoreAction(choice.id);
+  }
+
+  /**
+   * Readies the grid for a right-click on a cell: a row outside the selection becomes the selection,
+   * as a file explorer's does, so the menu's row copies act on the row clicked; a row already in it
+   * leaves the selection as it is.
+   * @param row The row clicked.
+   */
+  protected onCellContextMenu(row: TableRow): void {
+    if (!this.selectedRows().has(row.id)) {
+      this.selectionAnchor = Number(row.id);
+      this.onRowClick(row);
+    }
+  }
+
+  /**
+   * Copies one cell's value to the clipboard, as the grid holds it before any local formatting.
+   * @param cell The cell.
+   */
+  private async copyCell(cell: GridCell): Promise<void> {
+    const value: DatabaseValue | undefined =
+      this.resultSet()?.rows[Number(cell.row)]?.[cell.column];
+    if (value === undefined) {
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(toCellText(value, this.csvOptions().nullText));
+    } catch {
+      this.notifications.notify({
+        severity: 'error',
+        title: $localize`:Notification when a result value could not be put on the clipboard:The value could not be copied`,
+      });
+    }
+  }
+
+  /**
+   * Gets the export items, one per format.
+   * @param disabled Whether they are inert.
+   * @returns Returns the items.
+   */
+  private exportItems(disabled: boolean): readonly MenuItem[] {
+    return [
+      { id: EXPORT_CSV, label: this.resultText.exportCsv, icon: Icon.EXPORT, disabled },
+      { id: EXPORT_XLSX, label: this.resultText.exportXlsx, icon: Icon.EXPORT, disabled },
+      { id: EXPORT_JSON, label: this.resultText.exportJson, icon: Icon.EXPORT, disabled },
+      { id: EXPORT_MARKDOWN, label: this.resultText.exportMarkdown, icon: Icon.EXPORT, disabled },
+    ];
+  }
+
+  /**
+   * Gets the items copying the selected rows, without and with a header row; inert with no selection.
+   * @param disabled Whether they are inert regardless.
+   * @returns Returns the items.
+   */
+  private copyRowItems(disabled: boolean): readonly MenuItem[] {
+    const inert: boolean = disabled || this.selectedRows().size === 0;
+    return [
+      { id: COPY_ROWS, label: this.resultText.copyRows, icon: Icon.COPY, disabled: inert },
+      {
+        id: COPY_ROWS_HEADERS,
+        label: this.resultText.copyRowsHeaders,
+        icon: Icon.COPY,
+        disabled: inert,
+      },
+    ];
+  }
+
+  /**
+   * Copies the selected rows to the clipboard as tab-separated text, as a spreadsheet pastes it, in
+   * the order they appear in the grid.
+   * @param header Whether a header row of the column names comes first.
+   */
+  private async copySelectedRows(header: boolean): Promise<void> {
     const set: ResultSet | undefined = this.resultSet();
     if (set === undefined) {
       return;
@@ -1153,7 +1304,9 @@ export class QueryPanel {
       return;
     }
     try {
-      await navigator.clipboard.writeText(toTsv(set.columns, rows, this.csvOptions().nullText));
+      await navigator.clipboard.writeText(
+        toTsv(set.columns, rows, this.csvOptions().nullText, header),
+      );
     } catch {
       this.notifications.notify({ severity: 'error', title: 'The rows could not be copied' });
     }
@@ -1227,6 +1380,7 @@ export class QueryPanel {
         this.settings.get('databaseExplorer.csvNull') === 'text'
           ? this.settings.get('databaseExplorer.nullText')
           : '',
+      guardFormulas: this.settings.get('databaseExplorer.csvFormulaGuard'),
     };
   }
 
@@ -1566,17 +1720,18 @@ const EXPORT_XLSX: string = 'export-xlsx';
 const EXPORT_JSON: string = 'export-json';
 const EXPORT_MARKDOWN: string = 'export-markdown';
 const COPY_ROWS: string = 'copy-rows';
+const COPY_ROWS_HEADERS: string = 'copy-rows-headers';
+
+/**
+ * The grid's right-click item copying the one cell clicked.
+ */
+const COPY_CELL: string = 'copy-cell';
 
 /**
  * The tool strip menu's Explain items.
  */
 const EXPLAIN: string = 'explain';
 const EXPLAIN_ANALYZE: string = 'explain-analyze';
-
-/**
- * Names a file format a result set is exported to, by its extension.
- */
-type ExportFormat = 'csv' | 'xlsx' | 'json' | 'md';
 
 /**
  * What each export format is called in a notification.
@@ -1597,3 +1752,17 @@ const EXPORT_FORMATS: Readonly<Record<string, ExportFormat>> = {
   [EXPORT_JSON]: 'json',
   [EXPORT_MARKDOWN]: 'md',
 };
+
+/**
+ * Determines whether a right-click menu's subject is a grid cell.
+ * @param data The subject.
+ * @returns Returns true for a {@link GridCell}.
+ */
+function isGridCell(data: unknown): data is GridCell {
+  return (
+    typeof data === 'object' &&
+    data !== null &&
+    typeof (data as Partial<GridCell>).row === 'string' &&
+    typeof (data as Partial<GridCell>).column === 'number'
+  );
+}

@@ -1088,6 +1088,9 @@ export class Documents implements UnsavedWorkSource {
     if (entry === undefined || filePath === null || filePath === undefined) {
       return false;
     }
+    // Typing the editor has not reported yet is handed over first, so it is replaced with the rest
+    // rather than reported once the file has been read again.
+    this.pendingEdits.get(id)?.();
     const info: FileInfo | null = await this.fileSystem.read(filePath, encoding);
     if (info === null) {
       this.log.warn('Documents', `Could not reopen '${entry.fileName()}' as ${encoding}`, id);
@@ -1392,9 +1395,6 @@ export class Documents implements UnsavedWorkSource {
     if (entry === undefined) {
       return;
     }
-    // An editor that reports edits late hands them over first, so typing still in flight makes the
-    // document edited — and asked about — rather than replaced from under the user.
-    this.pendingEdits.get(id)?.();
     // The watcher tells the encoding from the bytes; a document reopened in another reads its file in
     // that one, or every change would look like new text.
     const encoding: TextEncoding = entry.encoding();
@@ -1417,6 +1417,10 @@ export class Documents implements UnsavedWorkSource {
       this.fileConflicts.clear(id);
       return;
     }
+    // Only a real change gets this far, so Studio's own save echoing back leaves the editor alone. An
+    // editor that reports edits late hands them over now, so typing still in flight makes the
+    // document edited — and asked about — rather than replaced from under the user.
+    this.pendingEdits.get(id)?.();
     if (!entry.document.dirty()) {
       this.fileConflicts.changedOnDisk(
         { documentId: id, tabId: this.owningTabId ?? id, name: entry.fileName() },

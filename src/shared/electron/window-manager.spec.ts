@@ -732,6 +732,122 @@ describe('WindowManager', () => {
       expect(question.parent).toBe(welcome);
     });
 
+    describe('modalStandIn (#1583)', () => {
+      /**
+       * Holds the name the welcome screen was opened with.
+       */
+      const WELCOME_NAME: string = 'studio-window-00000000-0000-0000-0000-000000000002';
+
+      /**
+       * Raises the trust question from the hidden main window while the welcome screen stands in.
+       * @returns Returns the welcome screen and the question.
+       */
+      function questionOverTheWelcomeScreen(): { welcome: FakeWindow; question: FakeWindow } {
+        const welcome: FakeWindow = new FakeWindow();
+        welcome.visible = true;
+        manager.adoptModalWindow(real(welcome), WELCOME_NAME);
+        const question: FakeWindow = new FakeWindow();
+        manager.modalWindowOptions('width=500,height=400', real(new FakeWindow()), CHILD_NAME);
+        manager.adoptModalWindow(real(question), CHILD_NAME);
+        return { welcome, question };
+      }
+
+      it('namesTheWindowAModalWasPlacedOver_insteadOfTheHiddenWindowThatRaisedIt', () => {
+        questionOverTheWelcomeScreen();
+
+        expect(manager.modalStandIn(CHILD_NAME)).toBe(WELCOME_NAME);
+      });
+
+      it('isKnownAsSoonAsTheModalsOptionsAreBuilt_beforeItIsAdopted', () => {
+        // The opener asks once `window.open` returns, which may be before the window is adopted.
+        const welcome: FakeWindow = new FakeWindow();
+        welcome.visible = true;
+        manager.adoptModalWindow(real(welcome), WELCOME_NAME);
+
+        manager.modalWindowOptions('width=500,height=400', real(new FakeWindow()), CHILD_NAME);
+
+        expect(manager.modalStandIn(CHILD_NAME)).toBe(WELCOME_NAME);
+      });
+
+      it('namesNothing_forAModalOverTheWindowThatRaisedIt', () => {
+        const opener: FakeWindow = new FakeWindow();
+        opener.visible = true;
+        const welcome: FakeWindow = new FakeWindow();
+        welcome.visible = true;
+        manager.adoptModalWindow(real(welcome), WELCOME_NAME);
+        manager.modalWindowOptions('width=500,height=400', real(opener), CHILD_NAME);
+        manager.adoptModalWindow(real(new FakeWindow()), CHILD_NAME);
+
+        expect(manager.modalStandIn(CHILD_NAME)).toBeNull();
+      });
+
+      it('namesNothing_onceTheModalHasClosed', () => {
+        const { question } = questionOverTheWelcomeScreen();
+
+        question.emit('closed');
+
+        expect(manager.modalStandIn(CHILD_NAME)).toBeNull();
+      });
+
+      it('namesNothing_onceTheWindowItWasPlacedOverHasClosed', () => {
+        const { welcome } = questionOverTheWelcomeScreen();
+
+        welcome.emit('closed');
+
+        expect(manager.modalStandIn(CHILD_NAME)).toBeNull();
+      });
+
+      it('namesNothing_whenTheWindowItWasToSitOverIsHiddenByTheTimeItIsAdopted', () => {
+        // It then opens free-standing, so there is nothing its opener should dim or measure against.
+        const welcome: FakeWindow = new FakeWindow();
+        welcome.visible = true;
+        manager.adoptModalWindow(real(welcome), WELCOME_NAME);
+        manager.modalWindowOptions('width=500,height=400', real(new FakeWindow()), CHILD_NAME);
+        welcome.visible = false;
+
+        manager.adoptModalWindow(real(new FakeWindow()), CHILD_NAME);
+
+        expect(manager.modalStandIn(CHILD_NAME)).toBeNull();
+      });
+
+      it('options_holdTheModalWithinTheWindowItSitsOver_asItsOpenerWould', () => {
+        // Sized against the hidden main window, it opens no larger than 90% of the welcome screen's
+        // content, so the opener's refit against the welcome screen changes nothing.
+        const welcome: FakeWindow = new FakeWindow();
+        welcome.visible = true;
+        welcome.contentSize = [600, 400];
+        manager.adoptModalWindow(real(welcome), WELCOME_NAME);
+
+        const options: Electron.BrowserWindowConstructorOptions = manager.modalWindowOptions(
+          'width=900,height=700',
+          real(new FakeWindow()),
+          CHILD_NAME,
+        );
+
+        expect(options).toMatchObject({ width: 540, height: 360 });
+      });
+
+      it('options_holdNothing_forAModalOverTheWindowThatRaisedIt', () => {
+        const opener: FakeWindow = new FakeWindow();
+        opener.visible = true;
+        opener.contentSize = [600, 400];
+
+        const options: Electron.BrowserWindowConstructorOptions = manager.modalWindowOptions(
+          'width=900,height=700',
+          real(opener),
+          CHILD_NAME,
+        );
+
+        expect(options).toMatchObject({ width: 900, height: 700 });
+      });
+
+      it.each([undefined, 42, '', 'welcome'])('namesNothing_forTheName %s', (name: unknown) => {
+        questionOverTheWelcomeScreen();
+
+        expect(manager.modalStandIn(name)).toBeNull();
+      });
+    });
+
     it('aModalRaisedFromAVisibleWindow_keepsThePlaceItAskedFor', () => {
       const opener: FakeWindow = new FakeWindow();
       opener.visible = true;

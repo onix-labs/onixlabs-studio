@@ -1,12 +1,13 @@
-<div class="dock-container" cdkDropListGroup [style.padding]="padding">
-  <app-dock-node [node]="layout()" />
-</div>
 <!-- The main group's content, drawn over its slot rather than in it, so rearranging the layout never
-     creates it afresh (see DockMain). -->
+     creates it afresh (see DockMain). It comes before the layout so Tab and screen readers reach the
+     main view before the panels around it; its depth, not its place, keeps it beneath what covers it. -->
 @if (mainPanelId(); as panelId) {
   <div class="dock-container__main" (mousedown)="focusMain()" (focusin)="focusMain()">
     <app-dock-panel-outlet [panelId]="panelId" />
   </div>
 }
+<div class="dock-container" cdkDropListGroup [style.padding]="padding">
+  <app-dock-node [node]="layout()" />
+</div>
 <app-dock-floating-layer />
 <app-dock-overlay />
