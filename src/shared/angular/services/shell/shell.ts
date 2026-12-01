@@ -1,5 +1,6 @@
 import { inject, Service } from '@angular/core';
 import { Bridge } from '@shared/api/bridge';
+import type { BrowserInfo } from '@shared/api/browsers';
 import { ShellChannel } from '@shared/api/shell-channels';
 import { Log } from '@shared/angular/services/log/log';
 
@@ -34,17 +35,48 @@ export class Shell {
   }
 
   /**
-   * Opens an external URL in the operating system's default browser. Only http, https, and mailto URLs
-   * are honoured by the main process; anything else is ignored. The main process asks first when
-   * Confirm Before Opening External Links says to.
+   * Opens an external URL in the browser Settings › Browser chooses (the operating system's default
+   * unless the user chose another). Only http, https, and mailto URLs are honoured by the main process;
+   * anything else is ignored. The main process asks first when Confirm Before Opening External Links
+   * says to.
    * @param url The URL to open.
    * @param origin Where the link came from: one of Studio's own (help, releases), which is trusted, or
    * content — agent output, Markdown, a server's or a host's data — which is not.
+   * @param browser The browser to use this once instead (Browse With): `system` or a detected
+   * browser's identifier; omitted to follow Settings.
    * @returns Returns a promise that resolves once the request has been handed to the main process.
    */
-  public async openExternal(url: string, origin: 'studio' | 'content' = 'content'): Promise<void> {
-    this.log.info('Shell', 'Opening external URL', url, origin);
-    await this.bridge?.invoke<void>(ShellChannel.OpenExternal, url, origin);
+  public async openExternal(
+    url: string,
+    origin: 'studio' | 'content' = 'content',
+    browser?: string,
+  ): Promise<void> {
+    this.log.info('Shell', 'Opening external URL', url, origin, browser ?? 'settings');
+    await (browser === undefined
+      ? this.bridge?.invoke<void>(ShellChannel.OpenExternal, url, origin)
+      : this.bridge?.invoke<void>(ShellChannel.OpenExternal, url, origin, browser));
+  }
+
+  /**
+   * Lists the browsers found on the machine.
+   * @param refresh Whether the main process looks again rather than answering from what it found.
+   * @returns Returns the browsers, or none outside Electron.
+   */
+  public async listBrowsers(refresh: boolean = false): Promise<readonly BrowserInfo[]> {
+    const browsers: unknown = await this.bridge?.invoke<unknown>(
+      ShellChannel.ListBrowsers,
+      refresh,
+    );
+    return Array.isArray(browsers) ? (browsers as readonly BrowserInfo[]) : [];
+  }
+
+  /**
+   * Answers whether a web address on this computer accepts connections yet.
+   * @param url The address; only `localhost`, `127.x.x.x` and `[::1]` are ever tried.
+   * @returns Returns true when it does; false otherwise, and outside Electron.
+   */
+  public async isListening(url: string): Promise<boolean> {
+    return (await this.bridge?.invoke<boolean>(ShellChannel.IsListening, url)) ?? false;
   }
 
   /**

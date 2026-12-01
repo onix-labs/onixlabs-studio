@@ -35,6 +35,7 @@ import { FileAssociations } from './sections/file-associations/file-associations
 import { PollingFolders } from './sections/polling-folders/polling-folders';
 import { NotificationTypesSettings } from './sections/notification-types/notification-types';
 import { ReadAloudVoice } from './sections/read-aloud-voice/read-aloud-voice';
+import { BrowserChoice } from './sections/browser-choice/browser-choice';
 import { PluginsFolder } from './sections/plugins-folder/plugins-folder';
 import { PluginSuggestionsDismissed } from './sections/plugin-suggestions-dismissed/plugin-suggestions-dismissed';
 import { RememberedFileAccess } from './sections/remembered-file-access/remembered-file-access';
@@ -126,6 +127,7 @@ type SettingsSectionId =
   | 'accessibility'
   | 'notifications'
   | 'printing'
+  | 'browser'
   | 'code-general'
   | 'code-appearance'
   | 'code-highlighting'
@@ -337,6 +339,7 @@ interface SettingsTreeData {
     PollingFolders,
     NotificationTypesSettings,
     ReadAloudVoice,
+    BrowserChoice,
     PluginsFolder,
     PluginSuggestionsDismissed,
     RememberedFileAccess,
@@ -487,6 +490,11 @@ export class SettingsView {
         { id: 'application-accessibility', label: 'Accessibility', sectionId: 'accessibility' },
         { id: 'application-notifications', label: 'Notifications', sectionId: 'notifications' },
         { id: 'application-printing', label: 'Printing', sectionId: 'printing' },
+        {
+          id: 'application-browser',
+          label: $localize`:Settings page title, under Application:Browser`,
+          sectionId: 'browser',
+        },
         { id: 'application-security', label: 'Privacy & Content', sectionId: 'security' },
         // The app-wide shortcuts; each root's own are on a Keyboard leaf under it.
         { id: 'application-keyboard', label: 'Keyboard', sectionId: 'keyboard' },

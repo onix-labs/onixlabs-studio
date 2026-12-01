@@ -2113,14 +2113,34 @@ describe('Terminal', () => {
         expect(document.body.textContent).toContain('https://x.test (⌘-click to open)');
       });
 
-      it('rightClick_onAnAddress_offersOpenAndCopy', async () => {
+      it('rightClick_onAnAddress_offersOpenBrowseWithAndCopy', async () => {
         const { host }: Mounted = await mount();
         osc8().hover(new MouseEvent('mousemove'), 'https://x.test');
 
         host.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
         await settle();
 
-        expect(menuLabels()).toEqual(['Open Link', 'Copy Link Address']);
+        expect(menuLabels()).toEqual(['Open Link', 'Browse With', 'Copy Link Address']);
+      });
+
+      it('rightClick_browseWith_opensTheLinkInTheBrowserChosenThisOnce', async () => {
+        const { host }: Mounted = await mount();
+        osc8().hover(new MouseEvent('mousemove'), 'https://x.test');
+        host.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+        await settle();
+
+        menuRow('Browse With').click();
+        await settle();
+        menuRow('System Default').click();
+        await settle();
+
+        expect(
+          bridge.calls
+            .filter(
+              (call: BridgeCall): boolean => call.channel === String(ShellChannel.OpenExternal),
+            )
+            .map((call: BridgeCall): readonly unknown[] => call.args),
+        ).toEqual([['https://x.test', 'content', 'system']]);
       });
 
       it('rightClick_copyAddress_copiesIt', async () => {

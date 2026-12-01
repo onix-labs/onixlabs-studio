@@ -1,3 +1,4 @@
+import { sanitizeBrowserChoice, sanitizeBrowserPath, SYSTEM_BROWSER } from '@shared/api/browsers';
 import {
   DEFAULT_INTERFACE_ZOOM,
   parseInterfaceZoom,
@@ -100,6 +101,17 @@ export interface StartupSettings {
    * the ones a page navigates to by itself, so it is the one that asks.
    */
   readonly confirmExternalLinks: ConfirmExternalLinks;
+
+  /**
+   * Gets the browser web addresses open in (#1060): `system` for the system's default, `custom` for
+   * {@link browserPath}, or a detected browser's identifier. The main process opens every link.
+   */
+  readonly browser: string;
+
+  /**
+   * Gets the program a `custom` {@link browser} names, empty when none is set.
+   */
+  readonly browserPath: string;
 
   /**
    * Gets whether the first write of a folder's `.studio` files adds the per-developer file to the
@@ -205,6 +217,8 @@ export const DEFAULT_STARTUP_SETTINGS: StartupSettings = {
   language: 'system',
   interfaceZoom: DEFAULT_INTERFACE_ZOOM,
   confirmExternalLinks: 'never',
+  browser: SYSTEM_BROWSER,
+  browserPath: '',
   addStudioUserFileToGitignore: true,
   projectScanDepth: 2,
   logFileSizeMb: 5,
@@ -290,6 +304,8 @@ export function parseStartupSettings(raw: unknown): StartupSettings {
       ['never', 'untrusted', 'always'],
       defaults.confirmExternalLinks,
     ),
+    browser: sanitizeBrowserChoice(record['browser']),
+    browserPath: sanitizeBrowserPath(record['browserPath']),
     addStudioUserFileToGitignore:
       typeof record['addStudioUserFileToGitignore'] === 'boolean'
         ? record['addStudioUserFileToGitignore']

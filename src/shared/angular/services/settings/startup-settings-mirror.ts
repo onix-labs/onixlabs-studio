@@ -32,6 +32,8 @@ export class StartupSettingsMirror {
     language: this.settings.value('application.language')(),
     interfaceZoom: this.settings.value('accessibility.interfaceZoom')(),
     confirmExternalLinks: this.settings.value('privacy.confirmExternalLinks')(),
+    browser: this.settings.value('browser.browser')(),
+    browserPath: this.settings.value('browser.customPath')(),
     addStudioUserFileToGitignore: this.settings.value('workspaces.addStudioUserFileToGitignore')(),
     projectScanDepth: this.settings.value('workspaces.projectScanDepth')(),
     logFileSizeMb: this.settings.value('systemMonitor.logFileSizeMb')(),
