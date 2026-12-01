@@ -17,10 +17,12 @@ import { colorPreviewPlugin } from './color-preview-plugin';
 import { dividerSelectPlugin } from './divider-select-plugin';
 import { emojiPlugin } from './emoji-plugin';
 import { footnotePlugin } from './footnote-plugin';
+import { frontMatterPlugin } from './front-matter-plugin';
 import { blockquoteToAlertPlugin, githubAlertPlugin } from './github-alert-plugin';
 import { htmlImagePlugin, htmlImageNode } from './html-image-plugin';
 import { imageTitlePlugin } from './image-title-plugin';
 import { createLinkOpenPlugin } from './link-open-plugin';
+import { detectMarkdownConventions, markdownConventionsPlugin } from './markdown-conventions';
 import { basicRichPastePlugin, imageFilesOf, pasteClipboardText } from './markdown-paste';
 import { fileToDataUrl } from './media-source';
 import { mermaidPlugin } from './mermaid-plugin';
@@ -298,6 +300,10 @@ export function createStudioCrepe(options: StudioCrepeOptions): Crepe {
     }));
   });
 
+  // Written back in the file's own conventions, read from the text it opens with (#1608). After
+  // Crepe's features, so its schema for code blocks gives way to the one that keeps a latex fence.
+  crepe.editor.use(markdownConventionsPlugin(detectMarkdownConventions(options.defaultValue)));
+  crepe.editor.use(frontMatterPlugin);
   crepe.editor.use(pasteCleanPlugin);
   if (behaviour.richPaste === 'basic') {
     crepe.editor.use(basicRichPastePlugin);
