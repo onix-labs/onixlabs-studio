@@ -138,6 +138,22 @@ describe('AgentHosts', () => {
     expect(registry.hosts().map((host: AgentHost): string => host.label())).toEqual(['New window']);
   });
 
+  it('unregister_ofTheHolder_keepsItsPlaceForTheOneThatTakesOver (#1587)', () => {
+    const shared: FakeAgent = makeAgent();
+    registry.register(makeHost(makeAgent().agent, 'First'));
+    const oldWindow: () => void = registry.register(makeHost(shared.agent, 'Old window'));
+    registry.register(makeHost(makeAgent().agent, 'Last'));
+    registry.register(makeHost(shared.agent, 'New window'));
+
+    oldWindow();
+
+    expect(registry.hosts().map((host: AgentHost): string => host.label())).toEqual([
+      'First',
+      'New window',
+      'Last',
+    ]);
+  });
+
   it('unregister_ofAReserve_leavesTheHolder', () => {
     const shared: FakeAgent = makeAgent();
     const holder: () => void = registry.register(makeHost(shared.agent, 'Holder'));

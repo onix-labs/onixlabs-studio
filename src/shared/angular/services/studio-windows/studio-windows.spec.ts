@@ -9,6 +9,7 @@ import {
   AuxiliaryWindow,
   AuxiliaryWindows,
 } from '@shared/angular/services/auxiliary-windows/auxiliary-windows';
+import { TabCloser } from '@shared/angular/services/tab-closer/tab-closer';
 import { Tab } from '@shared/angular/services/tabs/tab';
 import { MAIN_WINDOW_ID, Tabs } from '@shared/angular/services/tabs/tabs';
 import { StudioWindows } from './studio-windows';
@@ -222,6 +223,44 @@ describe('StudioWindows (#1587)', () => {
     expect(tabs.get(theirs.id)).toBeUndefined();
     expect(tabs.windowOf(own.id)).toBe(MAIN_WINDOW_ID);
     expect(tabs.windowOf(moved.id)).toBe(MAIN_WINDOW_ID);
+  });
+
+  it('closesTheFirstWindowsLoneMissionControl_onlyWhileAnotherWindowIsOpen', async () => {
+    const mission: Tab = tabs.open('mission-control');
+    const code: Tab = tabs.open('code');
+    TestBed.tick();
+    await Promise.resolve();
+    // Alone, the first window keeps it.
+    tabs.close(code.id);
+    TestBed.tick();
+    await Promise.resolve();
+    expect(tabs.get(mission.id)).toBeDefined();
+
+    const kept: Tab = tabs.open('code');
+    const moved: Tab = tabs.open('terminal');
+    windows.openTabInNewWindow(moved.id);
+    tabs.close(kept.id);
+    TestBed.tick();
+    await Promise.resolve();
+
+    expect(tabs.get(mission.id)).toBeUndefined();
+    expect(tabs.tabsIn(MAIN_WINDOW_ID)()).toEqual([]);
+  });
+
+  it('closingAWindow_leavesItsMissionControl_whenTheUserKeepsATab', async () => {
+    // The user keeps every tab they are asked about.
+    vi.spyOn(TestBed.inject(TabCloser), 'close').mockResolvedValue(undefined);
+    tabs.open('code');
+    const moved: Tab = tabs.open('terminal');
+    windows.openTabInNewWindow(moved.id);
+    const windowId: string = tabs.windowOf(moved.id);
+    const mission: Tab = tabs.open('mission-control', undefined, { windowId });
+
+    // The user keeps the terminal when asked: the close stops there, Mission Control untouched.
+    await windows.closeWindow(windowId);
+
+    expect(tabs.get(mission.id)).toBeDefined();
+    expect(tabs.windowOf(mission.id)).toBe(windowId);
   });
 
   it('offersNoNewWindow_forATabWhoseOnlyCompanyIsItsWindowsMissionControl', () => {

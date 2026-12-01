@@ -238,20 +238,19 @@ export class AgentHosts {
     ]);
     this.log.info('AgentHosts', 'Host registered', full.id, full.tabId);
     return (): void => {
-      this.hostList.update((current: readonly AgentHost[]): readonly AgentHost[] =>
-        current.filter((existing: AgentHost): boolean => existing !== full),
-      );
-      this.log.info('AgentHosts', 'Host unregistered', full.id);
-      // The next surface onto the same agent takes its place.
+      // The next surface onto the same agent takes its place, in its place: a tab moving to another
+      // window keeps its column where the user put it (#1587).
       const next: AgentHost | undefined = this.reserve.find(
         (waiting: AgentHost): boolean => waiting.agent === full.agent,
       );
+      this.hostList.update((current: readonly AgentHost[]): readonly AgentHost[] =>
+        current.flatMap((existing: AgentHost): AgentHost[] =>
+          existing !== full ? [existing] : next === undefined ? [] : [next],
+        ),
+      );
+      this.log.info('AgentHosts', 'Host unregistered', full.id);
       if (next !== undefined) {
         this.reserve = this.reserve.filter((waiting: AgentHost): boolean => waiting !== next);
-        this.hostList.update((current: readonly AgentHost[]): readonly AgentHost[] => [
-          ...current,
-          next,
-        ]);
         this.log.info('AgentHosts', 'Host registered from reserve', next.id, next.tabId);
       }
     };

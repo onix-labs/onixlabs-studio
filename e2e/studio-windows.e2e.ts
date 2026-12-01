@@ -610,11 +610,11 @@ test.describe('an agent moved to its own window (#1587)', () => {
     const columns: (surface: Page) => Locator = (surface: Page): Locator =>
       surface.locator('app-mission-control-view app-mission-control-agent-tile:visible');
 
-    await page.getByRole('button', { name: 'Mission Control' }).click();
+    await page.getByRole('button', { name: 'Mission Control', exact: true }).click();
     await expect(columns(page)).toHaveCount(1);
     await expect(columns(page)).toContainText('echo: stays here');
 
-    await window.getByRole('button', { name: 'Mission Control' }).click();
+    await window.getByRole('button', { name: 'Mission Control', exact: true }).click();
     await expect(columns(window)).toHaveCount(1);
     await expect(columns(window)).toContainText('echo: goes there');
     // The first window keeps its own Mission Control.

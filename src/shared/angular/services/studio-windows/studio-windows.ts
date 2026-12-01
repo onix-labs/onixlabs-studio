@@ -206,19 +206,26 @@ export class StudioWindows {
   public constructor() {
     window.addEventListener('focus', (): void => this.tabs.focusWindow(MAIN_WINDOW_ID));
     effect((): void => {
-      for (const windowId of this.openIds()) {
-        const left: readonly Tab[] = this.tabs.tabsIn(windowId)();
-        // A window left holding only its own Mission Control has nothing of its own to show: it
-        // closes, its Mission Control with it.
-        if (left.length > 0 && left.every((tab: Tab): boolean => isPerWindowTabType(tab.type))) {
+      // A window left holding only its own Mission Control has nothing of its own to show: it closes,
+      // its Mission Control with it. The first window too while others are open, which then hides;
+      // alone, Mission Control is a fine thing for Studio's only window to show.
+      const open: readonly string[] = [...this.openIds()];
+      for (const windowId of open.length > 0 ? [MAIN_WINDOW_ID, ...open] : []) {
+        if (this.onlyItsOwn(windowId)) {
+          // Looked at again when it acts: a tab may have moved in meanwhile.
           queueMicrotask((): void => {
-            for (const tab of left) {
-              this.tabs.close(tab.id);
+            if (this.onlyItsOwn(windowId)) {
+              for (const tab of this.tabs.tabsIn(windowId)()) {
+                this.tabs.close(tab.id);
+              }
             }
           });
-          continue;
         }
-        if (left.length === 0) {
+      }
+    });
+    effect((): void => {
+      for (const windowId of this.openIds()) {
+        if (this.tabs.tabsIn(windowId)().length === 0) {
           // After this pass of change detection, not during it: closing brings the window's tabs
           // home through a change detection of its own.
           queueMicrotask((): void => {
@@ -323,16 +330,21 @@ export class StudioWindows {
     try {
       const closer: TabCloser = this.injector.get(TabCloser);
       // The window's tabs as they are at each step, not as they were when it began: while one is
-      // asked about, another may move in or out.
-      for (let tab: Tab | undefined = this.tabs.tabsIn(windowId)()[0]; tab !== undefined;) {
+      // asked about, another may move in or out. Its own Mission Control goes last, so a close the
+      // user stops at a tab they keep leaves it in place.
+      const next: () => Tab | undefined = (): Tab | undefined =>
+        this.tabs
+          .tabsIn(windowId)()
+          .find((each: Tab): boolean => !isPerWindowTabType(each.type));
+      for (let tab: Tab | undefined = next(); tab !== undefined; tab = next()) {
         await closer.close(tab.id);
         if (this.tabs.get(tab.id) !== undefined && this.tabs.windowOf(tab.id) === windowId) {
           this.log.info('StudioWindows', `Closing window ${windowId} stopped at tab ${tab.id}`);
           return;
         }
-        tab = this.tabs
-          .tabsIn(windowId)()
-          .find((each: Tab): boolean => each.id !== tab?.id);
+      }
+      for (const tab of this.tabs.tabsIn(windowId)()) {
+        this.tabs.close(tab.id);
       }
       this.log.info('StudioWindows', `Closed the tabs of window ${windowId}`);
     } finally {
@@ -548,6 +560,16 @@ export class StudioWindows {
     }
     this.tabs.forgetWindow(windowId);
     this.log.info('StudioWindows', `Closed window ${windowId}`);
+  }
+
+  /**
+   * Determines whether a window holds tabs, all of them its own Mission Control (#1587).
+   * @param windowId The window's identifier.
+   * @returns Returns true when it holds nothing else.
+   */
+  private onlyItsOwn(windowId: string): boolean {
+    const tabs: readonly Tab[] = this.tabs.tabsIn(windowId)();
+    return tabs.length > 0 && tabs.every((tab: Tab): boolean => isPerWindowTabType(tab.type));
   }
 
   /**
