@@ -1,8 +1,10 @@
+import { effect } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import type * as MonacoApi from 'monaco-editor';
 import type { FindMode } from '@shared/angular/components/find-panel/find-request';
 import type { GoToMode } from '@shared/angular/services/go-to/go-to-model';
 import { Settings, TextEditorSettings } from '@shared/angular/services/settings/settings';
+import { Theme } from '@shared/angular/services/theme/theme';
 
 import { buildHeuristicSemanticTokens, MonarchToken, Monaco } from './monaco';
 import {
@@ -200,6 +202,90 @@ describe('Monaco', () => {
 
   it('getThemeName_whenFilled_returnsFilledThemeForResolvedMode', () => {
     expect(monaco.getThemeName('filled')).toMatch(/^onix-(light|dark)-filled$/);
+  });
+
+  describe('syntax colour themes', () => {
+    let loaded: Window['monaco'];
+    let defined: Map<string, MonacoApi.editor.IStandaloneThemeData>;
+
+    beforeEach(() => {
+      loaded = window.monaco;
+      defined = new Map<string, MonacoApi.editor.IStandaloneThemeData>();
+      window.monaco = {
+        editor: {
+          defineTheme: (name: string, data: MonacoApi.editor.IStandaloneThemeData): void => {
+            defined.set(name, data);
+          },
+        },
+      } as unknown as Window['monaco'];
+    });
+
+    afterEach(() => {
+      window.monaco = loaded;
+    });
+
+    it('syntaxThemes_byDefault_areDarkPlusAndLightPlus', () => {
+      expect(monaco.syntaxThemes().dark.id).toBe('dark-plus');
+      expect(monaco.syntaxThemes().light.id).toBe('light-plus');
+    });
+
+    it('syntaxThemes_followTheSettingForEachMode', () => {
+      const settings: Settings = TestBed.inject(Settings);
+      settings.set('textEditor.syntaxColours.dark', 'dracula');
+      settings.set('textEditor.syntaxColours.light', 'solarized-light');
+
+      expect(monaco.syntaxThemes().dark.id).toBe('dracula');
+      expect(monaco.syntaxThemes().light.id).toBe('solarized-light');
+    });
+
+    it('syntaxThemes_whenTheSettingNamesNoThemeForTheMode_fallBackToTheDefault', () => {
+      TestBed.inject(Settings).set('textEditor.syntaxColours.dark', 'github-light');
+
+      expect(monaco.syntaxThemes().dark.id).toBe('dark-plus');
+    });
+
+    it('activeSyntaxThemeId_isTheThemeForTheModeShowing', () => {
+      const settings: Settings = TestBed.inject(Settings);
+      settings.set('textEditor.syntaxColours.dark', 'dracula');
+      settings.set('textEditor.syntaxColours.light', 'github-light');
+      const theme: Theme = TestBed.inject(Theme);
+
+      theme.setMode('dark');
+      expect(monaco.activeSyntaxThemeId()).toBe('dracula');
+      theme.setMode('light');
+      expect(monaco.activeSyntaxThemeId()).toBe('github-light');
+    });
+
+    it('activeSyntaxThemeId_whenTheOtherModesThemeIsChosen_doesNotChange', () => {
+      TestBed.inject(Theme).setMode('light');
+      const seen: string[] = [];
+      TestBed.runInInjectionContext((): void => {
+        effect((): void => {
+          seen.push(monaco.activeSyntaxThemeId());
+        });
+      });
+      TestBed.tick();
+
+      TestBed.inject(Settings).set('textEditor.syntaxColours.dark', 'one-dark');
+      TestBed.tick();
+
+      expect(seen).toEqual(['light-plus']);
+    });
+
+    it('choosingASyntaxTheme_reRegistersTheEditorThemesAtOnce', () => {
+      TestBed.tick();
+      defined.clear();
+
+      TestBed.inject(Settings).set('textEditor.syntaxColours.dark', 'one-dark');
+      TestBed.tick();
+
+      // Re-registering the theme in use is what repaints Monaco's open editors.
+      expect(defined.get('onix-dark-outline')?.rules).toContainEqual({
+        token: '',
+        foreground: 'ABB2BF',
+      });
+      expect(defined.has('onix-light-filled')).toBe(true);
+    });
   });
 
   describe('suppressBuiltInDiagnostics', () => {

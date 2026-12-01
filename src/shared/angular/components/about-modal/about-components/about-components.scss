@@ -1,0 +1,47 @@
+:host {
+  display: block;
+}
+
+.components {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.components__description,
+.components__note {
+  margin: 0;
+  font-size: 0.85rem;
+  line-height: 1.5;
+  color: var(--settings-muted-foreground-color);
+}
+
+// The overview's facts, as a list of runtimes: the name on the left, its version on the right.
+.components__list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  margin: 0;
+  font-size: 0.85rem;
+}
+
+.components__row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 1.5rem;
+
+  dt {
+    color: var(--settings-muted-foreground-color);
+  }
+
+  dd {
+    margin: 0;
+    font-family: var(--font-mono);
+    text-align: end;
+  }
+}
+
+.components__actions {
+  display: flex;
+}

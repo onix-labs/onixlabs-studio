@@ -1,0 +1,55 @@
+<div class="components">
+  <p
+    class="components__description"
+    i18n="The About dialog's introduction to the runtimes Studio is built on"
+  >
+    Studio runs on Electron, which carries Chromium and Node.js. Both run on the V8 JavaScript
+    engine, and Chromium plays audio and video with FFmpeg.
+  </p>
+  <dl class="components__list">
+    @for (component of components; track component.name) {
+      <div class="components__row" [attr.data-testid]="'about-component-' + component.name">
+        <dt>{{ component.name }}</dt>
+        <dd>
+          @if (component.version; as version) {
+            {{ version }}
+          } @else {
+            <span
+              i18n="
+                The About dialog's version of a runtime that is part of Chromium and reports no
+                version of its own
+              "
+            >
+              Part of Chromium
+            </span>
+          }
+        </dd>
+      </div>
+    }
+  </dl>
+  <p
+    class="components__description"
+    i18n="The About dialog's note on where the runtimes' licences are"
+  >
+    Their licences, and those of everything they include, are in Chromium's notices, which are
+    installed with Studio.
+  </p>
+  <div class="components__actions">
+    <app-button
+      variant="ghost"
+      label="Open Chromium's Notices"
+      i18n-label="The About dialog's button that opens Chromium's licence notices"
+      data-testid="about-chromium-notices"
+      (click)="openNotices()"
+    />
+  </div>
+  @if (missing()) {
+    <p
+      class="components__note"
+      role="status"
+      i18n="Shown when Chromium's licence notices cannot be found beside the application"
+    >
+      Chromium's notices are not installed with this build of Studio.
+    </p>
+  }
+</div>

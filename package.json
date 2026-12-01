@@ -24,7 +24,7 @@
   "scripts": {
     "ng": "ng",
     "start": "ng serve",
-    "build": "ng build --stats-json && node scripts/generate-licences.mjs",
+    "build": "ng build --stats-json && node scripts/generate-licences.mjs && node scripts/generate-build-info.mjs",
     "build:electron": "tsc --noEmit -p src/shared/electron/tsconfig.json && npm run build:main && npm run build:preload",
     "typecheck:plugins": "node scripts/typecheck-plugins.mjs",
     "bench": "node scripts/bench/run.mjs",

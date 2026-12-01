@@ -627,6 +627,9 @@ export function toPluginDescriptor(
     contributions: toContributions(manifest),
     detail: toDetail(manifest),
     origin: toOrigin(manifest, bundledLockfile),
+    licence: manifest.licence,
+    repository: manifest.repository,
+    homepage: manifest.homepage,
     supported: (context: PluginContext): boolean => ops.supported(context.provisioner),
     detect: (context: PluginContext): Promise<boolean> =>
       Promise.resolve(ops.isInstalled(context.provisioner)),

@@ -75,6 +75,37 @@ describe('PluginManager', () => {
     expect((await only(manager)).state).toBe('available');
   });
 
+  it('list_carriesTheLicenceSourceAndHomeTheDescriptorStates', async () => {
+    const manager: PluginManager = new PluginManager(
+      [
+        {
+          ...descriptor('demo', (): boolean => true),
+          licence: 'Apache-2.0',
+          repository: 'https://example.com/demo',
+          homepage: 'https://example.com',
+        },
+      ],
+      context,
+      store,
+    );
+
+    const summary: PluginSummary = await only(manager);
+
+    expect(summary.licence).toBe('Apache-2.0');
+    expect(summary.repository).toBe('https://example.com/demo');
+    expect(summary.homepage).toBe('https://example.com');
+  });
+
+  it('list_whenTheDescriptorStatesNoLicence_leavesItOut', async () => {
+    const manager: PluginManager = new PluginManager(
+      [descriptor('demo', (): boolean => true)],
+      context,
+      store,
+    );
+
+    expect('licence' in (await only(manager))).toBe(false);
+  });
+
   it('list_recordedButUndetected_isAvailableAndTheRecordIsForgotten', async () => {
     // The split-brain case: the store said installed (its recorded path still existed) while the
     // descriptor — the predicate the registry resolves against — said not. Reporting "installed" here

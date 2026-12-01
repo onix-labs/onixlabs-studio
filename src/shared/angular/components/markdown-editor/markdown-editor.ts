@@ -230,10 +230,11 @@ export class MarkdownEditor implements AfterViewInit, OnChanges, OnDestroy {
   public readonly contentChange: OutputEmitterRef<string> = output<string>();
 
   /**
-   * Emits the editor selection whenever it changes, so the host can reflect the active block type and
-   * history state.
+   * Emits the editor's state whenever a transaction changes its selection, its stored marks or its
+   * document — after the view has taken it — so the host can reflect what applies at the cursor and
+   * the history state.
    */
-  public readonly selectionChange: OutputEmitterRef<Selection> = output<Selection>();
+  public readonly stateChange: OutputEmitterRef<EditorState> = output<EditorState>();
 
   /**
    * Emits when the editor's save shortcut (Cmd/Ctrl+S) is pressed, so the host can save the document.
@@ -763,6 +764,8 @@ export class MarkdownEditor implements AfterViewInit, OnChanges, OnDestroy {
         storeImage: (file: File): Promise<string> => this.storeImage(file),
         imageFailed: (file: File, cause: unknown): void =>
           this.log.warn('MarkdownEditor', `Could not place pasted image ${file.name}`, cause),
+        stateChanged: (state: EditorState): void =>
+          this.zone.run((): void => this.stateChange.emit(state)),
         monaco: this.monaco,
         highlighter: this.highlighter,
         assist: {
@@ -776,10 +779,6 @@ export class MarkdownEditor implements AfterViewInit, OnChanges, OnDestroy {
       crepe.on((api: ListenerManager): void => {
         api.markdownUpdated((_ctx: Ctx, markdown: string): void => {
           this.report(markdown);
-        });
-
-        api.selectionUpdated((_ctx: Ctx, selection: Selection): void => {
-          this.zone.run((): void => this.selectionChange.emit(selection));
         });
       });
 

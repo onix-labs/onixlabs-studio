@@ -22,6 +22,7 @@ function fakeDeps(): MonacoCodeBlockDeps {
     highlighter: {
       colorize: (): Promise<string> => Promise.resolve(''),
       resolveLanguageId: (): string => 'plaintext',
+      onRecolour: (): (() => void) => (): void => undefined,
     } as unknown as MonacoCodeBlockDeps['highlighter'],
   };
 }
@@ -170,6 +171,8 @@ class FakeEditor {
   public blurListener: (() => void) | null = null;
   public sizeListener: (() => void) | null = null;
   public keyListener: ((event: FakeKey) => void) | null = null;
+  public focusListener: (() => void) | null = null;
+  public caretListener: (() => void) | null = null;
   public readonly surface: HTMLTextAreaElement;
 
   public constructor(
@@ -190,10 +193,12 @@ class FakeEditor {
 
   public setSelection(range: FakeRange): void {
     this.selection = new FakeSelection(range.from, range.to);
+    this.caretListener?.();
   }
 
   public focus(): void {
     this.surface.focus();
+    this.focusListener?.();
   }
 
   public getContentHeight(): number {
@@ -230,6 +235,20 @@ class FakeEditor {
     this.blurListener = listener;
     return new Registration((): void => {
       this.blurListener = null;
+    });
+  }
+
+  public onDidFocusEditorText(listener: () => void): Registration {
+    this.focusListener = listener;
+    return new Registration((): void => {
+      this.focusListener = null;
+    });
+  }
+
+  public onDidChangeCursorSelection(listener: () => void): Registration {
+    this.caretListener = listener;
+    return new Registration((): void => {
+      this.caretListener = null;
     });
   }
 
@@ -339,6 +358,7 @@ function liveDeps(
     highlighter: {
       colorize,
       resolveLanguageId: (language: string): string => (language === '' ? 'plaintext' : language),
+      onRecolour: (): (() => void) => (): void => undefined,
     } as unknown as MonacoCodeBlockDeps['highlighter'],
     ...overrides,
   };
@@ -481,6 +501,124 @@ describe('MonacoCodeBlock node view', () => {
       await vi.waitFor((): void => {
         expect(part('.milkdown-monaco-code-block__placeholder code .k').textContent).toBe('const');
       });
+    });
+
+    it('placeholder_isColourisedAgain_whenTheHighlighterSaysItsColoursAreStale', async () => {
+      // A new syntax colour theme or light/dark mode leaves colorized HTML naming the old colours (#1003).
+      const listeners: Set<() => void> = new Set<() => void>();
+      let colours: string = 'old';
+      const deps: MonacoCodeBlockDeps = liveDeps(api, {}, (): Promise<string> =>
+        Promise.resolve(`<span class="${colours}">const</span>`),
+      );
+      await boot('```ts\nconst\n```\n', {
+        ...deps,
+        highlighter: {
+          ...deps.highlighter,
+          onRecolour: (listener: () => void): (() => void) => {
+            listeners.add(listener);
+            return (): void => {
+              listeners.delete(listener);
+            };
+          },
+        } as unknown as MonacoCodeBlockDeps['highlighter'],
+      });
+      await vi.waitFor((): void => {
+        expect(
+          root.querySelector('.milkdown-monaco-code-block__placeholder code .old'),
+        ).not.toBeNull();
+      });
+
+      colours = 'new';
+      listeners.forEach((listener: () => void): void => listener());
+
+      await vi.waitFor((): void => {
+        expect(
+          root.querySelector('.milkdown-monaco-code-block__placeholder code .new'),
+        ).not.toBeNull();
+      });
+      await editor?.destroy();
+      editor = null;
+      expect(listeners.size).toBe(0);
+    });
+
+    it('placeholder_keepsItsOldColoursUntilTheNewOnesArrive_ratherThanFlashingPlain', async () => {
+      // Recolouring a page of fences must not drop each back to plain text first (#1003).
+      const listeners: Set<() => void> = new Set<() => void>();
+      const pending: ((html: string) => void)[] = [];
+      let first: boolean = true;
+      const deps: MonacoCodeBlockDeps = liveDeps(api, {}, (): Promise<string> => {
+        if (first) {
+          first = false;
+          return Promise.resolve('<span class="old">const</span>');
+        }
+        return new Promise<string>((resolve: (html: string) => void): void => {
+          pending.push(resolve);
+        });
+      });
+      await boot('```ts\nconst\n```\n', {
+        ...deps,
+        highlighter: {
+          ...deps.highlighter,
+          onRecolour: (listener: () => void): (() => void) => {
+            listeners.add(listener);
+            return (): void => {
+              listeners.delete(listener);
+            };
+          },
+        } as unknown as MonacoCodeBlockDeps['highlighter'],
+      });
+      await vi.waitFor((): void => {
+        expect(
+          root.querySelector('.milkdown-monaco-code-block__placeholder code .old'),
+        ).not.toBeNull();
+      });
+
+      listeners.forEach((listener: () => void): void => listener());
+      await Promise.resolve();
+
+      expect(
+        root.querySelector('.milkdown-monaco-code-block__placeholder code .old'),
+      ).not.toBeNull();
+      pending[0]?.('<span class="new">const</span>');
+      await vi.waitFor((): void => {
+        expect(
+          root.querySelector('.milkdown-monaco-code-block__placeholder code .new'),
+        ).not.toBeNull();
+      });
+    });
+
+    it('placeholder_ignoresAStaleRecolour_onceTheCodeHasChanged', async () => {
+      const listeners: Set<() => void> = new Set<() => void>();
+      const pending: ((html: string) => void)[] = [];
+      const deps: MonacoCodeBlockDeps = liveDeps(
+        api,
+        {},
+        (): Promise<string> =>
+          new Promise<string>((resolve: (html: string) => void): void => {
+            pending.push(resolve);
+          }),
+      );
+      await boot('```ts\nold\n```\n', {
+        ...deps,
+        highlighter: {
+          ...deps.highlighter,
+          onRecolour: (listener: () => void): (() => void) => {
+            listeners.add(listener);
+            return (): void => {
+              listeners.delete(listener);
+            };
+          },
+        } as unknown as MonacoCodeBlockDeps['highlighter'],
+      });
+      listeners.forEach((listener: () => void): void => listener());
+      view.dispatch(view.state.tr.insertText('new ', fencePosition() + 1));
+
+      // The recolour (the second request) answers after the edit's render (the third) was asked for.
+      pending[1]?.('<i>stale</i>');
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(part('.milkdown-monaco-code-block__placeholder code').textContent).toBe('new old');
     });
 
     it('placeholder_keepsThePlainCode_whenColourisingFails', async () => {
@@ -665,6 +803,65 @@ describe('MonacoCodeBlock node view', () => {
 
       expect(api.editors[0]?.selection.start).toBe(2);
       expect(api.editors[0]?.selection.end).toBe(4);
+      expect(view.state.selection.from).toBe(inside);
+      expect(view.state.selection.to).toBe(inside + 2);
+    });
+
+    it('pressingTheCode_movesTheDocumentSelectionIntoTheFence', async () => {
+      await boot('Before\n\n```ts\nabcdef\n```\n');
+      view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 2)));
+
+      await enterFence();
+
+      expect(view.state.selection.$from.parent.type.name).toBe('code_block');
+      expect(view.state.selection.from).toBe(fencePosition() + 1);
+    });
+
+    it('movingTheCaretInTheFence_movesTheDocumentSelectionWithIt', async () => {
+      await boot('```ts\nabcdef\n```\n');
+      const live: FakeEditor = await enterFence();
+
+      live.setSelection({ from: 1, to: 3 });
+
+      expect(view.state.selection.from).toBe(fencePosition() + 2);
+      expect(view.state.selection.to).toBe(fencePosition() + 4);
+    });
+
+    it('fenceChosenWhole_keepsItsNodeSelection_asTheEditorTakesFocus', async () => {
+      await boot('Before\n\n```ts\nabcdef\n```\n');
+
+      view.dispatch(
+        view.state.tr.setSelection(NodeSelection.create(view.state.doc, fencePosition())),
+      );
+      await vi.waitFor((): void => {
+        expect(document.activeElement).toBe(api.editors[0]?.surface);
+      });
+
+      expect(view.state.selection).toBeInstanceOf(NodeSelection);
+      expect(view.state.selection.from).toBe(fencePosition());
+    });
+
+    it('fenceChosenWhole_whileItsEditorIsMounted_keepsItsNodeSelection', async () => {
+      await boot('Before\n\n```ts\nabcdef\n```\n');
+      const live: FakeEditor = await enterFence();
+
+      view.dispatch(
+        view.state.tr.setSelection(NodeSelection.create(view.state.doc, fencePosition())),
+      );
+      live.setSelection({ from: 2, to: 2 });
+
+      expect(view.state.selection).toBeInstanceOf(NodeSelection);
+    });
+
+    it('caretMoves_whileTheFenceIsUnfocused_leaveTheDocumentSelectionAlone', async () => {
+      await boot('Before\n\n```ts\nabcdef\n```\n');
+      const live: FakeEditor = await enterFence();
+      live.surface.blur();
+      view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 2)));
+
+      live.setSelection({ from: 1, to: 1 });
+
+      expect(view.state.selection.from).toBe(2);
     });
   });
 
