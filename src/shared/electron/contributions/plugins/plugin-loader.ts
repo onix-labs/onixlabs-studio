@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, realpathSync, Stats, statSync } from 'node:fs';
 import * as path from 'node:path';
 import {
   ManifestAgentHarness,
@@ -307,12 +307,11 @@ export interface PayloadOps {
   remove(provisioner: LspProvisioner): Promise<void>;
 
   /**
-   * Gets a file within the installed payload that is not an entry point, such as a grammar (#765),
-   * whether or not it is installed yet.
+   * Gets the directory the payload is installed in, whether or not it is installed yet, for a file in
+   * it that is not an entry point, such as a grammar (#765).
    * @param provisioner The provisioner the payload installs through.
-   * @param relative The file's path within the payload.
    */
-  file(provisioner: LspProvisioner, relative: string): string | null;
+  root(provisioner: LspProvisioner): string | null;
 }
 
 /**
@@ -426,8 +425,7 @@ export function payloadOps(
       // folder, rather than reporting a removal that did not happen.
       remove: (): Promise<void> =>
         Promise.reject(new HandPlacedPluginError(localRoot ?? path.dirname(local))),
-      file: (_p: LspProvisioner, relative: string): string | null =>
-        localEntryPoint(localRoot, manifest, relative),
+      root: (): string | null => localRoot ?? null,
     };
   }
   // The version on disk when one is recorded and differs, the offered one otherwise. Read per call:
@@ -447,8 +445,7 @@ export function payloadOps(
       isInstalled: (p: LspProvisioner): boolean => p.isTreeInstalled(installedTree()),
       ensure: (p: LspProvisioner): Promise<string | null> => p.ensureTree(tree),
       remove: (p: LspProvisioner): Promise<void> => p.removeTree(installedTree()),
-      file: (p: LspProvisioner, relative: string): string | null =>
-        p.treeTarget(installedTree(), relative),
+      root: (p: LspProvisioner): string | null => p.treeDirectory(installedTree()),
     };
   }
   const archive: ArchiveProvision | null = toProvision(manifest);
@@ -461,7 +458,7 @@ export function payloadOps(
       isInstalled: (): boolean => false,
       ensure: (): Promise<string | null> => Promise.resolve(null),
       remove: (): Promise<void> => Promise.resolve(),
-      file: (): string | null => null,
+      root: (): string | null => null,
     };
   }
   const installedArchive: () => ArchiveProvision = (): ArchiveProvision =>
@@ -474,10 +471,7 @@ export function payloadOps(
     isInstalled: (p: LspProvisioner): boolean => p.isArchiveInstalled(installedArchive()),
     ensure: (p: LspProvisioner): Promise<string | null> => p.ensureArchive(archive),
     remove: (p: LspProvisioner): Promise<void> => p.removeArchive(installedArchive()),
-    file: (p: LspProvisioner, relative: string): string | null => {
-      const directory: string | null = p.archiveDirectory(installedArchive());
-      return directory === null ? null : path.join(directory, relative);
-    },
+    root: (p: LspProvisioner): string | null => p.archiveDirectory(installedArchive()),
   };
 }
 
@@ -1178,18 +1172,16 @@ export function toGrammars(
   for (const grammar of grammars) {
     // A sideloaded plugin's grammar beside its manifest is installed by being there, whatever its
     // provision says.
-    const local: string | null =
-      localRoot === undefined ? null : path.join(localRoot, grammar.grammar);
-    const file: string | null =
-      local !== null && existsSync(local)
-        ? local
+    const root: string | null =
+      localRoot !== undefined && existsSync(path.join(localRoot, grammar.grammar))
+        ? localRoot
         : ops.isInstalled(provisioner())
-          ? ops.file(provisioner(), grammar.grammar)
+          ? ops.root(provisioner())
           : null;
-    if (file === null) {
+    if (root === null) {
       continue;
     }
-    const result: GrammarResult = readGrammarFile(file);
+    const result: GrammarResult = readGrammarFile(root, grammar.grammar);
     if (result.grammar === null) {
       for (const error of result.errors) {
         logger.warn(
@@ -1211,29 +1203,72 @@ export function toGrammars(
 }
 
 /**
- * Reads a grammar file and validates it.
- * @param file The file's path.
+ * Holds the grammars already read and checked, by file and its modification, so a plugin change does
+ * not validate every grammar again (#765).
+ */
+const checkedGrammars: Map<string, GrammarResult> = new Map<string, GrammarResult>();
+
+/**
+ * Builds a refusal with one reason.
+ * @param message The reason.
+ * @returns Returns the refusal.
+ */
+function refused(message: string): GrammarResult {
+  return { grammar: null, errors: [{ path: 'grammar', message }] };
+}
+
+/**
+ * Reads a grammar file from a payload and validates it.
+ *
+ * The file is followed to where it really is and must still be inside the payload, and must be an
+ * ordinary file: a link to `/dev/zero`, a pipe or a directory would otherwise stall the main process
+ * reading it, or read something that is not the plugin's.
+ * @param root The payload's directory.
+ * @param relative The file's path within it.
  * @returns Returns the grammar, or why it was refused.
  */
-function readGrammarFile(file: string): GrammarResult {
-  let text: string;
+function readGrammarFile(root: string, relative: string): GrammarResult {
+  let file: string;
+  let stats: Stats;
   try {
-    if (statSync(file).size > GRAMMAR_MAX_BYTES) {
-      return {
-        grammar: null,
-        errors: [{ path: 'grammar', message: `is larger than ${GRAMMAR_MAX_BYTES} bytes` }],
-      };
+    const realRoot: string = realpathSync(root);
+    file = realpathSync(path.join(root, relative));
+    const inside: string = path.relative(realRoot, file);
+    if (inside.length === 0 || inside.startsWith('..') || path.isAbsolute(inside)) {
+      return refused("leads outside the plugin's payload");
     }
-    text = readFileSync(file, 'utf8');
+    stats = statSync(file);
+  } catch {
+    return refused('is not there');
+  }
+  if (!stats.isFile()) {
+    return refused('is not an ordinary file');
+  }
+  if (stats.size > GRAMMAR_MAX_BYTES) {
+    return refused(`is larger than ${GRAMMAR_MAX_BYTES} bytes`);
+  }
+  const key: string = `${file}\u0000${stats.mtimeMs}\u0000${stats.size}`;
+  const known: GrammarResult | undefined = checkedGrammars.get(key);
+  if (known !== undefined) {
+    return known;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(file, 'utf8'));
   } catch (error: unknown) {
     logger.warn('PluginLoader', `Could not read ${file}`, error);
-    return { grammar: null, errors: [{ path: 'grammar', message: 'is not readable' }] };
+    return refused('is not readable JSON');
   }
+  let result: GrammarResult;
   try {
-    return parseMonarchGrammar(JSON.parse(text));
-  } catch {
-    return { grammar: null, errors: [{ path: 'grammar', message: 'is not valid JSON' }] };
+    result = parseMonarchGrammar(parsed);
+  } catch (error: unknown) {
+    result = refused(
+      `could not be checked: ${error instanceof Error ? error.message : String(error)}`,
+    );
   }
+  checkedGrammars.set(key, result);
+  return result;
 }
 
 /**

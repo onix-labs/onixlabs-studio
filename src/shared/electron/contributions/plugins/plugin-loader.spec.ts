@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { ManifestCommand, PLUGIN_API_VERSION, PluginManifest } from '@shared/api/plugin-manifest';
@@ -1964,6 +1964,29 @@ describe('grammars (#765)', () => {
       { language: 'less', grammar: 'bad.json' },
       { language: 'css', grammar: 'text.json' },
       { language: 'scss', grammar: 'missing.json' },
+    );
+
+    const grammars: readonly ContributedGrammar[] = toGrammars(loaded, () =>
+      stubProvisioner(payload),
+    );
+
+    expect(grammars.map((grammar: ContributedGrammar): string => grammar.language)).toEqual([
+      'ini',
+    ]);
+  });
+
+  it('refusesAGrammarFileThatLeadsOutOfThePayload_orIsNotAnOrdinaryFile', () => {
+    const payload: string = path.join(root, 'installed');
+    writePayloadFile(payload, 'ini.json', GRAMMAR);
+    writePayloadFile(path.join(root, 'elsewhere'), 'outside.json', GRAMMAR);
+    mkdirSync(path.join(payload, 'folder.json'));
+    symlinkSync(path.join(root, 'elsewhere', 'outside.json'), path.join(payload, 'escape.json'));
+    symlinkSync('/dev/zero', path.join(payload, 'zero.json'));
+    const loaded: PluginManifest = grammarManifest(
+      { language: 'ini', grammar: 'ini.json' },
+      { language: 'less', grammar: 'escape.json' },
+      { language: 'css', grammar: 'zero.json' },
+      { language: 'scss', grammar: 'folder.json' },
     );
 
     const grammars: readonly ContributedGrammar[] = toGrammars(loaded, () =>
