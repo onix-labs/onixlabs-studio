@@ -578,13 +578,17 @@ test.describe('an agent moved to its own window (#1587)', () => {
     );
     await ask(moved, 'after the move');
   });
+
   test('missionControl_isOneAWindow_showingOnlyThatWindowsAgents', async ({ app, page }) => {
     await adoptFakeHarnessConnection(await modalWindow(app));
     await withTabWindows(app, page);
     await (await modalWindow(app)).getByText('New Agent').click();
-    await ask(page.locator('app-agent-chat:visible'), 'stays here');
-    await openTab(app, page, 'New Agent', 'app-agent-chat:visible');
-    await ask(page.locator('app-agent-chat:visible'), 'goes there');
+    await ask(page.locator('app-agent-chat'), 'stays here');
+    // A second agent, asked nothing until it is alone in a window of its own: an inactive tab's chat
+    // stays mounted, so two in one window cannot be told apart by what is on screen.
+    await page.getByRole('button', { name: 'Welcome' }).click();
+    await (await modalWindow(app)).getByText('New Agent').click();
+    await expect(page.locator('app-agent-chat')).toHaveCount(2);
 
     // The second agent, the one in front, moves to a window of its own.
     const opened: Promise<Page> = app.waitForEvent('window', {
@@ -596,6 +600,7 @@ test.describe('an agent moved to its own window (#1587)', () => {
       .click({ button: 'right' });
     await page.getByRole('menuitem', { name: 'Open Tab in New Window' }).click();
     const window: Page = await opened;
+    await ask(window.locator('app-agent-chat'), 'goes there');
 
     /**
      * Gets the agents a window's Mission Control shows.
