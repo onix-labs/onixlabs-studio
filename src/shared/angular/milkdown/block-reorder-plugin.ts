@@ -54,7 +54,7 @@ const IMMEDIATE_TIMEOUT: number = 0;
 /**
  * Window (ms) after a reorder ends during which the next non-empty selection is collapsed, to defeat
  * the block plugin's post-drag re-selection. Long enough to cover its deferred re-select, short enough
- * not to catch a deliberate selection the user makes afterwards.
+ * not to catch a deliberate selection the user makes afterwards; a pointer press ends it early.
  */
 const DESELECT_WINDOW: number = 500;
 
@@ -115,14 +115,62 @@ const TRANSITION: string = 'transform 180ms cubic-bezier(0.2, 0, 0, 1)';
 const REORDERING_CLASS: string = 'cdk-reordering';
 
 /**
- * The CDK-style block reordering plugin, ready to pass to `crepe.editor.use(...)`.
+ * Hears why the reorder left a drag from Crepe's block handle to Crepe's own drop line: once a drag,
+ * so a fallback is never silent.
+ * @param reason Why the reorder declined.
+ * @param failure The error behind it, when one was thrown: its name and stack frames, never its
+ * message, which can quote the document.
  */
-export const blockReorderPlugin: $Prose = $prose((): Plugin<ReorderState> => {
+export type ReorderDeclined = (reason: string, failure?: string) => void;
+
+/**
+ * Pattern matching a stack frame line, as opposed to the error's message.
+ */
+const STACK_FRAME: RegExp = /^\s+at\s/;
+
+/**
+ * Describes an error without its message, which can quote the document: its name, then its stack
+ * frames.
+ * @param error The error.
+ * @returns Returns the description.
+ */
+export function describeFailure(error: unknown): string {
+  if (!(error instanceof Error)) {
+    return typeof error;
+  }
+  const frames: readonly string[] = (error.stack ?? '')
+    .split('\n')
+    .filter((line: string): boolean => STACK_FRAME.test(line));
+  return [error.name, ...frames].join('\n');
+}
+
+/**
+ * Builds the CDK-style block reordering plugin, ready to pass to `crepe.editor.use(...)`.
+ * @param declined Hears why a block drag was left to Crepe's drop line, or undefined when nothing is told.
+ * @returns Returns the Milkdown plugin.
+ */
+export function createBlockReorderPlugin(declined?: ReorderDeclined): $Prose {
+  return $prose((): Plugin<ReorderState> => createPlugin(declined));
+}
+
+/**
+ * Creates the reorder's ProseMirror plugin, with its per-editor drag state.
+ * @param declined Hears why a block drag was left to Crepe's drop line, or undefined when nothing is told.
+ * @returns Returns the ProseMirror plugin.
+ */
+function createPlugin(declined: ReorderDeclined | undefined): Plugin<ReorderState> {
   // Per-editor drag geometry; null when no drag is active.
   let metrics: Metrics | null = null;
   // Timestamp until which the next non-empty selection is collapsed (see appendTransaction); null when
-  // not armed. Set when a reorder ends, to defeat the block plugin's post-drag re-selection.
+  // not armed. Set when a reorder ends, to defeat the block plugin's post-drag re-selection, and
+  // cleared by the next pointer press, so it cannot swallow the selection of a drag that follows.
   let deselectArmedAt: number | null = null;
+  // Whether the reorder has declined the drag in progress: it is reported once and not retried until
+  // the next drag starts.
+  let declinedThisDrag: boolean = false;
+  // Whether the drag in progress came from Crepe's block handle, rather than ProseMirror's own drag of
+  // selected text: only those are reported when the reorder declines them.
+  let handleDrag: boolean = false;
   // Native dragend listener, registered on document during a drag so cleanup
   // runs even when the drop happens outside the editor.
   let onDocumentDragEnd: (() => void) | null = null;
@@ -130,6 +178,9 @@ export const blockReorderPlugin: $Prose = $prose((): Plugin<ReorderState> => {
   // on plugin init and cleaned up on destroy.
   let onDocumentDragStart: ((e: DragEvent) => void) | null = null;
   let onDocumentDrag: ((e: DragEvent) => void) | null = null;
+  // Document-level pointer press, which disarms the deselect window: whatever the user presses next,
+  // a new drag's grip included, selects deliberately.
+  let onDocumentPointerDown: (() => void) | null = null;
 
   // Floating ghost preview that follows the cursor (Y axis only).
   let ghostEl: HTMLElement | null = null;
@@ -303,6 +354,24 @@ export const blockReorderPlugin: $Prose = $prose((): Plugin<ReorderState> => {
   }
 
   /**
+   * Leaves the drag in progress to Crepe's drop line, reporting why the first time when the drag came
+   * from Crepe's block handle.
+   *
+   * @param reason Why the reorder declined.
+   * @param cause The error behind it, when one was thrown.
+   * @returns Returns false, for the handler to return.
+   */
+  function decline(reason: string, cause?: unknown): false {
+    if (!declinedThisDrag) {
+      declinedThisDrag = true;
+      if (handleDrag) {
+        declined?.(reason, cause === undefined ? undefined : describeFailure(cause));
+      }
+    }
+    return false;
+  }
+
+  /**
    * Lazily begins a reorder once the native block drag is detected over the editor.
    * Returns true if a reorder is now (or already) active.
    *
@@ -312,15 +381,27 @@ export const blockReorderPlugin: $Prose = $prose((): Plugin<ReorderState> => {
   function ensureActive(view: EditorView): boolean {
     if (metrics) return true;
 
-    // The block plugin marks the editor and selects the dragged block.
+    // The block plugin marks the editor and selects the dragged block; anything else is not a block
+    // drag at all.
     if (view.dom.dataset['dragging'] !== 'true') return false;
+    if (declinedThisDrag) return false;
     const selection: EditorState['selection'] = view.state.selection;
-    if (!(selection instanceof NodeSelection)) return false;
+    if (!(selection instanceof NodeSelection)) {
+      return decline(
+        deselectArmedAt === null || Date.now() - deselectArmedAt > DESELECT_WINDOW
+          ? "no block is selected; Crepe's block handle may no longer select the block it drags"
+          : "the previous drop's deselect window collapsed the dragged block's selection",
+      );
+    }
 
     const m: Metrics | null = collectMetrics(view);
-    if (!m) return false;
+    if (!m) return decline('the document has fewer than two blocks');
     const source: number = m.positions.indexOf(selection.from);
-    if (source < FIRST_INDEX) return false;
+    if (source < FIRST_INDEX) {
+      return decline(
+        `the dragged ${selection.node.type.name} is nested; only top-level blocks reorder`,
+      );
+    }
 
     metrics = m;
     view.dom.closest('.milkdown')?.classList.add(REORDERING_CLASS);
@@ -377,6 +458,12 @@ export const blockReorderPlugin: $Prose = $prose((): Plugin<ReorderState> => {
       // the main window's, which never sees the drags of a modal-hosted editor.
       const ownerDocument: Document = view.dom.ownerDocument;
       onDocumentDragStart = (event: DragEvent): void => {
+        declinedThisDrag = false;
+        // Crepe's handle sits outside view.dom and flags the editor as it starts its drag; ProseMirror's
+        // own text drag starts inside view.dom, before anything flags it.
+        handleDrag =
+          view.dom.dataset['dragging'] === 'true' &&
+          !(event.target instanceof Node && view.dom.contains(event.target));
         // After block-plugin's handler has bubbled, view.dragging is set if
         // this drag originates from the block grip.
         if (!view.dragging) return;
@@ -386,8 +473,13 @@ export const blockReorderPlugin: $Prose = $prose((): Plugin<ReorderState> => {
       onDocumentDrag = (event: DragEvent): void => {
         updateGhost(event.clientY);
       };
+      onDocumentPointerDown = (): void => {
+        deselectArmedAt = null;
+      };
       ownerDocument.addEventListener('dragstart', onDocumentDragStart);
       ownerDocument.addEventListener('drag', onDocumentDrag);
+      // Captured, so it disarms before the grip's own press selects the block it is about to drag.
+      ownerDocument.addEventListener('pointerdown', onDocumentPointerDown, { capture: true });
 
       return {
         destroy(): void {
@@ -398,6 +490,12 @@ export const blockReorderPlugin: $Prose = $prose((): Plugin<ReorderState> => {
           if (onDocumentDrag) {
             ownerDocument.removeEventListener('drag', onDocumentDrag);
             onDocumentDrag = null;
+          }
+          if (onDocumentPointerDown) {
+            ownerDocument.removeEventListener('pointerdown', onDocumentPointerDown, {
+              capture: true,
+            });
+            onDocumentPointerDown = null;
           }
           // A drag can outlive the editor: its dragend must not reach a view that has gone.
           if (onDocumentDragEnd) {
@@ -456,7 +554,10 @@ export const blockReorderPlugin: $Prose = $prose((): Plugin<ReorderState> => {
           try {
             // The document changed under the held block (an agent, the file on disk): give up rather
             // than move it by positions that no longer mean what they did.
-            if (metrics && metrics.doc !== view.state.doc) cleanup(view, true);
+            if (metrics && metrics.doc !== view.state.doc) {
+              cleanup(view, true);
+              return decline('the document changed while the block was held');
+            }
             if (!ensureActive(view)) return false;
             const m: Metrics | null = metrics;
             if (!m) return false;
@@ -470,8 +571,9 @@ export const blockReorderPlugin: $Prose = $prose((): Plugin<ReorderState> => {
             }
             // Allow the drop by indicating this is a valid drop target.
             event.preventDefault();
-          } catch {
+          } catch (error: unknown) {
             cleanup(view, true);
+            return decline('the reorder failed while the block was dragged', error);
           }
           return false;
         },
@@ -482,7 +584,7 @@ export const blockReorderPlugin: $Prose = $prose((): Plugin<ReorderState> => {
           if (!ds || !ds.active || !m) return false;
           if (m.doc !== view.state.doc) {
             cleanup(view, true);
-            return false;
+            return decline('the document changed while the block was held');
           }
 
           try {
@@ -519,12 +621,12 @@ export const blockReorderPlugin: $Prose = $prose((): Plugin<ReorderState> => {
             view.dragging = null;
             cleanup(view, true);
             return true;
-          } catch {
+          } catch (error: unknown) {
             cleanup(view, true);
-            return false;
+            return decline('the reorder failed as the block was dropped', error);
           }
         },
       },
     },
   });
-});
+}
