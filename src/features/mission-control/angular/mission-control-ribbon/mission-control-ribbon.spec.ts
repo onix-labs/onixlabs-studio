@@ -3,7 +3,11 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 
 import type { AiPermissionPosture, AiRemoteControlPosture } from '@shared/api/ai-types';
 import type { Agent } from '@shared/angular/services/agent/agent';
-import { AgentHost, AgentHosts } from '@shared/angular/services/agent-hosts/agent-hosts';
+import {
+  AgentHost,
+  AgentHosts,
+  WindowAgentHosts,
+} from '@shared/angular/services/agent-hosts/agent-hosts';
 import { AppMenu } from '@shared/angular/services/app-menu/app-menu';
 import { RibbonAlignment, Settings } from '@shared/angular/services/settings/settings';
 import {
@@ -11,7 +15,10 @@ import {
   SettingsKey,
   SettingsValues,
 } from '@shared/angular/services/settings/settings-registry';
-import { MissionControl } from '@features/mission-control/angular/mission-control/mission-control';
+import {
+  MissionControl,
+  MissionControlState,
+} from '@features/mission-control/angular/mission-control/mission-control';
 import { MissionControlRibbon } from './mission-control-ribbon';
 
 /**
@@ -56,7 +63,7 @@ describe('MissionControlRibbon', () => {
     posture = signal<AiPermissionPosture>('prompt');
     calls = [];
 
-    const missionControlStub: Partial<MissionControl> = {
+    const missionControlStub: Partial<MissionControlState> = {
       hideEmpty: hideEmpty.asReadonly(),
       hideIdle: hideIdle.asReadonly(),
       hideWorking: hideWorking.asReadonly(),
@@ -74,7 +81,7 @@ describe('MissionControlRibbon', () => {
         hideWorking.set(value);
       },
     };
-    const agentHostsStub: Partial<AgentHosts> = {
+    const windowHostsStub: Partial<WindowAgentHosts> = {
       runningCount: runningCount.asReadonly(),
       remoteCapableHosts: remoteCapable.asReadonly(),
       allRemoteControlled: allRemote.asReadonly(),
@@ -102,8 +109,14 @@ describe('MissionControlRibbon', () => {
     TestBed.configureTestingModule({
       imports: [MissionControlRibbon],
       providers: [
-        { provide: MissionControl, useValue: missionControlStub },
-        { provide: AgentHosts, useValue: agentHostsStub },
+        {
+          provide: MissionControl,
+          useValue: { inWindow: (): Partial<MissionControlState> => missionControlStub },
+        },
+        {
+          provide: AgentHosts,
+          useValue: { inWindow: (): Partial<WindowAgentHosts> => windowHostsStub },
+        },
         { provide: Settings, useValue: settingsStub },
       ],
     });

@@ -36,7 +36,7 @@ import { AgentConversation } from '@shared/angular/services/agent-conversation/a
 import { AgentHosts } from '@shared/angular/services/agent-hosts/agent-hosts';
 import { Shell } from '@shared/angular/services/shell/shell';
 import { Tab } from '@shared/angular/services/tabs/tab';
-import { Tabs } from '@shared/angular/services/tabs/tabs';
+import { SHELL_WINDOW, Tabs } from '@shared/angular/services/tabs/tabs';
 import { Icon } from '@shared/angular/icons/icon';
 import { AppIcon } from '@shared/angular/components/icon/app-icon';
 import { Chip } from '@shared/angular/components/chip/chip';
@@ -410,6 +410,11 @@ export class AgentChat implements OnInit {
    * Mission Control can mirror it. Skipped when this chat is itself a mirror.
    */
   private readonly hosts: AgentHosts = inject(AgentHosts);
+
+  /**
+   * Holds the Studio window this chat is shown in, which its host is registered under (#1587).
+   */
+  private readonly windowId: string = inject(SHELL_WINDOW);
 
   /**
    * Holds the host-provided conversation, registered with {@link AgentHosts} so a mirror can drive the
@@ -1324,6 +1329,7 @@ export class AgentChat implements OnInit {
     if (this.conversation !== null) {
       const unregisterHost: () => void = this.hosts.register({
         tabId: this.tabId() ?? null,
+        windowId: this.windowId,
         label: this.hostLabel,
         surface: this.surface(),
         agent: this.agent,

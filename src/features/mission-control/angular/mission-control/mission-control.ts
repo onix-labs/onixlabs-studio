@@ -12,14 +12,13 @@ export const DEFAULT_TILE_WIDTH: number = 420;
 export const MIN_TILE_WIDTH: number = 240;
 
 /**
- * The Mission Control feature's shared view state: the per-tile width overrides the user sets by
+ * One window's Mission Control view state (#1587): the per-tile width overrides the user sets by
  * dragging (keyed so a tile keeps its width while the view is open) and which run states are shown.
- * A root singleton — Mission Control is a singleton tab, and the view, tiles, and contextual ribbon
- * (mounted by the shell in a different injector branch) must share one instance. The live agent list
- * itself lives in {@link import('@shared/angular/services/agent-hosts/agent-hosts').AgentHosts}.
+ * The view, its tiles and its contextual ribbon (mounted by the shell in a different injector branch)
+ * share it through {@link MissionControl.inWindow}. The live agent list itself lives in
+ * {@link import('@shared/angular/services/agent-hosts/agent-hosts').AgentHosts}.
  */
-@Service()
-export class MissionControl {
+export class MissionControlState {
   /**
    * Holds the per-tile width overrides, keyed by tile key. A tile with no entry uses the default width.
    */
@@ -163,5 +162,34 @@ export class MissionControl {
    */
   public toggleHostHidden(id: string): void {
     this.setHostHidden(id, !this.hiddenHostsState().has(id));
+  }
+}
+
+/**
+ * Holds each Studio window's Mission Control state (#1587). There is one Mission Control per window,
+ * showing that window's agents, so each keeps its own filters, hidden agents and column widths.
+ */
+@Service()
+export class MissionControl {
+  /**
+   * Holds the state of each window's Mission Control, by window id.
+   */
+  private readonly states: Map<string, MissionControlState> = new Map<
+    string,
+    MissionControlState
+  >();
+
+  /**
+   * Gets a window's Mission Control state, made the first time it is asked for.
+   * @param windowId The window's identifier.
+   * @returns Returns the window's state.
+   */
+  public inWindow(windowId: string): MissionControlState {
+    let state: MissionControlState | undefined = this.states.get(windowId);
+    if (state === undefined) {
+      state = new MissionControlState();
+      this.states.set(windowId, state);
+    }
+    return state;
   }
 }

@@ -28,9 +28,12 @@ import { Button } from '@shared/angular/components/forms/button/button';
 import { NgTemplateOutlet } from '@angular/common';
 import { Icon } from '@shared/angular/icons/icon';
 import { RunConfiguration } from '@shared/api/studio';
-import { Tabs } from '@shared/angular/services/tabs/tabs';
+import { SHELL_WINDOW, Tabs } from '@shared/angular/services/tabs/tabs';
 import { Log } from '@shared/angular/services/log/log';
-import { MissionControl } from '@features/mission-control/angular/mission-control/mission-control';
+import {
+  MissionControl,
+  MissionControlState,
+} from '@features/mission-control/angular/mission-control/mission-control';
 import { MissionControlTiles } from '../mission-control-tiles';
 
 /**
@@ -91,7 +94,9 @@ export class MissionControlAgentTile {
   /**
    * Holds the Mission Control state the tile reads its width and idle preference from.
    */
-  private readonly missionControl: MissionControl = inject(MissionControl);
+  private readonly missionControl: MissionControlState = inject(MissionControl).inWindow(
+    inject(SHELL_WINDOW),
+  );
 
   /**
    * Holds the tab registry, used to jump to the host's origin tab.

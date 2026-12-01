@@ -32,7 +32,7 @@ import { AppChannel } from '@shared/api/app-channels';
 import { WindowChannel } from '@shared/api/window-channels';
 import { Bridge } from '@shared/api/bridge';
 import { Tab, TabType } from '@shared/angular/services/tabs/tab';
-import { MAIN_WINDOW_ID, Tabs } from '@shared/angular/services/tabs/tabs';
+import { isPerWindowTabType, MAIN_WINDOW_ID, Tabs } from '@shared/angular/services/tabs/tabs';
 
 /**
  * Lists the kinds of tab whose state survives a move between windows: what they hold lives outside the
@@ -207,7 +207,18 @@ export class StudioWindows {
     window.addEventListener('focus', (): void => this.tabs.focusWindow(MAIN_WINDOW_ID));
     effect((): void => {
       for (const windowId of this.openIds()) {
-        if (this.tabs.tabsIn(windowId)().length === 0) {
+        const left: readonly Tab[] = this.tabs.tabsIn(windowId)();
+        // A window left holding only its own Mission Control has nothing of its own to show: it
+        // closes, its Mission Control with it.
+        if (left.length > 0 && left.every((tab: Tab): boolean => isPerWindowTabType(tab.type))) {
+          queueMicrotask((): void => {
+            for (const tab of left) {
+              this.tabs.close(tab.id);
+            }
+          });
+          continue;
+        }
+        if (left.length === 0) {
           // After this pass of change detection, not during it: closing brings the window's tabs
           // home through a change detection of its own.
           queueMicrotask((): void => {
@@ -383,7 +394,8 @@ export class StudioWindows {
 
   /**
    * Determines whether a tab can move into a window of its own: a kind whose state survives the move,
-   * and not its window's only tab, which would leave that window with nothing in it.
+   * and not its window's only tab, which would leave that window with nothing in it. The window's own
+   * Mission Control does not count: it shows that window's other tabs.
    * @param tabId The tab's identifier.
    * @returns Returns true when it can.
    */
@@ -392,7 +404,9 @@ export class StudioWindows {
     return (
       tab !== undefined &&
       MOVABLE_TAB_TYPES.has(tab.type) &&
-      this.tabs.tabsIn(this.tabs.windowOf(tabId))().length > 1
+      this.tabs
+        .tabsIn(this.tabs.windowOf(tabId))()
+        .filter((each: Tab): boolean => !isPerWindowTabType(each.type)).length > 1
     );
   }
 
@@ -503,6 +517,19 @@ export class StudioWindows {
       this.applicationRef.detachView(open.frame.hostView);
       open.frame.destroy();
       for (const tabId of returning) {
+        const tab: Tab | undefined = this.tabs.get(tabId);
+        // A window's own Mission Control does not come back as a second one in the first window,
+        // which keeps its own.
+        if (
+          tab !== undefined &&
+          isPerWindowTabType(tab.type) &&
+          this.tabs
+            .tabsIn(MAIN_WINDOW_ID)()
+            .some((each: Tab): boolean => each.type === tab.type)
+        ) {
+          this.tabs.close(tabId);
+          continue;
+        }
         this.tabs.moveToWindow(tabId, MAIN_WINDOW_ID);
       }
       // The window in front stays in front: only when the closed one was, does another take its

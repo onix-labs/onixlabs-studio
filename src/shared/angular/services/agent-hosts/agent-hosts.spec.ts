@@ -63,11 +63,17 @@ function makeAgent(running: boolean = false, supportsRemote: boolean = true): Fa
  * Builds a host registration (without its assigned id) around the given agent.
  * @param agent The host's agent session.
  * @param label The host's label.
+ * @param windowId The Studio window the host is shown in.
  * @returns Returns the registration payload.
  */
-function makeHost(agent: Agent, label: string = 'Agent'): Omit<AgentHost, 'id'> {
+function makeHost(
+  agent: Agent,
+  label: string = 'Agent',
+  windowId: string = 'main',
+): Omit<AgentHost, 'id'> {
   return {
     tabId: null,
+    windowId,
     label: signal<string>(label),
     surface: 'agent' as AgentSurface,
     agent,
@@ -289,5 +295,45 @@ describe('AgentHosts', () => {
     registry.setRemoteControlAll(false);
 
     expect(capable.remote()).toBe(false);
+  });
+  describe('inWindow (#1587)', () => {
+    it('listsOnlyTheHostsOfThatWindow_inTheRegistrysOrder', () => {
+      registry.register(makeHost(makeAgent().agent, 'Alpha', 'main'));
+      registry.register(makeHost(makeAgent().agent, 'Beta', 'w2'));
+      registry.register(makeHost(makeAgent().agent, 'Gamma', 'w2'));
+
+      const labels: (windowId: string) => string[] = (windowId: string): string[] =>
+        registry
+          .inWindow(windowId)
+          .hosts()
+          .map((host: AgentHost): string => host.label());
+      expect(labels('main')).toEqual(['Alpha']);
+      expect(labels('w2')).toEqual(['Beta', 'Gamma']);
+
+      registry.reorder(registry.hosts()[2].id, registry.hosts()[1].id);
+      expect(labels('w2')).toEqual(['Gamma', 'Beta']);
+    });
+
+    it('countsStopsAndExposesOnlyThatWindowsAgents', () => {
+      const here: FakeAgent = makeAgent(true);
+      const there: FakeAgent = makeAgent(true);
+      registry.register(makeHost(here.agent, 'Here', 'w2'));
+      registry.register(makeHost(there.agent, 'There', 'main'));
+
+      expect(registry.inWindow('w2').runningCount()).toBe(1);
+      registry.inWindow('w2').stopAll();
+      registry.inWindow('w2').setRemoteControlAll(true);
+
+      expect(here.stops()).toBe(1);
+      expect(there.stops()).toBe(0);
+      expect(here.remote()).toBe(true);
+      expect(there.remote()).toBe(false);
+      expect(registry.inWindow('w2').allRemoteControlled()).toBe(true);
+      expect(registry.inWindow('main').allRemoteControlled()).toBe(false);
+    });
+
+    it('givesEachWindowOneView', () => {
+      expect(registry.inWindow('w2')).toBe(registry.inWindow('w2'));
+    });
   });
 });

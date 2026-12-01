@@ -123,10 +123,16 @@ export class AgentRequestToasts {
       return wanted;
     }
     const active: Tab | undefined = this.tabs.activeTab();
-    if (active?.type === 'mission-control') {
-      return wanted;
-    }
+    // Mission Control in front shows the asks of its own window's agents (#1587), not every window's.
+    const missionControlWindow: string | undefined =
+      active?.type === 'mission-control' ? this.tabs.windowOf(active.id) : undefined;
     for (const entry of this.requests.entries()) {
+      if (
+        missionControlWindow !== undefined &&
+        (entry.tabId === null || this.tabs.windowOf(entry.tabId) === missionControlWindow)
+      ) {
+        continue;
+      }
       if (entry.tabId === null || entry.tabId !== active?.id) {
         wanted.set(entry.key, entry);
       }

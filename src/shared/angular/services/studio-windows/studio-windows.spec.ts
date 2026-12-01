@@ -191,6 +191,46 @@ describe('StudioWindows (#1587)', () => {
     expect(tabs.focusedWindow()).toBe(MAIN_WINDOW_ID);
   });
 
+  it('closesAWindow_leftWithOnlyItsMissionControl', async () => {
+    tabs.open('code');
+    const moved: Tab = tabs.open('terminal');
+    windows.openTabInNewWindow(moved.id);
+    const windowId: string = tabs.windowOf(moved.id);
+    const mission: Tab = tabs.open('mission-control', undefined, { windowId });
+
+    tabs.close(moved.id);
+    TestBed.tick();
+    await Promise.resolve();
+    TestBed.tick();
+    await Promise.resolve();
+
+    expect(tabs.get(mission.id)).toBeUndefined();
+    expect(opened[0].isClosed()).toBe(true);
+  });
+
+  it('bringsAClosedWindowsMissionControlBack_onlyWhenTheFirstWindowHasNone', () => {
+    const own: Tab = tabs.open('mission-control');
+    tabs.open('code');
+    const moved: Tab = tabs.open('terminal');
+    windows.openTabInNewWindow(moved.id);
+    const windowId: string = tabs.windowOf(moved.id);
+    const theirs: Tab = tabs.open('mission-control', undefined, { windowId });
+
+    opened[0].userCloses();
+
+    // The first window keeps its own, and is not given a second.
+    expect(tabs.get(theirs.id)).toBeUndefined();
+    expect(tabs.windowOf(own.id)).toBe(MAIN_WINDOW_ID);
+    expect(tabs.windowOf(moved.id)).toBe(MAIN_WINDOW_ID);
+  });
+
+  it('offersNoNewWindow_forATabWhoseOnlyCompanyIsItsWindowsMissionControl', () => {
+    const code: Tab = tabs.open('code');
+    tabs.open('mission-control');
+
+    expect(windows.canMove(code.id)).toBe(false);
+  });
+
   it('makesEachWindowTheOneInFront_whenItTakesTheFocus', () => {
     tabs.open('code');
     const moved: Tab = tabs.open('terminal');

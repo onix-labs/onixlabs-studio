@@ -2,7 +2,12 @@ import { ChangeDetectionStrategy, Component, computed, inject, Signal } from '@a
 import { StatusStripSegments } from '@shared/angular/components/strips/status-strip/status-strip-segments/status-strip-segments';
 import { Agent } from '@shared/angular/services/agent/agent';
 import { formatCost } from '@shared/angular/services/agent/token-format';
-import { AgentHost, AgentHosts } from '@shared/angular/services/agent-hosts/agent-hosts';
+import {
+  AgentHost,
+  AgentHosts,
+  WindowAgentHosts,
+} from '@shared/angular/services/agent-hosts/agent-hosts';
+import { SHELL_WINDOW } from '@shared/angular/services/tabs/tabs';
 import {
   AgentRequestEntry,
   AgentRequests,
@@ -32,9 +37,9 @@ import { StatusSegment } from '@shared/angular/services/status-bar/status-segmen
 })
 export class MissionControlStatusStrip {
   /**
-   * Holds every agent in the app.
+   * Holds the agents of the window this status strip is in (#1587).
    */
-  private readonly agentHosts: AgentHosts = inject(AgentHosts);
+  private readonly agentHosts: WindowAgentHosts = inject(AgentHosts).inWindow(inject(SHELL_WINDOW));
 
   /**
    * Holds the questions agents are waiting on the user to answer.

@@ -26,7 +26,9 @@ import {
   AGENT_HOST,
   AgentHost,
   AgentHosts,
+  WindowAgentHosts,
 } from '@shared/angular/services/agent-hosts/agent-hosts';
+import { SHELL_WINDOW } from '@shared/angular/services/tabs/tabs';
 import { AgentConversation } from '@shared/angular/services/agent-conversation/agent-conversation';
 import { MissionControlPanel } from './mission-control-panel/mission-control-panel';
 import { MissionControlAgentTile } from './mission-control-agent-tile/mission-control-agent-tile';
@@ -67,9 +69,9 @@ import { MissionControlTiles } from './mission-control-tiles';
 })
 export class MissionControlView implements OnInit {
   /**
-   * Holds the app-wide live-hosts registry the agent columns mirror.
+   * Holds the live hosts of the window this view is in, which the agent columns mirror (#1587).
    */
-  private readonly agentHosts: AgentHosts = inject(AgentHosts);
+  private readonly agentHosts: WindowAgentHosts = inject(AgentHosts).inWindow(inject(SHELL_WINDOW));
 
   /**
    * Holds the view-scoped tile registry the rail scrolls columns through, and whose trailing spacer this
@@ -167,7 +169,7 @@ export class MissionControlView implements OnInit {
   public readonly isActive: InputSignal<boolean> = input<boolean>(false);
 
   /**
-   * Gets the live agent hosts, one column each.
+   * Gets the window's live agent hosts, one column each.
    */
   protected readonly hosts: Signal<readonly AgentHost[]> = this.agentHosts.hosts;
 

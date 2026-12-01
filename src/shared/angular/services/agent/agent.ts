@@ -2951,8 +2951,8 @@ export class Agent {
   }
 
   /**
-   * Gets whether the conversation is on screen: its owning tab is active, or Mission Control (which
-   * mirrors every live conversation) is.
+   * Gets whether the conversation is on screen: its owning tab is active, or the Mission Control of
+   * its window (which mirrors that window's conversations, #1587) is.
    * @param tabId The owning tab's identifier, when known.
    * @returns Returns whether the conversation is visible.
    */
@@ -2961,7 +2961,13 @@ export class Agent {
     if (active === undefined) {
       return false;
     }
-    return active.id === tabId || active.type === 'mission-control';
+    if (active.id === tabId) {
+      return true;
+    }
+    return (
+      active.type === 'mission-control' &&
+      (tabId === undefined || this.tabs.windowOf(tabId) === this.tabs.windowOf(active.id))
+    );
   }
 
   /**

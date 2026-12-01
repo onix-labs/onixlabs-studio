@@ -8,7 +8,7 @@ import {
 import { AgentItem } from '@shared/angular/services/agent/agent';
 import { Settings } from '@shared/angular/services/settings/settings';
 import { Tab } from '@shared/angular/services/tabs/tab';
-import { Tabs } from '@shared/angular/services/tabs/tabs';
+import { MAIN_WINDOW_ID, Tabs } from '@shared/angular/services/tabs/tabs';
 import { AgentRequestToasts } from './agent-request-toasts';
 import { DesktopNotifications } from './desktop-notifications';
 import { Notification, Notifications } from './notifications';
@@ -100,6 +100,21 @@ describe('AgentRequestToasts', () => {
     tick();
 
     expect(notifications.toasts().length).toBe(1);
+  });
+
+  it('ask_withMissionControlInFront_isSilentForItsWindowOnly (#1587)', () => {
+    settings.set('notifications.agentRequestToasts', true);
+    const here: Tab = tabs.open('terminal');
+    const there: Tab = tabs.open('terminal', undefined, { windowId: 'w2' });
+    tabs.open('mission-control', undefined, { windowId: MAIN_WINDOW_ID });
+    tabs.focusWindow(MAIN_WINDOW_ID);
+    entries.set([ask('a1', here.id, 'Here'), ask('a2', there.id, 'There')]);
+    tick();
+
+    // Mission Control shows its own window's asks; another window's still raises its toast.
+    expect(notifications.toasts().map((toast: Notification): string => toast.title)).toEqual([
+      'Agent asks — There',
+    ]);
   });
 
   it('askToast_showAction_activatesTheAskingTabAndRetracts', () => {
