@@ -33,6 +33,7 @@ function fakeDeps(): Pick<MonacoCodeBlockDeps, 'monaco' | 'highlighter'> {
     highlighter: {
       colorize: (): Promise<string> => Promise.resolve(''),
       resolveLanguageId: (): string => 'plaintext',
+      onRecolour: (): (() => void) => (): void => undefined,
     } as unknown as MonacoCodeBlockDeps['highlighter'],
   };
 }

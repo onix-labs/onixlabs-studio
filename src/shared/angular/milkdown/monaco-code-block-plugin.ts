@@ -29,7 +29,7 @@
 import { $view } from '@milkdown/kit/utils';
 import { codeBlockSchema } from '@milkdown/kit/preset/commonmark';
 import type { MilkdownPlugin } from '@milkdown/ctx';
-import { TextSelection } from '@milkdown/kit/prose/state';
+import { NodeSelection, TextSelection } from '@milkdown/kit/prose/state';
 import type { EditorState, Selection, Transaction } from '@milkdown/kit/prose/state';
 import type { Node as ProseMirrorNode } from '@milkdown/kit/prose/model';
 import type { EditorView, NodeView, NodeViewConstructor } from '@milkdown/kit/prose/view';
@@ -714,6 +714,11 @@ class MonacoCodeBlockView implements NodeView {
    * code block (#1604). Clicking into a fence focuses its editor without ProseMirror seeing a click.
    * ProseMirror leaves the DOM selection alone while the fence's editor has focus, so the move does
    * not pull the caret back out.
+   *
+   * A fence chosen whole (from its block handle) keeps its node selection: ProseMirror focuses the
+   * editor as it selects the node, inside its own view update, and following the caret then would
+   * both dispatch within that update and shrink the selection to a caret, so Delete would take one
+   * character rather than the fence.
    */
   private followCaret(): void {
     const editor: MonacoApi.editor.IStandaloneCodeEditor | null = this.editor;
@@ -729,11 +734,14 @@ class MonacoCodeBlockView implements NodeView {
     ) {
       return;
     }
+    const current: Selection = this.view.state.selection;
+    if (current instanceof NodeSelection && current.from === pos) {
+      return;
+    }
     const offset: number = pos + 1;
     const end: number = offset + this.node.content.size;
     const from: number = Math.min(offset + model.getOffsetAt(selection.getStartPosition()), end);
     const to: number = Math.min(offset + model.getOffsetAt(selection.getEndPosition()), end);
-    const current: Selection = this.view.state.selection;
     if (current.from === from && current.to === to) {
       return;
     }

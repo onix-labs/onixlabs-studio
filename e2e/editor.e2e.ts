@@ -43,6 +43,33 @@ test.describe('editing', () => {
     await expect(await ribbonButton(page, 'Bullets')).toHaveAttribute('aria-pressed', 'false');
   });
 
+  test('markdownEditor_fenceChosenByItsBlockHandle_isRemovedWholeByDelete', async ({
+    app,
+    page,
+  }) => {
+    await openTabFromWelcome(app, page, 'New Markdown File', 'app-markdown-view');
+    const editor: Locator = page.locator('app-markdown-view .ProseMirror[contenteditable="true"]');
+    await expect(editor).toBeVisible();
+    await editor.click();
+    await page.keyboard.type('Before');
+    await page.keyboard.press('Enter');
+    // The fence's input rule fires on the space, and the fence's editor takes the keyboard.
+    await page.keyboard.type('```ts ');
+    const fence: Locator = editor.locator('.milkdown-monaco-code-block');
+    await expect(fence.locator('.monaco-editor')).toBeVisible();
+    await page.keyboard.type('const a = 1;');
+    await expect(fence).toContainText('const a = 1;');
+
+    await fence.hover();
+    const handle: Locator = page.locator('.milkdown-block-handle .operation-item').last();
+    await expect(handle).toBeVisible();
+    await handle.click();
+    await page.keyboard.press('Delete');
+
+    await expect(fence).toHaveCount(0);
+    await expect(editor).toContainText('Before');
+  });
+
   test('codeEditor_typing_updatesBufferAndCaretPosition', async ({ app, page }) => {
     await openTabFromWelcome(app, page, 'New Code File', 'app-code-view');
     const monaco: Locator = page.locator('app-code-view .monaco-editor');

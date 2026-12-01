@@ -34,37 +34,66 @@ interface BlockContext {
 }
 
 /**
- * Finds whether a mark applies to a selection. At a collapsed caret it is the mark the next typed
- * character would carry: the stored marks when a toggle has set them, else the marks at the caret. A
- * range carries it only when every piece of text in it does, as word processors show it: a range
- * half bold does not press Bold.
- * @param state The editor state.
- * @param name The mark's type name.
- * @returns Returns true when the mark applies.
+ * The marks found on a selection.
  */
-function hasMark(state: EditorState, name: string): boolean {
-  const type: MarkType | undefined = state.schema.marks[name];
-  if (type === undefined) {
-    return false;
-  }
+type MarkFormats = Pick<MarkdownFormatState, 'bold' | 'italic' | 'strikethrough' | 'inlineCode'>;
+
+/**
+ * The type names of the marks the ribbon presses a button for, in the order of {@link MarkFormats}:
+ * bold, italic, strikethrough, inline code.
+ */
+const PRESSED_MARK_NAMES: readonly string[] = [
+  'strong',
+  'emphasis',
+  'strike_through',
+  'inlineCode',
+];
+
+/**
+ * Finds which marks apply to a selection. At a collapsed caret they are the marks the next typed
+ * character would carry: the stored marks when a toggle has set them, else the marks at the caret. A
+ * range carries a mark only when every piece of text in it does, as word processors show it: a range
+ * half bold does not press Bold. The range is read in one walk, which stops once no mark is left.
+ * @param state The editor state.
+ * @returns Returns the marks that apply.
+ */
+function marksAt(state: EditorState): MarkFormats {
   const selection: Selection = state.selection;
+  const types: (MarkType | undefined)[] = PRESSED_MARK_NAMES.map(
+    (name: string): MarkType | undefined => state.schema.marks[name],
+  );
+  let applies: boolean[];
   if (selection.empty) {
     const marks: readonly Mark[] = state.storedMarks ?? selection.$from.marks();
-    return type.isInSet(marks) !== undefined;
+    applies = types.map(
+      (type: MarkType | undefined): boolean => type?.isInSet(marks) !== undefined,
+    );
+  } else {
+    applies = types.map((type: MarkType | undefined): boolean => type !== undefined);
+    let sawText: boolean = false;
+    state.doc.nodesBetween(selection.from, selection.to, (node: ProseMirrorNode): boolean => {
+      if (!applies.includes(true)) {
+        return false;
+      }
+      if (node.isText) {
+        sawText = true;
+        applies = applies.map(
+          (applied: boolean, index: number): boolean =>
+            applied && types[index]?.isInSet(node.marks) !== undefined,
+        );
+      }
+      return true;
+    });
+    if (!sawText) {
+      applies = applies.map((): boolean => false);
+    }
   }
-  let sawText: boolean = false;
-  let everywhere: boolean = true;
-  state.doc.nodesBetween(selection.from, selection.to, (node: ProseMirrorNode): boolean => {
-    if (!everywhere) {
-      return false;
-    }
-    if (node.isText) {
-      sawText = true;
-      everywhere = type.isInSet(node.marks) !== undefined;
-    }
-    return true;
-  });
-  return sawText && everywhere;
+  return {
+    bold: applies[0] === true,
+    italic: applies[1] === true,
+    strikethrough: applies[2] === true,
+    inlineCode: applies[3] === true,
+  };
 }
 
 /**
@@ -108,9 +137,6 @@ export function formatStateAt(state: EditorState): MarkdownFormatState {
   return {
     blockType: blockTypeAt(state.selection),
     ...blockContextAt(state.selection),
-    bold: hasMark(state, 'strong'),
-    italic: hasMark(state, 'emphasis'),
-    strikethrough: hasMark(state, 'strike_through'),
-    inlineCode: hasMark(state, 'inlineCode'),
+    ...marksAt(state),
   };
 }

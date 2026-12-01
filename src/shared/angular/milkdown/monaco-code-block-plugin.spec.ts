@@ -827,6 +827,32 @@ describe('MonacoCodeBlock node view', () => {
       expect(view.state.selection.to).toBe(fencePosition() + 4);
     });
 
+    it('fenceChosenWhole_keepsItsNodeSelection_asTheEditorTakesFocus', async () => {
+      await boot('Before\n\n```ts\nabcdef\n```\n');
+
+      view.dispatch(
+        view.state.tr.setSelection(NodeSelection.create(view.state.doc, fencePosition())),
+      );
+      await vi.waitFor((): void => {
+        expect(document.activeElement).toBe(api.editors[0]?.surface);
+      });
+
+      expect(view.state.selection).toBeInstanceOf(NodeSelection);
+      expect(view.state.selection.from).toBe(fencePosition());
+    });
+
+    it('fenceChosenWhole_whileItsEditorIsMounted_keepsItsNodeSelection', async () => {
+      await boot('Before\n\n```ts\nabcdef\n```\n');
+      const live: FakeEditor = await enterFence();
+
+      view.dispatch(
+        view.state.tr.setSelection(NodeSelection.create(view.state.doc, fencePosition())),
+      );
+      live.setSelection({ from: 2, to: 2 });
+
+      expect(view.state.selection).toBeInstanceOf(NodeSelection);
+    });
+
     it('caretMoves_whileTheFenceIsUnfocused_leaveTheDocumentSelectionAlone', async () => {
       await boot('Before\n\n```ts\nabcdef\n```\n');
       const live: FakeEditor = await enterFence();
