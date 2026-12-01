@@ -216,12 +216,12 @@ import { isTestAdapterCapability, TestAdapterCapability } from './test-adapter-p
  * switch on the server's page, and a value that is not what they describe is ignored rather than
  * refused.
  *
- * `1.35.0` moves the hosting protocol to 1.6 (#1634), with the manifest's shape unchanged: the closed
+ * `1.34.0` moves the hosting protocol to 1.6 (#1634), with the manifest's shape unchanged: the closed
  * list of hosting capabilities gains `issueTypes`, so agents can set an issue's type through the plugin
  * rather than the host's CLI. A manifest declaring it is refused by an older build, which is why this
  * is a version. Adds only.
  */
-export const PLUGIN_API_VERSION: string = '1.35.0';
+export const PLUGIN_API_VERSION: string = '1.34.0';
 
 /**
  * Matches a plain three-part semver. Deliberately strict and deliberately local: the rule below is the
