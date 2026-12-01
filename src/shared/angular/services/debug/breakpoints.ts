@@ -40,6 +40,34 @@ export interface Breakpoint {
    * session state, never persisted; false when no session is running.
    */
   readonly verified: boolean;
+
+  /**
+   * Gets the line a running debug session knows the breakpoint on, while the breakpoint has moved
+   * with its text in a document not yet saved: the session runs the file on disk, where the text is
+   * still on this line. Absent once the two agree again (the document saved or reloaded).
+   */
+  readonly sessionLine?: number;
+}
+
+/**
+ * Describes a breakpoint whose line moved with the text it was on.
+ */
+export interface BreakpointMove {
+  /**
+   * Gets the one-based line the breakpoint was on.
+   */
+  readonly from: number;
+
+  /**
+   * Gets the one-based line it is on now.
+   */
+  readonly to: number;
+
+  /**
+   * Gets the breakpoint as it was drawn when the move was read, so a move read against an older
+   * drawing is not applied to another breakpoint that has since come to that line.
+   */
+  readonly breakpoint: Breakpoint;
 }
 
 /**
@@ -200,6 +228,69 @@ export class Breakpoints {
   }
 
   /**
+   * Moves a file's breakpoints to the lines their text moved to, as an edit above them shifts it. A
+   * move applies only while the breakpoint it was read from is still on its line, so one read against
+   * an older drawing never lands on another breakpoint. Two landing on one line become one, as a line
+   * holds one breakpoint.
+   *
+   * In a document not yet saved, a running session still runs the file on disk, so a moved breakpoint
+   * keeps the line the session knows it on ({@link Breakpoint.sessionLine}) and is not sent again until
+   * {@link settle}, as VS Code does. In a document that matches its file (a reload from disk), it is
+   * sent on its new line, unverified until the adapter binds it.
+   * @param path The absolute file path.
+   * @param moves Where each moved breakpoint went.
+   * @param unsaved Whether the document has edits not yet saved.
+   */
+  public move(path: string, moves: readonly BreakpointMove[], unsaved: boolean): void {
+    const byLine: ReadonlyMap<number, BreakpointMove> = new Map<number, BreakpointMove>(
+      moves.map((move: BreakpointMove): [number, BreakpointMove] => [move.from, move]),
+    );
+    const taken: Set<number> = new Set<number>();
+    const next: Breakpoint[] = [];
+    for (const breakpoint of this.forPath(path)) {
+      const move: BreakpointMove | undefined = byLine.get(breakpoint.line);
+      const line: number =
+        move !== undefined && sameDefinition(move.breakpoint, breakpoint)
+          ? move.to
+          : breakpoint.line;
+      if (taken.has(line)) {
+        continue;
+      }
+      taken.add(line);
+      if (line === breakpoint.line) {
+        next.push(breakpoint);
+      } else if (unsaved) {
+        next.push({ ...breakpoint, line, sessionLine: breakpoint.sessionLine ?? breakpoint.line });
+      } else {
+        next.push({ ...breakpoint, line, sessionLine: undefined, verified: false });
+      }
+    }
+    next.sort((left: Breakpoint, right: Breakpoint): number => left.line - right.line);
+    this.commit(path, next);
+  }
+
+  /**
+   * Lets a session have a file's breakpoints where they now are, once the document matches its file
+   * again (saved, or reloaded from disk). A breakpoint that moved meanwhile is unverified until the
+   * adapter binds it on its new line.
+   * @param path The absolute file path.
+   */
+  public settle(path: string): void {
+    const current: readonly Breakpoint[] = this.forPath(path);
+    if (current.every((breakpoint: Breakpoint): boolean => breakpoint.sessionLine === undefined)) {
+      return;
+    }
+    this.commit(
+      path,
+      current.map((breakpoint: Breakpoint): Breakpoint =>
+        breakpoint.sessionLine === undefined
+          ? breakpoint
+          : { ...breakpoint, sessionLine: undefined, verified: false },
+      ),
+    );
+  }
+
+  /**
    * Applies an adapter's verification for a file's enabled breakpoints, matching the response entries to
    * the enabled breakpoints by order (the order `setBreakpoints` was sent in). Transient: not persisted.
    * @param path The absolute file path.
@@ -300,6 +391,20 @@ export class Breakpoints {
     }
     this.store.set<PersistedBreakpoints>(BREAKPOINTS_KEY, persisted);
   }
+}
+
+/**
+ * Determines whether two breakpoints are defined alike: the same condition, log message and state.
+ * @param left One breakpoint.
+ * @param right The other.
+ * @returns Returns true when they are.
+ */
+function sameDefinition(left: Breakpoint, right: Breakpoint): boolean {
+  return (
+    left.condition === right.condition &&
+    left.logMessage === right.logMessage &&
+    left.enabled === right.enabled
+  );
 }
 
 /**

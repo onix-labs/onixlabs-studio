@@ -90,6 +90,12 @@ export interface Tab {
   readonly dirty?: boolean;
 
   /**
+   * Gets a value indicating whether the tab's file is gone from disk (deleted, or moved away outside
+   * Studio). Surfaced as a "deleted" mark on the tab; defaults to false.
+   */
+  readonly deleted?: boolean;
+
+  /**
    * Gets a value indicating whether the tab needs the user's attention — an agent of its own waiting
    * on an answer, or a document that changed on disk and needs a keep/reload decision. Surfaced as a
    * warning-coloured dot on the tab, which on a document tab replaces the dirty dot rather than

@@ -9,12 +9,14 @@ import {
 } from 'electron';
 import { showMessageBox, showOpenDialog, showSaveDialog } from './dialog-parent';
 import { logger } from './logger';
+import type { Stats } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import {
   ConfirmDestructiveRequest,
   FileChannel,
   FileInfo,
+  FileTooLarge,
   FileWriteResult,
   SaveDialogChoice,
 } from '@shared/api/file-channels';
@@ -29,6 +31,7 @@ import { readOnlySourcePath } from '@shared/electron/lsp/toolchain-source';
 import { TrustedPaths } from '@shared/electron/trusted-paths';
 import { decodeText, encodeText, type DecodedText } from '@shared/electron/text-encoding';
 import { WorkspaceContext } from '@shared/electron/workspace-context';
+import { textFileLimitBytes } from '@shared/electron/text-file-limit';
 
 /**
  * Specifies the index of the "Save" button in the confirm-save dialog.
@@ -105,8 +108,17 @@ export class FileManager {
     logger.info('FileManager', 'Registering file IPC handlers');
     ipcMain.handle(
       FileChannel.Read,
-      (_event: IpcMainInvokeEvent, filePath: unknown, decode: unknown): Promise<FileInfo | null> =>
-        this.read(filePath, textDecodeOptions(decode)),
+      (
+        _event: IpcMainInvokeEvent,
+        filePath: unknown,
+        decode: unknown,
+        limitMb: unknown,
+      ): Promise<FileInfo | FileTooLarge | null> =>
+        this.read(
+          filePath,
+          textDecodeOptions(decode),
+          limitMb === undefined ? undefined : textFileLimitBytes(limitMb),
+        ),
     );
     ipcMain.handle(
       FileChannel.Write,
@@ -116,6 +128,7 @@ export class FileManager {
         content: unknown,
         hasBom: unknown,
         encoding: unknown,
+        createFolder: unknown,
       ): Promise<FileWriteResult> =>
         // An encoding not understood writes UTF-8, as every write did before encodings (#1236).
         this.write(
@@ -123,6 +136,7 @@ export class FileManager {
           content,
           hasBom === true,
           isTextEncoding(encoding) ? encoding : 'utf8',
+          createFolder === true,
         ),
     );
     ipcMain.handle(
@@ -164,9 +178,15 @@ export class FileManager {
    * Reads a file from disk after validating the path.
    * @param filePath The path to read.
    * @param decode How to decode its bytes.
-   * @returns Returns the file info, or null when the path is invalid or the read fails.
+   * @param limit The largest file, in bytes, to read as text, or undefined for no limit.
+   * @returns Returns the file info; that the file is past the limit; or null when the path is invalid
+   * or the read fails.
    */
-  private async read(filePath: unknown, decode: TextDecodeOptions): Promise<FileInfo | null> {
+  private async read(
+    filePath: unknown,
+    decode: TextDecodeOptions,
+    limit?: number,
+  ): Promise<FileInfo | FileTooLarge | null> {
     logger.trace('FileManager.read', `Read requested for ${String(filePath)}`);
     if (typeof filePath !== 'string' || filePath.length === 0) {
       logger.warn('FileManager.read', 'Rejected read for invalid path');
@@ -177,6 +197,17 @@ export class FileManager {
       return null;
     }
     try {
+      if (limit !== undefined) {
+        const stats: Stats = await fs.stat(filePath);
+        if (stats.size > limit) {
+          logger.debug('FileManager.read', `Not reading ${filePath} as text: past ${limit} bytes`);
+          return {
+            path: filePath,
+            tooLarge: true,
+            stamp: { size: stats.size, modified: stats.mtimeMs },
+          };
+        }
+      }
       const info: FileInfo = await this.readFileInfo(filePath, decode);
       logger.trace('FileManager.read', `Read ${filePath} (${info.content.length} chars)`);
       return info;
@@ -192,6 +223,8 @@ export class FileManager {
    * @param content The contents to write.
    * @param hasBom Whether to prefix the contents with the encoding's byte-order mark.
    * @param encoding The encoding to write in.
+   * @param createFolder Whether to create the file's folder when it is missing: a document deleted
+   * with its folder, being put back (#1598).
    * @returns Returns the result describing success or failure.
    */
   private async write(
@@ -199,6 +232,7 @@ export class FileManager {
     content: unknown,
     hasBom: boolean,
     encoding: TextEncoding,
+    createFolder: boolean = false,
   ): Promise<FileWriteResult> {
     logger.trace('FileManager.write', `Write requested for ${String(filePath)} (hasBom=${hasBom})`);
     if (typeof filePath !== 'string' || filePath.length === 0) {
@@ -223,9 +257,19 @@ export class FileManager {
       return { success: false, error: error instanceof Error ? error.message : 'Unknown error' };
     }
     try {
-      await this.inTurn(filePath, (): Promise<void> => fs.writeFile(filePath, bytes));
+      await this.inTurn(filePath, async (): Promise<void> => {
+        if (createFolder) {
+          await fs.mkdir(path.dirname(filePath), { recursive: true });
+        }
+        await fs.writeFile(filePath, bytes);
+      });
       logger.info('FileManager', `Saved ${filePath}`);
-      return { success: true, path: filePath };
+      const stats: Stats = await fs.stat(filePath);
+      return {
+        success: true,
+        path: filePath,
+        stamp: { size: stats.size, modified: stats.mtimeMs },
+      };
     } catch (error: unknown) {
       logger.error('FileManager', `Failed to save ${filePath}`, error);
       return { success: false, error: error instanceof Error ? error.message : 'Unknown error' };
