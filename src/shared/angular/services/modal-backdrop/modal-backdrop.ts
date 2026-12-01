@@ -1,5 +1,15 @@
-import { computed, inject, Service, Signal, signal, WritableSignal } from '@angular/core';
+import { DOCUMENT } from '@angular/common';
+import {
+  computed,
+  inject,
+  OnDestroy,
+  Service,
+  Signal,
+  signal,
+  WritableSignal,
+} from '@angular/core';
 import { Log } from '@shared/angular/services/log/log';
+import { ModalBackdrops } from './modal-backdrops';
 
 /**
  * Owns whether a window is dimmed behind a modal.
@@ -14,10 +24,12 @@ import { Log } from '@shared/angular/services/log/log';
  * One instance exists per window that can raise modals: the root injector's serves the main window,
  * and {@link import('../../components/popout-dock-host/popout-dock-host').PopoutDockHost} provides
  * its own, so a modal raised from a popped-out panel dims THAT window. A modal resolves the right
- * instance simply by being injected where its content lives.
+ * instance simply by being injected where its content lives. Each instance also registers the
+ * window it serves with {@link ModalBackdrops}, for a modal the main process placed over a different
+ * window than the one it was raised from (#1583).
  */
 @Service()
-export class ModalBackdrop {
+export class ModalBackdrop implements OnDestroy {
   /**
    * Holds the modals currently open over this window, oldest first. Each carries what to do when
    * the user clicks the backdrop, which only the topmost modal answers.
@@ -30,6 +42,11 @@ export class ModalBackdrop {
    * Holds the structured logger.
    */
   private readonly log: Log = inject(Log);
+
+  /**
+   * Holds the disposer that unregisters this backdrop's window from {@link ModalBackdrops}.
+   */
+  private readonly unregister: () => void = this.registerWindow();
 
   /**
    * Gets a value indicating whether the window is currently behind a modal.
@@ -69,5 +86,22 @@ export class ModalBackdrop {
   public requestDismiss(): void {
     const open: readonly (() => void)[] = this.modals();
     open[open.length - 1]?.();
+  }
+
+  /**
+   * Registers the window this backdrop serves — the one whose document it was provided alongside —
+   * so a modal placed over it from elsewhere can find it.
+   * @returns Returns the disposer that unregisters it.
+   */
+  private registerWindow(): () => void {
+    const view: Window | null = inject(DOCUMENT).defaultView;
+    return view === null ? (): void => undefined : inject(ModalBackdrops).register(view, this);
+  }
+
+  /**
+   * Unregisters this backdrop's window as the view that provided it goes away.
+   */
+  public ngOnDestroy(): void {
+    this.unregister();
   }
 }

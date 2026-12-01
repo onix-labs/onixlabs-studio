@@ -9,6 +9,7 @@ import { watchChildWindowClosed } from '@shared/angular/services/child-window-cl
 import { ChildWindowStyling } from '@shared/angular/services/child-window-styling/child-window-styling';
 import { Log } from '@shared/angular/services/log/log';
 import { Settings } from '@shared/angular/services/settings/settings';
+import { Studio } from '@shared/angular/services/studio/studio';
 import { interfaceZoomFactor } from '@shared/api/interface-zoom';
 
 /**
@@ -150,6 +151,15 @@ export interface ModalWindow {
   fit(width: number, height: number): void;
 
   /**
+   * Asks which window the main process placed this one over instead of the window that raised it
+   * (#1583): the welcome screen standing in for a hidden main window, or the Studio window the user
+   * is in. It is that window the modal blurs and is sized against.
+   * @returns Returns a promise resolving that window's name, or null when the modal sits over the
+   * window that raised it.
+   */
+  standIn(): Promise<string | null>;
+
+  /**
    * Brings the window to the front and gives it keyboard focus.
    */
   focus(): void;
@@ -226,6 +236,11 @@ export class ModalWindows implements OnDestroy {
    * Holds the structured logger.
    */
   private readonly log: Log = inject(Log);
+
+  /**
+   * Holds the app-shell chrome, which asks the main process where it placed a modal window.
+   */
+  private readonly studio: Studio = inject(Studio);
 
   /**
    * Holds the open modal windows.
@@ -322,6 +337,7 @@ export class ModalWindows implements OnDestroy {
       document: doc,
       view: child,
       fit: (width: number, height: number): void => this.fit(child, width, height),
+      standIn: (): Promise<string | null> => this.studio.modalStandIn(child),
       focus: (): void => child.focus(),
       close: (): void => child.close(),
       onClosed: (listener: () => void): void => {

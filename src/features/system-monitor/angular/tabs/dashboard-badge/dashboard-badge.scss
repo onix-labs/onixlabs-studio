@@ -56,6 +56,8 @@
 .dashboard-badge__value {
   font-size: 0.82rem;
   font-weight: 600;
+  // Each digit as wide as the next, so a badge keeps its width from one reading to the next.
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
   color: var(--dashboard-badge-tone);
 }

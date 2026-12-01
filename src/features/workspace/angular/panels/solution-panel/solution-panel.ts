@@ -19,7 +19,11 @@ import {
 } from '@shared/api/project-system';
 import { DockPanel } from '@shared/angular/services/dock-layout/dock-panel';
 import { FileOpener } from '@shared/angular/services/file-opener/file-opener';
-import { SolutionModel, SolutionRow } from '@features/workspace/angular/project/solution-model';
+import {
+  SearchCoverage,
+  SolutionModel,
+  SolutionRow,
+} from '@features/workspace/angular/project/solution-model';
 import {
   ExplorerScmState,
   isChangedState,
@@ -98,6 +102,7 @@ const ACTION_NEST_FILES: string = 'nest-files';
 const ACTION_RELOAD: string = 'reload';
 const ACTION_OPEN_ROOT: string = 'open-root';
 const ACTION_RENAME_FOLDER: string = 'rename-folder';
+const ACTION_RETRY: string = 'retry-load';
 
 /**
  * Identifies the Rename action on a file or a folder on disk.
@@ -505,6 +510,14 @@ export class SolutionPanel {
     const path: string | null = this.pathFor(row);
     const items: MenuItem[] = [];
 
+    // First on a project whose contents could not be loaded: it is what the row is waiting on.
+    if (row.kind === 'project' && row.error !== null) {
+      items.push({
+        id: ACTION_RETRY,
+        label: $localize`:Solution Explorer context menu, on a project whose contents could not be loaded:Try Loading Again`,
+        icon: Icon.REFRESH,
+      });
+    }
     if (row.kind === 'file') {
       items.push({ id: ACTION_OPEN, label: 'Open', icon: Icon.FILE, chord: OPEN_CHORD });
       if (path?.toLowerCase().endsWith('.svg') === true) {
@@ -921,6 +934,12 @@ export class SolutionPanel {
   public readonly model: Signal<ProjectModel | null> = this.solution.model;
 
   /**
+   * Gets how much of the solution a search covers while projects are still loading, or null when it
+   * covers everything (#1602).
+   */
+  protected readonly searchCoverage: Signal<SearchCoverage | null> = this.solution.searchCoverage;
+
+  /**
    * Gets the active search query, bound to the toolbar's search box.
    */
   protected readonly query: Signal<string> = this.solution.query;
@@ -968,6 +987,8 @@ export class SolutionPanel {
       ...(this.solution.showsGitStatus() ? scmRowFields(this.scmStateFor(row)) : {}),
       // An excluded entry shows only while hidden things do, greyed so it can be included again.
       ...(this.isExcludedRow(row) ? EXCLUDED_ROW_FIELDS : {}),
+      // A project whose contents could not be loaded says why (#1602).
+      ...(row.error !== null ? { hint: row.error } : {}),
       // An error in what the row stands for, or anywhere beneath it, squiggles its name.
       ...(this.settings.value('workspaces.showErrorSquiggles')() && this.hasProblems(row, 'error')
         ? { squiggle: true }
@@ -1320,6 +1341,7 @@ export class SolutionPanel {
       path: null,
       scmPaths: [],
       nestedPaths: [],
+      error: null,
     };
     return [...rows.slice(0, parent + 1), placeholder, ...rows.slice(parent + 1)];
   }
@@ -1415,6 +1437,10 @@ export class SolutionPanel {
     }
     if (selection.itemId === ACTION_DELETE) {
       this.requestDelete([row]);
+      return;
+    }
+    if (selection.itemId === ACTION_RETRY) {
+      this.solution.retry(row);
       return;
     }
     if (selection.itemId === ACTION_NEW_FILE || selection.itemId === ACTION_NEW_FOLDER) {

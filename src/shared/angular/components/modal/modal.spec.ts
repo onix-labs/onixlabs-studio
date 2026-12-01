@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { Component, signal, WritableSignal } from '@angular/core';
+import { DOCUMENT } from '@angular/common';
+import { Component, Injector, signal, WritableSignal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { ModalWindowHost } from '@shared/angular/components/modal-window-host/modal-window-host';
+import { Log } from '@shared/angular/services/log/log';
 import { ModalBackdrop } from '@shared/angular/services/modal-backdrop/modal-backdrop';
 import { Settings } from '@shared/angular/services/settings/settings';
 import type { InterfaceZoom } from '@shared/api/interface-zoom';
@@ -365,6 +368,138 @@ describe('Modal', () => {
     fixture.detectChanges();
 
     expect(component.dismissed).toBe(0);
+  });
+
+  describe('placed over another window (#1583)', () => {
+    /**
+     * Holds the name of the window the main process places the modal over.
+     */
+    const STAND_IN_NAME: string = 'studio-window-00000000-0000-4000-8000-000000000001';
+
+    let standIn: Window;
+    let standInBackdrop: ModalBackdrop;
+
+    beforeEach(() => {
+      // The welcome screen, standing in for the hidden main window that raises the modal: smaller
+      // than the main window, and with a backdrop of its own.
+      standIn = { name: STAND_IN_NAME, closed: false, innerWidth: 400, innerHeight: 300 } as Window;
+      standInBackdrop = Injector.create({
+        providers: [ModalBackdrop, { provide: DOCUMENT, useValue: { defaultView: standIn } }],
+        parent: TestBed.inject(Injector),
+      }).get(ModalBackdrop);
+      windows.standInName = STAND_IN_NAME;
+    });
+
+    /**
+     * Lets the main process's answer about where the modal sits arrive.
+     */
+    async function answered(): Promise<void> {
+      await new Promise<void>((resolve: () => void): void => {
+        setTimeout(resolve, 0);
+      });
+    }
+
+    it('open_raisesTheBackdropOfTheWindowItSitsOver_notTheRaisingWindows', async () => {
+      component.open.set(true);
+      fixture.detectChanges();
+      await answered();
+
+      expect(standInBackdrop.raised()).toBe(true);
+      expect(backdrop.raised()).toBe(false);
+    });
+
+    it('backdropClick_onTheWindowItSitsOver_dismissesTheModal', async () => {
+      component.open.set(true);
+      fixture.detectChanges();
+      await answered();
+
+      standInBackdrop.requestDismiss();
+
+      expect(component.dismissed).toBe(1);
+    });
+
+    it('close_lowersTheBackdropOfTheWindowItSitsOver', async () => {
+      component.open.set(true);
+      fixture.detectChanges();
+      await answered();
+
+      component.open.set(false);
+      fixture.detectChanges();
+
+      expect(standInBackdrop.raised()).toBe(false);
+      expect(backdrop.raised()).toBe(false);
+    });
+
+    it('open_whenExpandable_sizesTheWindowAgainstTheWindowItSitsOver', async () => {
+      component.expandable.set(true);
+      component.open.set(true);
+      fixture.detectChanges();
+      await answered();
+
+      // 26rem is 416 pixels, more than 90% of the 400 across it sits over; a filling modal takes 80%
+      // of the 300 down.
+      expect(windows.fitted.at(-1)).toEqual({ width: 360, height: 240 });
+    });
+
+    it('open_whenMeasured_holdsTheWindowWithinTheWindowItSitsOver', async () => {
+      vi.spyOn(ModalWindowHost.prototype, 'measure').mockReturnValue(500);
+      component.open.set(true);
+      fixture.detectChanges();
+      await answered();
+
+      // Content 500 tall is held to 90% of the 300 down, not of the hidden main window's height.
+      expect(windows.fitted.at(-1)).toEqual({ width: 360, height: 270 });
+    });
+
+    it('open_whenTheWindowNamedIsNotKnown_staysOverTheRaisingWindow_andSaysSo', async () => {
+      const unknown: string = 'studio-window-00000000-0000-4000-8000-000000000002';
+      const debug: ReturnType<typeof vi.spyOn> = vi.spyOn(TestBed.inject(Log), 'debug');
+      windows.standInName = unknown;
+      component.open.set(true);
+      fixture.detectChanges();
+      await answered();
+
+      expect(backdrop.raised()).toBe(true);
+      expect(standInBackdrop.raised()).toBe(false);
+      expect(debug).toHaveBeenCalledWith('Modal', expect.stringContaining(unknown));
+    });
+
+    it('open_fromAWindowWithoutFocus_dimsNothingUntilTheAnswer_thenOnlyTheWindowItSitsOver', async () => {
+      // The raising window is hidden, or one the user is not in: dimming it first would flicker.
+      vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+      component.open.set(true);
+      fixture.detectChanges();
+
+      expect(backdrop.raised()).toBe(false);
+      expect(standInBackdrop.raised()).toBe(false);
+
+      await answered();
+
+      expect(backdrop.raised()).toBe(false);
+      expect(standInBackdrop.raised()).toBe(true);
+    });
+
+    it('open_fromAWindowWithoutFocus_whenItSitsOverThatWindow_dimsItOnceTheAnswerComes', async () => {
+      vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+      windows.standInName = null;
+      component.open.set(true);
+      fixture.detectChanges();
+      await answered();
+
+      expect(backdrop.raised()).toBe(true);
+      expect(standInBackdrop.raised()).toBe(false);
+    });
+
+    it('open_whenClosedBeforeTheAnswer_raisesNothing', async () => {
+      component.open.set(true);
+      fixture.detectChanges();
+      component.open.set(false);
+      fixture.detectChanges();
+      await answered();
+
+      expect(standInBackdrop.raised()).toBe(false);
+      expect(backdrop.raised()).toBe(false);
+    });
   });
 });
 

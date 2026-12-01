@@ -207,8 +207,16 @@ import { isTestAdapterCapability, TestAdapterCapability } from './test-adapter-p
  * as part of a release, so an entry's listed releases do not restate them. Adds only, and nothing
  * reads them to decide what a plugin may do; a value that is not what they describe is ignored rather
  * than refused, as the fields were before.
+ *
+ * `1.33.0` adds a language-server setting's optional {@link ManifestServerSetting.lensKind},
+ * {@link ManifestServerSetting.lensLanguage} and {@link ManifestServerSetting.lensValues} (#1537): the kind of code lens a server's own switch
+ * shows, so Studio answers it from its code-lens switches for that language and takes it off the
+ * server's page, as it does the first-party servers' switches. Core held a table of them before; a
+ * plugin's server now says so itself. Adds only: an older build ignores the fields and offers the
+ * switch on the server's page, and a value that is not what they describe is ignored rather than
+ * refused.
  */
-export const PLUGIN_API_VERSION: string = '1.32.0';
+export const PLUGIN_API_VERSION: string = '1.33.0';
 
 /**
  * Matches a plain three-part semver. Deliberately strict and deliberately local: the rule below is the
@@ -1167,6 +1175,26 @@ export interface ManifestServerSetting {
    * Gets whether the server reads the setting only when it starts, so a change restarts it.
    */
   readonly startupOnly?: boolean;
+
+  /**
+   * Gets the kind of code lens this switch shows (1.33.0), or undefined for a setting that is not
+   * one. Studio then answers it from its code-lens switches for the language, rather than offering
+   * it on the server's page. A switch — a boolean default and no choices — can be one, and so can a
+   * choice that names its values for on and off in {@link lensValues}.
+   */
+  readonly lensKind?: CodeLensKind;
+
+  /**
+   * Gets the language whose code-lens switches answer a {@link lensKind} switch (1.33.0), one of the
+   * server's languages; undefined for its first.
+   */
+  readonly lensLanguage?: string;
+
+  /**
+   * Gets what a {@link lensKind} choice is set to when its kind is shown and when it is not (1.33.0),
+   * both among its {@link options}; undefined for a switch, which is set to true and false.
+   */
+  readonly lensValues?: CodeLensValues;
 }
 
 /**
@@ -1278,6 +1306,38 @@ export interface ManifestDebugAdapter {
  * data without smuggling execution in behind it.
  */
 export const KNOWN_RUNTIMES: readonly string[] = ['java', 'dotnet', 'go', 'node', 'python'];
+
+/**
+ * The kinds of code lens a user can switch on and off (#1215), the same for every language: a count of
+ * references, a count of implementations, Run and Debug for a test, and everything else.
+ */
+export type CodeLensKind = 'references' | 'implementations' | 'tests' | 'other';
+
+/**
+ * What a lens setting offered as a choice is set to when its kind of lens is shown, and when it is not
+ * (1.33.0): jdtls's implementation lenses are `all` or `none`, not a switch.
+ */
+export interface CodeLensValues {
+  /**
+   * Gets the value that shows the lenses.
+   */
+  readonly on: boolean | string;
+
+  /**
+   * Gets the value that hides them.
+   */
+  readonly off: boolean | string;
+}
+
+/**
+ * Every {@link CodeLensKind}, the only values a setting's `lensKind` may take (1.33.0).
+ */
+export const CODE_LENS_KINDS: readonly CodeLensKind[] = [
+  'references',
+  'implementations',
+  'tests',
+  'other',
+];
 
 /**
  * Describes a runtime a plugin needs before what it contributes can start.
@@ -2890,12 +2950,20 @@ function readServerSettings(
   } = {};
   if (entry['settings'] !== undefined) {
     const settings: ManifestServerSetting[] = [];
+    const languages: readonly unknown[] = Array.isArray(entry['languages'])
+      ? entry['languages']
+      : [];
     readContributionList(
       entry['settings'],
       `${path}.settings`,
       errors,
       (setting: Record<string, unknown>, at: string): void => {
-        const parsed: ManifestServerSetting | null = readServerSetting(setting, at, errors);
+        const parsed: ManifestServerSetting | null = readServerSetting(
+          setting,
+          at,
+          errors,
+          languages,
+        );
         if (parsed !== null) {
           settings.push(parsed);
         }
@@ -2939,16 +3007,77 @@ function isSection(value: unknown): value is string {
 }
 
 /**
+ * Reads which kind of code lens a setting switches, and for which language (1.33.0): kept when the
+ * setting is a switch, or a choice that names the values for on and off among its choices, the kind is
+ * one Studio knows, and the language is one the server serves; and otherwise ignored rather than
+ * refused. The fields were ignored before 1.33.0, so a manifest written earlier may carry them in a
+ * shape of its own; ignoring them only offers the setting on the server's page, as before.
+ * @param source The setting entry.
+ * @param languages The server's languages, as its entry gives them.
+ * @returns Returns the fields present, to spread into the setting.
+ */
+function readLensKind(
+  source: Record<string, unknown>,
+  languages: readonly unknown[],
+): Pick<ManifestServerSetting, 'lensKind' | 'lensLanguage' | 'lensValues'> {
+  const kind: unknown = source['lensKind'];
+  if (!CODE_LENS_KINDS.includes(kind as CodeLensKind)) {
+    return {};
+  }
+  const values: CodeLensValues | null | undefined = readLensValues(source);
+  if (values === null) {
+    return {};
+  }
+  const language: unknown = source['lensLanguage'];
+  return {
+    lensKind: kind as CodeLensKind,
+    ...(typeof language === 'string' && languages.includes(language)
+      ? { lensLanguage: language }
+      : {}),
+    ...(values === undefined ? {} : { lensValues: values }),
+  };
+}
+
+/**
+ * Reads what a lens setting is given for on and off (1.33.0): nothing to read for a switch, which is
+ * given true and false; for a choice, its `lensValues`, both of which must be among its choices.
+ * @param source The setting entry.
+ * @returns Returns the values for a choice, undefined for a switch, or null when the setting can be
+ * neither.
+ */
+function readLensValues(source: Record<string, unknown>): CodeLensValues | null | undefined {
+  const options: unknown = source['options'];
+  if (options === undefined) {
+    return typeof source['default'] === 'boolean' ? undefined : null;
+  }
+  const values: unknown = source['lensValues'];
+  if (!Array.isArray(options) || typeof values !== 'object' || values === null) {
+    return null;
+  }
+  const offered: unknown[] = options.map((option: unknown): unknown =>
+    typeof option === 'object' && option !== null
+      ? (option as Record<string, unknown>)['value']
+      : undefined,
+  );
+  const { on, off } = values as Record<string, unknown>;
+  return isSettingValue(on) && isSettingValue(off) && offered.includes(on) && offered.includes(off)
+    ? { on, off }
+    : null;
+}
+
+/**
  * Validates one setting a contributed server declares.
  * @param source The setting entry.
  * @param path The dotted path, for failures.
  * @param errors The failure collector.
+ * @param languages The server's languages, as its entry gives them, for a lens switch's language.
  * @returns Returns the setting, or null when invalid.
  */
 function readServerSetting(
   source: Record<string, unknown>,
   path: string,
   errors: Errors,
+  languages: readonly unknown[],
 ): ManifestServerSetting | null {
   const before: number = errors.items.length;
   if (!isSection(source['section'])) {
@@ -2999,6 +3128,7 @@ function readServerSetting(
     ...(options === undefined ? {} : { options }),
     ...(advanced ? { advanced } : {}),
     ...(startupOnly ? { startupOnly } : {}),
+    ...readLensKind(source, languages),
   };
 }
 

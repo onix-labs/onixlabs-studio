@@ -1,6 +1,12 @@
 import { BrowserWindow, ipcMain, IpcMainInvokeEvent, WebContents } from 'electron';
+import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { DirectoryChangeEvent, FileChannel } from '@shared/api/file-channels';
+import {
+  DirectoryChangeEvent,
+  DirectoryEntryChange,
+  DirectoryEntryChangeKind,
+  FileChannel,
+} from '@shared/api/file-channels';
 import { MetadataPolicies, shouldForwardTreeEvent } from './directory-watch-filter';
 import { logger } from './logger';
 import { AdaptiveTreeWatch } from './watching/adaptive-tree-watch';
@@ -21,6 +27,14 @@ const COALESCE_MS: number = 200;
  * means a genuinely tree-wide change such as a large checkout.
  */
 const MAX_DIRECTORIES: number = 512;
+
+/**
+ * Specifies the most changed entries a notification lists by name (#1602). Past this the burst still
+ * reports its directories, but not its entries: each entry the watcher saw come or go is looked up as
+ * the notification is sent, and a burst this large (a checkout, a restore) is one a subscriber treats
+ * as changing everything it holds anyway.
+ */
+const MAX_ENTRIES: number = 512;
 
 /**
  * Tracks a watched root: its recursive watcher and the renderer subscriptions holding it open.
@@ -47,6 +61,12 @@ interface PendingChanges {
    * Gets the absolute paths of the directories whose entries changed.
    */
   readonly directories: Set<string>;
+
+  /**
+   * Gets or sets the changed entries, by absolute path, and whether any event for each said it came or
+   * went (`rename`) rather than only that its contents changed; null once there are too many to list.
+   */
+  entries: Map<string, fs.WatchEventType> | null;
 
   /**
    * Gets or sets a value indicating whether the burst overflowed the per-directory cap (or the
@@ -83,6 +103,11 @@ export class DirectoryWatcher {
    * Holds the changes accumulated per root while a coalescing timer runs, keyed by root path.
    */
   private readonly pending: Map<string, PendingChanges> = new Map<string, PendingChanges>();
+
+  /**
+   * Holds the notification being sent, which the next waits for so notifications keep their order.
+   */
+  private delivery: Promise<void> = Promise.resolve();
 
   /**
    * Holds the ids of the renderers whose destruction is already being observed, so each renderer gets
@@ -180,7 +205,8 @@ export class DirectoryWatcher {
       const watcher: AdaptiveTreeWatch = new AdaptiveTreeWatch(
         root,
         { recursive: true, modes: this.modes },
-        (_eventType: string, filename: string | null): void => this.onEvent(root, filename),
+        (eventType: fs.WatchEventType, filename: string | null): void =>
+          this.onEvent(root, eventType, filename),
         (): void => {
           logger.warn(
             'DirectoryWatcher',
@@ -256,13 +282,14 @@ export class DirectoryWatcher {
 
   /**
    * Handles a recursive watcher's event, recording the changed entry's parent directory (whose listing
-   * is what changed) into the root's coalescing window. Churn from build outputs, dependency caches,
+   * is what changed), and the entry itself with how it changed, into the root's coalescing window. Churn from build outputs, dependency caches,
    * and git's internal bookkeeping is dropped here, before it can open a coalescing window or count
    * toward the overflow cap — a build must not become a refresh storm for every subscriber.
    * @param root The watched root the event occurred under.
+   * @param eventType Whether the entry came or went (`rename`), or only its contents changed.
    * @param filename The changed entry's path relative to the root, or null when withheld.
    */
-  private onEvent(root: string, filename: string | null): void {
+  private onEvent(root: string, eventType: fs.WatchEventType, filename: string | null): void {
     if (typeof filename !== 'string' || filename.length === 0) {
       this.recordOverflow(root);
       return;
@@ -274,10 +301,22 @@ export class DirectoryWatcher {
     if (changes.overflow) {
       return;
     }
-    changes.directories.add(path.dirname(path.join(root, filename)));
+    const entry: string = path.join(root, filename);
+    changes.directories.add(path.dirname(entry));
     if (changes.directories.size > MAX_DIRECTORIES) {
       changes.overflow = true;
       changes.directories.clear();
+      changes.entries = null;
+      return;
+    }
+    if (changes.entries !== null) {
+      // A `rename` anywhere in the window outweighs a `change`: the entry may have come or gone.
+      if (changes.entries.get(entry) !== 'rename') {
+        changes.entries.set(entry, eventType);
+      }
+      if (changes.entries.size > MAX_ENTRIES) {
+        changes.entries = null;
+      }
     }
   }
 
@@ -290,6 +329,7 @@ export class DirectoryWatcher {
     const changes: PendingChanges = this.ensurePending(root);
     changes.overflow = true;
     changes.directories.clear();
+    changes.entries = null;
   }
 
   /**
@@ -302,8 +342,9 @@ export class DirectoryWatcher {
     if (changes === undefined) {
       changes = {
         directories: new Set<string>(),
+        entries: new Map<string, fs.WatchEventType>(),
         overflow: false,
-        timer: setTimeout((): void => this.flush(root), COALESCE_MS),
+        timer: setTimeout((): void => void this.flush(root), COALESCE_MS),
       };
       this.pending.set(root, changes);
     }
@@ -311,28 +352,66 @@ export class DirectoryWatcher {
   }
 
   /**
-   * Sends the root's coalesced changes to the renderer window and closes the coalescing window.
+   * Sends the root's coalesced changes to the renderer window and closes the coalescing window. The
+   * entries are looked up off the main thread, and each notification waits for the one before it, so
+   * they still arrive in order.
    * @param root The watched root to flush.
+   * @returns Returns a promise that resolves once the notification has been sent, or dropped.
    */
-  private flush(root: string): void {
+  private flush(root: string): Promise<void> {
     const changes: PendingChanges | undefined = this.pending.get(root);
     this.pending.delete(root);
     if (changes === undefined) {
-      return;
+      return this.delivery;
     }
-    const window: BrowserWindow | null = this.windowGetter();
-    if (window === null || window.isDestroyed()) {
-      return;
-    }
-    const event: DirectoryChangeEvent = {
-      root,
-      directories: [...changes.directories],
-      overflow: changes.overflow,
-    };
-    logger.trace(
-      'DirectoryWatcher.flush',
-      `Notifying ${root}: ${changes.directories.size} dirs, overflow=${changes.overflow}`,
+    const entries: Promise<readonly DirectoryEntryChange[] | undefined> =
+      changes.overflow || changes.entries === null
+        ? Promise.resolve(undefined)
+        : this.describeEntries(changes.entries);
+    this.delivery = this.delivery.then(async (): Promise<void> => {
+      const described: readonly DirectoryEntryChange[] | undefined = await entries;
+      const window: BrowserWindow | null = this.windowGetter();
+      if (window === null || window.isDestroyed()) {
+        return;
+      }
+      const event: DirectoryChangeEvent = {
+        root,
+        directories: [...changes.directories],
+        overflow: changes.overflow,
+        ...(described === undefined ? {} : { entries: described }),
+      };
+      logger.trace(
+        'DirectoryWatcher.flush',
+        `Notifying ${root}: ${changes.directories.size} dirs, overflow=${changes.overflow}`,
+      );
+      window.webContents.send(FileChannel.DirectoryChanged, event);
+    });
+    return this.delivery;
+  }
+
+  /**
+   * Says what happened to each changed entry. An entry that only changed in place is `changed`; one
+   * that came or went is looked up now, at the end of its window, since a watcher reports both the
+   * same way — and a file that came and went inside the window (a save's temporary copy) is gone.
+   * @param entries The changed entries and the strongest event each had.
+   * @returns Returns a promise for the entries with what happened to each.
+   */
+  private describeEntries(
+    entries: ReadonlyMap<string, fs.WatchEventType>,
+  ): Promise<readonly DirectoryEntryChange[]> {
+    return Promise.all(
+      [...entries].map(
+        async ([entry, eventType]: [string, fs.WatchEventType]): Promise<DirectoryEntryChange> => ({
+          path: entry,
+          kind:
+            eventType === 'change'
+              ? 'changed'
+              : await fs.promises.access(entry).then(
+                  (): DirectoryEntryChangeKind => 'added',
+                  (): DirectoryEntryChangeKind => 'removed',
+                ),
+        }),
+      ),
     );
-    window.webContents.send(FileChannel.DirectoryChanged, event);
   }
 }
