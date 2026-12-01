@@ -1519,14 +1519,62 @@ describe('editing (#1156)', () => {
       });
     });
 
-    it('listIssueTypes_whereThereAreNone_isRefusedWithTheReason', async () => {
-      // A person's repository, or an Enterprise Server without the feature: GitHub answers 404.
-      const { github } = setup([{ match: '/issue-types', status: 404, body: {} }]);
+    it('listIssueTypes_forAPersonalAccount_saysItHasNone', async () => {
+      const { github } = setup([
+        { match: '/issue-types', status: 404, body: {} },
+        {
+          match: '/repos/onix-labs/onixlabs-studio',
+          status: 200,
+          body: { owner: { login: 'onix-labs', type: 'User' } },
+        },
+      ]);
+
+      const types: Outcome<readonly HostedIssueType[]> = await github.listIssueTypes(REPOSITORY);
+
+      expect(types).toEqual({
+        ok: false,
+        error:
+          'onix-labs is a personal account, which has no issue types: GitHub keeps them on organisations.',
+        code: 'unsupported',
+      });
+    });
+
+    it.each([403, 404])(
+      'listIssueTypes_refusedForAnOrganisation_(%i)_namesTheSignInsPermission',
+      async (status: number) => {
+        // A classic token without read:org cannot read an organisation's types, and GitHub says so
+        // with the same answers it gives an owner that has none.
+        const { github } = setup([
+          { match: '/issue-types', status, body: {} },
+          {
+            match: '/repos/onix-labs/onixlabs-studio',
+            status: 200,
+            body: { owner: { login: 'onix-labs', type: 'Organization' } },
+          },
+        ]);
+
+        const types: Outcome<readonly HostedIssueType[]> = await github.listIssueTypes(REPOSITORY);
+
+        expect(types).toMatchObject({ ok: false, code: 'forbidden' });
+        expect(types.ok ? '' : types.error).toContain(
+          'GitHub would not list the issue types of onix-labs',
+        );
+        expect(types.ok ? '' : types.error).toContain('read:org');
+        expect(types.ok ? '' : types.error).toContain('Issue Types permission');
+      },
+    );
+
+    it('listIssueTypes_whenTheOwnerCannotBeRead_givesEveryReason', async () => {
+      const { github } = setup([
+        { match: '/issue-types', status: 404, body: {} },
+        { match: '/repos/onix-labs/onixlabs-studio', status: 500, body: {} },
+      ]);
 
       const types: Outcome<readonly HostedIssueType[]> = await github.listIssueTypes(REPOSITORY);
 
       expect(types).toMatchObject({ ok: false, code: 'unsupported' });
       expect(types.ok ? '' : types.error).toContain('Issue types belong to organisations');
+      expect(types.ok ? '' : types.error).toContain('read:org');
     });
 
     it('createIssue_withAType_sendsTheOrganisationsSpelling', async () => {
@@ -1615,14 +1663,21 @@ describe('editing (#1156)', () => {
     });
 
     it('updateIssue_whereTheOwnerHasNoTypes_changesNothing', async () => {
-      const { github, http } = setup([{ match: '/issue-types', status: 404, body: {} }]);
+      const { github, http } = setup([
+        { match: '/issue-types', status: 404, body: {} },
+        {
+          match: '/repos/onix-labs/onixlabs-studio',
+          status: 200,
+          body: { owner: { login: 'onix-labs', type: 'User' } },
+        },
+      ]);
 
       const edited: Outcome<HostedIssue> = await github.updateIssue(REPOSITORY, 12, {
         title: 'Windows',
         type: 'Epic',
       });
 
-      expect(http.requests.map((request) => request.method)).toEqual(['GET']);
+      expect(http.requests.map((request) => request.method)).toEqual(['GET', 'GET']);
       expect(edited).toMatchObject({ ok: false, code: 'unsupported' });
     });
 

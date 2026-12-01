@@ -70,6 +70,13 @@ const EVERYTHING: readonly HostingCapability[] = [
   'ciCancel',
 ];
 
+/**
+ * The slice of a tool's input schema these specs call.
+ */
+interface Schema {
+  safeParse: (value: unknown) => { success: boolean; data?: unknown };
+}
+
 describe('offeredHostingTools', () => {
   it('offersOnlyWhatTheRepositoryAllows', () => {
     const offered: readonly string[] = offeredHostingTools(
@@ -166,8 +173,33 @@ describe('createHostingTools', () => {
 
     expect(Object.keys(withTypes)).toContain('hosting_list_issue_types');
     expect(Object.keys(without)).not.toContain('hosting_list_issue_types');
-    // The type parameter stays, so an agent asking for one hears why it cannot have it.
-    expect(Object.keys(without)).toContain('hosting_create_issue');
+  });
+
+  it('offersTheTypeParameter_onlyWhereTheRepositoryHasIssueTypes', async () => {
+    // An agent is not invited to name a type that cannot be set.
+    const withTypes: ToolSet = await createHostingTools(contextOf(hostingOf(EVERYTHING).hosting));
+    const without: ToolSet = await createHostingTools(
+      contextOf(hostingOf(EVERYTHING.filter((capability) => capability !== 'issueTypes')).hosting),
+    );
+
+    for (const name of ['hosting_create_issue', 'hosting_update_issue']) {
+      expect(withTypes[name].description).toContain('hosting_list_issue_types');
+      expect(without[name].description).not.toContain('type');
+      expect(
+        (without[name].inputSchema as unknown as Schema).safeParse({
+          issue: 3,
+          title: 'Windows',
+          type: 'Epic',
+        }).data,
+      ).not.toHaveProperty('type');
+      expect(
+        (withTypes[name].inputSchema as unknown as Schema).safeParse({
+          issue: 3,
+          title: 'Windows',
+          type: 'Epic',
+        }).data,
+      ).toHaveProperty('type', 'Epic');
+    }
   });
 
   it('isEmpty_withoutAHostedRepository', async () => {

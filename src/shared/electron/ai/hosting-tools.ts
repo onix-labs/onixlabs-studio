@@ -7,7 +7,11 @@ import type {
   HostingResponse,
   HostingResult,
 } from '@shared/api/hosting-protocol';
-import { HOSTING_OP_CAPABILITY, HOSTING_WRITE_OPS } from '@shared/api/hosting-protocol';
+import {
+  HOSTING_OP_CAPABILITY,
+  HOSTING_WRITE_OPS,
+  ISSUE_TYPE_NAME_LIMIT,
+} from '@shared/api/hosting-protocol';
 import { logger } from '@shared/electron/logger';
 import { hostingOpToolName } from '../hosting/hosting-write-gate';
 import type { AgentHosting, AgentRunContext } from './agent-provider';
@@ -32,6 +36,12 @@ interface HostingToolSpec {
    * Gets what the model is told the tool does.
    */
   readonly description: string;
+
+  /**
+   * Gets what the model is told about the tool's `type` parameter, which it has only where the plugin
+   * and the repository have issue types (#1634).
+   */
+  readonly typeHint?: string;
 }
 
 /**
@@ -75,7 +85,8 @@ const HOSTING_TOOLS: readonly HostingToolSpec[] = [
   {
     op: 'createIssue',
     description:
-      'Open an issue in the repository. The body is markdown. Pass type to set its type (see hosting_list_issue_types). The user may be asked to approve this first.',
+      'Open an issue in the repository. The body is markdown. The user may be asked to approve this first.',
+    typeHint: 'Pass type to set its type (see hosting_list_issue_types).',
   },
   {
     op: 'commentOnIssue',
@@ -90,7 +101,9 @@ const HOSTING_TOOLS: readonly HostingToolSpec[] = [
   {
     op: 'updateIssue',
     description:
-      "Edit an issue, or a pull request's issue side (they share a number): its title, body, labels, assignees, milestone or type. Only what you pass changes; labels and assignees are added or removed by name, never replaced. Labels must already exist (see hosting_list_labels). The user may be asked to approve this first.",
+      "Edit an issue, or a pull request's issue side (they share a number): its title, body, labels, assignees or milestone. Only what you pass changes; labels and assignees are added or removed by name, never replaced. Labels must already exist (see hosting_list_labels). The user may be asked to approve this first.",
+    typeHint:
+      'Pass type to set its type by name (see hosting_list_issue_types), or null to clear it.',
   },
   {
     op: 'addSubIssue',
@@ -185,6 +198,9 @@ export async function createHostingTools(context: AgentRunContext): Promise<Tool
     .regex(/^\d+$/)
     .describe('The CI run id, as listed.');
   const names: ReturnType<typeof z.array> = z.array(z.string().min(1)).min(1);
+  // Only a plugin and repository with issue types are offered the parameter (#1634), so an agent is
+  // not invited to name a type that cannot be set.
+  const typed: boolean = hosting.capabilities.includes('issueTypes');
   const schemas: Readonly<Record<HostingOp, ReturnType<typeof z.object> | undefined>> = {
     initialize: undefined,
     authStatus: undefined,
@@ -205,11 +221,16 @@ export async function createHostingTools(context: AgentRunContext): Promise<Tool
     createIssue: z.object({
       title: z.string().min(1).describe("The issue's title."),
       body: z.string().optional().describe("The issue's body, as markdown."),
-      type: z
-        .string()
-        .min(1)
-        .optional()
-        .describe("The issue's type, by name, such as Epic. It must already exist."),
+      ...(typed
+        ? {
+            type: z
+              .string()
+              .min(1)
+              .max(ISSUE_TYPE_NAME_LIMIT)
+              .optional()
+              .describe("The issue's type, by name, such as Epic. It must already exist."),
+          }
+        : {}),
     }),
     commentOnIssue: z.object({
       issue,
@@ -239,14 +260,19 @@ export async function createHostingTools(context: AgentRunContext): Promise<Tool
         .nullable()
         .optional()
         .describe("The milestone's title to set, or null to clear it."),
-      type: z
-        .string()
-        .min(1)
-        .nullable()
-        .optional()
-        .describe(
-          'The type to set, by name, such as Epic, or null to clear it. It must already exist.',
-        ),
+      ...(typed
+        ? {
+            type: z
+              .string()
+              .min(1)
+              .max(ISSUE_TYPE_NAME_LIMIT)
+              .nullable()
+              .optional()
+              .describe(
+                'The type to set, by name, such as Epic, or null to clear it. It must already exist.',
+              ),
+          }
+        : {}),
     }),
     addSubIssue: z.object({
       issue: issue.describe('The parent issue.'),
@@ -289,7 +315,7 @@ export async function createHostingTools(context: AgentRunContext): Promise<Tool
       continue;
     }
     tools[hostingOpToolName(spec.op)] = tool({
-      description: `${spec.description} (${hosting.provider}: ${hosting.repository.owner}/${hosting.repository.name})`,
+      description: `${spec.description}${typed && spec.typeHint !== undefined ? ` ${spec.typeHint}` : ''} (${hosting.provider}: ${hosting.repository.owner}/${hosting.repository.name})`,
       inputSchema,
       execute: (args: Record<string, unknown>): Promise<string> =>
         runHostingTool(hosting, spec.op, args),
@@ -310,8 +336,8 @@ export async function runHostingTool(
   op: HostingOp,
   args: Record<string, unknown>,
 ): Promise<string> {
-  // A plugin or repository without issue types is told apart from a failed request (#1634), so the
-  // agent hears what is missing rather than a capability's name.
+  // A plugin or repository without issue types is offered no type parameter (#1634); one passed
+  // anyway is refused here in plain words, rather than as a capability's name from the host.
   if (
     TYPED_OPS.includes(op) &&
     args['type'] !== undefined &&

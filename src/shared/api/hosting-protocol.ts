@@ -539,6 +539,12 @@ export interface HostedIssue {
 }
 
 /**
+ * The longest issue type name Studio sends or shows (#1634). GitHub's are a word or two; a longer one
+ * is refused rather than let fill the approval prompt.
+ */
+export const ISSUE_TYPE_NAME_LIMIT: number = 64;
+
+/**
  * Describes a kind of issue a repository's issues can be, such as `Bug` or `Epic` (since protocol 1.6).
  */
 export interface HostedIssueType {

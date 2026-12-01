@@ -941,12 +941,8 @@ export class GitHubHosting {
       `/orgs/${encodeURIComponent(repository.owner)}/issue-types`,
     );
     if (!listed.ok) {
-      return listed.code === 'not-found'
-        ? {
-            ok: false,
-            error: `GitHub has no issue types for ${repository.owner}. Issue types belong to organisations, so a repository a person owns has none, and GitHub Enterprise Server may not offer them.`,
-            code: 'unsupported',
-          }
+      return listed.code === 'not-found' || listed.code === 'forbidden'
+        ? this.issueTypesUnavailable(repository)
         : listed;
     }
     const raw: readonly RawIssueType[] = Array.isArray(listed.result)
@@ -964,6 +960,39 @@ export class GitHubHosting {
           };
         })
         .filter((type: HostedIssueType): boolean => type.name.length > 0),
+    };
+  }
+
+  /**
+   * Says why GitHub would not list an owner's issue types, which it answers alike (404, or 403) for an
+   * owner with none and for a sign-in not allowed to read them. The repository says which owner it is:
+   * a person has no types at all, while an organisation's are kept from a classic token without
+   * `read:org` and a fine-grained one without the organisation's Issue Types permission. Read only on
+   * this failure, so the listing costs one request when it works.
+   * @param repository The repository.
+   * @returns Returns the failure.
+   */
+  private async issueTypesUnavailable(repository: HostedRepositoryRef): Promise<Outcome<never>> {
+    const read: Outcome<unknown> = await this.get(repository.host, repoPath(repository));
+    const ownerType: string = read.ok
+      ? asString((read.result as RawRepository | null)?.owner?.type)
+      : '';
+    if (ownerType === 'User') {
+      return {
+        ok: false,
+        error: `${repository.owner} is a personal account, which has no issue types: GitHub keeps them on organisations.`,
+        code: 'unsupported',
+      };
+    }
+    const permission: string =
+      'The sign-in may lack permission to read them: a classic token needs the read:org scope (for the GitHub CLI, `gh auth refresh -s read:org`), and a fine-grained token needs the organisation’s Issue Types permission (read).';
+    return {
+      ok: false,
+      error:
+        ownerType === 'Organization'
+          ? `GitHub would not list the issue types of ${repository.owner}. ${permission} GitHub Enterprise Server may also not offer issue types.`
+          : `GitHub would not list issue types for ${repository.owner}. Issue types belong to organisations, so a repository a person owns has none, and GitHub Enterprise Server may not offer them. ${permission}`,
+      code: ownerType === 'Organization' ? 'forbidden' : 'unsupported',
     };
   }
 
