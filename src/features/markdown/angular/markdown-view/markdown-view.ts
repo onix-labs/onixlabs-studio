@@ -482,8 +482,8 @@ export class MarkdownView implements OnInit, OnDestroy {
 
     const wasReady: boolean = this.paneReady();
     this.paneReady.set(true);
-    // First creation is handled by the activation effect (triggered by paneReady). A recreate leaves
-    // paneReady already true, so refresh the derived state for the new document here.
+    // First creation is handled by the activation effect (triggered by paneReady). A reload or rebuild
+    // leaves paneReady already true, so refresh the derived state for the new document here.
     if (wasReady && this.isCurrent()) {
       this.refreshActiveBlockType();
       this.review.notifySourceChanged();

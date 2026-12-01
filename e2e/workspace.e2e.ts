@@ -106,6 +106,31 @@ test.describe('a folder as a workspace', () => {
     await expect(documentTab(page, 'alpha.ts').locator('.dock-tab__dirty')).toBeHidden();
   });
 
+  test('externalChanges_inQuickSuccession_leaveTheMarkdownEditorShowingTheLast (#1596)', async ({
+    app,
+    page,
+    scratch,
+  }) => {
+    writeProject(scratch);
+    const readme: string = path.join(scratch, 'README.md');
+    fs.writeFileSync(readme, '# Readme\n\nThe first text.\n');
+    await openFolderFromWelcome(app, page, scratch);
+    await explorerRow(page, readme).dblclick();
+    const editor: Locator = page.locator('app-markdown-editor .ProseMirror');
+    await expect(editor).toContainText('The first text.');
+
+    // As an agent does: one write straight after another.
+    fs.writeFileSync(readme, '# Readme\n\nThe second text.\n');
+    await new Promise<void>((resolve: () => void): void => {
+      setTimeout(resolve, 40);
+    });
+    fs.writeFileSync(readme, '# Readme\n\nThe third text.\n');
+
+    await expect(editor).toContainText('The third text.');
+    await expect(editor).not.toContainText('The second text.');
+    await expect(documentTab(page, 'README.md').locator('.dock-tab__dirty')).toBeHidden();
+  });
+
   test('externalChange_toACleanDocument_asks_whenTheSettingSaysAsk', async ({
     app,
     page,
