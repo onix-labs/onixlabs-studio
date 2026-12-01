@@ -181,7 +181,10 @@ function github(appearance: SyntaxThemeAppearance): Record<string, unknown> {
       regexp: navy,
       type: orange,
       function: purple,
-      variable: orange,
+      // The theme colours a bare `variable` scope orange, but the variables code is full of are
+      // `variable.other`, which it leaves in the text colour, as it does the language servers'
+      // variables (Visual Studio Code reads a semantic variable as `variable.other.readwrite`).
+      variable: foreground,
       tag: green,
       attribute: blue,
       key: green,
@@ -227,6 +230,8 @@ const SOURCES: readonly Record<string, unknown>[] = [
       keyword: '#c678dd',
       control: '#c678dd',
       string: '#98c379',
+      // one-dark-syntax colours `constant.character.escape` and `string.regexp` with the strings'
+      // green (@hue-4), not cyan.
       escape: '#98c379',
       number: '#d19a66',
       constant: '#d19a66',

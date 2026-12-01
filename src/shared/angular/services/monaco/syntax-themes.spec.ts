@@ -211,6 +211,25 @@ describe('syntax-themes', () => {
     }
   });
 
+  it('curatedThemes_giveARoleAndASemanticTokenOfTheSameNameTheSameColour', () => {
+    // A semantic token rule shares its name with the grammar's (`type`, `function`, `variable`) and,
+    // coming later, wins; so a role coloured differently would never show (#1003 review).
+    for (const theme of BUILT_IN_SYNTAX_THEMES) {
+      for (const name of ['type', 'function', 'variable'] as const) {
+        const role: string | undefined = theme.tokens[name];
+        const semantic: string | undefined = theme.semanticTokens[name];
+        if (role !== undefined && semantic !== undefined) {
+          expect(role.toLowerCase(), `${theme.id} ${name}`).toBe(semantic.toLowerCase());
+        }
+      }
+    }
+  });
+
+  it('github_leavesVariablesInTheTextColour_asItsThemeDoes', () => {
+    expect(shipped('github-dark').tokens.variable).toBe('#e6edf3');
+    expect(shipped('github-light').tokens.variable).toBe('#1f2328');
+  });
+
   it('everyTheme_staysReadableOnStudiosEditorBackground', () => {
     // Studio paints the background, not the theme. Each colour must read at least at AA (4.5:1) on
     // Studio's background, or lose no more than a tenth of the contrast it has on the background its
