@@ -523,6 +523,86 @@ describe('MonacoCodeBlock node view', () => {
       expect(listeners.size).toBe(0);
     });
 
+    it('placeholder_keepsItsOldColoursUntilTheNewOnesArrive_ratherThanFlashingPlain', async () => {
+      // Recolouring a page of fences must not drop each back to plain text first (#1003).
+      const listeners: Set<() => void> = new Set<() => void>();
+      const pending: ((html: string) => void)[] = [];
+      let first: boolean = true;
+      const deps: MonacoCodeBlockDeps = liveDeps(api, {}, (): Promise<string> => {
+        if (first) {
+          first = false;
+          return Promise.resolve('<span class="old">const</span>');
+        }
+        return new Promise<string>((resolve: (html: string) => void): void => {
+          pending.push(resolve);
+        });
+      });
+      await boot('```ts\nconst\n```\n', {
+        ...deps,
+        highlighter: {
+          ...deps.highlighter,
+          onRecolour: (listener: () => void): (() => void) => {
+            listeners.add(listener);
+            return (): void => {
+              listeners.delete(listener);
+            };
+          },
+        } as unknown as MonacoCodeBlockDeps['highlighter'],
+      });
+      await vi.waitFor((): void => {
+        expect(
+          root.querySelector('.milkdown-monaco-code-block__placeholder code .old'),
+        ).not.toBeNull();
+      });
+
+      listeners.forEach((listener: () => void): void => listener());
+      await Promise.resolve();
+
+      expect(
+        root.querySelector('.milkdown-monaco-code-block__placeholder code .old'),
+      ).not.toBeNull();
+      pending[0]?.('<span class="new">const</span>');
+      await vi.waitFor((): void => {
+        expect(
+          root.querySelector('.milkdown-monaco-code-block__placeholder code .new'),
+        ).not.toBeNull();
+      });
+    });
+
+    it('placeholder_ignoresAStaleRecolour_onceTheCodeHasChanged', async () => {
+      const listeners: Set<() => void> = new Set<() => void>();
+      const pending: ((html: string) => void)[] = [];
+      const deps: MonacoCodeBlockDeps = liveDeps(
+        api,
+        {},
+        (): Promise<string> =>
+          new Promise<string>((resolve: (html: string) => void): void => {
+            pending.push(resolve);
+          }),
+      );
+      await boot('```ts\nold\n```\n', {
+        ...deps,
+        highlighter: {
+          ...deps.highlighter,
+          onRecolour: (listener: () => void): (() => void) => {
+            listeners.add(listener);
+            return (): void => {
+              listeners.delete(listener);
+            };
+          },
+        } as unknown as MonacoCodeBlockDeps['highlighter'],
+      });
+      listeners.forEach((listener: () => void): void => listener());
+      view.dispatch(view.state.tr.insertText('new ', fencePosition() + 1));
+
+      // The recolour (the second request) answers after the edit's render (the third) was asked for.
+      pending[1]?.('<i>stale</i>');
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(part('.milkdown-monaco-code-block__placeholder code').textContent).toBe('new old');
+    });
+
     it('placeholder_keepsThePlainCode_whenColourisingFails', async () => {
       await boot(
         '```ts\nconst a;\n```\n',
