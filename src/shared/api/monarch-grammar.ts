@@ -1,4 +1,4 @@
-import { canMatchEmpty, regexRisk } from './regex-risk';
+import { canMatchEmpty, minimumLength, regexRisk } from './regex-risk';
 
 // A Monarch grammar a plugin contributes (#765), validated as pure data. Keep this module
 // platform-neutral (no Node or DOM dependencies): the main process validates a grammar as it reads it
@@ -257,9 +257,10 @@ function checkPattern(
     context.errors.add(path, `is longer than ${MAX_PATTERN_LENGTH} characters`);
     return undefined;
   }
-  // A `$S2` reference names part of the current state, filled in (escaped) as the line is tokenized;
-  // any word stands in for it here.
-  const concrete: string = substituted.replace(/\$[sS]\d\d?/g, 'x');
+  // A `$S2` reference names part of the current state, filled in (escaped) as the line is tokenized,
+  // and is empty when the state has fewer parts — so it is checked as empty, the case that can match
+  // nothing.
+  const concrete: string = substituted.replace(/\$[sS]\d\d?/g, '');
   const body: string = concrete.startsWith('^') && !anchored ? concrete.slice(1) : concrete;
   try {
     new RegExp(anchored ? `^${body}$` : `^(?:${body})`, context.flags);
@@ -416,6 +417,25 @@ function rematches(action: unknown): boolean {
 }
 
 /**
+ * Gets the furthest an action, or any branch of it, steps back with `goBack`.
+ * @param action The action.
+ * @returns Returns the distance, or zero when it never steps back.
+ */
+function goesBack(action: unknown): number {
+  if (Array.isArray(action)) {
+    return Math.max(0, ...action.map(goesBack));
+  }
+  if (!isObject(action)) {
+    return 0;
+  }
+  if (isObject(action['cases'])) {
+    return Math.max(0, ...Object.values(action['cases']).map(goesBack));
+  }
+  const back: unknown = action['goBack'];
+  return typeof back === 'number' ? back : 0;
+}
+
+/**
  * Refuses a rule that can match without consuming input and then move to a named state. Monarch keeps
  * going while the state changes, so two such rules sending each other back and forth loop for ever on
  * the interface's thread.
@@ -434,6 +454,15 @@ function checkProgress(
 ): void {
   if (body === undefined) {
     return;
+  }
+  // Monarch judges progress by what was matched, not by where the line has got to, so stepping back
+  // as far as the match reached loops on the same text for ever.
+  const back: number = goesBack(action);
+  if (back > 0 && back >= minimumLength(body, context.flags)) {
+    context.errors.add(
+      path,
+      'goes back as far as its pattern can match, or further, which can loop for ever',
+    );
   }
   if (
     (canMatchEmpty(body, context.flags) || rematches(action)) &&
@@ -509,8 +538,11 @@ function checkAction(action: unknown, context: GrammarContext, path: string, dep
     checkTarget(action['switchTo'], context, `${path}.switchTo`, false);
   }
   const goBack: unknown = action['goBack'];
-  if (goBack !== undefined && (typeof goBack !== 'number' || !Number.isInteger(goBack))) {
-    context.errors.add(`${path}.goBack`, 'must be a whole number');
+  if (
+    goBack !== undefined &&
+    (typeof goBack !== 'number' || !Number.isInteger(goBack) || goBack < 0)
+  ) {
+    context.errors.add(`${path}.goBack`, 'must be a whole number, not negative');
   }
   const bracket: unknown = action['bracket'];
   if (bracket !== undefined && bracket !== '@open' && bracket !== '@close') {

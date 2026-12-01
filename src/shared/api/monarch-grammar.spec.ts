@@ -336,6 +336,42 @@ describe('parseMonarchGrammar', () => {
       ).toEqual([]);
     });
 
+    it('refusesGoingBackAsFarAsThePatternMatched_whichLoops (second review, g1)', () => {
+      const result: GrammarResult = parseMonarchGrammar({
+        tokenizer: { root: [['a', { token: 'x', goBack: 1 }]] },
+      });
+
+      expect(result.errors[0]?.message).toContain('goes back as far as its pattern can match');
+    });
+
+    it('acceptsGoingBackLessThanThePatternMustMatch', () => {
+      expect(
+        parseMonarchGrammar({ tokenizer: { root: [['ab', { token: 'x', goBack: 1 }]] } }).errors,
+      ).toEqual([]);
+    });
+
+    it('checksAStatePartReferenceAsTheEmptyTextItCanBe (second review, g5)', () => {
+      const result: GrammarResult = parseMonarchGrammar({
+        tokenizer: {
+          root: [['$S5', { token: 'x', switchTo: '@b' }]],
+          b: [['$S5', { token: 'y', switchTo: '@root' }]],
+        },
+      });
+
+      expect(paths(result)).toEqual(['tokenizer.root[0]', 'tokenizer.b[0]']);
+    });
+
+    it('seesThroughAnEmptyModifierGroup (second review, g6)', () => {
+      const result: GrammarResult = parseMonarchGrammar({
+        tokenizer: {
+          root: [['(?i:)', { token: 'x', switchTo: '@b' }]],
+          b: [['(?i:)', { token: 'y', switchTo: '@root' }]],
+        },
+      });
+
+      expect(paths(result)).toEqual(['tokenizer.root[0]', 'tokenizer.b[0]']);
+    });
+
     it('refusesLog_andStateNamesMonarchCouldMisread', () => {
       const result: GrammarResult = parseMonarchGrammar({
         tokenizer: { root: [['a', { token: 'x', log: 'hello' }]], '1st': [], 'bad state': [] },

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { canMatchEmpty, regexRisk } from './regex-risk';
+import { canMatchEmpty, minimumLength, regexRisk } from './regex-risk';
 
 describe('regexRisk', () => {
   it.each([
@@ -24,6 +24,17 @@ describe('regexRisk', () => {
     ['((a*)\\2)*$'],
     // A string whose body can be split many ways.
     ['"([^"\\\\]+|\\\\.)*"'],
+    // The second security review's cases (#1652).
+    ['(?:\\w*)(?:\\w*)(?:\\w*)(?:\\w*)!'],
+    ['\\w*\\w*!'],
+    ['((a{1,10}){1,10}){1,10}$'],
+    ['(?:aa?)*$'],
+    ['(?:a{1,3})*$'],
+    ['(?:ж|ж)*$'],
+    ['a*(?<=^b(?:a|a)*)!'],
+    ['(?i:a|A)*$'],
+    ['(a{1,6})*x'],
+    ['(a+){3}x'],
   ])('refuses %s', (pattern: string) => {
     expect(regexRisk(pattern, '', false)).toBeDefined();
   });
@@ -39,7 +50,6 @@ describe('regexRisk', () => {
     ['(?:(?:public|private)\\s+)*class'],
     ['"([^"\\\\]|\\\\.)*"'],
     // Nothing nested or overlapping.
-    ['(a{1,6})*x'],
     ['(a|b)*x'],
     ['(\\d+(\\.\\d+)?)'],
     ['[(a+)]+x'],
@@ -48,9 +58,21 @@ describe('regexRisk', () => {
     ['(a+)?x'],
     ['\\w*\\s*\\w*x'],
     ['\\w*\\w*\\w*'],
-    ['(a+){3}x'],
+    ['\\s+(?:(?:public|private)\\s+)*class'],
   ])('passes %s', (pattern: string) => {
     expect(regexRisk(pattern, '', false)).toBeUndefined();
+  });
+
+  it('refusesAGroupSyntaxItCannotRead_ratherThanGuessing', () => {
+    expect(regexRisk('(?x:a)', '', false)).toBe('uses a group syntax Studio does not recognise');
+    expect(canMatchEmpty('(?x:a)', '')).toBe(true);
+  });
+
+  it('readsModifierGroupsAsGroups', () => {
+    expect(regexRisk('(?i:abc)x', '', false)).toBeUndefined();
+    expect(regexRisk('(?-i:abc)x', 'i', false)).toBeUndefined();
+    expect(regexRisk('(?ims-s:a)x', '', false)).toBeUndefined();
+    expect(canMatchEmpty('(?i:)', '')).toBe(true);
   });
 
   it('treatsTheEndOfAnAnchoredGuardAsSomethingThatCanFail', () => {
@@ -61,6 +83,19 @@ describe('regexRisk', () => {
   it('judgesOverlapWithTheGrammarsFlags', () => {
     expect(regexRisk('(a|B)+x', '', false)).toBeUndefined();
     expect(regexRisk('(a|A)+x', 'i', false)).toBeDefined();
+  });
+});
+
+describe('minimumLength', () => {
+  it.each([
+    ['a', 1],
+    ['ab|c', 1],
+    ['a{3}b?', 3],
+    ['(?=abc)', 0],
+    ['x*', 0],
+    ['(ab)+', 2],
+  ])('says %s matches at least %d', (pattern: string, length: number) => {
+    expect(minimumLength(pattern, '')).toBe(length);
   });
 });
 
