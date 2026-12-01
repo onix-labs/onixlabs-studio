@@ -1,6 +1,63 @@
-import { Locator } from '@playwright/test';
+import { ElectronApplication, Locator, Page } from '@playwright/test';
 import { expect, test } from './fixtures';
 import { MOD, openTabFromWelcome, ribbonButton } from './helpers';
+
+/**
+ * Opens a new markdown file and types one paragraph per entry.
+ * @param app The application.
+ * @param page The application window.
+ * @param paragraphs The paragraphs' text.
+ * @returns Returns the editor.
+ */
+async function writeParagraphs(
+  app: ElectronApplication,
+  page: Page,
+  paragraphs: readonly string[],
+): Promise<Locator> {
+  await openTabFromWelcome(app, page, 'New Markdown File', 'app-markdown-view');
+  const editor: Locator = page.locator('app-markdown-view .ProseMirror[contenteditable="true"]');
+  await expect(editor).toBeVisible();
+  await editor.click();
+  await page.keyboard.type(paragraphs.join('\n'));
+  await expect(editor.locator('> p')).toHaveText([...paragraphs]);
+  return editor;
+}
+
+/**
+ * Drags a paragraph by its block handle and drops it on the lower half of another, so it lands
+ * after that one.
+ * @param page The application window.
+ * @param editor The editor.
+ * @param dragged The dragged paragraph's text.
+ * @param target The text of the paragraph it is dropped after.
+ * @param whileHeld Checks made while the block is held over its target.
+ */
+async function dragByHandle(
+  page: Page,
+  editor: Locator,
+  dragged: string,
+  target: string,
+  whileHeld?: () => Promise<void>,
+): Promise<void> {
+  await editor.locator('> p', { hasText: dragged }).hover();
+  const handle: Locator = page.locator('.milkdown-block-handle .operation-item').last();
+  await expect(handle).toBeVisible();
+  const grip: { x: number; y: number; width: number; height: number } | null =
+    await handle.boundingBox();
+  const over: { x: number; y: number; width: number; height: number } | null = await editor
+    .locator('> p', { hasText: target })
+    .boundingBox();
+  if (grip === null || over === null) {
+    throw new Error('The handle or the target has no box');
+  }
+
+  await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2 + 8, { steps: 4 });
+  await page.mouse.move(over.x + over.width / 2, over.y + over.height * 0.9, { steps: 8 });
+  await whileHeld?.();
+  await page.mouse.up();
+}
 
 /**
  * Editing flows: typing into the markdown (Milkdown/ProseMirror) and code (Monaco) editors and
@@ -68,6 +125,38 @@ test.describe('editing', () => {
 
     await expect(fence).toHaveCount(0);
     await expect(editor).toContainText('Before');
+  });
+
+  test('markdownEditor_paragraphDraggedByItsBlockHandle_opensAGapAndMovesThere', async ({
+    app,
+    page,
+  }) => {
+    const editor: Locator = await writeParagraphs(app, page, ['Alpha', 'Bravo', 'Charlie']);
+
+    await dragByHandle(page, editor, 'Alpha', 'Charlie', async (): Promise<void> => {
+      // The reorder took the drag over: the held block is the dashed slot, and Crepe's line is gone.
+      await expect(page.locator('app-markdown-view .milkdown.cdk-reordering')).toHaveCount(1);
+      await expect(editor.locator('.cdk-reorder-dragged')).toHaveText('Alpha');
+      await expect(page.locator('app-markdown-view .crepe-drop-cursor')).toBeHidden();
+    });
+
+    await expect(editor.locator('> p')).toHaveText(['Bravo', 'Charlie', 'Alpha']);
+    await expect(editor.locator('.cdk-reorder-dragged')).toHaveCount(0);
+  });
+
+  test('markdownEditor_secondDragStraightAfterTheFirst_isReorderedToo', async ({ app, page }) => {
+    const editor: Locator = await writeParagraphs(app, page, ['Alpha', 'Bravo', 'Charlie']);
+    await dragByHandle(page, editor, 'Alpha', 'Charlie');
+    await expect(editor.locator('> p')).toHaveText(['Bravo', 'Charlie', 'Alpha']);
+    const firstDropped: number = Date.now();
+
+    await dragByHandle(page, editor, 'Bravo', 'Alpha', async (): Promise<void> => {
+      // Within half a second of the first drop, when the old deselect window swallowed the drag.
+      expect(Date.now() - firstDropped).toBeLessThan(500);
+      await expect(editor.locator('.cdk-reorder-dragged')).toHaveText('Bravo');
+    });
+
+    await expect(editor.locator('> p')).toHaveText(['Charlie', 'Alpha', 'Bravo']);
   });
 
   test('codeEditor_typing_updatesBufferAndCaretPosition', async ({ app, page }) => {

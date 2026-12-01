@@ -11,7 +11,8 @@ import type {
   MarkdownOpenLinks,
   MarkdownRichPaste,
 } from '@shared/angular/services/settings/settings-registry';
-import { blockReorderPlugin } from './block-reorder-plugin';
+import { createBlockReorderPlugin } from './block-reorder-plugin';
+import type { ReorderDeclined } from './block-reorder-plugin';
 import { createCaretPlugin } from './caret-plugin';
 import { collapsePlugin } from './collapse-plugin';
 import { colorPreviewPlugin } from './color-preview-plugin';
@@ -204,6 +205,12 @@ export interface StudioCrepeOptions {
    * has it — or undefined when nothing follows the editor's state.
    */
   readonly stateChanged?: (state: EditorState) => void;
+
+  /**
+   * Hears why a block drag was left to Crepe's drop line rather than reordered, or undefined when
+   * nothing is told.
+   */
+  readonly reorderDeclined?: ReorderDeclined;
 }
 
 /**
@@ -342,7 +349,7 @@ export function createStudioCrepe(options: StudioCrepeOptions): Crepe {
   if (behaviour.convertEmoji) {
     crepe.editor.use(emojiPlugin);
   }
-  crepe.editor.use(blockReorderPlugin);
+  crepe.editor.use(createBlockReorderPlugin(options.reorderDeclined));
   if (behaviour.smartPunctuation) {
     crepe.editor.use(smartPunctuationPlugin);
   }

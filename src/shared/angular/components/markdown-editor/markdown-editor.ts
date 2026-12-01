@@ -766,6 +766,12 @@ export class MarkdownEditor implements AfterViewInit, OnChanges, OnDestroy {
           this.log.warn('MarkdownEditor', `Could not place pasted image ${file.name}`, cause),
         stateChanged: (state: EditorState): void =>
           this.zone.run((): void => this.stateChange.emit(state)),
+        reorderDeclined: (reason: string, cause?: unknown): void =>
+          this.log.debug(
+            'MarkdownEditor',
+            `Block drag left to the drop line: ${reason}`,
+            ...(cause === undefined ? [] : [cause]),
+          ),
         monaco: this.monaco,
         highlighter: this.highlighter,
         assist: {

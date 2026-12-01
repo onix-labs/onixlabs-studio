@@ -6,7 +6,7 @@ import { NodeSelection, TextSelection } from '@milkdown/kit/prose/state';
 import type { EditorView } from '@milkdown/kit/prose/view';
 
 import { drainMilkdownTimers } from '../testing/drain-milkdown-timers';
-import { blockReorderPlugin } from './block-reorder-plugin';
+import { createBlockReorderPlugin } from './block-reorder-plugin';
 
 /**
  * The height each block is laid out at; blocks sit one advance apart.
@@ -49,19 +49,25 @@ describe('blockReorderPlugin', () => {
   let root: HTMLDivElement;
   let editor: Editor;
   let view: EditorView;
+  let declines: { reason: string; cause: unknown }[];
 
   /**
    * Creates a real editor with the plugin over the given markdown.
    */
   async function boot(markdown: string): Promise<void> {
     root = document.body.appendChild(document.createElement('div'));
+    declines = [];
     editor = await Editor.make()
       .config((ctx: Ctx): void => {
         ctx.set(rootCtx, root);
         ctx.set(defaultValueCtx, markdown);
       })
       .use(commonmark)
-      .use(blockReorderPlugin)
+      .use(
+        createBlockReorderPlugin((reason: string, cause?: unknown): void => {
+          declines.push({ reason, cause });
+        }),
+      )
       .create();
     view = editor.action((ctx: Ctx): EditorView => ctx.get(editorViewCtx));
   }
@@ -79,14 +85,22 @@ describe('blockReorderPlugin', () => {
   }
 
   /**
-   * Starts a grip drag of a block the way Crepe's block handle does: it selects the block and flags
-   * the editor.
+   * Starts a grip drag of a block the way Crepe's block handle does: the handle is pressed, it selects
+   * the block and flags the editor.
    */
   function grip(index: number): void {
     let position: number = 0;
     for (let i: number = 0; i < index; i += 1) {
       position += view.state.doc.child(i).nodeSize;
     }
+    gripAt(position);
+  }
+
+  /**
+   * Starts a grip drag of the node at a document position, which need not be a top-level block.
+   */
+  function gripAt(position: number): void {
+    document.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
     view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, position)));
     view.dom.dataset['dragging'] = 'true';
     Object.assign(view, { dragging: { slice: Slice.empty, move: true } });
@@ -152,6 +166,7 @@ describe('blockReorderPlugin', () => {
 
       expect(marked('cdk-reorder-shift')).toEqual([]);
       expect(reordering()).toBe(false);
+      expect(declines).toEqual([]);
     });
 
     it('dragOver_ofACaretSelection_doesNotStart', async () => {
@@ -402,6 +417,133 @@ describe('blockReorderPlugin', () => {
 
       expect(blocks()).toEqual(['edited one', 'two', 'three']);
       expect(reordering()).toBe(false);
+    });
+  });
+  describe('declining', () => {
+    it('dragOver_ofANestedBlock_isLeftToTheDropLineAndReportedOnce', async () => {
+      await boot('- first\n- second\n\nafter\n');
+      layOut();
+      // The second item: inside the list, past the first item.
+      gripAt(1 + view.state.doc.child(0).child(0).nodeSize);
+
+      view.dom.dispatchEvent(dragEvent('dragover', aboveMiddleOf(1)));
+      view.dom.dispatchEvent(dragEvent('dragover', aboveMiddleOf(1)));
+
+      expect(reordering()).toBe(false);
+      expect(declines).toEqual([
+        {
+          reason: 'the dragged list_item is nested; only top-level blocks reorder',
+          cause: undefined,
+        },
+      ]);
+    });
+
+    it('dragOver_withoutASelectedBlock_reportsTheDrift', async () => {
+      await boot('one\n\ntwo\n');
+      layOut();
+      view.dom.dataset['dragging'] = 'true';
+
+      view.dom.dispatchEvent(dragEvent('dragover', aboveMiddleOf(1)));
+
+      expect(declines.map((decline: { reason: string }): string => decline.reason)).toEqual([
+        "no block is selected; Crepe's block handle may no longer select the block it drags",
+      ]);
+    });
+
+    it('dragOver_whenTheReorderThrows_cleansUpAndReportsOnceForTheDrag', async () => {
+      await boot('one\n\ntwo\n\nthree\n');
+      layOut();
+      grip(0);
+      const failure: Error = new Error('broken');
+      const dispatch: EditorView['dispatch'] = view.dispatch.bind(view);
+      vi.spyOn(view, 'dispatch')
+        .mockImplementationOnce((): void => {
+          throw failure;
+        })
+        .mockImplementation(dispatch);
+
+      view.dom.dispatchEvent(dragEvent('dragover', aboveMiddleOf(1)));
+      view.dom.dispatchEvent(dragEvent('dragover', aboveMiddleOf(2)));
+      view.dom.dispatchEvent(dragEvent('dragover', aboveMiddleOf(2)));
+
+      expect(reordering()).toBe(false);
+      expect(marked('cdk-reorder-dragged')).toEqual([]);
+      expect(declines).toEqual([
+        { reason: 'the reorder failed while the block was dragged', cause: failure },
+      ]);
+    });
+
+    it('nextDrag_afterADecline_isReportedAfresh', async () => {
+      await boot('- first\n- second\n\nafter\n');
+      layOut();
+      gripAt(1 + view.state.doc.child(0).child(0).nodeSize);
+      view.dom.dispatchEvent(dragEvent('dragover', aboveMiddleOf(1)));
+
+      document.dispatchEvent(dragEvent('dragstart', aboveMiddleOf(1)));
+      view.dom.dispatchEvent(dragEvent('dragover', aboveMiddleOf(1)));
+
+      expect(declines.length).toBe(2);
+    });
+
+    it('documentChanged_whileHeld_isReported', async () => {
+      await boot('one\n\ntwo\n\nthree\n');
+      layOut();
+      grip(2);
+      view.dom.dispatchEvent(dragEvent('dragover', aboveMiddleOf(1)));
+
+      view.dispatch(view.state.tr.insertText('edited ', 1));
+      view.dom.dispatchEvent(dragEvent('dragover', aboveMiddleOf(1)));
+
+      expect(reordering()).toBe(false);
+      expect(declines.map((decline: { reason: string }): string => decline.reason)).toEqual([
+        'the document changed while the block was held',
+      ]);
+    });
+
+    it('topLevelDrag_isNotReported', async () => {
+      await boot('one\n\ntwo\n');
+      layOut();
+      grip(0);
+
+      view.dom.dispatchEvent(dragEvent('dragover', aboveMiddleOf(1)));
+      view.dom.dispatchEvent(dragEvent('drop', aboveMiddleOf(1)));
+
+      expect(declines).toEqual([]);
+    });
+  });
+
+  describe('dragging again', () => {
+    it('secondDrag_withinHalfASecondOfADrop_isReorderedToo', async () => {
+      await boot('one\n\ntwo\n\nthree\n');
+      layOut();
+      grip(0);
+      view.dom.dispatchEvent(dragEvent('dragover', aboveMiddleOf(2)));
+      view.dom.dispatchEvent(dragEvent('drop', aboveMiddleOf(2)));
+      expect(blocks()).toEqual(['two', 'one', 'three']);
+
+      // At once, well inside the deselect window the first drop armed.
+      grip(2);
+      document.dispatchEvent(dragEvent('dragstart', aboveMiddleOf(2)));
+      view.dom.dispatchEvent(dragEvent('dragover', aboveMiddleOf(0)));
+
+      expect(reordering()).toBe(true);
+      expect(marked('cdk-reorder-dragged')).toEqual(['three']);
+      view.dom.dispatchEvent(dragEvent('drop', aboveMiddleOf(0)));
+      expect(blocks()).toEqual(['three', 'two', 'one']);
+      expect(declines).toEqual([]);
+    });
+
+    it('reselection_afterADropWithNoPress_isStillCollapsed', async () => {
+      await boot('one\n\ntwo\n');
+      layOut();
+      grip(0);
+      view.dom.dispatchEvent(dragEvent('dragover', aboveMiddleOf(1)));
+      view.dom.dispatchEvent(dragEvent('drop', aboveMiddleOf(1)));
+
+      view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, 0)));
+      view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, 0)));
+
+      expect(view.state.selection.empty).toBe(true);
     });
   });
 });
