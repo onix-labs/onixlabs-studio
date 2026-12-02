@@ -107,6 +107,37 @@ describe('http2Headers', () => {
     });
   });
 
+  it('http2Headers_putsThePseudoHeadersLast', () => {
+    const keys: readonly string[] = Object.keys(
+      http2Headers(new URL('https://api.test/'), 'GET', { 'X-A': '1', Accept: '*/*' }, null),
+    );
+
+    expect(keys.slice(-4)).toEqual([':method', ':scheme', ':authority', ':path']);
+    expect(keys.slice(0, 2)).toEqual(['x-a', 'accept']);
+  });
+
+  it('http2Headers_aBlankHost_isNone', () => {
+    const headers: Record<string, unknown> = http2Headers(
+      new URL('https://api.test:8443/'),
+      'GET',
+      { Host: '  ' },
+      null,
+    );
+
+    expect(headers[':authority']).toBe('api.test:8443');
+    expect(
+      http2Headers(new URL('https://api.test/'), 'GET', { host: ' other.test ' }, null)[
+        ':authority'
+      ],
+    ).toBe('other.test');
+  });
+
+  it('http2Headers_refusesMoreThanOneHost', () => {
+    expect(() =>
+      http2Headers(new URL('https://api.test/'), 'GET', { Host: 'a.test', host: 'b.test' }, null),
+    ).toThrow('A request can have only one Host header');
+  });
+
   it('http2Headers_withoutAHost_namesTheUrlsHost_andDropsATeOtherThanTrailers', () => {
     expect(
       http2Headers(
@@ -180,6 +211,10 @@ describe.skipIf(!hasOpenssl(openssl))('createApiTransport over HTTP/2', () => {
   let h1Port: number;
   let visits: Visit[];
   let sessions: Http2Session[];
+  /**
+   * The server's sockets opened in the running test.
+   */
+  let opened: Socket[];
   const sockets: Set<Socket> = new Set<Socket>();
   const proxies: TestProxy<unknown>[] = [];
 
@@ -278,6 +313,16 @@ describe.skipIf(!hasOpenssl(openssl))('createApiTransport over HTTP/2', () => {
         setTimeout((): void => {
           (response as Http2ServerResponse).stream.close(http2Constants.NGHTTP2_CANCEL);
         }, 20);
+      } else if (path === '/short') {
+        // Less than the stated length, then a reset with NO_ERROR where the rest should be.
+        reply.writeHead(200, { 'content-length': '100' });
+        reply.write('partial');
+        setTimeout((): void => {
+          (response as Http2ServerResponse).stream.close(http2Constants.NGHTTP2_NO_ERROR);
+        }, 20);
+      } else if (path === '/stated') {
+        reply.writeHead(200, { 'content-length': '5' });
+        reply.end(request.method === 'HEAD' ? undefined : 'hello');
       } else if (path === '/refuse') {
         (response as Http2ServerResponse).stream.close(http2Constants.NGHTTP2_NO_ERROR);
       } else if (path === '/same') {
@@ -301,6 +346,7 @@ describe.skipIf(!hasOpenssl(openssl))('createApiTransport over HTTP/2', () => {
   async function listen(listener: Http2SecureServer | HttpsServer | HttpServer): Promise<number> {
     listener.on('connection', (socket: Socket): void => {
       sockets.add(socket);
+      opened.push(socket);
     });
     listener.on('secureConnection', (socket: Socket): void => {
       sockets.add(socket);
@@ -360,6 +406,7 @@ describe.skipIf(!hasOpenssl(openssl))('createApiTransport over HTTP/2', () => {
   beforeEach(() => {
     visits = [];
     sessions = [];
+    opened = [];
   });
 
   afterEach(async () => {
@@ -426,17 +473,46 @@ describe.skipIf(!hasOpenssl(openssl))('createApiTransport over HTTP/2', () => {
     );
   });
 
+  it('aBodyShortOfItsStatedLength_rejects_evenWhenTheResetSaysNoError', async () => {
+    await expect(send({ url: `https://localhost:${h2Port}/short` })).rejects.toThrow(
+      'The response ended after 7 of the 100 bytes it stated',
+    );
+  });
+
+  it('aBodyOfItsStatedLength_andAHeadWithNone_areWhole', async () => {
+    const whole: TransportResponse = await send({ url: `https://localhost:${h2Port}/stated` });
+    const head: TransportResponse = await send({
+      method: 'HEAD',
+      url: `https://localhost:${h2Port}/stated`,
+    });
+
+    expect(text(whole)).toBe('hello');
+    expect(head.protocol).toBe('HTTP/2');
+    expect(head.body.byteLength).toBe(0);
+  });
+
+  it('moreThanOneHost_isRefused_overEitherProtocol', async () => {
+    for (const allowHttp2 of [true, false]) {
+      await expect(
+        send({ headers: { Host: 'localhost', host: 'other.test' }, allowHttp2 }),
+      ).rejects.toThrow('A request can have only one Host header');
+    }
+    expect(visits).toEqual([]);
+  });
+
   it('aStreamClosedBeforeAnyAnswer_rejects_ratherThanHanging', async () => {
     await expect(send({ url: `https://localhost:${h2Port}/refuse` })).rejects.toThrow(
       /closed the HTTP\/2 stream without answering/,
     );
   });
 
-  it('aHeaderNodeRefuses_rejects_andClosesTheSession', async () => {
+  it('aHeaderNodeRefuses_rejects_andClosesTheConnection', async () => {
     await expect(send({ headers: { 'bad name': 'x' } })).rejects.toThrow();
-    await until((): boolean =>
-      sessions.every((session: Http2Session): boolean => session.closed || session.destroyed),
-    );
+
+    // The connection was made (the header is refused only once h2 is picked), and is closed again:
+    // the server sees its end of it go.
+    await until((): boolean => opened.length === 1);
+    await until((): boolean => opened.every((socket: Socket): boolean => socket.destroyed));
   });
 
   it('aHeaderNamedLikeAPseudoHeader_isRefused_beforeAnythingIsSent', async () => {

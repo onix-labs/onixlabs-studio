@@ -395,11 +395,12 @@ interface HopResponse {
   readonly body: Readable;
 
   /**
-   * Gets why the body ended early, when the server reset its stream (HTTP/2) rather than finishing
-   * it; null when it finished.
-   * @returns Returns the error, or null.
+   * Gets why the body ended early (HTTP/2): the server reset its stream with an error, or it ended
+   * short of the length it stated. HTTP/1 reports both itself, as an error on the body.
+   * @param received How many bytes of body arrived, before any decoding.
+   * @returns Returns the error, or null when the body looks whole.
    */
-  cutShort(): Error | null;
+  cutShort(received: number): Error | null;
 
   /**
    * Throws the body away, as a redirect's is.
@@ -502,6 +503,7 @@ export function http2Headers(
   headers: OutgoingHttpHeaders,
   body: string | null,
 ): OutgoingHttpHeaders {
+  refuseRepeatedHost(headers);
   let authority: string = url.host;
   const fields: Record<string, string> = {};
   for (const [name, value] of Object.entries(headers)) {
@@ -520,7 +522,8 @@ export function http2Headers(
       throw new Error(`The ${name} header's value has a line break in it`);
     }
     if (key === 'host') {
-      authority = text;
+      // An empty one is none, as it is when naming the server.
+      authority = text.trim() === '' ? authority : text.trim();
     } else if (key === 'te') {
       // The only TE HTTP/2 carries is that trailers are understood.
       if (text.trim().toLowerCase() === 'trailers') {
@@ -541,6 +544,20 @@ export function http2Headers(
     ':authority': authority,
     ':path': `${url.pathname}${url.search}`,
   };
+}
+
+/**
+ * Refuses headers with more than one Host, in any case: which one names the server would be a guess.
+ * @param headers The headers.
+ * @throws {Error} When there is more than one.
+ */
+function refuseRepeatedHost(headers: OutgoingHttpHeaders): void {
+  const hosts: number = Object.keys(headers).filter(
+    (name: string): boolean => name.toLowerCase() === 'host',
+  ).length;
+  if (hosts > 1) {
+    throw new Error('A request can have only one Host header');
+  }
 }
 
 /**
@@ -717,12 +734,22 @@ function exchangeHttp2(
           statusText: STATUS_CODES[status] ?? '',
           headers: fields,
           body: stream,
-          cutShort: (): Error | null =>
-            stream.rstCode === undefined || stream.rstCode === http2Constants.NGHTTP2_NO_ERROR
-              ? null
-              : new Error(
-                  `The server reset the HTTP/2 stream before the body ended (${http2CodeName(stream.rstCode)})`,
-                ),
+          cutShort: (received: number): Error | null => {
+            if (
+              stream.rstCode !== undefined &&
+              stream.rstCode !== http2Constants.NGHTTP2_NO_ERROR
+            ) {
+              return new Error(
+                `The server reset the HTTP/2 stream before the body ended (${http2CodeName(stream.rstCode)})`,
+              );
+            }
+            const stated: number = Number(fields['content-length']);
+            const bodiless: boolean =
+              hop.method.toUpperCase() === 'HEAD' || status === 204 || status === 304;
+            return !bodiless && Number.isFinite(stated) && received < stated
+              ? new Error(`The response ended after ${received} of the ${stated} bytes it stated`)
+              : null;
+          },
           discard: (): void => {
             stream.close(http2Constants.NGHTTP2_CANCEL);
           },
@@ -803,6 +830,7 @@ async function sendHop(
   // A listener added below hears nothing of an abort that has already happened, which is what one
   // landing between redirect hops, or before the send began, would be.
   signal.throwIfAborted();
+  refuseRepeatedHost(stripped.headers);
   // Through a tunnel the server is the URL's host, whatever the proxy is called.
   const target: Pick<ConnectionOptions, 'servername' | 'checkServerIdentity'> =
     identifiedAs(hostname);
@@ -938,6 +966,11 @@ function readBody(
       const stream: Readable = decoded(response);
       const chunks: Buffer[] = [];
       let length: number = 0;
+      // What arrived, before decoding, for telling a short body from a whole one.
+      let received: number = 0;
+      response.body.on('data', (chunk: Buffer): void => {
+        received += chunk.byteLength;
+      });
       signal.addEventListener('abort', (): void => {
         response.destroy(signal.reason as Error);
         reject(signal.reason as Error);
@@ -955,8 +988,10 @@ function readBody(
         }
       });
       stream.once('end', (): void => {
-        // A stream the server reset ends like one it finished; only its reset code tells them apart.
-        const cut: Error | null = response.cutShort();
+        // A stream the server reset ends like one it finished. A reset with an error code, or a body
+        // short of its stated length, says so; a reset with NO_ERROR and no stated length can't be
+        // told from a finish, and passes for one.
+        const cut: Error | null = response.cutShort(received);
         if (cut === null) {
           resolve({ body: Buffer.concat(chunks), truncated: false });
         } else {
