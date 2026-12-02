@@ -7,7 +7,6 @@ import type { ForgeResult } from '@shared/api/forge-types';
 import type { HostedRepository } from '@shared/api/hosting-protocol';
 import type { NewProjectOutcome } from '@shared/api/new-project-channels';
 import type { VcsParams, VersionControlResponse } from '@shared/api/version-control-protocol';
-import { parseWorktreeConfig, WorktreeConfig } from '@shared/api/worktree';
 import type { CloneManager } from '../clone/clone-manager';
 import type { HostingManager } from '../hosting/hosting-manager';
 import type { TrustedPaths } from '../trusted-paths';
@@ -32,7 +31,6 @@ describe('parseProjectRequest', () => {
     host: 'github.com',
     account: 'matthew',
     private: true,
-    layout: 'worktree',
   };
 
   it('acceptsNoRepository_andAHostedOne', () => {
@@ -61,19 +59,14 @@ describe('parseProjectRequest', () => {
     }
   });
 
-  it('refusesAHostedRepository_missingItsAccountOrLayout', () => {
+  it('refusesAHostedRepository_missingItsAccount_andAcceptsALocalOne', () => {
     expect(
       typeof parseProjectRequest({ name: 'todo', repository: { ...hosted, account: undefined } }),
     ).toBe('string');
-    expect(
-      typeof parseProjectRequest({ name: 'todo', repository: { ...hosted, layout: 'bare' } }),
-    ).toBe('string');
-    expect(typeof parseProjectRequest({ name: 'todo', repository: { kind: 'local' } })).toBe(
-      'string',
-    );
-    expect(
-      parseProjectRequest({ name: 'todo', repository: { kind: 'local', layout: 'flat' } }),
-    ).toEqual({ name: 'todo', repository: { kind: 'local', layout: 'flat' } });
+    expect(parseProjectRequest({ name: 'todo', repository: { kind: 'local' } })).toEqual({
+      name: 'todo',
+      repository: { kind: 'local' },
+    });
   });
 });
 
@@ -192,7 +185,7 @@ describe('NewProjectManager', () => {
     // first commit needs is there before the commit is sent.
     const outcome: NewProjectOutcome = await manager().create({
       name: 'todo',
-      repository: { kind: 'local', layout: 'flat' },
+      repository: { kind: 'local' },
       initialFiles: { readme: true, commit: true },
     });
 
@@ -226,7 +219,7 @@ describe('NewProjectManager', () => {
     expect(trusted).toEqual([]);
   });
 
-  it('aHostedRepository_isMadeByTheHost_thenCloned_inTheLayoutPicked', async () => {
+  it('aHostedRepository_isMadeByTheHost_thenCloned', async () => {
     const outcome: NewProjectOutcome = await manager().create({
       name: 'todo',
       repository: {
@@ -234,14 +227,11 @@ describe('NewProjectManager', () => {
         host: 'github.com',
         account: 'matthew',
         private: true,
-        layout: 'worktree',
       },
     });
 
     expect(made).toEqual([{ host: 'github.com', account: 'matthew', name: 'todo', private: true }]);
-    expect(clones).toEqual([
-      { url: 'https://github.com/matthew/todo.git', name: 'todo', layout: 'worktree' },
-    ]);
+    expect(clones).toEqual([{ url: 'https://github.com/matthew/todo.git', name: 'todo' }]);
     expect(cloneParents).toEqual([parent]);
     expect(outcome).toEqual(cloneOutcome);
   });
@@ -249,7 +239,7 @@ describe('NewProjectManager', () => {
   it('aLocalRepository_startsWithTheFilesChosen_committed', async () => {
     const outcome: NewProjectOutcome = await manager().create({
       name: 'todo',
-      repository: { kind: 'local', layout: 'flat' },
+      repository: { kind: 'local' },
       initialFiles: { gitignore: 'node', readme: true, commit: true },
     });
 
@@ -273,16 +263,6 @@ describe('NewProjectManager', () => {
     expect(commits).toEqual([]);
   });
 
-  it('aWorktreeRepository_namesItsFirstCheckoutAfterItsBranch', async () => {
-    await manager().create({
-      name: 'todo',
-      repository: { kind: 'local', layout: 'worktree' },
-      defaultBranch: 'main',
-    });
-
-    expect(inits[0].directory).toBe(path.join(parent!, 'todo', 'main'));
-  });
-
   it('aHostThatRefuses_clonesNothing', async () => {
     repository = { ok: false, error: 'Name already exists', unauthorized: false };
 
@@ -293,7 +273,6 @@ describe('NewProjectManager', () => {
         host: 'github.com',
         account: 'matthew',
         private: false,
-        layout: 'flat',
       },
     });
 
@@ -313,7 +292,6 @@ describe('NewProjectManager', () => {
         host: 'github.com',
         account: 'matthew',
         private: true,
-        layout: 'flat',
       },
     });
 
@@ -321,32 +299,16 @@ describe('NewProjectManager', () => {
     expect(outcome.ok === false && outcome.error).toContain('Authentication failed');
   });
 
-  it('aLocalFlatRepository_isMadeInTheFolder_andTrusted', async () => {
+  it('aLocalRepository_isMadeInTheFolder_andTrusted', async () => {
     const outcome: NewProjectOutcome = await manager().create({
       name: 'todo',
-      repository: { kind: 'local', layout: 'flat' },
+      repository: { kind: 'local' },
     });
 
     const folder: string = path.join(parent!, 'todo');
     expect(outcome).toEqual({ ok: true, path: folder });
     expect(inits).toEqual([{ directory: folder }]);
     expect(trusted).toEqual([folder]);
-  });
-
-  it('aLocalWorktree_isAContainer_whoseFirstCheckoutIsTheRepository_withNoOrigin', async () => {
-    const outcome: NewProjectOutcome = await manager().create({
-      name: 'todo',
-      repository: { kind: 'local', layout: 'worktree' },
-    });
-
-    const folder: string = path.join(parent!, 'todo');
-    expect(outcome).toEqual({ ok: true, path: folder });
-    const config: WorktreeConfig = parseWorktreeConfig(
-      JSON.parse(fs.readFileSync(path.join(folder, '.studio', 'worktree.json'), 'utf8')),
-    );
-    expect(config.origin).toBeNull();
-    expect(config.checkouts).toHaveLength(1);
-    expect(inits).toEqual([{ directory: path.join(folder, config.checkouts[0].id) }]);
   });
 
   it('aHandoff_isWrittenIntoTheFolder', async () => {
@@ -363,27 +325,12 @@ describe('NewProjectManager', () => {
     );
   });
 
-  it('aHandoff_goesIntoAWorktreesFirstCheckout_whereItsAgentWorks', async () => {
-    await manager().create({
-      name: 'todo',
-      repository: { kind: 'local', layout: 'worktree' },
-      handoff: '# Plan\n',
-    });
-
-    const folder: string = path.join(parent!, 'todo');
-    const config: WorktreeConfig = parseWorktreeConfig(
-      JSON.parse(fs.readFileSync(path.join(folder, '.studio', 'worktree.json'), 'utf8')),
-    );
-    expect(fs.existsSync(path.join(folder, config.checkouts[0].id, 'handoff.md'))).toBe(true);
-    expect(fs.existsSync(path.join(folder, 'handoff.md'))).toBe(false);
-  });
-
   it('aLocalRepositoryThatFails_removesTheFolderItMade', async () => {
     initError = 'git is not installed';
 
     const outcome: NewProjectOutcome = await manager().create({
       name: 'todo',
-      repository: { kind: 'local', layout: 'worktree' },
+      repository: { kind: 'local' },
     });
 
     expect(outcome).toEqual({ ok: false, error: 'git is not installed' });

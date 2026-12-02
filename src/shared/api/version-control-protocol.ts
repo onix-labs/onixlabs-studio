@@ -100,8 +100,8 @@ export type VersionControlCapability =
   | 'init'
 
   /**
-   * Making extra, independent checkouts of one repository side by side, for parallel work — what a
-   * worktree container (#351) and an agent team's workers (#808) are built on.
+   * Making extra, independent checkouts of one repository side by side, for parallel work — what an
+   * agent team's workers (#808) are built on.
    */
   | 'parallelCheckouts'
 

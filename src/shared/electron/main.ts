@@ -149,7 +149,6 @@ import { createHostingCredentialStore } from '@shared/electron/hosting/hosting-c
 import type { NodeRuntimeSpec } from '@shared/electron/contributions/plugins/plugin-loader';
 import { SearchManager } from '@shared/electron/search-manager';
 import { StudioStore } from '@shared/electron/studio/studio-store';
-import { WorktreeManager } from '@shared/electron/worktree/worktree-manager';
 import { CloneManager } from '@shared/electron/clone/clone-manager';
 import { NewProjectManager } from '@shared/electron/new-project/new-project-manager';
 import { TerminalManager } from '@shared/electron/terminal-manager';
@@ -780,16 +779,6 @@ class Program {
     this.trustedPaths,
     this.runTokens,
     this.projectItemsCache,
-  );
-
-  /**
-   * Handles worktree-container operations (kind resolution, promotion, checkout add/remove) on
-   * behalf of the renderer, confined to trusted paths and the open workspace roots.
-   */
-  private readonly worktreeManager: WorktreeManager = new WorktreeManager(
-    this.workspaceContext,
-    this.trustedPaths,
-    this.versionControlHost,
   );
 
   /**
@@ -1515,7 +1504,6 @@ class Program {
     this.packageManagerChannels.register();
     this.searchManager.register();
     this.studioStore.register();
-    this.worktreeManager.register();
     this.cloneManager.register();
     this.newProjectManager.register();
     this.decoderHost.register();

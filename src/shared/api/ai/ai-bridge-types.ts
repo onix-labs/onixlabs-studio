@@ -15,7 +15,7 @@ import type { AgentSurface } from './ai-tool-surface';
 export interface AiBridgeScope {
   /**
    * Gets the id the run's agent is docked to: a tab id, or — for an agent docked in a workspace — the
-   * workspace view's scope id (the tab id, qualified by the checkout for a worktree sub-view). Null
+   * workspace view's scope id. Null
    * when the run named no owner.
    */
   readonly owningTabId: string | null;

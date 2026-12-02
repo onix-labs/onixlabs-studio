@@ -56,8 +56,8 @@ interface PersistedTrust {
  * Every repository is asked about, a clone or a new project included: one rule, with no path that
  * skips the question.
  *
- * A decision applies to the folder and everything beneath it, so a trusted worktree container covers
- * each checkout made in it. Where a folder and an ancestor disagree, the nearer decision wins.
+ * A decision applies to the folder and everything beneath it, so a trusted repository covers the git
+ * worktrees Studio makes inside it. Where a folder and an ancestor disagree, the nearer decision wins.
  *
  * Owned by the main process: the renderer asks the user and reports the answer, but what the host
  * enforces is read from here, never from the renderer's say-so.

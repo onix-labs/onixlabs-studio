@@ -8,8 +8,7 @@ import {
   RepositoryFileTemplate,
 } from '@shared/api/repository-files';
 import { Icon } from '@shared/angular/icons/icon';
-import { PROJECT_LAYOUT_OPTIONS } from '@shared/angular/services/new-project/project-destination';
-import { ProjectAccount, ProjectDraft, ProjectLayout, ProjectRepository } from '../project-draft';
+import { ProjectAccount, ProjectDraft, ProjectRepository } from '../project-draft';
 
 /**
  * Lists a set of templates as dropdown choices, none first.
@@ -68,11 +67,6 @@ export class CreateDetails {
    */
   protected readonly accountOptions: Signal<readonly DropdownOption[]> =
     this.draft.destination.accountOptions;
-
-  /**
-   * Gets the layout choices, the same as cloning's.
-   */
-  protected readonly layoutOptions: readonly DropdownOption[] = PROJECT_LAYOUT_OPTIONS;
 
   /**
    * Gets the line under the name and place saying where the agent will start.
@@ -134,14 +128,6 @@ export class CreateDetails {
         : null,
     );
   }
-
-  /**
-   * Records the layout picked.
-   * @param value The picked value.
-   */
-  protected setLayout(value: string): void {
-    this.draft.layout.set(isLayout(value) ? value : null);
-  }
 }
 
 /**
@@ -151,13 +137,4 @@ export class CreateDetails {
  */
 function isRepository(value: string): value is ProjectRepository {
   return value === 'none' || value === 'local' || value === 'public' || value === 'private';
-}
-
-/**
- * Determines whether a value names a layout.
- * @param value The value.
- * @returns Returns true when it does.
- */
-function isLayout(value: string): value is ProjectLayout {
-  return value === 'flat' || value === 'worktree';
 }

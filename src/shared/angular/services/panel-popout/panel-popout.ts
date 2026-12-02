@@ -263,8 +263,7 @@ export class PanelPopout implements OnDestroy {
    */
   private openWindow(panelId: string, at?: AuxiliaryWindowPosition): PopoutWindow | null {
     const root: string | null = this.context.root();
-    // The display name carries the workspace/container name and branch; the path basename is only
-    // a fallback (a worktree checkout's directory is a GUID, never shown).
+    // The display name carries the workspace name and branch; the path basename is only a fallback.
     const title: string =
       this.context.displayName() ??
       (root === null ? 'ONIXLabs Studio' : (root.split(/[\\/]/).pop() ?? root));

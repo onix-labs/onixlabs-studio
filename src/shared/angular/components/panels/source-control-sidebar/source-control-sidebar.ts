@@ -2256,9 +2256,9 @@ export class SourceControlSidebar implements OnDestroy {
   }
 
   /**
-   * Builds the current checkout's branch rows: the whole of Local in a flat repository, and the
-   * branches beneath the current worktree in a worktree container. Either way they are this view's
-   * own branches, with every branch action behind them.
+   * Builds the current worktree's branch rows: the whole of Local in a repository with one worktree,
+   * and the branches beneath the current worktree otherwise. Either way they are this view's own
+   * branches, with every branch action behind them.
    * @param depth The rows' depth in the tree.
    * @returns Returns the rows.
    */

@@ -2,12 +2,8 @@ import { Component, input, InputSignal, signal, WritableSignal } from '@angular/
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Mock, MockInstance, vi } from 'vitest';
 import { Icon } from '@shared/angular/icons/icon';
-import { Agent } from '@shared/angular/services/agent/agent';
-import { AgentConversation } from '@shared/angular/services/agent-conversation/agent-conversation';
 import { LspClient } from '@shared/angular/services/lsp/lsp-client';
-import { Notifications } from '@shared/angular/services/notifications/notifications';
 import { Settings } from '@shared/angular/services/settings/settings';
-import { SourceControlCommands } from '@shared/angular/services/source-control-commands/source-control-commands';
 import { DockFocus } from '@shared/angular/services/dock-layout/dock-focus';
 import { DockPanel } from '@shared/angular/services/dock-layout/dock-panel';
 import { DockNode, StackNode } from '@shared/angular/services/dock-layout/dock-node';
@@ -969,40 +965,6 @@ describe('DirectoryView', () => {
       vi.advanceTimersByTime(24 * 60 * 60_000);
 
       expect(suspend).not.toHaveBeenCalled();
-    });
-  });
-
-  describe('promoting to worktrees', () => {
-    let promoted: Mock<(conversationId: string | null) => void>;
-
-    beforeEach(async () => {
-      promoted = vi.fn<(conversationId: string | null) => void>();
-      fixture.componentRef.setInput('promoteHandler', promoted);
-      fixture.componentRef.setInput('isActive', true);
-      await fixture.whenStable();
-    });
-
-    it('promote_whileTheAgentWorks_isRefusedWithTheReason', async () => {
-      fixture.debugElement.injector.get(Agent).send('working');
-
-      TestBed.inject(SourceControlCommands).promoteToWorktree();
-      await fixture.whenStable();
-
-      expect(promoted).not.toHaveBeenCalled();
-      expect(TestBed.inject(Notifications).toasts()[0].title).toBe(
-        'Could not convert to worktrees',
-      );
-    });
-
-    it('promote_whenIdle_handsTheConversationToTheHost', async () => {
-      vi.spyOn(fixture.debugElement.injector.get(AgentConversation), 'flush').mockResolvedValue(
-        'conversation-1',
-      );
-
-      TestBed.inject(SourceControlCommands).promoteToWorktree();
-      await fixture.whenStable();
-
-      expect(promoted).toHaveBeenCalledWith('conversation-1');
     });
   });
 

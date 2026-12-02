@@ -21,24 +21,6 @@ export interface SourceControlCommandHandler {
    * Stashes the working-tree changes.
    */
   stash(): void;
-
-  /**
-   * Gets whether the view can promote its repository into a worktree container (an ordinary
-   * single-repository workspace can; a checkout inside a container cannot).
-   */
-  readonly canPromoteToWorktree: Signal<boolean>;
-
-  /**
-   * Gets why promotion is not possible right now — say, while the view's agent is working in the
-   * folder promotion is about to move — or null when nothing stands in its way.
-   */
-  readonly promoteBlocker: Signal<string | null>;
-
-  /**
-   * Promotes the view's repository, in place, into a worktree container. Refused while
-   * {@link promoteBlocker} names a reason.
-   */
-  promoteToWorktree(): void;
 }
 
 /**
@@ -101,27 +83,5 @@ export class SourceControlCommands {
   public stash(): void {
     this.log.info('SourceControlCommands', 'Ribbon stash requested');
     this.handler()?.stash();
-  }
-
-  /**
-   * Gets whether the active view can promote its repository into a worktree container.
-   */
-  public readonly canPromoteToWorktree: Signal<boolean> = computed(
-    (): boolean => this.handler()?.canPromoteToWorktree() ?? false,
-  );
-
-  /**
-   * Gets why the active view cannot promote right now, or null when nothing stands in its way.
-   */
-  public readonly promoteBlocker: Signal<string | null> = computed(
-    (): string | null => this.handler()?.promoteBlocker() ?? null,
-  );
-
-  /**
-   * Invokes the promote-to-worktree command on the active repository.
-   */
-  public promoteToWorktree(): void {
-    this.log.info('SourceControlCommands', 'Ribbon promote-to-worktree requested');
-    this.handler()?.promoteToWorktree();
   }
 }

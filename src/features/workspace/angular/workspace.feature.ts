@@ -29,14 +29,13 @@ import { WorkspaceReferences } from './workspace-references/workspace-references
  */
 const workspaceFeature: FeatureDescriptor = {
   type: 'directory',
-  // The host decides what the tab is: a single workspace view, or a worktree container hosting one
-  // kept-alive sub-view per checkout.
+  // The host renders the tab's workspace view.
   view: DirectoryHost,
-  // The worktree session and what the tab has become outlive a move to another window (#1587); each
-  // workspace view keeps its own services in a scope inside this one.
+  // The tab's state outlives a move to another window (#1587); its workspace view keeps its own
+  // services in a scope inside this one.
   tabScope: WORKSPACE_TAB_SCOPE,
   ribbon: DirectoryRibbon,
-  // Mounted through the ACTIVE sub-view's injector, so a container tab reports the selected checkout.
+  // Mounted through the active view's injector.
   status: DirectoryStatusStrip,
 };
 

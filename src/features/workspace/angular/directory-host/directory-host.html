@@ -1,35 +1,6 @@
-@switch (phase()) {
-  @case ('single') {
-    <app-directory-view
-      *appWorkspaceViewScope="'single'; tab: tabId()"
-      [tabId]="tabId()"
-      [isActive]="isActive()"
-      [listing]="singleListing()"
-      [promoteHandler]="promoteAction"
-      (rootChanged)="onSingleRoot($event)"
-    />
-  }
-  @case ('container') {
-    @for (entry of loaded(); track entry.id) {
-      <div
-        class="directory-host__checkout"
-        [class.directory-host__checkout--hidden]="entry.id !== session.activeId()"
-      >
-        <app-directory-view
-          *appWorkspaceViewScope="'checkout:' + entry.id; tab: tabId()"
-          [tabId]="tabId()"
-          [isActive]="isActive() && entry.id === session.activeId()"
-          [listing]="entry.listing"
-          [checkoutId]="entry.id"
-          [layoutRoot]="session.root()"
-          [adoptConversation]="
-            carried()?.checkoutId === entry.id ? (carried()?.conversationId ?? null) : null
-          "
-        />
-      </div>
-    }
-    @if (loadingActive()) {
-      <div class="directory-host__loading">Opening worktree…</div>
-    }
-  }
-}
+<app-directory-view
+  *appWorkspaceViewScope="'single'; tab: tabId()"
+  [tabId]="tabId()"
+  [isActive]="isActive()"
+  [listing]="listing()"
+/>

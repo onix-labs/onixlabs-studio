@@ -19,11 +19,9 @@ export interface ViewInjectorRegistrar {
  * Publishes a feature view's injector, while it is active, so the shell's status strip can mount the
  * feature's status component inside it and reach the view's own per-tab services.
  *
- * Registration follows activation rather than mere existence, because a tab is not always one view: a
- * worktree container tab mounts one kept-alive sub-view per checkout, all sharing the tab's id, and
- * only the selected one speaks for the tab. Registering the active view resolves that without the
- * feature having to qualify anything — and the registration is dropped on deactivation and on destroy
- * alike, so nothing can outlive the view it describes.
+ * Registration follows activation rather than mere existence, so only the active view speaks for its
+ * tab — and the registration is dropped on deactivation and on destroy alike, so nothing can outlive
+ * the view it describes.
  *
  * Injects its dependencies in the calling injection context (a component field initializer); the
  * caller finalises registration from `ngOnInit`, once the required tab-id input is readable.

@@ -16,7 +16,6 @@ import { Clone } from './clone';
 const REQUEST: CloneRequest = {
   url: 'https://github.com/onix-labs/shop.git',
   name: 'shop',
-  layout: 'flat',
   submodules: false,
   shallow: false,
 };

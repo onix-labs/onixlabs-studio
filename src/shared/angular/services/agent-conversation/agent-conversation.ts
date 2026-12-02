@@ -718,8 +718,7 @@ export class AgentConversation implements AgentSessionHandle {
 
   /**
    * Saves the open conversation now, rather than when the autosave would, and names it — so another
-   * view can take it over before this one goes away (a repository converted to worktrees rebuilds
-   * the view the conversation lives in).
+   * view can take it over (a project the agent proposed is filed under it once created).
    * @returns Returns the open conversation's id once it is saved, or null when there is none.
    */
   public async flush(): Promise<string | null> {

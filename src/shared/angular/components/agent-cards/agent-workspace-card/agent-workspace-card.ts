@@ -13,13 +13,11 @@ import {
 import type { AgentItem } from '@shared/angular/services/agent/agent';
 import { Button } from '@shared/angular/components/forms/button/button';
 import { ButtonRow } from '@shared/angular/components/forms/button-row/button-row';
-import { Dropdown, DropdownOption } from '@shared/angular/components/forms/dropdown/dropdown';
+import { Dropdown } from '@shared/angular/components/forms/dropdown/dropdown';
 import { TextField } from '@shared/angular/components/forms/text-field/text-field';
 import { MarkdownRenderer } from '@shared/angular/components/markdown-renderer/markdown-renderer';
 import {
-  PROJECT_LAYOUT_OPTIONS,
   ProjectDestination,
-  ProjectLayout,
   ProjectRepository,
 } from '@shared/angular/services/new-project/project-destination';
 import { WorkspaceProposals } from '@shared/angular/services/workspace-proposals/workspace-proposals';
@@ -55,11 +53,6 @@ export class AgentWorkspaceCard implements OnInit {
    * Holds where the project goes and what it starts with, asked the way Create Something asks.
    */
   protected readonly destination: ProjectDestination = new ProjectDestination();
-
-  /**
-   * Gets the layout choices.
-   */
-  protected readonly layoutOptions: readonly DropdownOption[] = PROJECT_LAYOUT_OPTIONS;
 
   /**
    * Holds whether the handoff is shown.
@@ -122,14 +115,6 @@ export class AgentWorkspaceCard implements OnInit {
    */
   protected setRepository(value: string): void {
     this.destination.setRepository(value === '' ? null : (value as ProjectRepository));
-  }
-
-  /**
-   * Records the layout picked.
-   * @param value The dropdown's value.
-   */
-  protected setLayout(value: string): void {
-    this.destination.layout.set(value === '' ? null : (value as ProjectLayout));
   }
 
   /**

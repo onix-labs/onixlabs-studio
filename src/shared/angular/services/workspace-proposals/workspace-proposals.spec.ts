@@ -114,11 +114,9 @@ describe('WorkspaceProposals', () => {
   });
 
   it('create_withDetailsMissing_makesNothing', async () => {
-    destination.setRepository('local');
+    destination.name.set('todo app');
 
-    expect(await proposals.create(PROPOSAL, destination)).toBe(
-      'Choose how the repository is laid out.',
-    );
+    expect(await proposals.create(PROPOSAL, destination)).toContain('letters, digits');
     expect(machine.created).toEqual([]);
   });
 
