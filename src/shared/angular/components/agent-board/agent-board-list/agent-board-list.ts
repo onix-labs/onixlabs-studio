@@ -95,7 +95,7 @@ export class AgentBoardList {
         (card: BoardCard): boolean =>
           this.showDone() || (card.stage !== 'merged' && card.stage !== 'closed'),
       )
-      .toSorted((left: BoardCard, right: BoardCard): number => {
+      .sort((left: BoardCard, right: BoardCard): number => {
         if (this.needsYouFirst()) {
           const waiting: number =
             Number(right.needsYou !== undefined) - Number(left.needsYou !== undefined);

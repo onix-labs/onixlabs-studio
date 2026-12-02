@@ -4,7 +4,9 @@ import {
   computed,
   input,
   InputSignal,
+  signal,
   Signal,
+  WritableSignal,
 } from '@angular/core';
 import { AppIcon } from '@shared/angular/components/icon/app-icon';
 import { Chip, ChipTone } from '@shared/angular/components/chip/chip';
@@ -31,8 +33,10 @@ const CHECK_LABELS: Readonly<Record<BoardChecks, string>> = {
 };
 
 /**
- * One card on an agent work board's columns (#1680): the issue, what it waits on the user for, who is
- * working it and what they last said, and where the work is — its branch and pull request.
+ * One card on an agent work board's columns (#1680). Collapsed, every card is the same height: the issue,
+ * and a line saying what is going on — what it waits on the user for, else who is working it and what
+ * they last said — with its pull request. A chevron expands it to the rest: the whole title, its labels,
+ * the whole note, its branch and its pull request's checks. A card waiting on the user is yellow.
  */
 @Component({
   selector: 'app-agent-board-card',
@@ -72,4 +76,33 @@ export class AgentBoardCard {
     const checks: BoardChecks | undefined = this.card().pullRequest?.checks;
     return checks === undefined ? '' : CHECK_LABELS[checks];
   });
+
+  /**
+   * Holds whether the card shows everything rather than its summary.
+   */
+  protected readonly expanded: WritableSignal<boolean> = signal<boolean>(false);
+
+  /**
+   * Gets what a collapsed card nobody is working says instead: that nobody has started it, or where it
+   * ended up.
+   */
+  protected readonly idle: Signal<string> = computed((): string => {
+    switch (this.card().stage) {
+      case 'merged':
+        return 'Merged';
+      case 'closed':
+        return 'Done';
+      case 'open':
+        return 'Not started';
+      default:
+        return 'Nobody on it';
+    }
+  });
+
+  /**
+   * Shows everything, or the summary again.
+   */
+  protected toggle(): void {
+    this.expanded.update((expanded: boolean): boolean => !expanded);
+  }
 }

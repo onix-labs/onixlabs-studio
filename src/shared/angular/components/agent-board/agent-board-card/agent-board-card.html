@@ -1,59 +1,106 @@
 @let item = card();
+<!-- Collapsed, every card is the same height: the issue on one line, and on the next what is going on —
+     what it waits on the user for, else who is working it and what they last said — and its pull
+     request. Expanded, it shows the rest. -->
 <div class="board-card__heading">
+  <button
+    type="button"
+    class="board-card__toggle"
+    [attr.aria-expanded]="expanded()"
+    [attr.aria-label]="expanded() ? 'Show less' : 'Show more'"
+    [title]="expanded() ? 'Show less' : 'Show more'"
+    (click)="toggle()"
+  >
+    <app-icon [icon]="Icon.CARET_RIGHT" [class.board-card__chevron--open]="expanded()" />
+  </button>
   <span class="board-card__number">#{{ item.issue }}</span>
+  <span class="board-card__title" [title]="item.title">{{ item.title }}</span>
   <span class="board-card__updated" [title]="'Last moved ' + item.updated + ' ago'">{{
     item.updated
   }}</span>
 </div>
-<p class="board-card__title">{{ item.title }}</p>
 
-@if (item.labels.length > 0) {
-  <div class="board-card__labels">
-    @for (label of item.labels; track label.name) {
-      <app-chip [tone]="label.tone">{{ label.name }}</app-chip>
-    }
-  </div>
-}
-
-<!-- What the work waits on the user for, where they cannot miss it. -->
-@if (item.needsYou; as reason) {
-  <div class="board-card__needs-you" role="note">
-    <app-icon [icon]="Icon.BELL" />
-    <span><strong>Needs you:</strong> {{ reason }}</span>
-  </div>
-}
-
-@if (item.worker; as worker) {
-  <div class="board-card__worker">
-    <app-pulse-dot
-      [tone]="worker.running ? 'accent' : 'neutral'"
-      [pulse]="worker.running"
-      [size]="0.5"
-    />
-    <span class="board-card__worker-name">{{ worker.name }}</span>
-    @if (item.note; as note) {
-      <span class="board-card__note" [title]="note">{{ note }}</span>
-    }
-  </div>
-}
-
-@if (item.branch !== undefined || item.pullRequest !== undefined) {
-  <div class="board-card__where">
-    @if (item.branch; as branch) {
-      <span class="board-card__branch" [title]="'Worktree on ' + branch">
-        <app-icon [icon]="Icon.BRANCH" />
-        <span>{{ branch }}</span>
-      </span>
+@if (!expanded()) {
+  <div class="board-card__summary">
+    @if (item.needsYou; as reason) {
+      <app-icon class="board-card__bell" [icon]="Icon.BELL" />
+      <span class="board-card__summary-text" [title]="reason">{{ reason }}</span>
+    } @else if (item.worker; as worker) {
+      <app-pulse-dot
+        [tone]="worker.running ? 'accent' : 'neutral'"
+        [pulse]="worker.running"
+        [size]="0.5"
+      />
+      <span class="board-card__worker-name">{{ worker.name }}</span>
+      <span
+        class="board-card__summary-text board-card__summary-text--quiet"
+        [title]="item.note ?? ''"
+        >{{ item.note ?? '' }}</span
+      >
+    } @else {
+      <span class="board-card__summary-text board-card__summary-text--quiet">{{ idle() }}</span>
     }
     @if (item.pullRequest; as pullRequest) {
       <app-chip
         class="board-card__pull-request"
         [tone]="checksTone()"
         [icon]="Icon.GIT_PULL_REQUEST"
-        [attr.aria-label]="'Pull request #' + pullRequest.number + ', ' + checksLabel()"
         [title]="'Pull request #' + pullRequest.number + ', ' + checksLabel()"
         >#{{ pullRequest.number }}</app-chip
       >
+    }
+  </div>
+} @else {
+  <div class="board-card__details">
+    <p class="board-card__full-title">{{ item.title }}</p>
+
+    @if (item.labels.length > 0) {
+      <div class="board-card__labels">
+        @for (label of item.labels; track label.name) {
+          <app-chip [tone]="label.tone">{{ label.name }}</app-chip>
+        }
+      </div>
+    }
+
+    @if (item.needsYou; as reason) {
+      <div class="board-card__needs-you" role="note">
+        <app-icon class="board-card__bell" [icon]="Icon.BELL" />
+        <span><strong>Needs you:</strong> {{ reason }}</span>
+      </div>
+    }
+
+    @if (item.worker; as worker) {
+      <div class="board-card__worker">
+        <app-pulse-dot
+          [tone]="worker.running ? 'accent' : 'neutral'"
+          [pulse]="worker.running"
+          [size]="0.5"
+        />
+        <span class="board-card__worker-name">{{ worker.name }}</span>
+      </div>
+      @if (item.note; as note) {
+        <p class="board-card__note">{{ note }}</p>
+      }
+    }
+
+    @if (item.branch !== undefined || item.pullRequest !== undefined) {
+      <div class="board-card__where">
+        @if (item.branch; as branch) {
+          <span class="board-card__branch" [title]="'Worktree on ' + branch">
+            <app-icon [icon]="Icon.BRANCH" />
+            <span>{{ branch }}</span>
+          </span>
+        }
+        @if (item.pullRequest; as pullRequest) {
+          <app-chip
+            class="board-card__pull-request"
+            [tone]="checksTone()"
+            [icon]="Icon.GIT_PULL_REQUEST"
+            [title]="'Pull request #' + pullRequest.number + ', ' + checksLabel()"
+            >#{{ pullRequest.number }} · {{ checksLabel() }}</app-chip
+          >
+        }
+      </div>
     }
   </div>
 }
