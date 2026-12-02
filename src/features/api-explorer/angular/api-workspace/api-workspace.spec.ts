@@ -750,6 +750,17 @@ describe('ApiWorkspace', () => {
       });
     });
 
+    it('resolve_allowsHttp2AsSettingsSay_unlessTheRequestSaysOtherwise', () => {
+      const plain: ApiRequest = request({ url: 'https://api.test' });
+      const own: ApiRequest = request({ url: 'https://api.test' });
+      workspace.updateRequest(own.id, { allowHttp2: true });
+
+      expect(workspace.resolve(plain)).toMatchObject({ allowHttp2: true });
+      TestBed.inject(Settings).set('apiExplorer.allowHttp2', false);
+      expect(workspace.resolve(plain)).toMatchObject({ allowHttp2: false });
+      expect(workspace.resolve(workspace.request(own.id)!)).toMatchObject({ allowHttp2: true });
+    });
+
     it('collectionOf_findsTheCollection_fromAFolderInside', () => {
       const collection: ApiFolder = workspace.addCollection('Outer');
       const folders: readonly ApiFolder[] = [

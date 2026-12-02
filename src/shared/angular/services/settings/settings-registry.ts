@@ -828,6 +828,7 @@ export interface SettingsValues {
   readonly 'apiExplorer.requestTimeoutSeconds': number;
   readonly 'apiExplorer.followRedirects': boolean;
   readonly 'apiExplorer.maxRedirects': number;
+  readonly 'apiExplorer.allowHttp2': boolean;
   readonly 'apiExplorer.maxResponseMib': number;
   readonly 'apiExplorer.acceptSelfSigned': ApiAcceptSelfSigned;
   readonly 'apiExplorer.proxyMode': ApiProxyMode;
@@ -5743,6 +5744,13 @@ export const SETTINGS_REGISTRY: readonly SectionDef[] = [
           ],
         },
         default: 20,
+      },
+      {
+        key: 'apiExplorer.allowHttp2',
+        title: $localize`:Setting title, whether API Explorer requests may use HTTP/2:Allow HTTP/2`,
+        description: $localize`:Setting description:Use HTTP/2 when an HTTPS server offers it. Turn it off to send everything as HTTP/1.1. A request's Settings tab can say otherwise.`,
+        control: { kind: 'toggle' },
+        default: true,
       },
       {
         key: 'apiExplorer.maxResponseMib',

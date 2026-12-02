@@ -23,6 +23,7 @@ function answer(values: Partial<TransportResponse> = {}): TransportResponse {
     redirected: false,
     firstByteMs: 1,
     unverified: false,
+    protocol: 'HTTP/1.1',
     ...values,
   };
 }
@@ -327,6 +328,23 @@ describe('ApiClientContribution', () => {
 
     transport = (): Promise<TransportResponse> => Promise.resolve(answer());
     expect('unverified' in (await send(request()))).toBe(false);
+  });
+
+  it('send_allowsHttp2_unlessTheRendererSaysNot', async () => {
+    await send(request());
+    expect(sent?.allowHttp2).toBe(true);
+
+    await send(request({ allowHttp2: false }));
+    expect(sent?.allowHttp2).toBe(false);
+
+    // Only a boolean false turns it off.
+    await send(request({ allowHttp2: 0 as unknown as boolean }));
+    expect(sent?.allowHttp2).toBe(true);
+  });
+
+  it('send_saysWhichProtocolTheResponseCameBy', async () => {
+    transport = (): Promise<TransportResponse> => Promise.resolve(answer({ protocol: 'HTTP/2' }));
+    expect(await send(request())).toMatchObject({ kind: 'response', protocol: 'HTTP/2' });
   });
 
   it('send_whenAKeyIsLocked_saysWhichFile_soTheUserCanBeAsked', async () => {
