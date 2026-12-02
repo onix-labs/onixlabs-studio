@@ -27,6 +27,7 @@ const CHECK_TONES: Readonly<Record<BoardChecks, ChipTone>> = {
   pending: 'warning',
   passing: 'success',
   failing: 'danger',
+  none: 'neutral',
 };
 
 /**
@@ -36,6 +37,7 @@ const CHECK_LABELS: Readonly<Record<BoardChecks, string>> = {
   pending: 'checks running',
   passing: 'checks passed',
   failing: 'checks failed',
+  none: 'no checks',
 };
 
 /**

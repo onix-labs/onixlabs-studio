@@ -1,3 +1,4 @@
+import { Board } from '@shared/angular/services/agent-board/agent-board';
 import { computed, DestroyRef, inject, Signal } from '@angular/core';
 import { ConversationContext } from '@shared/api/agent-conversation-channels';
 import type { AgentSurface } from '@shared/api/ai-types';
@@ -72,6 +73,11 @@ export function createAgentHostRegistrar(options: {
     readonly run: () => void;
     readonly stop: () => void;
   };
+  /**
+   * Resolves the agent work board of the repository the view's project is in (#1684), or undefined for
+   * a host with no project behind it. Read lazily, as {@link branch} is.
+   */
+  readonly board?: () => Board | null;
 }): AgentHostRegistrar {
   const agent: Agent = inject(Agent);
   const conversation: AgentConversation = inject(AgentConversation);
@@ -92,6 +98,7 @@ export function createAgentHostRegistrar(options: {
       }
     | undefined = options.run;
 
+  const resolveBoard: (() => Board | null) | undefined = options.board;
   const resolveContext: (() => ConversationContext | undefined) | undefined = options.context;
   const resolveLanguage: (() => string | undefined) | undefined = options.language;
 
@@ -110,6 +117,8 @@ export function createAgentHostRegistrar(options: {
       );
       const branch: Signal<string | null> | undefined =
         resolveBranch === undefined ? undefined : computed((): string | null => resolveBranch());
+      const board: Signal<Board | null> | undefined =
+        resolveBoard === undefined ? undefined : computed((): Board | null => resolveBoard());
       const run: HostRunLauncher | undefined =
         runOptions === undefined
           ? undefined
@@ -136,6 +145,7 @@ export function createAgentHostRegistrar(options: {
           label,
           branch,
           run,
+          board,
           surface: options.surface,
           agent,
           conversation,

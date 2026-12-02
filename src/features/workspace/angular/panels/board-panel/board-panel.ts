@@ -1,12 +1,19 @@
-import { ChangeDetectionStrategy, Component, input, InputSignal } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  inject,
+  input,
+  InputSignal,
+  Signal,
+} from '@angular/core';
 import { AgentBoard } from '@shared/angular/components/agent-board/agent-board/agent-board';
 import { Board } from '@shared/angular/services/agent-board/agent-board';
-import { SAMPLE_BOARD } from '@shared/angular/services/agent-board/sample-board';
 import { DockPanel } from '@shared/angular/services/dock-layout/dock-panel';
+import { WorkspaceBoard } from '../../workspace-board/workspace-board';
 
 /**
- * The workspace's Board panel (#1680): the agent work board of the repository the workspace is in. For
- * now it shows made-up work, so the board's design can be judged before anything fills it.
+ * The workspace's Board panel (#1680): the agent work board of the repository the workspace is in — its
+ * open issues, and what the agents working them have reported — or why there is none.
  */
 @Component({
   selector: 'app-board-panel',
@@ -23,7 +30,7 @@ export class BoardPanel {
   public readonly panel: InputSignal<DockPanel> = input.required<DockPanel>();
 
   /**
-   * Gets the board shown.
+   * Gets the board shown, or null while the workspace is in no repository on a host.
    */
-  protected readonly board: Board = SAMPLE_BOARD;
+  protected readonly board: Signal<Board | null> = inject(WorkspaceBoard).board;
 }

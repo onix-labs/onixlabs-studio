@@ -1,3 +1,5 @@
+import { WorkspaceBoard } from '../workspace-board/workspace-board';
+import { Board } from '@shared/angular/services/agent-board/agent-board';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -303,6 +305,9 @@ function workspaceViewProviders(): Provider[] {
     // Repository: a dock panel is destroyed when another tool in its stack activates, so state owned
     // by the panel would be re-fetched on every tool switch against a rate-limited API.
     ForgeRepository,
+    // The agent work board of this tab's repository (#1683), beside the forge it reads, for the Board
+    // panel and this workspace's Board tab in Mission Control.
+    WorkspaceBoard,
     Diffs,
     DiffOpener,
     // The merge tool (#1321), beside the diff pair and for the same reason: its opener tabs it into
@@ -607,6 +612,9 @@ export class DirectoryView implements OnInit, OnDestroy {
       run: (): void => void this.runDefaultConfiguration(),
       stop: (): void => this.stopDefaultConfiguration(),
     },
+    // Mission Control's Board tab beside this workspace's agent (#1684), read through a closure for the
+    // same field-initializer reason.
+    board: (): Board | null => this.workspaceBoard.board(),
   });
 
   /**
@@ -708,6 +716,11 @@ export class DirectoryView implements OnInit, OnDestroy {
    * change decorations stay current.
    */
   private readonly workspaceGit: WorkspaceGit = inject(WorkspaceGit);
+
+  /**
+   * Holds the agent work board of this tab's repository (#1683).
+   */
+  private readonly workspaceBoard: WorkspaceBoard = inject(WorkspaceBoard);
 
   /**
    * Holds the (root) docked run-terminal store, swept alongside the documents it shadows.

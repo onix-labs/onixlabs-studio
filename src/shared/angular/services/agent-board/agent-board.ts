@@ -10,7 +10,7 @@ export type BoardStage =
 /**
  * Names how a pull request's checks stand.
  */
-export type BoardChecks = 'pending' | 'passing' | 'failing';
+export type BoardChecks = 'pending' | 'passing' | 'failing' | 'none';
 
 /**
  * Describes who is working a card: the agent in charge, or one of the agents it started.

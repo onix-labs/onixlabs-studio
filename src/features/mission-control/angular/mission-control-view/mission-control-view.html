@@ -15,7 +15,7 @@
       [ngComponentOutletInputs]="tileInputs()"
     />
   </ng-template>
-  @if (hasBoard(host)) {
+  @if (boardOf(host); as board) {
     <ng-template
       [appDockPanel]="boardIdOf(host)"
       panelTitle="Board"
@@ -23,7 +23,7 @@
       [panelHeader]="header"
       [minInlineSize]="laneMinimum"
     >
-      <app-agent-board-list [board]="sampleBoard" />
+      <app-agent-board-list [board]="board" />
     </ng-template>
   }
   <ng-template #header>

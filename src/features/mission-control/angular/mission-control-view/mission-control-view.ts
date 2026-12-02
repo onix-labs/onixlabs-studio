@@ -57,7 +57,6 @@ import {
 } from '../mission-control-dock-blueprint';
 import { AgentBoardList } from '@shared/angular/components/agent-board/agent-board-list/agent-board-list';
 import { Board } from '@shared/angular/services/agent-board/agent-board';
-import { SAMPLE_BOARD } from '@shared/angular/services/agent-board/sample-board';
 import { MissionControlTiles } from './mission-control-tiles';
 
 /**
@@ -158,12 +157,6 @@ export class MissionControlView implements OnInit {
   protected readonly emptyPanel: string = MISSION_CONTROL_EMPTY_PANEL_ID;
 
   /**
-   * Gets the board an agent's Board tab shows: made-up work for now, so its design can be judged
-   * before anything fills it (#1684).
-   */
-  protected readonly sampleBoard: Board = SAMPLE_BOARD;
-
-  /**
    * Gets the narrowest an agent's group may be, in rem.
    */
   protected readonly laneMinimum: number = LANE_MINIMUM_REM;
@@ -220,7 +213,7 @@ export class MissionControlView implements OnInit {
       return {
         panels: [
           missionControlAgentPanelId(host.id),
-          ...(this.hasBoard(host) ? [missionControlBoardPanelId(host.id)] : []),
+          ...(this.boardOf(host) === null ? [] : [missionControlBoardPanelId(host.id)]),
         ],
         ...(width === undefined ? {} : { size: width }),
       };
@@ -293,13 +286,13 @@ export class MissionControlView implements OnInit {
   }
 
   /**
-   * Determines whether an agent's group has a Board tab: for now, whenever it works in a repository,
-   * standing in for one whose repository has issues (#1684).
+   * Gets the board an agent's Board tab shows: its repository's, whenever that has issues (#1684).
    * @param host The host.
-   * @returns Returns true when it does.
+   * @returns Returns the board, or null when the agent has no Board tab.
    */
-  protected hasBoard(host: AgentHost): boolean {
-    return (host.branch?.() ?? null) !== null;
+  protected boardOf(host: AgentHost): Board | null {
+    const board: Board | null = host.board?.() ?? null;
+    return board !== null && board.cards.length > 0 ? board : null;
   }
 
   /**

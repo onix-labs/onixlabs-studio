@@ -1,0 +1,190 @@
+import type { AgentBoardEntry } from '@shared/api/agent-board-channels';
+import type { HostedIssue, HostedPullRequest } from '@shared/api/hosting-protocol';
+import { Board, BoardCard } from './agent-board';
+import { buildBoard } from './build-board';
+
+const NOW: number = Date.parse('2026-12-02T12:00:00Z');
+
+/**
+ * Builds an open issue.
+ * @param number Its number.
+ * @param labels Its labels.
+ * @returns Returns the issue.
+ */
+function issueOf(number: number, labels: readonly string[] = []): HostedIssue {
+  return {
+    number,
+    title: `Issue ${number}`,
+    author: 'someone',
+    url: '',
+    labels,
+    assignees: [],
+    state: 'open',
+    body: '',
+    createdAt: '2026-12-01T00:00:00Z',
+    updatedAt: '2026-12-02T10:00:00Z',
+    commentCount: 0,
+  };
+}
+
+/**
+ * Builds a pull request.
+ * @param number Its number.
+ * @param headRef The branch it proposes.
+ * @param state Whether it is open, closed or merged.
+ * @returns Returns the pull request.
+ */
+function pullRequestOf(
+  number: number,
+  headRef: string,
+  state: HostedPullRequest['state'] = 'open',
+): HostedPullRequest {
+  return {
+    number,
+    state,
+    title: '',
+    author: '',
+    url: '',
+    draft: false,
+    headRef,
+    fetchRef: '',
+    checks: 'failed',
+  };
+}
+
+/**
+ * Builds what an agent said about an issue.
+ * @param issue The issue's number.
+ * @param more The rest.
+ * @returns Returns the entry.
+ */
+function entryOf(issue: number, more: Partial<AgentBoardEntry> = {}): AgentBoardEntry {
+  return { issue, stage: 'in-progress', worker: 'Agent 1', updatedAt: NOW - 4 * 60_000, ...more };
+}
+
+/**
+ * Builds a board and finds a card on it.
+ * @param issue The card's issue.
+ * @param sources What the board is built from.
+ * @returns Returns the card.
+ */
+function cardOf(
+  issue: number,
+  sources: {
+    issues?: readonly HostedIssue[];
+    pullRequests?: readonly HostedPullRequest[];
+    entries?: readonly AgentBoardEntry[];
+  },
+): BoardCard | undefined {
+  const board: Board = buildBoard({
+    repository: 'onix-labs/studio',
+    issues: sources.issues ?? [],
+    pullRequests: sources.pullRequests ?? [],
+    entries: sources.entries ?? [],
+    now: NOW,
+  });
+  return board.cards.find((card: BoardCard): boolean => card.issue === issue);
+}
+
+describe('buildBoard (#1683)', () => {
+  it('anIssueNobodyClaimed_isOpen_agedFromWhenItLastChanged', () => {
+    expect(cardOf(1, { issues: [issueOf(1, ['bug', 'docs'])] })).toEqual({
+      issue: 1,
+      title: 'Issue 1',
+      labels: [
+        { name: 'bug', tone: 'danger' },
+        { name: 'docs', tone: 'neutral' },
+      ],
+      stage: 'open',
+      updated: '2h',
+    });
+  });
+
+  it('aClaimedIssue_isAtItsReportedStage_withItsWorkerNoteAndBranch', () => {
+    const card: BoardCard | undefined = cardOf(1, {
+      issues: [issueOf(1)],
+      entries: [entryOf(1, { stage: 'testing', branch: 'fix/1', note: 'Testing.' })],
+    });
+
+    expect(card).toMatchObject({
+      stage: 'testing',
+      worker: { name: 'Agent 1', running: true },
+      branch: 'fix/1',
+      note: 'Testing.',
+      updated: '4m',
+    });
+  });
+
+  it('aWorkerWaitingOnTheUser_isNotRunning', () => {
+    const card: BoardCard | undefined = cardOf(1, {
+      issues: [issueOf(1)],
+      entries: [entryOf(1, { needsYou: 'Approve it.' })],
+    });
+
+    expect(card?.needsYou).toBe('Approve it.');
+    expect(card?.worker?.running).toBe(false);
+  });
+
+  it('anOpenPullRequestForTheWorkersBranch_isPullRequest_orReviewWhenTheWorkerSaysSo', () => {
+    const pullRequests: readonly HostedPullRequest[] = [pullRequestOf(9, 'fix/1')];
+
+    expect(
+      cardOf(1, {
+        issues: [issueOf(1)],
+        pullRequests,
+        entries: [entryOf(1, { stage: 'testing', branch: 'fix/1' })],
+      }),
+    ).toMatchObject({ stage: 'pull-request', pullRequest: { number: 9, checks: 'failing' } });
+    expect(
+      cardOf(1, {
+        issues: [issueOf(1)],
+        pullRequests,
+        entries: [entryOf(1, { stage: 'review', branch: 'fix/1' })],
+      })?.stage,
+    ).toBe('review');
+  });
+
+  it('aMergedPullRequest_isMerged_andTheWorkerIsDone', () => {
+    const card: BoardCard | undefined = cardOf(1, {
+      pullRequests: [pullRequestOf(9, 'fix/1', 'merged')],
+      entries: [entryOf(1, { branch: 'fix/1', needsYou: 'stale' })],
+    });
+
+    expect(card?.stage).toBe('merged');
+    expect(card?.worker).toBeUndefined();
+    expect(card?.needsYou).toBeUndefined();
+    expect(card?.title).toBe('Issue #1');
+  });
+
+  it('aClosedPullRequest_leavesTheWorkersReport', () => {
+    expect(
+      cardOf(1, {
+        issues: [issueOf(1)],
+        pullRequests: [pullRequestOf(9, 'fix/1', 'closed')],
+        entries: [entryOf(1, { stage: 'testing', branch: 'fix/1' })],
+      })?.stage,
+    ).toBe('testing');
+  });
+
+  it('theLatestPullRequestForABranch_isTheOneShown', () => {
+    expect(
+      cardOf(1, {
+        issues: [issueOf(1)],
+        pullRequests: [pullRequestOf(9, 'fix/1', 'closed'), pullRequestOf(12, 'fix/1')],
+        entries: [entryOf(1, { branch: 'fix/1' })],
+      })?.pullRequest?.number,
+    ).toBe(12);
+  });
+
+  it('everyOpenIssueAndEveryClaimedOne_isOnTheBoard_once', () => {
+    const board: Board = buildBoard({
+      repository: 'onix-labs/studio',
+      issues: [issueOf(1), issueOf(2)],
+      pullRequests: [],
+      entries: [entryOf(2), entryOf(3)],
+      now: NOW,
+    });
+
+    expect(board.cards.map((card: BoardCard): number => card.issue)).toEqual([1, 2, 3]);
+  });
+});

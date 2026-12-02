@@ -3,3 +3,10 @@
   display: block;
   block-size: 100%;
 }
+
+.board-panel__none {
+  margin: 1rem;
+  max-inline-size: 32rem;
+  color: var(--gray-500);
+  font-size: 0.85rem;
+}
