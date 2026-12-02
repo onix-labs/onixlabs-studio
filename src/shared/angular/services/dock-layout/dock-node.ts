@@ -153,8 +153,7 @@ export interface DockLane {
   readonly panels: readonly string[];
 
   /**
-   * Gets the size, in pixels, a new lane opens at, or undefined to take its share. A lane already in the
-   * row keeps its own.
+   * Gets the size, in pixels, the lane keeps, or undefined to take its share.
    */
   readonly size?: number;
 }

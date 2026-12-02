@@ -1,156 +1,15 @@
-// A single agent column in the Mission Control row. Its set width is the flex basis: columns grow
-// together to fill spare space when they fit, and hold their width (scrolling the row) once they
-// overflow. A trailing grip resizes it; a right-hand seam separates it from the next column.
+// The body of an agent's group in Mission Control: its tool strip pinned over its chat or history, which
+// fills the rest of the group.
 :host {
-  position: relative;
   display: flex;
-  flex-grow: 1;
-  flex-shrink: 0;
   flex-direction: column;
   min-inline-size: 0;
+  min-block-size: 0;
   block-size: 100%;
-  box-sizing: border-box;
-  border-inline-end: 0.0625rem solid var(--dock-border-color);
   // A shade darker than the app's standard panel surface so the live agent mirrors read as their own
   // region here. Scoped to the tile — a Mission-Control-only component — so an agent's own tab or dock
   // panel keeps the standard surface.
   background: color-mix(in srgb, var(--panel-surface-color) 90%, black);
-}
-
-// A tile suppressed by the ribbon's Hide Empty / Hide Idle toggles: collapsed out of the row entirely.
-:host(.tile--hidden) {
-  display: none;
-}
-
-.tile__header {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  padding: 0.75rem 0.75rem 0.6rem;
-}
-
-// The column's identity block: the icon, then the title over the branch (when the column is backed by
-// a project) beside it.
-.tile__identity {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  min-inline-size: 0;
-  flex: 1 1 auto;
-}
-
-// The title-over-branch stack the icon stands against.
-.tile__identity-text {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 0.05rem;
-  min-inline-size: 0;
-  flex: 1 1 auto;
-}
-
-.tile__title {
-  display: flex;
-  align-items: center;
-  gap: 0.4rem;
-  max-inline-size: 100%;
-  min-inline-size: 0;
-}
-
-// The origin tab's icon, spanning both lines of the stack beside it — its top on the title's, its
-// bottom on the branch's. That holds only while the two are the same height, so both lines carry an
-// explicit line-height (the app sets none globally) and the template asks for the glyph at their sum:
-// 0.95 × 1.25 + 0.05 gap + 0.75 × 1.25 = 2.175rem here, and 1.05 × 1.25 + 0.05 + 0.75 × 1.25 = 2.3rem
-// in the focus header, whose name line is larger. Change a font-size or line-height and the matching
-// `[size]` has to follow. The glyph inherits the ambient foreground, matching the tab strip.
-.tile__icon {
-  flex: none;
-  align-self: center;
-}
-
-.tile__name {
-  flex: 0 1 auto;
-  min-inline-size: 0;
-  font-size: 0.95rem;
-  line-height: 1.25;
-  font-weight: 600;
-  color: var(--dock-title-foreground-color--focused);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-// The branch a workspace or repository column is working on, on the line beneath the title. It needs
-// no indent of its own: it sits inside the stack, which starts past the icon.
-.tile__branch {
-  max-inline-size: 100%;
-  font-size: 0.75rem;
-  line-height: 1.25;
-  color: var(--gray-500);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-
-  // The placeholder for a column with no repository behind it: fainter still, so it reads as the
-  // absence of a branch rather than as one.
-  &--none {
-    opacity: 0.7;
-    font-style: italic;
-  }
-}
-
-// The title is a button when the column has an origin tab: clicking it activates that tab. Reset the
-// button chrome so it reads as the title, with an accent underline on hover.
-button.tile__name {
-  display: block;
-  max-inline-size: 100%;
-  padding: 0;
-  background: transparent;
-  border: none;
-  text-align: start;
-  cursor: pointer;
-  transition: color 150ms ease-in-out;
-
-  &:hover {
-    color: var(--accent-color);
-  }
-
-  &:focus-visible {
-    outline: var(--focus-ring-width) solid var(--focus-ring-color);
-    outline-offset: 0.125rem;
-    border-radius: calc(0.25rem * var(--border-radius-multiplier));
-    corner-shape: var(--app-corner-shape, squircle);
-  }
-}
-
-// The header's Run/Hide/Focus controls. They are standard-size buttons, not the dense `small` variant:
-// the column's own tool strip sits directly beneath them, and a header of smaller buttons above a strip
-// of larger ones read as two unrelated rows. Spaced to match that strip for the same reason.
-.tile__actions {
-  display: flex;
-  align-items: center;
-  gap: 0.3rem;
-  flex: none;
-}
-// The run-state pill sits inline beside the title in the header row.
-.tile__status {
-  display: flex;
-  align-items: center;
-  gap: 0.4rem;
-  flex: none;
-  font-size: 0.75rem;
-  color: var(--gray-500);
-}
-
-.tile__status--busy {
-  color: var(--accent-color);
-}
-
-.tile__body {
-  display: flex;
-  flex-direction: column;
-  flex: 1 1 auto;
-  min-block-size: 0;
 
   app-agent-tool-strip {
     flex: none;
@@ -165,7 +24,7 @@ button.tile__name {
 
 // Focus mode: the same panel body presented large inside the shared modal. The focus fills the modal
 // panel (growing to fill when expanded to the window), with the tool strip pinned and the chat/history
-// taking the rest — mirroring the column layout at a comfortable reading size.
+// taking the rest — mirroring the group's layout at a comfortable reading size.
 .tile__focus {
   display: flex;
   flex: 1 1 auto;
@@ -183,7 +42,30 @@ button.tile__name {
   flex: none;
 }
 
+.tile__identity {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 0.5rem;
+  min-inline-size: 0;
+}
+
+.tile__identity-text {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.05rem;
+  min-inline-size: 0;
+}
+
+.tile__icon {
+  flex: none;
+  align-self: center;
+}
+
 .tile__focus-name {
+  max-inline-size: 100%;
   min-inline-size: 0;
   font-size: 1.05rem;
   line-height: 1.25;
@@ -192,6 +74,34 @@ button.tile__name {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.tile__branch {
+  max-inline-size: 100%;
+  font-size: 0.75rem;
+  line-height: 1.25;
+  color: var(--gray-500);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+
+  &--none {
+    opacity: 0.7;
+    font-style: italic;
+  }
+}
+
+.tile__status {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.75rem;
+  color: var(--gray-500);
+
+  &--busy {
+    color: var(--accent-color);
+  }
 }
 
 .tile__focus-body {
@@ -205,28 +115,5 @@ button.tile__name {
 
   app-agent-tool-strip {
     flex: none;
-  }
-}
-
-// A slim grip over the tile's trailing edge: transparent at rest, accent while hovered/dragged, so a
-// tile can be widened or narrowed within the scrolling row.
-.tile__resize {
-  position: absolute;
-  inset-block: 0;
-  inset-inline-end: 0;
-  inline-size: 0.375rem;
-  cursor: col-resize;
-  touch-action: none;
-  user-select: none;
-  background: transparent;
-  z-index: 5;
-  transition: background 150ms ease-in-out;
-
-  &:hover {
-    background: var(--split-divider-color--hover);
-  }
-
-  &:active {
-    background: var(--accent-surface-border-color);
   }
 }

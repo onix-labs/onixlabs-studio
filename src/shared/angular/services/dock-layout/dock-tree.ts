@@ -1210,9 +1210,9 @@ export function findLanes(tree: DockNode): SplitNode | null {
 }
 
 /**
- * Fills a layout's row of lanes with exactly the lanes given, in order (#1689). A lane already there,
- * known by its first panel, keeps its group, the tab in front and its size; a new one gets a locked group
- * of its own. Every lane takes an equal share of the room the row has for lanes sized by share.
+ * Fills a layout's row of lanes with exactly the lanes given, in order, at the sizes given (#1689). A lane
+ * already there, known by its first panel, keeps its group and the tab in front; a new one gets a locked
+ * group of its own. Every lane given no size takes an equal share of the room the others leave.
  * @param tree The root of the tree to transform.
  * @param lanes The lanes, in order.
  * @returns Returns the transformed tree, or the original when it has no row of lanes or the row already
@@ -1234,13 +1234,13 @@ export function setLanes(tree: DockNode, lanes: readonly DockLane[]): DockNode {
       return mkLane(lane);
     }
     if (samePanels(existing.panels, lane.panels)) {
-      return existing;
+      return withSize(existing, lane.size);
     }
     const active: string | null =
       existing.active !== null && lane.panels.includes(existing.active)
         ? existing.active
         : (lane.panels[0] ?? null);
-    return { ...existing, panels: [...lane.panels], active };
+    return withSize({ ...existing, panels: [...lane.panels], active }, lane.size);
   });
   if (
     children.length === row.children.length &&

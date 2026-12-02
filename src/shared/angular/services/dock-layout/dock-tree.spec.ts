@@ -1297,27 +1297,33 @@ describe('dock-tree', () => {
       ).toBe(true);
     });
 
-    it('setLanes_whenALaneStays_keepsItsGroupSizeAndActiveTab', () => {
+    it('setLanes_whenALaneStays_keepsItsGroupAndActiveTab', () => {
       const start: DockNode = setLanes(withLanes(), [
         { panels: ['a', 'a-board'] },
         { panels: ['b'] },
       ]);
       const a: StackNode = findStackOfPanel(start, 'a')!;
-      const sized: DockNode = setActive(setNodeSize(start, a.id, 520), a.id, 'a-board');
+      const active: DockNode = setActive(start, a.id, 'a-board');
 
-      const next: DockNode = setLanes(sized, [{ panels: ['c'] }, { panels: ['a', 'a-board'] }]);
+      const next: DockNode = setLanes(active, [{ panels: ['c'] }, { panels: ['a', 'a-board'] }]);
 
       const kept: StackNode = findStackOfPanel(next, 'a')!;
       expect(kept.id).toBe(a.id);
-      expect(kept.size).toBe(520);
       expect(kept.active).toBe('a-board');
       expect(lanesOf(next)).toEqual([['c'], ['a', 'a-board']]);
     });
 
-    it('setLanes_whenANewLaneHasASize_opensItAtIt', () => {
-      const next: DockNode = setLanes(withLanes(), [{ panels: ['a'], size: 480 }]);
+    it('setLanes_givesEachLaneTheSizeGiven_andTakesAwayOneNotGiven', () => {
+      const start: DockNode = setLanes(withLanes(), [
+        { panels: ['a'], size: 480 },
+        { panels: ['b'] },
+      ]);
+      expect(findStackOfPanel(start, 'a')?.size).toBe(480);
 
-      expect(findStackOfPanel(next, 'a')?.size).toBe(480);
+      const next: DockNode = setLanes(start, [{ panels: ['a'] }, { panels: ['b'], size: 520 }]);
+
+      expect(findStackOfPanel(next, 'a')?.size).toBeUndefined();
+      expect(findStackOfPanel(next, 'b')?.size).toBe(520);
     });
 
     it('setLanes_whenNothingChanges_returnsTheSameTree', () => {
