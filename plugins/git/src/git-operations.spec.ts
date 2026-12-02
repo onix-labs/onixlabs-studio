@@ -919,6 +919,98 @@ describe('GitVersionControl operations', () => {
     });
   });
 
+  describe('worktrees (#1677)', () => {
+    /**
+     * Lists the fixture's worktrees, by directory and branch.
+     * @returns Returns them.
+     */
+    async function worktrees(): Promise<readonly string[]> {
+      const answer: Answer = await ask('listWorktrees');
+      expect(answer.ok).toBe(true);
+      return (
+        answer.result as readonly { path: string; branch: string | null; main: boolean }[]
+      ).map(
+        (worktree): string =>
+          `${path.relative(base, worktree.path)} ${worktree.branch ?? '(detached)'}${worktree.main ? ' main' : ''}`,
+      );
+    }
+
+    it('listsTheMainWorktree_first', SLOW, async () => {
+      expect(await worktrees()).toEqual(['repo main main']);
+    });
+
+    it('addsOneOnANewBranch_fromTheHeadOrABase_andGitSeesIt', SLOW, async () => {
+      expect(
+        (await ask('addWorktree', { path: path.join(base, 'one'), branch: 'one', create: true }))
+          .ok,
+      ).toBe(true);
+      expect(
+        (
+          await ask('addWorktree', {
+            path: path.join(base, 'two'),
+            branch: 'two',
+            create: true,
+            base: 'main',
+          })
+        ).ok,
+      ).toBe(true);
+
+      expect(await worktrees()).toEqual(['repo main main', 'one one', 'two two']);
+      expect(await git(repo, 'worktree', 'list')).toContain(path.join(base, 'two'));
+    });
+
+    it('addsOneOnABranchThatExists', SLOW, async () => {
+      await git(repo, 'branch', 'feature');
+
+      expect((await ask('addWorktree', { path: path.join(base, 'f'), branch: 'feature' })).ok).toBe(
+        true,
+      );
+      expect(await worktrees()).toContain('f feature');
+    });
+
+    it('refusesABranchAnotherWorktreeHasCheckedOut_sayingSoPlainly', SLOW, async () => {
+      const answer: Answer = await ask('addWorktree', {
+        path: path.join(base, 'again'),
+        branch: 'main',
+      });
+
+      expect(answer.ok).toBe(false);
+      expect(answer.code).toBe('branch-in-use');
+      expect(answer.error).toContain('The branch main is already checked out in another worktree');
+    });
+
+    it('refusesADirectoryThatIsNotAbsolute_orAnOption', SLOW, async () => {
+      expect((await ask('addWorktree', { path: 'relative', branch: 'x', create: true })).ok).toBe(
+        false,
+      );
+      expect((await ask('addWorktree', { path: '--force', branch: 'x', create: true })).ok).toBe(
+        false,
+      );
+      expect((await ask('removeWorktree', { path: 'relative' })).ok).toBe(false);
+    });
+
+    it('removesOne_refusingOneWithChangesUnlessForced', SLOW, async () => {
+      const directory: string = path.join(base, 'one');
+      await ask('addWorktree', { path: directory, branch: 'one', create: true });
+      await fs.writeFile(path.join(directory, 'README.md'), 'changed\n');
+
+      expect((await ask('removeWorktree', { path: directory })).ok).toBe(false);
+      expect((await ask('removeWorktree', { path: directory, force: true })).ok).toBe(true);
+      expect(await worktrees()).toEqual(['repo main main']);
+    });
+
+    it('prunesOneWhoseDirectoryIsGone', SLOW, async () => {
+      const directory: string = path.join(base, 'one');
+      await ask('addWorktree', { path: directory, branch: 'one', create: true });
+      await fs.rm(directory, { recursive: true, force: true });
+      const listed: Answer = await ask('listWorktrees');
+      expect((listed.result as readonly { prunable: boolean }[])[1]?.prunable).toBe(true);
+
+      expect((await ask('pruneWorktrees')).ok).toBe(true);
+      expect(await worktrees()).toEqual(['repo main main']);
+    });
+  });
+
   describe('roots', () => {
     it('resolveRoot_isNull_outsideARepository_andRefusesARelativePath', SLOW, async () => {
       const outside: string = path.join(base, 'plain');

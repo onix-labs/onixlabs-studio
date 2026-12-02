@@ -34,6 +34,10 @@ const EVERY_OP: Readonly<Record<VersionControlOp, true>> = {
   stashApply: true,
   stashPop: true,
   stashDrop: true,
+  listWorktrees: true,
+  addWorktree: true,
+  removeWorktree: true,
+  pruneWorktrees: true,
   checkout: true,
   createBranch: true,
   deleteBranch: true,
@@ -69,6 +73,7 @@ describe('isCompatibleVersionControlProtocol', () => {
   it('isCompatible_whenTheMajorMatches', () => {
     expect(isCompatibleVersionControlProtocol('1.0')).toBe(true);
     expect(isCompatibleVersionControlProtocol('1.7')).toBe(true);
+    expect(isCompatibleVersionControlProtocol('1.8')).toBe(true);
   });
 
   it('isIncompatible_whenTheMajorDiffersOrTheVersionIsNotOne', () => {
@@ -90,10 +95,14 @@ describe('operation tables', () => {
     // A write shared between two callers would run once for both — the second caller's write would
     // silently not happen.
     for (const op of VCS_READ_OPS) {
-      expect(VCS_OP_CAPABILITY[op] === undefined || op === 'getIdentity').toBe(true);
+      expect(
+        VCS_OP_CAPABILITY[op] === undefined || op === 'getIdentity' || op === 'listWorktrees',
+      ).toBe(true);
     }
     expect(VCS_READ_OPS).not.toContain('commit');
     expect(VCS_READ_OPS).not.toContain('stage');
+    expect(VCS_READ_OPS).not.toContain('addWorktree');
+    expect(VCS_READ_OPS).not.toContain('removeWorktree');
   });
 
   it('everyOperationIsEitherARepositoryOrAGlobalOne_neverBoth', () => {

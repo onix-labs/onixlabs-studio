@@ -39,6 +39,7 @@ import {
   parseRemoteUrls,
   parseStashes,
   parseStatus,
+  parseWorktrees,
   REFS_FORMAT,
   STASH_FORMAT,
 } from './git-output';
@@ -195,6 +196,16 @@ const DONE: Readonly<Record<string, never>> = {};
  */
 export function isSafeOperand(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0 && !value.startsWith('-');
+}
+
+/**
+ * Validates a directory passed to git: a safe operand that is an absolute path, so it names one place
+ * whatever the repository's own directory.
+ * @param value The value to validate.
+ * @returns Returns true when the value is a safe, absolute directory.
+ */
+export function isAbsoluteOperand(value: unknown): value is string {
+  return isSafeOperand(value) && path.isAbsolute(value);
 }
 
 /**
@@ -593,6 +604,14 @@ export class GitVersionControl {
         return this.stashCommand(root, 'pop', params['index']);
       case 'stashDrop':
         return this.stashCommand(root, 'drop', params['index']);
+      case 'listWorktrees':
+        return this.read(root, ['worktree', 'list', '--porcelain'], parseWorktrees);
+      case 'addWorktree':
+        return this.addWorktree(root, params);
+      case 'removeWorktree':
+        return this.removeWorktree(root, params['path'], params['force'] === true);
+      case 'pruneWorktrees':
+        return this.mutate(root, ['worktree', 'prune']);
       case 'checkout':
         return isSafeOperand(params['branch'])
           ? this.mutate(root, ['checkout', params['branch']])
@@ -1180,6 +1199,61 @@ export class GitVersionControl {
       return Promise.resolve(fail('Invalid branch name'));
     }
     return this.mutate(root, checkout === false ? ['branch', name] : ['checkout', '-b', name]);
+  }
+
+  /**
+   * Adds a worktree at a new directory (#1677), on a branch made for it when `create` is set — from
+   * `base`, or the current head — else on one that exists. Git allows a branch in one worktree at a
+   * time, and its refusal is coded so Studio can say so plainly.
+   * @param root The repository root.
+   * @param params The worktree's directory, its branch, whether to make the branch, and what from.
+   * @returns Returns the outcome.
+   */
+  private async addWorktree(root: string, params: Record<string, unknown>): Promise<Outcome> {
+    const directory: unknown = params['path'];
+    const branch: unknown = params['branch'];
+    const base: unknown = params['base'];
+    if (!isAbsoluteOperand(directory)) {
+      return fail('The worktree needs an absolute directory.');
+    }
+    if (!isSafeOperand(branch)) {
+      return fail('Invalid branch name');
+    }
+    if (base !== undefined && !isSafeOperand(base)) {
+      return fail('Invalid base');
+    }
+    const args: readonly string[] =
+      params['create'] === true
+        ? ['worktree', 'add', '-b', branch, directory, ...(base === undefined ? [] : [base])]
+        : ['worktree', 'add', directory, branch];
+    const run: GitRun = await this.git(root, args);
+    if (run.success) {
+      return ok(DONE);
+    }
+    const said: string = `${run.stderr}\n${run.error ?? ''}`;
+    const elsewhere: RegExpExecArray | null =
+      /is already (?:checked out|used by worktree) at '([^']+)'/.exec(said);
+    return elsewhere === null
+      ? fail(run.error ?? 'git worktree add failed')
+      : fail(
+          `The branch ${branch} is already checked out in another worktree, at ${elsewhere[1]}. Git allows a branch in only one worktree at a time.`,
+          'branch-in-use',
+        );
+  }
+
+  /**
+   * Removes a worktree and its directory (#1677). Git refuses while it has changes or untracked files,
+   * unless forced.
+   * @param root The repository root.
+   * @param directory The worktree's directory.
+   * @param force Whether to remove it whatever it holds.
+   * @returns Returns the outcome.
+   */
+  private removeWorktree(root: string, directory: unknown, force: boolean): Promise<Outcome> {
+    if (!isAbsoluteOperand(directory)) {
+      return Promise.resolve(fail('The worktree needs an absolute directory.'));
+    }
+    return this.mutate(root, ['worktree', 'remove', ...(force ? ['--force'] : []), directory]);
   }
 
   /**
