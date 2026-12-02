@@ -117,6 +117,15 @@ export class ApiHistoryPanel {
   }
 
   /**
+   * Gets the protocol an entry's response came by.
+   * @param entry The history entry.
+   * @returns Returns the protocol, or null for a failure or an entry kept without one.
+   */
+  protected protocol(entry: ApiHistoryEntry): string | null {
+    return entry.outcome.kind === 'response' ? (entry.outcome.protocol ?? null) : null;
+  }
+
+  /**
    * Gets how long an entry's send took, in milliseconds.
    * @param entry The history entry.
    * @returns Returns the duration in milliseconds.

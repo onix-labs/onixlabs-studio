@@ -274,6 +274,22 @@ describe('ApiAgentCapabilities', () => {
     expect(result['unverified']).toBe(true);
   });
 
+  it('send_tellsTheAgentWhichProtocolTheResponseCameBy', async () => {
+    const http: FakeHttp = TestBed.inject(ApiHttp) as unknown as FakeHttp;
+    http.outcome = { ...(http.outcome as HttpResponse), protocol: 'HTTP/2' };
+    const created: Record<string, unknown> = await invoke(CREATE_API_REQUEST, {
+      name: 'Ping',
+      method: 'GET',
+      url: 'https://api.test/ping',
+    });
+
+    const result: Record<string, unknown> = await invoke(SEND_API_REQUEST, {
+      id: String(created['id']),
+    });
+
+    expect(result['protocol']).toBe('HTTP/2');
+  });
+
   it('send_whenTheCertificateWasChecked_saysNothingOfIt', async () => {
     const created: Record<string, unknown> = await invoke(CREATE_API_REQUEST, {
       name: 'Ping',

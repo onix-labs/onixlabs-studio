@@ -357,6 +357,7 @@ export class ApiClientContribution implements MainContribution {
           ? {}
           : { maxRedirects: redirectLimit(request.maxRedirects) }),
         ...(request.tls === undefined ? {} : { tls: request.tls }),
+        allowHttp2: request.allowHttp2 ?? true,
         proxy: request.proxy ?? { mode: 'none', address: '', bypass: '' },
         signal: controller.signal,
       });
@@ -375,6 +376,7 @@ export class ApiClientContribution implements MainContribution {
         redirected: response.redirected,
         timings: { firstByteMs: response.firstByteMs, totalMs },
         ...(response.unverified ? { unverified: true } : {}),
+        protocol: response.protocol,
       };
     } catch (error: unknown) {
       return this.toFailure(request, error, performance.now() - started, context);

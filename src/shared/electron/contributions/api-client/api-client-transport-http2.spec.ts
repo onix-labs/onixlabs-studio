@@ -1,0 +1,551 @@
+import { execFileSync } from 'node:child_process';
+import { rmSync } from 'node:fs';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import {
+  createSecureServer,
+  type Http2SecureServer,
+  type Http2ServerRequest,
+  type Http2ServerResponse,
+  type Http2Session,
+} from 'node:http2';
+import { createServer as createHttpsServer, type Server as HttpsServer } from 'node:https';
+import type { AddressInfo, Socket } from 'node:net';
+import type { TLSSocket } from 'node:tls';
+import { brotliCompressSync, gzipSync } from 'node:zlib';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import type { ApiProxy } from '@shared/api/api-client-types';
+import { readCertificateFile } from './api-client-tls';
+import {
+  createApiTransport,
+  http2Headers,
+  type ApiTransport,
+  type ProxyServices,
+  type TransportRequest,
+  type TransportResponse,
+} from './api-client-transport';
+import {
+  hasOpenssl,
+  makeTestPki,
+  pkiFile,
+  type RunOpenssl,
+  type TestPki,
+} from './test-pki.testing';
+import {
+  startHttpProxy,
+  startSocksServer,
+  type HttpProxyVisit,
+  type SocksVisit,
+  type TestProxy,
+} from './test-proxies.testing';
+
+/**
+ * Runs `openssl` for the test certificates. Here, in the spec, because only specs and the launcher
+ * may start programs in the main process's source (#1504).
+ * @param args The arguments.
+ * @param folder The folder to run it in.
+ */
+const openssl: RunOpenssl = (args: readonly string[], folder: string): void => {
+  execFileSync('openssl', args, { cwd: folder, stdio: 'ignore' });
+};
+
+/**
+ * What a test server saw of one request.
+ */
+interface Visit {
+  readonly server: 'h2' | 'h1';
+  readonly version: string;
+  readonly method: string;
+  readonly path: string;
+  readonly headers: Readonly<Record<string, string | string[] | undefined>>;
+  readonly body: string;
+  readonly peer: string;
+}
+
+/**
+ * Proxy services with no passwords and no names looked up.
+ */
+const services: ProxyServices = {
+  password: (): Promise<undefined> => Promise.resolve(undefined),
+  lookup: (): Promise<string> => Promise.reject(new Error('Nothing is looked up here.')),
+};
+
+describe('http2Headers', () => {
+  it('http2Headers_lowerCasesNames_andLeavesTheConnectionsOwnOut', () => {
+    expect(
+      http2Headers(
+        new URL('https://api.test:8443/a?b=1'),
+        'POST',
+        {
+          Host: 'other.test',
+          Connection: 'keep-alive',
+          'Keep-Alive': 'timeout=5',
+          'Proxy-Connection': 'keep-alive',
+          'Transfer-Encoding': 'chunked',
+          Upgrade: 'h2c',
+          TE: 'trailers',
+          'X-Thing': 'A',
+          'x-thing': 'B',
+        },
+        'hello',
+      ),
+    ).toEqual({
+      ':method': 'POST',
+      ':scheme': 'https',
+      ':authority': 'other.test',
+      ':path': '/a?b=1',
+      te: 'trailers',
+      'x-thing': 'A, B',
+      'content-length': '5',
+    });
+  });
+
+  it('http2Headers_withoutAHost_namesTheUrlsHost_andDropsATeOtherThanTrailers', () => {
+    expect(
+      http2Headers(
+        new URL('https://api.test/'),
+        'GET',
+        { te: 'gzip', 'Content-Length': '0' },
+        null,
+      ),
+    ).toEqual({
+      ':method': 'GET',
+      ':scheme': 'https',
+      ':authority': 'api.test',
+      ':path': '/',
+      'content-length': '0',
+    });
+  });
+});
+
+describe.skipIf(!hasOpenssl(openssl))('createApiTransport over HTTP/2', () => {
+  let pki: TestPki;
+  let h2: Http2SecureServer;
+  let h1: HttpsServer;
+  let h2Port: number;
+  let h1Port: number;
+  let visits: Visit[];
+  let sessions: Http2Session[];
+  const sockets: Set<Socket> = new Set<Socket>();
+  const proxies: TestProxy<unknown>[] = [];
+
+  /**
+   * Sends a GET to the HTTP/2 server, directly.
+   * @param overrides The fields to set.
+   * @param proxy How it goes.
+   * @returns Returns the response.
+   */
+  function send(
+    overrides: Partial<TransportRequest> = {},
+    proxy: ApiProxy = { mode: 'none', address: '', bypass: '' },
+  ): Promise<TransportResponse> {
+    const transport: ApiTransport = createApiTransport(
+      (): Promise<string> => Promise.resolve('DIRECT'),
+      {
+        read: readCertificateFile,
+        passphrase: (): Promise<undefined> => Promise.resolve(undefined),
+      },
+      services,
+    );
+    return transport({
+      method: 'GET',
+      url: `https://localhost:${h2Port}/`,
+      headers: {},
+      body: null,
+      followRedirects: true,
+      maxBodyBytes: 1024,
+      acceptSelfSigned: 'never',
+      tls: { clientCertificates: [], caPaths: [pki.ca] },
+      proxy,
+      signal: new AbortController().signal,
+      ...overrides,
+    });
+  }
+
+  /**
+   * Reads a response's body as text.
+   * @param response The response.
+   * @returns Returns the text.
+   */
+  function text(response: TransportResponse): string {
+    return new TextDecoder().decode(response.body);
+  }
+
+  /**
+   * Answers a request to either server, the same way whichever protocol it came by.
+   * @param server Which server.
+   * @param request The request.
+   * @param response The response.
+   */
+  function answer(
+    server: 'h2' | 'h1',
+    request: IncomingMessage | Http2ServerRequest,
+    response: ServerResponse | Http2ServerResponse,
+  ): void {
+    const chunks: Buffer[] = [];
+    request.on('data', (chunk: Buffer): void => {
+      chunks.push(chunk);
+    });
+    request.on('end', (): void => {
+      const path: string = request.url ?? '/';
+      const peer: string = String(
+        (request.socket as TLSSocket).getPeerCertificate?.()?.subject?.CN ?? '',
+      );
+      visits.push({
+        server,
+        version: request.httpVersion,
+        method: request.method ?? '',
+        path,
+        headers: { ...request.headers },
+        body: Buffer.concat(chunks).toString('utf8'),
+        peer,
+      });
+      const reply: ServerResponse = response as ServerResponse;
+      if (path === '/gzip') {
+        reply.setHeader('content-encoding', 'gzip');
+        reply.end(gzipSync('zipped'));
+      } else if (path === '/br') {
+        reply.setHeader('content-encoding', 'br');
+        reply.end(brotliCompressSync('brotli'));
+      } else if (path === '/big') {
+        reply.end('x'.repeat(4096));
+      } else if (path === '/slow') {
+        reply.writeHead(200);
+        reply.write('a');
+      } else if (path === '/hang') {
+        // Never answers.
+      } else if (path === '/same') {
+        reply.writeHead(302, { location: '/landed' });
+        reply.end();
+      } else if (path === '/to-h1') {
+        reply.writeHead(307, { location: `https://localhost:${h1Port}/landed` });
+        reply.end();
+      } else {
+        reply.setHeader('set-cookie', ['a=1', 'b=2']);
+        reply.end(`hello over ${request.httpVersion}`);
+      }
+    });
+  }
+
+  /**
+   * Starts a listener and tracks its connections.
+   * @param listener The server.
+   * @returns Returns a promise resolving its port.
+   */
+  async function listen(listener: Http2SecureServer | HttpsServer): Promise<number> {
+    listener.on('connection', (socket: Socket): void => {
+      sockets.add(socket);
+    });
+    listener.on('secureConnection', (socket: Socket): void => {
+      sockets.add(socket);
+    });
+    await new Promise<void>((resolve: () => void): void => {
+      listener.listen(0, '127.0.0.1', resolve);
+    });
+    return (listener.address() as AddressInfo).port;
+  }
+
+  /**
+   * Waits for a condition, polling.
+   * @param condition The condition.
+   */
+  async function until(condition: () => boolean): Promise<void> {
+    for (let tries: number = 0; tries < 200 && !condition(); tries += 1) {
+      await new Promise<void>((resolve: () => void): void => {
+        setTimeout(resolve, 10);
+      });
+    }
+    expect(condition()).toBe(true);
+  }
+
+  beforeAll(async () => {
+    pki = makeTestPki(openssl);
+    const credentials: { readonly cert: Buffer; readonly key: Buffer } = {
+      cert: pkiFile(pki.serverCert),
+      key: pkiFile(pki.serverKey),
+    };
+    // Asks for a client certificate, but doesn't need one, so mutual TLS can be seen over HTTP/2.
+    h2 = createSecureServer(
+      {
+        ...credentials,
+        ca: pkiFile(pki.ca),
+        requestCert: true,
+        rejectUnauthorized: false,
+        allowHTTP1: true,
+      },
+      (request: Http2ServerRequest, response: Http2ServerResponse): void => {
+        answer('h2', request, response);
+      },
+    );
+    h2.on('session', (session: Http2Session): void => {
+      sessions.push(session);
+    });
+    h1 = createHttpsServer(credentials, (request: IncomingMessage, response: ServerResponse) => {
+      answer('h1', request, response);
+    });
+    h2Port = await listen(h2);
+    h1Port = await listen(h1);
+  });
+
+  beforeEach(() => {
+    visits = [];
+    sessions = [];
+  });
+
+  afterEach(async () => {
+    await Promise.all(
+      proxies.splice(0).map((proxy: TestProxy<unknown>): Promise<void> => proxy.close()),
+    );
+  });
+
+  afterAll(async () => {
+    for (const socket of sockets) {
+      socket.destroy();
+    }
+    await Promise.all(
+      [h2, h1].map(
+        (listener: Http2SecureServer | HttpsServer): Promise<void> =>
+          new Promise<void>((resolve: () => void): void => {
+            listener.close((): void => resolve());
+          }),
+      ),
+    );
+    rmSync(pki.folder, { recursive: true, force: true });
+  });
+
+  it('aServerThatPicksH2_isSpokenToOverHttp2', async () => {
+    const response: TransportResponse = await send();
+
+    expect(response.protocol).toBe('HTTP/2');
+    expect(response.status).toBe(200);
+    expect(response.statusText).toBe('OK');
+    expect(text(response)).toBe('hello over 2.0');
+    expect(response.headers['set-cookie']).toBe('a=1, b=2');
+    expect(response.headers).not.toHaveProperty(':status');
+    expect(response.unverified).toBe(false);
+    expect(response.firstByteMs).toBeGreaterThan(0);
+  });
+
+  it('aServerThatDoesntOfferH2_isSpokenToOverHttp11', async () => {
+    const response: TransportResponse = await send({ url: `https://localhost:${h1Port}/` });
+
+    expect(response.protocol).toBe('HTTP/1.1');
+    expect(text(response)).toBe('hello over 1.1');
+  });
+
+  it('withHttp2NotAllowed_speaksHttp11_evenToAServerThatOffersIt', async () => {
+    const response: TransportResponse = await send({ allowHttp2: false });
+
+    expect(response.protocol).toBe('HTTP/1.1');
+    expect(text(response)).toBe('hello over 1.1');
+  });
+
+  it('plainHttp_isNeverOfferedHttp2', async () => {
+    // No h2c: an http:// address goes as HTTP/1.1, so a TLS server can't even be reached that way.
+    await expect(send({ url: `http://localhost:${h2Port}/` })).rejects.toThrow();
+  });
+
+  it('translatesTheHeaders_andPostsTheBody', async () => {
+    const response: TransportResponse = await send({
+      method: 'POST',
+      url: `https://localhost:${h2Port}/echo`,
+      headers: {
+        Host: 'custom.test',
+        Connection: 'keep-alive',
+        'Keep-Alive': 'timeout=5',
+        'Transfer-Encoding': 'chunked',
+        Upgrade: 'websocket',
+        'X-Thing': 'A',
+        'Content-Type': 'text/plain',
+      },
+      body: 'héllo',
+    });
+
+    expect(response.protocol).toBe('HTTP/2');
+    const visit: Visit = visits[0];
+    expect(visit).toMatchObject({ server: 'h2', version: '2.0', method: 'POST', body: 'héllo' });
+    expect(visit.headers[':authority']).toBe('custom.test');
+    expect(visit.headers['x-thing']).toBe('A');
+    expect(visit.headers['content-type']).toBe('text/plain');
+    expect(visit.headers['content-length']).toBe('6');
+    expect(visit.headers['user-agent']).toBe('ONIXLabs Studio');
+    for (const name of ['connection', 'keep-alive', 'transfer-encoding', 'upgrade', 'host']) {
+      expect(visit.headers).not.toHaveProperty(name);
+    }
+  });
+
+  it('decodesGzipAndBrotli', async () => {
+    expect(text(await send({ url: `https://localhost:${h2Port}/gzip` }))).toBe('zipped');
+    expect(text(await send({ url: `https://localhost:${h2Port}/br` }))).toBe('brotli');
+  });
+
+  it('cutsALongBodyAtTheLimit_andClosesTheSession', async () => {
+    const response: TransportResponse = await send({
+      url: `https://localhost:${h2Port}/big`,
+      maxBodyBytes: 100,
+    });
+
+    expect(response.protocol).toBe('HTTP/2');
+    expect(response.truncated).toBe(true);
+    expect(response.body.byteLength).toBe(100);
+    await until((): boolean => sessions.every((session: Http2Session): boolean => session.closed));
+  });
+
+  it('closesTheSession_onceTheResponseIsRead', async () => {
+    await send();
+
+    expect(sessions).toHaveLength(1);
+    await until((): boolean => sessions[0].closed || sessions[0].destroyed);
+  });
+
+  it('aTimeoutWhileWaiting_rejectsWithItsReason_andClosesTheSession', async () => {
+    const controller: AbortController = new AbortController();
+    setTimeout((): void => {
+      controller.abort(new Error('Timed out after 100ms'));
+    }, 100);
+
+    await expect(
+      send({ url: `https://localhost:${h2Port}/hang`, signal: controller.signal }),
+    ).rejects.toThrow('Timed out after 100ms');
+    await until((): boolean => sessions.length === 1 && sessions[0].destroyed);
+  });
+
+  it('aCancelMidBody_rejectsWithItsReason_andClosesTheSession', async () => {
+    const controller: AbortController = new AbortController();
+    const sent: Promise<TransportResponse> = send({
+      url: `https://localhost:${h2Port}/slow`,
+      signal: controller.signal,
+    });
+    await until((): boolean => visits.length === 1);
+    controller.abort(new Error('Cancelled'));
+
+    await expect(sent).rejects.toThrow('Cancelled');
+    await until((): boolean => sessions.length === 1 && sessions[0].destroyed);
+  });
+
+  it('followsARedirectOverHttp2_keepingCredentialsOnTheSameOrigin', async () => {
+    const response: TransportResponse = await send({
+      url: `https://localhost:${h2Port}/same`,
+      headers: { Authorization: 'Bearer t' },
+    });
+
+    expect(response.protocol).toBe('HTTP/2');
+    expect(response.redirected).toBe(true);
+    expect(response.finalUrl).toBe(`https://localhost:${h2Port}/landed`);
+    expect(visits.map((visit: Visit): string => visit.path)).toEqual(['/same', '/landed']);
+    expect(visits[1].headers['authorization']).toBe('Bearer t');
+    // Each hop is its own connection.
+    expect(sessions).toHaveLength(2);
+  });
+
+  it('followsARedirectFromHttp2ToHttp11_droppingCredentialsAcrossOrigins', async () => {
+    const response: TransportResponse = await send({
+      method: 'POST',
+      url: `https://localhost:${h2Port}/to-h1`,
+      headers: { Authorization: 'Bearer t', Cookie: 'c=1' },
+      body: 'kept',
+    });
+
+    expect(response.protocol).toBe('HTTP/1.1');
+    expect(response.finalUrl).toBe(`https://localhost:${h1Port}/landed`);
+    expect(visits[1]).toMatchObject({ server: 'h1', method: 'POST', body: 'kept' });
+    expect(visits[1].headers).not.toHaveProperty('authorization');
+    expect(visits[1].headers).not.toHaveProperty('cookie');
+  });
+
+  it('showsAClientCertificate_overHttp2', async () => {
+    const response: TransportResponse = await send({
+      tls: {
+        clientCertificates: [
+          {
+            id: 'c',
+            host: 'localhost',
+            format: 'pem',
+            certPath: pki.clientCert,
+            keyPath: pki.clientKey,
+          },
+        ],
+        caPaths: [pki.ca],
+      },
+    });
+
+    expect(response.protocol).toBe('HTTP/2');
+    expect(visits[0].peer).toBe('Studio Test Client');
+  });
+
+  it('stillChecksTheServersCertificate', async () => {
+    await expect(send({ tls: { clientCertificates: [], caPaths: [] } })).rejects.toThrow(
+      /certificate/i,
+    );
+  });
+
+  it('withVerificationOff_saysItWentUnverified', async () => {
+    const response: TransportResponse = await send({
+      verifyTls: false,
+      tls: { clientCertificates: [], caPaths: [] },
+    });
+
+    expect(response.protocol).toBe('HTTP/2');
+    expect(response.unverified).toBe(true);
+  });
+
+  it('goesThroughAnHttpProxysTunnel', async () => {
+    const proxy: TestProxy<HttpProxyVisit> = await startHttpProxy({ forwardTo: h2Port });
+    proxies.push(proxy);
+
+    const response: TransportResponse = await send(
+      // The test server's certificate names localhost, not api.invalid.
+      { url: 'https://api.invalid/', verifyTls: false },
+      { mode: 'custom', address: `http://127.0.0.1:${proxy.port}`, bypass: '' },
+    );
+
+    expect(response.protocol).toBe('HTTP/2');
+    expect(proxy.visits).toEqual([{ method: 'CONNECT', target: 'api.invalid:443' }]);
+    expect(visits[0].headers[':authority']).toBe('api.invalid');
+  });
+
+  it('goesThroughAnHttpsProxysTunnel', async () => {
+    const proxy: TestProxy<HttpProxyVisit> = await startHttpProxy({
+      forwardTo: h2Port,
+      tls: { cert: pkiFile(pki.serverCert), key: pkiFile(pki.serverKey) },
+    });
+    proxies.push(proxy);
+
+    const response: TransportResponse = await send(
+      {
+        url: 'https://api.invalid/',
+        verifyTls: false,
+        tls: { clientCertificates: [], caPaths: [], proxyCaPaths: [pki.ca] },
+      },
+      { mode: 'custom', address: `https://localhost:${proxy.port}`, bypass: '' },
+    );
+
+    expect(response.protocol).toBe('HTTP/2');
+    expect(proxy.visits[0]).toMatchObject({ method: 'CONNECT', target: 'api.invalid:443' });
+  });
+
+  it('goesThroughSocks5', async () => {
+    const socks: TestProxy<SocksVisit> = await startSocksServer({ forwardTo: h2Port });
+    proxies.push(socks);
+
+    const response: TransportResponse = await send(
+      { url: 'https://api.invalid/', verifyTls: false },
+      { mode: 'custom', address: `socks5h://127.0.0.1:${socks.port}`, bypass: '' },
+    );
+
+    expect(response.protocol).toBe('HTTP/2');
+    expect(text(response)).toBe('hello over 2.0');
+    expect(socks.visits[0]).toMatchObject({ host: 'api.invalid', port: 443 });
+  });
+
+  it('throughAProxy_withHttp2NotAllowed_speaksHttp11', async () => {
+    const socks: TestProxy<SocksVisit> = await startSocksServer({ forwardTo: h2Port });
+    proxies.push(socks);
+
+    const response: TransportResponse = await send(
+      { url: 'https://api.invalid/', verifyTls: false, allowHttp2: false },
+      { mode: 'custom', address: `socks5h://127.0.0.1:${socks.port}`, bypass: '' },
+    );
+
+    expect(response.protocol).toBe('HTTP/1.1');
+  });
+});

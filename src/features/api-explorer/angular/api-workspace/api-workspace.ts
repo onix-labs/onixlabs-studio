@@ -960,6 +960,7 @@ export class ApiWorkspace {
       maxBodyBytes: this.settings.get('apiExplorer.maxResponseMib') * BYTES_PER_MIB,
       acceptSelfSigned: this.settings.get('apiExplorer.acceptSelfSigned'),
       ...(request.verifyTls === undefined ? {} : { verifyTls: request.verifyTls }),
+      allowHttp2: request.allowHttp2 ?? this.settings.get('apiExplorer.allowHttp2'),
       tls: this.resolveTls(request),
       proxy: this.resolveProxy(request),
     };

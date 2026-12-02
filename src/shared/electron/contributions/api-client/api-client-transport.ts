@@ -1,15 +1,23 @@
 import { Buffer } from 'node:buffer';
 import type {
   ClientRequest,
+  IncomingHttpHeaders,
   IncomingMessage,
   OutgoingHttpHeaders,
   RequestOptions,
 } from 'node:http';
-import { request as httpRequest } from 'node:http';
+import { request as httpRequest, STATUS_CODES } from 'node:http';
+import {
+  connect as http2Connect,
+  type ClientHttp2Session,
+  type ClientHttp2Stream,
+  constants as http2Constants,
+  type IncomingHttpStatusHeader,
+} from 'node:http2';
 import { request as httpsRequest } from 'node:https';
 import { isIP, type Socket } from 'node:net';
 import type { Readable } from 'node:stream';
-import type { ConnectionOptions } from 'node:tls';
+import type { ConnectionOptions, TLSSocket } from 'node:tls';
 import { connect as tlsConnect } from 'node:tls';
 import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib';
 import type { ApiProxy, ApiSelfSignedPolicy, ResolvedTls } from '@shared/api/api-client-types';
@@ -62,6 +70,24 @@ const DEFAULT_PORTS: Readonly<Record<string, number>> = { 'http:': 80, 'https:':
  * The schemes a request may go to, by redirect or otherwise.
  */
 const WEB_SCHEMES: ReadonlySet<string> = new Set<string>(['http:', 'https:']);
+
+/**
+ * What an HTTPS hop offers by ALPN when HTTP/2 is allowed, in the order it would rather have them.
+ */
+const ALPN_PROTOCOLS: readonly string[] = ['h2', 'http/1.1'];
+
+/**
+ * The headers HTTP/2 has no place for (RFC 9113 §8.2.2), because they describe one HTTP/1.1
+ * connection; `host` becomes `:authority` instead.
+ */
+const CONNECTION_HEADERS: ReadonlySet<string> = new Set<string>([
+  'connection',
+  'host',
+  'keep-alive',
+  'proxy-connection',
+  'transfer-encoding',
+  'upgrade',
+]);
 
 export { isBypassed, isLocalHost, routesFor, type SystemProxyResolver } from './api-client-proxy';
 
@@ -126,6 +152,12 @@ export interface TransportRequest {
   readonly proxy: ApiProxy;
 
   /**
+   * Gets whether an HTTPS request offers HTTP/2, which is used when the server picks it; undefined
+   * offers it.
+   */
+  readonly allowHttp2?: boolean;
+
+  /**
    * Gets the signal that abandons the request; its reason is what the send rejects with.
    */
   readonly signal: AbortSignal;
@@ -184,6 +216,11 @@ export interface TransportResponse {
    * Gets whether any HTTPS hop went without checking the server's certificate.
    */
   readonly unverified: boolean;
+
+  /**
+   * Gets the protocol the answering hop spoke: `HTTP/2`, `HTTP/1.1` or `HTTP/1.0`.
+   */
+  readonly protocol: string;
 }
 
 /**
@@ -320,6 +357,52 @@ interface Hop {
    * Gets the body, or null for none.
    */
   readonly body: string | null;
+
+  /**
+   * Gets whether HTTP/2 is offered, for an HTTPS hop.
+   */
+  readonly http2: boolean;
+}
+
+/**
+ * A response's head and body, whichever protocol carried it.
+ */
+interface HopResponse {
+  /**
+   * Gets the protocol: `HTTP/2`, `HTTP/1.1` or `HTTP/1.0`.
+   */
+  readonly protocol: string;
+
+  /**
+   * Gets the status code.
+   */
+  readonly status: number;
+
+  /**
+   * Gets the status text: the server's for HTTP/1, the standard one for HTTP/2, which has none.
+   */
+  readonly statusText: string;
+
+  /**
+   * Gets the headers, without HTTP/2's pseudo-headers.
+   */
+  readonly headers: IncomingHttpHeaders;
+
+  /**
+   * Gets the body, as it arrives.
+   */
+  readonly body: Readable;
+
+  /**
+   * Throws the body away, as a redirect's is.
+   */
+  discard(): void;
+
+  /**
+   * Abandons the response and closes what carried it.
+   * @param error Why, or undefined.
+   */
+  destroy(error?: Error): void;
 }
 
 /**
@@ -372,10 +455,205 @@ function exchange(
 }
 
 /**
+ * Describes an HTTP/1 response as a hop's.
+ * @param response The response.
+ * @returns Returns the hop's response.
+ */
+function fromHttp1(response: IncomingMessage): HopResponse {
+  return {
+    protocol: `HTTP/${response.httpVersion}`,
+    status: response.statusCode ?? 0,
+    statusText: response.statusMessage ?? '',
+    headers: response.headers,
+    body: response,
+    discard: (): void => {
+      response.resume();
+    },
+    destroy: (error?: Error): void => {
+      response.destroy(error);
+    },
+  };
+}
+
+/**
+ * Translates a hop's headers into HTTP/2's: names in lower case, the connection's own left out, the
+ * `Host` (the user's, if they set one) as `:authority`, and a body's length stated as HTTP/1.1 states
+ * it.
+ * @param url The hop's URL.
+ * @param method The method.
+ * @param headers The headers, as they would go over HTTP/1.1.
+ * @param body The body, or null for none.
+ * @returns Returns the headers, pseudo-headers first.
+ */
+export function http2Headers(
+  url: URL,
+  method: string,
+  headers: OutgoingHttpHeaders,
+  body: string | null,
+): OutgoingHttpHeaders {
+  let authority: string = url.host;
+  const fields: Record<string, string> = {};
+  for (const [name, value] of Object.entries(headers)) {
+    const key: string = name.toLowerCase();
+    if (value === undefined) {
+      continue;
+    }
+    const text: string = Array.isArray(value) ? value.join(', ') : String(value);
+    if (key === 'host') {
+      authority = text;
+    } else if (key === 'te') {
+      // The only TE HTTP/2 carries is that trailers are understood.
+      if (text.trim().toLowerCase() === 'trailers') {
+        fields['te'] = 'trailers';
+      }
+    } else if (!CONNECTION_HEADERS.has(key)) {
+      fields[key] = key in fields ? `${fields[key]}, ${text}` : text;
+    }
+  }
+  if (body !== null && !('content-length' in fields)) {
+    fields['content-length'] = String(Buffer.byteLength(body));
+  }
+  return {
+    ':method': method,
+    ':scheme': 'https',
+    ':authority': authority,
+    ':path': `${url.pathname}${url.search}`,
+    ...fields,
+  };
+}
+
+/**
+ * Speaks TLS to a server, offering HTTP/2 and HTTP/1.1 by ALPN, and resolves once it has answered.
+ * @param options The connection's options: where, or over which socket, and how it is checked.
+ * @param signal Abandons the handshake.
+ * @returns Returns a promise resolving the connection, with the protocol the server picked.
+ */
+function negotiate(options: ConnectionOptions, signal: AbortSignal): Promise<TLSSocket> {
+  return new Promise<TLSSocket>(
+    (resolve: (socket: TLSSocket) => void, reject: (reason: unknown) => void): void => {
+      const socket: TLSSocket = tlsConnect({ ...options, ALPNProtocols: [...ALPN_PROTOCOLS] });
+      const onAbort: () => void = (): void => {
+        socket.destroy(signal.reason as Error);
+      };
+      const onError: (error: Error) => void = (error: Error): void => {
+        signal.removeEventListener('abort', onAbort);
+        reject(error);
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+      socket.once('error', onError);
+      socket.once('secureConnect', (): void => {
+        signal.removeEventListener('abort', onAbort);
+        socket.off('error', onError);
+        resolve(socket);
+      });
+    },
+  );
+}
+
+/**
+ * Sends a hop over HTTP/2 on a connection whose server picked it, resolving when its headers arrive.
+ * The session carries this one request and closes when it is done: none is kept for the next send.
+ * @param socket The connection.
+ * @param hop The hop.
+ * @param headers The headers, as they would go over HTTP/1.1.
+ * @param signal Abandons the send.
+ * @returns Returns a promise resolving the response.
+ */
+function exchangeHttp2(
+  socket: TLSSocket,
+  hop: Hop,
+  headers: OutgoingHttpHeaders,
+  signal: AbortSignal,
+): Promise<HopResponse> {
+  return new Promise<HopResponse>(
+    (resolve: (response: HopResponse) => void, reject: (reason: unknown) => void): void => {
+      const session: ClientHttp2Session = http2Connect(hop.url.origin, {
+        createConnection: (): TLSSocket => socket,
+      });
+      const stream: ClientHttp2Stream = session.request(
+        http2Headers(hop.url, hop.method, headers, hop.body),
+        { endStream: hop.body === null },
+      );
+      // No other stream will be opened: the session ends once this one has. (Closing it any sooner
+      // can refuse the stream before the server has heard of it.)
+      stream.once('close', (): void => {
+        session.close();
+      });
+      const destroy: (error?: Error) => void = (error?: Error): void => {
+        stream.destroy(error);
+        session.destroy();
+      };
+      session.on('error', (error: Error): void => {
+        stream.destroy(error);
+        reject(error);
+      });
+      // Heard by whoever reads the body too; this one only keeps an error from going unheard.
+      stream.on('error', reject);
+      signal.addEventListener(
+        'abort',
+        (): void => {
+          destroy(signal.reason as Error);
+          reject(signal.reason as Error);
+        },
+        { once: true },
+      );
+      stream.once('response', (head: IncomingHttpHeaders & IncomingHttpStatusHeader): void => {
+        const status: number = Number(head[':status']);
+        const fields: IncomingHttpHeaders = {};
+        for (const [name, value] of Object.entries(head)) {
+          if (!name.startsWith(':')) {
+            fields[name] = value;
+          }
+        }
+        resolve({
+          protocol: 'HTTP/2',
+          status,
+          statusText: STATUS_CODES[status] ?? '',
+          headers: fields,
+          body: stream,
+          discard: (): void => {
+            stream.close(http2Constants.NGHTTP2_CANCEL);
+          },
+          destroy,
+        });
+      });
+      if (hop.body !== null) {
+        stream.end(hop.body);
+      }
+    },
+  );
+}
+
+/**
+ * Sends a hop over a connection to its server, as HTTP/2 if the server picked it by ALPN, else as
+ * HTTP/1.1.
+ * @param connection The connection's options: where, or over which socket, and how it is checked.
+ * @param hop The hop.
+ * @param options The HTTP/1.1 request's options.
+ * @param signal Abandons the send.
+ * @returns Returns a promise resolving the response.
+ */
+async function exchangeNegotiated(
+  connection: ConnectionOptions,
+  hop: Hop,
+  options: RequestOptions & ConnectionOptions,
+  signal: AbortSignal,
+): Promise<HopResponse> {
+  const socket: TLSSocket = await negotiate(connection, signal);
+  if (socket.alpnProtocol === 'h2') {
+    return exchangeHttp2(socket, hop, options.headers as OutgoingHttpHeaders, signal);
+  }
+  return fromHttp1(
+    await exchange(false, { ...options, createConnection: (): Socket => socket }, hop.body, signal),
+  );
+}
+
+/**
  * Sends one hop of a request, resolving when its headers arrive: directly, through an HTTP or HTTPS
  * proxy (a CONNECT tunnel for HTTPS, the full address for plain HTTP), or through a SOCKS5 proxy.
  * TLS to the server is the same whichever way it goes, so a certificate is checked, and a client
- * certificate shown, only to the server.
+ * certificate shown, only to the server. An HTTPS hop that may use HTTP/2 offers it by ALPN, and
+ * uses it if the server picks it.
  * @param hop The hop.
  * @param tls The TLS options for an HTTPS hop, or null.
  * @param route The proxy to go through, or null to go directly.
@@ -393,7 +671,7 @@ async function sendHop(
   proxyTls: TlsConnectionOptions | null,
   lookup: HostLookup,
   signal: AbortSignal,
-): Promise<IncomingMessage> {
+): Promise<HopResponse> {
   const { url } = hop;
   const secure: boolean = tls !== null;
   const port: number = Number(url.port) || DEFAULT_PORTS[url.protocol];
@@ -413,13 +691,21 @@ async function sendHop(
   // A listener added below hears nothing of an abort that has already happened, which is what one
   // landing between redirect hops, or before the send began, would be.
   signal.throwIfAborted();
+  const servername: Pick<ConnectionOptions, 'servername'> =
+    isIP(hostname) === 0 ? { servername: hostname } : {};
+  const negotiated: boolean = secure && hop.http2;
   if (route === null) {
-    return exchange(secure, options, hop.body, signal);
+    return negotiated
+      ? exchangeNegotiated(
+          { ...(tls as ConnectionOptions), host: hostname, port, ...servername },
+          hop,
+          options,
+          signal,
+        )
+      : fromHttp1(await exchange(secure, options, hop.body, signal));
   }
   const { endpoint } = route;
   const label: string = formatProxyAddress(endpoint);
-  const servername: Pick<ConnectionOptions, 'servername'> =
-    isIP(hostname) === 0 ? { servername: hostname } : {};
   const toServer: (socket: Socket) => Socket = (socket: Socket): Socket =>
     secure ? tlsConnect({ ...(tls as ConnectionOptions), ...servername, socket }) : socket;
   const socks: boolean = endpoint.scheme === 'socks5' || endpoint.scheme === 'socks5h';
@@ -450,22 +736,14 @@ async function sendHop(
   const onError: () => void = (): void => undefined;
   signal.addEventListener('abort', onAbort, { once: true });
   proxySocket.on('error', onError);
+  // The connection through the proxy to the server, for SOCKS5 or a CONNECT tunnel.
+  let carried: Socket | null = null;
   try {
     if (socks) {
       await socksConnect(proxySocket, endpoint, hostname, port, credentials, lookup);
-      const connection: Socket = toServer(proxySocket);
-      options.createConnection = (): Socket => connection;
+      carried = proxySocket;
     } else if (secure) {
-      const tunnel: Socket = await openTunnel(
-        proxySocket,
-        endpoint,
-        hostname,
-        port,
-        authorization,
-        signal,
-      );
-      const connection: Socket = toServer(tunnel);
-      options.createConnection = (): Socket => connection;
+      carried = await openTunnel(proxySocket, endpoint, hostname, port, authorization, signal);
     } else {
       options.path = url.href;
       options.headers = {
@@ -482,12 +760,24 @@ async function sendHop(
     signal.removeEventListener('abort', onAbort);
     proxySocket.off('error', onError);
   }
+  if (carried !== null && negotiated) {
+    return exchangeNegotiated(
+      { ...(tls as ConnectionOptions), ...servername, socket: carried },
+      hop,
+      options,
+      signal,
+    );
+  }
+  if (carried !== null) {
+    const connection: Socket = toServer(carried);
+    options.createConnection = (): Socket => connection;
+  }
   const response: IncomingMessage = await exchange(false, options, hop.body, signal);
   if (!socks && !secure && response.statusCode === 407) {
     response.resume();
     throw proxyAuthenticationError(label, authorization !== null);
   }
-  return response;
+  return fromHttp1(response);
 }
 
 /**
@@ -495,17 +785,17 @@ async function sendHop(
  * @param response The response.
  * @returns Returns the stream to read.
  */
-function decoded(response: IncomingMessage): Readable {
+function decoded(response: HopResponse): Readable {
   switch (response.headers['content-encoding']?.trim().toLowerCase()) {
     case 'gzip':
     case 'x-gzip':
-      return response.pipe(createGunzip());
+      return response.body.pipe(createGunzip());
     case 'deflate':
-      return response.pipe(createInflate());
+      return response.body.pipe(createInflate());
     case 'br':
-      return response.pipe(createBrotliDecompress());
+      return response.body.pipe(createBrotliDecompress());
     default:
-      return response;
+      return response.body;
   }
 }
 
@@ -517,7 +807,7 @@ function decoded(response: IncomingMessage): Readable {
  * @returns Returns a promise resolving what was read and whether it was cut.
  */
 function readBody(
-  response: IncomingMessage,
+  response: HopResponse,
   limit: number,
   signal: AbortSignal,
 ): Promise<{ readonly body: Uint8Array; readonly truncated: boolean }> {
@@ -548,7 +838,7 @@ function readBody(
       stream.once('end', (): void => resolve({ body: Buffer.concat(chunks), truncated: false }));
       stream.once('error', reject);
       // A decompressor is not told when the connection under it is lost, and would wait for good.
-      response.once('error', reject);
+      response.body.once('error', reject);
     },
   );
 }
@@ -558,7 +848,7 @@ function readBody(
  * @param response The response.
  * @returns Returns the headers.
  */
-function flatHeaders(response: IncomingMessage): Record<string, string> {
+function flatHeaders(response: HopResponse): Record<string, string> {
   const headers: Record<string, string> = {};
   for (const [name, value] of Object.entries(response.headers)) {
     if (value !== undefined) {
@@ -607,7 +897,7 @@ async function sendThrough(
   request: TransportRequest,
   material: TlsMaterial,
   proxies: ProxyServices,
-): Promise<{ readonly response: IncomingMessage; readonly unverified: boolean }> {
+): Promise<{ readonly response: HopResponse; readonly unverified: boolean }> {
   for (const [index, route] of routes.entries()) {
     // The proxy is checked as Settings say, never by the request's own switch: a request (or a
     // collection file) that turns its server's check off must not turn off the check of the proxy
@@ -678,21 +968,27 @@ export function createApiTransport(
       const tls: TlsConnectionOptions | null =
         url.protocol === 'https:' ? await material.optionsFor(url, verify) : null;
       unverified ||= tls !== null && !verify;
-      const sent: { readonly response: IncomingMessage; readonly unverified: boolean } =
+      const sent: { readonly response: HopResponse; readonly unverified: boolean } =
         await sendThrough(
-          { url, method: hop.method, headers: withDefaults(hop.headers), body: hop.body },
+          {
+            url,
+            method: hop.method,
+            headers: withDefaults(hop.headers),
+            body: hop.body,
+            http2: request.allowHttp2 ?? true,
+          },
           tls,
           await routesFor(url, request.proxy, system),
           request,
           material,
           proxies,
         );
-      const response: IncomingMessage = sent.response;
+      const response: HopResponse = sent.response;
       unverified ||= sent.unverified;
-      const status: number = response.statusCode ?? 0;
+      const status: number = response.status;
       const location: string | undefined = response.headers.location;
       if (REDIRECT_STATUSES.has(status) && location !== undefined && request.followRedirects) {
-        response.resume();
+        response.discard();
         if (hops >= maxRedirects) {
           throw new Error(`Stopped after ${maxRedirects} redirects`);
         }
@@ -709,7 +1005,7 @@ export function createApiTransport(
       const stated: number = Number(response.headers['content-length']);
       return {
         status,
-        statusText: response.statusMessage ?? '',
+        statusText: response.statusText,
         headers: flatHeaders(response),
         body: read.body,
         sizeBytes: Number.isFinite(stated) && stated > 0 ? stated : read.body.byteLength,
@@ -718,6 +1014,7 @@ export function createApiTransport(
         redirected: wasRedirected,
         firstByteMs,
         unverified,
+        protocol: response.protocol,
       };
     }
   };

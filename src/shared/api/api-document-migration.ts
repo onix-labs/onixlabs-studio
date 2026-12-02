@@ -30,12 +30,12 @@ function migrateFolder(folder: ApiFolder): ApiFolder {
 }
 
 /**
- * Reads a request, dropping a certificate check or redirect limit that is not one.
+ * Reads a request, dropping a certificate check, redirect limit or HTTP/2 switch that is not one.
  * @param request The request as read.
  * @returns Returns the request.
  */
 function migrateRequest(request: ApiRequest): ApiRequest {
-  const { verifyTls, maxRedirects, ...rest } = request;
+  const { verifyTls, maxRedirects, allowHttp2, ...rest } = request;
   const limit: boolean =
     typeof maxRedirects === 'number' &&
     Number.isInteger(maxRedirects) &&
@@ -45,6 +45,7 @@ function migrateRequest(request: ApiRequest): ApiRequest {
     ...rest,
     ...(typeof verifyTls === 'boolean' ? { verifyTls } : {}),
     ...(limit ? { maxRedirects } : {}),
+    ...(typeof allowHttp2 === 'boolean' ? { allowHttp2 } : {}),
   };
 }
 
@@ -52,7 +53,7 @@ function migrateRequest(request: ApiRequest): ApiRequest {
  * Brings a document this build can read up to the version it writes.
  *
  * Version 1 is read unchanged: version 2 only added fields, all optional — a collection's TLS and
- * proxy, and a request's certificate check and redirect limit. A document newer than this build is not
+ * proxy, and a request's certificate check, redirect limit and HTTP/2 switch. A document newer than this build is not
  * passed here; the caller leaves it to the text editor, which is what an older build does with a
  * version 2 file.
  * @param document A document of this build's version or older, its shape already checked.

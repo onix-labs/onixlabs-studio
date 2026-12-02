@@ -246,6 +246,16 @@
                     (valueChange)="setVerifyChoice($event)"
                   />
                 </app-setting-row>
+                <app-setting-row [label]="tlsText.http2" [description]="tlsText.http2Description">
+                  <app-dropdown
+                    [ariaLabel]="tlsText.http2"
+                    [options]="http2Options"
+                    [value]="
+                      request.allowHttp2 === undefined ? '' : request.allowHttp2 ? 'on' : 'off'
+                    "
+                    (valueChange)="setHttp2Choice($event)"
+                  />
+                </app-setting-row>
               </div>
             }
           }
@@ -286,6 +296,14 @@
                 {{ response.timings.totalMs | number: '1.0-0' }} ms
               </span>
               <span class="request__metric">{{ formatSize(response.sizeBytes) }}</span>
+              @if (response.protocol) {
+                <span
+                  class="request__metric"
+                  data-testid="response-protocol"
+                  [title]="tlsText.protocolTitle"
+                  >{{ response.protocol }}</span
+                >
+              }
               @if (response.redirected) {
                 <span class="request__metric" [title]="response.finalUrl">redirected</span>
               }

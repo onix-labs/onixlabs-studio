@@ -342,6 +342,12 @@ export interface ApiRequest {
    * Self-Signed Certificates says.
    */
   readonly verifyTls?: boolean;
+
+  /**
+   * Gets whether this request may use HTTP/2 when an HTTPS server offers it, or undefined for what
+   * Allow HTTP/2 says.
+   */
+  readonly allowHttp2?: boolean;
 }
 
 /**
@@ -543,6 +549,11 @@ export interface ResolvedHttpRequest {
    * Gets the client certificates and extra authorities, or undefined for none.
    */
   readonly tls?: ResolvedTls;
+
+  /**
+   * Gets whether HTTP/2 is used when an HTTPS server offers it by ALPN, or undefined to allow it.
+   */
+  readonly allowHttp2?: boolean;
 }
 
 /**
@@ -635,6 +646,12 @@ export interface HttpResponse {
    * Accept Self-Signed Certificates.
    */
   readonly unverified?: boolean;
+
+  /**
+   * Gets the protocol the response came by: `HTTP/2`, `HTTP/1.1` or `HTTP/1.0`. Undefined in history
+   * kept by builds that didn't record it.
+   */
+  readonly protocol?: string;
 }
 
 /**

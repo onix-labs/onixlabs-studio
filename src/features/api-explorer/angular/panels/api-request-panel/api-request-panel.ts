@@ -276,7 +276,26 @@ export class ApiRequestPanel {
   ];
 
   /**
-   * Gets the texts of the TLS and redirect-limit rows, marked here because a binding can't be.
+   * Gets the choices for whether this request may use HTTP/2.
+   */
+  protected readonly http2Options: readonly DropdownOption[] = [
+    {
+      value: '',
+      label: $localize`:A request's use of HTTP/2 follows Allow HTTP/2 in Settings:As Settings Say`,
+    },
+    {
+      value: 'on',
+      label: $localize`:A request uses HTTP/2 when the server offers it:Allow`,
+    },
+    {
+      value: 'off',
+      label: $localize`:A request is always sent as HTTP/1.1, never HTTP/2:HTTP/1.1 Only`,
+    },
+  ];
+
+  /**
+   * Gets the texts of the TLS, redirect-limit and HTTP/2 rows, marked here because a binding can't
+   * be.
    */
   protected readonly tlsText: Readonly<
     Record<
@@ -285,7 +304,10 @@ export class ApiRequestPanel {
       | 'maxRedirects'
       | 'maxRedirectsDescription'
       | 'unverified'
-      | 'unverifiedTitle',
+      | 'unverifiedTitle'
+      | 'http2'
+      | 'http2Description'
+      | 'protocolTitle',
       string
     >
   > = {
@@ -295,6 +317,9 @@ export class ApiRequestPanel {
     maxRedirectsDescription: $localize`:Description of a request's redirect limit setting:The most redirects this request follows.`,
     unverified: $localize`:Mark on a response whose server certificate was not checked:certificate not verified`,
     unverifiedTitle: $localize`:Tooltip on the mark of a response whose server certificate was not checked:The server's certificate wasn't checked, by this request's Settings tab or by Accept Self-Signed Certificates in Settings.`,
+    http2: $localize`:Label of a request's setting that says whether it may use HTTP/2:HTTP/2`,
+    http2Description: $localize`:Description of a request's HTTP/2 setting:Whether this request uses HTTP/2 when an HTTPS server offers it.`,
+    protocolTitle: $localize`:Tooltip on the protocol shown in a response's summary, such as HTTP/2:The protocol the response came by`,
   };
 
   /**
@@ -641,6 +666,14 @@ export class ApiRequestPanel {
       this.tls.authorUnverified(this.panel().id);
     }
     this.update({ verifyTls: value === '' ? undefined : value === 'on' });
+  }
+
+  /**
+   * Sets whether this request may use HTTP/2.
+   * @param value The choice: `on`, `off`, or the empty string for the setting's.
+   */
+  protected setHttp2Choice(value: string): void {
+    this.update({ allowHttp2: value === '' ? undefined : value === 'on' });
   }
 
   /**

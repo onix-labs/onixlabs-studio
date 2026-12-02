@@ -33,6 +33,7 @@ interface PanelHandlers {
   prettyBody(response: HttpResponse): string;
   setTimeoutChoice(value: string): void;
   setRedirectChoice(value: string): void;
+  setHttp2Choice(value: string): void;
   statusTone(status: number): string;
   headerEntries(response: HttpResponse): readonly (readonly [string, string])[];
   bodyLanguage(kind: string): string;
@@ -284,6 +285,17 @@ describe('ApiRequestPanel', () => {
 
       panel.setRedirectChoice('');
       expect(panel.request()?.followRedirects).toBeUndefined();
+    });
+
+    it('http2Choice_blankMeansTheSetting_offMeansHttp11Only', () => {
+      panel.setHttp2Choice('off');
+      expect(panel.request()?.allowHttp2).toBe(false);
+
+      panel.setHttp2Choice('on');
+      expect(panel.request()?.allowHttp2).toBe(true);
+
+      panel.setHttp2Choice('');
+      expect(panel.request()?.allowHttp2).toBeUndefined();
     });
   });
 
