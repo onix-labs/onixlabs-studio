@@ -17,6 +17,21 @@ export interface SplitContext {
    * Gets the key the panes' sizes are remembered under, or null when they are not.
    */
   readonly sizesKey: Signal<string | null>;
+
+  /**
+   * Gets whether the split scrolls rather than squeezing its panes: none is made smaller than its minimum
+   * or than the size a divider gave it, and a divider sizes only the pane before it.
+   */
+  readonly scrolls: Signal<boolean>;
+
+  /**
+   * Determines whether a pane sized in pixels also takes the room left over, as the last pane shown does
+   * in a split that scrolls once every pane shown is sized in pixels, so the split is never left with an
+   * empty end.
+   * @param pane The pane.
+   * @returns Returns true when it does.
+   */
+  fills(pane: SplitPane): boolean;
 }
 
 /**

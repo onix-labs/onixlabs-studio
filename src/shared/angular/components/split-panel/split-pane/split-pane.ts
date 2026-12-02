@@ -102,7 +102,8 @@ export class SplitPane {
 
   /**
    * Gets the greatest size, in pixels, a pane sized in pixels may be given. It never exceeds half the
-   * window either way, so the rest of the split keeps its place. The minimum wins where they conflict.
+   * window either way, so the rest of the split keeps its place, unless the split scrolls. The minimum
+   * wins where they conflict.
    */
   public readonly maxSize: InputSignal<number> = input<number>(Number.POSITIVE_INFINITY);
 
@@ -164,6 +165,14 @@ export class SplitPane {
   protected readonly row: Signal<boolean> = computed((): boolean => this.context?.dir() !== 'col');
 
   /**
+   * Gets whether the split scrolls rather than squeezing the pane: a size in pixels is then kept whatever
+   * the room, and not held to half the window.
+   */
+  private readonly scrolls: Signal<boolean> = computed(
+    (): boolean => this.context?.scrolls() ?? false,
+  );
+
+  /**
    * Gets the minimum the pane carries, so the room there is cannot crush it, or null for none.
    */
   protected readonly minimum: Signal<number | null> = computed((): number | null =>
@@ -177,6 +186,9 @@ export class SplitPane {
   protected readonly maximum: Signal<string | null> = computed((): string | null => {
     if (!this.sized()) {
       return null;
+    }
+    if (this.scrolls()) {
+      return Number.isFinite(this.maxSize()) ? `${this.maxSize()}px` : null;
     }
     const half: string = this.row() ? '50vw' : '50vh';
     return Number.isFinite(this.maxSize()) ? `min(${this.maxSize()}px, ${half})` : half;
@@ -192,7 +204,7 @@ export class SplitPane {
     }
     const size: number | null = this.size();
     if (size !== null) {
-      return sizeFlex(size);
+      return this.sizedFlex(size);
     }
     const fraction: number | null = this.defaultFraction();
     return fraction !== null ? `0 1 ${fraction * 100}%` : shareFlex(this.share());
@@ -228,10 +240,13 @@ export class SplitPane {
 
   /**
    * Gets the greatest size, in pixels, a divider may drag the pane to: unbounded for one sized by
-   * share, which takes what the others leave.
+   * share, which takes what the others leave, and only its own maximum in a split that scrolls.
    * @returns Returns the limit.
    */
   public limit(): number {
+    if (this.scrolls()) {
+      return this.maxSize();
+    }
     if (!this.sized()) {
       return Number.POSITIVE_INFINITY;
     }
@@ -259,7 +274,7 @@ export class SplitPane {
    * @param size The size to show, in pixels.
    */
   public previewSize(size: number): void {
-    this.element.style.flex = sizeFlex(size);
+    this.element.style.flex = this.sizedFlex(size);
   }
 
   /**
@@ -290,6 +305,20 @@ export class SplitPane {
       this.sizes.set(key, paneId, rounded);
     }
     this.sizeChange.emit(rounded);
+  }
+
+  /**
+   * Builds the flex shorthand that sizes the pane in pixels. In a split that scrolls the pane keeps the
+   * size, and takes the room left over too when it is the one that fills; elsewhere it gives way when the
+   * split is too small for it.
+   * @param size The size in pixels.
+   * @returns Returns the shorthand.
+   */
+  private sizedFlex(size: number): string {
+    if (!this.scrolls()) {
+      return sizeFlex(size);
+    }
+    return `${this.context?.fills(this) === true ? 1 : 0} 0 ${size}px`;
   }
 
   /**

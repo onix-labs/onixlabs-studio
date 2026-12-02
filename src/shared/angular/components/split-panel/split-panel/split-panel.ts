@@ -40,6 +40,7 @@ import { SplitPane } from '../split-pane/split-pane';
   host: {
     '[class.split-panel--row]': "dir() === 'row'",
     '[class.split-panel--col]': "dir() === 'col'",
+    '[class.split-panel--scrolls]': 'scrolls()',
   },
 })
 export class SplitPanel implements SplitContext {
@@ -54,6 +55,13 @@ export class SplitPanel implements SplitContext {
    * remembers nothing.
    */
   public readonly sizesKey: InputSignal<string | null> = input<string | null>(null);
+
+  /**
+   * Gets whether the split scrolls rather than squeezing its panes (#1689). The panes sized by share
+   * share the room while it is enough for their minimums, and keep their minimums once it is not, the
+   * split scrolling to show them. A divider sizes the pane before it in pixels, which it then keeps.
+   */
+  public readonly scrolls: InputSignal<boolean> = input<boolean>(false);
 
   /**
    * Emits every pane's share, in order, when a divider between two panes sized by share is released.
@@ -85,4 +93,29 @@ export class SplitPanel implements SplitContext {
       (part: SplitPane | SplitDivider): part is SplitPane => part instanceof SplitPane,
     ),
   );
+
+  /**
+   * Gets the pane that takes the room left over in a split that scrolls, or null when one sized by share
+   * does.
+   */
+  private readonly filler: Signal<SplitPane | null> = computed((): SplitPane | null => {
+    if (!this.scrolls()) {
+      return null;
+    }
+    const shown: readonly SplitPane[] = this.panes().filter((pane: SplitPane): boolean =>
+      pane.visible(),
+    );
+    return shown.some((pane: SplitPane): boolean => !pane.sized())
+      ? null
+      : (shown[shown.length - 1] ?? null);
+  });
+
+  /**
+   * Determines whether a pane sized in pixels also takes the room left over.
+   * @param pane The pane.
+   * @returns Returns true when it does.
+   */
+  public fills(pane: SplitPane): boolean {
+    return this.filler() === pane;
+  }
 }

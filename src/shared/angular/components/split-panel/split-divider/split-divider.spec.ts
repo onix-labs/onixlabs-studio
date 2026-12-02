@@ -458,4 +458,117 @@ describe('SplitDivider', () => {
     // 800 pixels shared between two: 100 of them is a quarter of a share.
     expect(mixed.componentInstance.shares).toEqual([1, 1.25, 0.75]);
   });
+
+  describe('in a split that scrolls', () => {
+    @Component({
+      imports: [SplitPanel, SplitPane, SplitDivider],
+      template: `
+        <app-split-panel dir="row" [scrolls]="true" (sharesChange)="shares = shares + 1">
+          <app-split-pane [minSize]="400" [visible]="first()" (sizeChange)="sized.push($event)" />
+          <app-split-divider />
+          <app-split-pane [minSize]="400" [hostSize]="second()" />
+          <app-split-divider />
+          <app-split-pane [minSize]="400" [hostSize]="third()" />
+        </app-split-panel>
+      `,
+    })
+    class ScrollingHost {
+      public readonly first: WritableSignal<boolean> = signal<boolean>(true);
+      public readonly second: WritableSignal<number | null> = signal<number | null>(null);
+      public readonly third: WritableSignal<number | null> = signal<number | null>(null);
+      public readonly panes: Signal<readonly SplitPane[]> = viewChildren<SplitPane>(SplitPane);
+      public readonly sized: number[] = [];
+      public shares: number = 0;
+    }
+
+    let scrolling: ComponentFixture<ScrollingHost>;
+
+    /**
+     * Finds the split's rendered panes.
+     * @returns Returns the panes, in order.
+     */
+    function scrollingPanes(): readonly HTMLElement[] {
+      return [
+        ...(scrolling.nativeElement as HTMLElement).querySelectorAll<HTMLElement>('app-split-pane'),
+      ];
+    }
+
+    /**
+     * Drags a divider by an amount and releases it.
+     * @param index The divider's index.
+     * @param by How far, in pixels.
+     */
+    function dragScrolling(index: number, by: number): void {
+      const handle: HTMLElement = (
+        scrolling.nativeElement as HTMLElement
+      ).querySelectorAll<HTMLElement>('app-split-divider')[index];
+      handle.dispatchEvent(
+        new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: 0 }),
+      );
+      move(by);
+      release();
+      scrolling.detectChanges();
+    }
+
+    beforeEach(() => {
+      scrolling = TestBed.createComponent(ScrollingHost);
+      scrolling.detectChanges();
+      scrollingPanes().forEach((pane: HTMLElement): void => {
+        pane.getBoundingClientRect = (): DOMRect => new DOMRect(0, 0, 600, 500);
+      });
+    });
+
+    it('render_marksTheSplitAsOneThatScrolls', () => {
+      const split: HTMLElement = (scrolling.nativeElement as HTMLElement).querySelector(
+        'app-split-panel',
+      )!;
+
+      expect(split.classList.contains('split-panel--scrolls')).toBe(true);
+    });
+
+    it('drag_sizesThePaneBeforeItAloneInPixels', () => {
+      dragScrolling(0, 150);
+
+      expect(scrolling.componentInstance.sized).toEqual([750]);
+      expect(scrolling.componentInstance.panes()[0].size()).toBe(750);
+      expect(scrolling.componentInstance.panes()[1].size()).toBeNull();
+      expect(scrolling.componentInstance.shares).toBe(0);
+    });
+
+    it('drag_pastHalfTheWindow_isNotHeldToIt', () => {
+      dragScrolling(0, 5000);
+
+      expect(scrolling.componentInstance.panes()[0].size()).toBe(5600);
+    });
+
+    it('drag_pastTheMinimum_stopsAtIt', () => {
+      dragScrolling(0, -500);
+
+      expect(scrolling.componentInstance.panes()[0].size()).toBe(400);
+    });
+
+    it('render_whenSized_keepsItsSizeWhateverTheRoom', () => {
+      dragScrolling(0, 150);
+
+      expect(scrollingPanes()[0].style.flex).toBe('0 0 750px');
+      expect(scrollingPanes()[0].style.maxWidth).toBe('');
+    });
+
+    it('render_whenEveryPaneShownIsSized_letsTheLastFillTheRest', () => {
+      scrolling.componentInstance.first.set(false);
+      scrolling.componentInstance.second.set(500);
+      scrolling.componentInstance.third.set(450);
+      scrolling.detectChanges();
+
+      expect(scrollingPanes()[1].style.flex).toBe('0 0 500px');
+      expect(scrollingPanes()[2].style.flex).toBe('1 0 450px');
+    });
+
+    it('render_whileAPaneIsSizedByShare_letsNoSizedPaneFill', () => {
+      scrolling.componentInstance.third.set(450);
+      scrolling.detectChanges();
+
+      expect(scrollingPanes()[2].style.flex).toBe('0 0 450px');
+    });
+  });
 });
