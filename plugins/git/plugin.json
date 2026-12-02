@@ -19,7 +19,7 @@
         "priority": 100,
         "markers": [".git"],
         "metadataDirectories": [".git"],
-        "metadataSignals": ["HEAD", "*_HEAD", "index", "packed-refs", "refs/**"],
+        "metadataSignals": ["HEAD", "*_HEAD", "index", "packed-refs", "refs/**", "worktrees/**"],
         "capabilities": [
           "stagingArea",
           "stash",
