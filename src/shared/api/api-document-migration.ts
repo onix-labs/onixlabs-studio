@@ -53,9 +53,9 @@ function migrateRequest(request: ApiRequest): ApiRequest {
  * Brings a document this build can read up to the version it writes.
  *
  * Version 1 is read unchanged: version 2 only added fields, all optional — a collection's TLS and
- * proxy, and a request's certificate check, redirect limit and HTTP/2 switch. A document newer than this build is not
- * passed here; the caller leaves it to the text editor, which is what an older build does with a
- * version 2 file.
+ * proxy, and a request's certificate check, redirect limit and HTTP/2 switch. A document newer than
+ * this build is not passed here; the caller leaves it to the text editor, which is what an older
+ * build does with a version 2 file.
  * @param document A document of this build's version or older, its shape already checked.
  * @returns Returns the document at {@link API_DOCUMENT_VERSION}.
  */

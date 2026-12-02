@@ -1,7 +1,13 @@
 import { execFileSync } from 'node:child_process';
 import { rmSync } from 'node:fs';
-import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
+  createServer as createHttpServer,
+  type IncomingMessage,
+  type Server as HttpServer,
+  type ServerResponse,
+} from 'node:http';
+import {
+  constants as http2Constants,
   createSecureServer,
   type Http2SecureServer,
   type Http2ServerRequest,
@@ -18,6 +24,7 @@ import { readCertificateFile } from './api-client-tls';
 import {
   createApiTransport,
   http2Headers,
+  serverIdentity,
   type ApiTransport,
   type ProxyServices,
   type TransportRequest,
@@ -59,6 +66,7 @@ interface Visit {
   readonly headers: Readonly<Record<string, string | string[] | undefined>>;
   readonly body: string;
   readonly peer: string;
+  readonly servername: string | false | null | undefined;
 }
 
 /**
@@ -117,10 +125,57 @@ describe('http2Headers', () => {
   });
 });
 
+describe('http2Headers, refusing what HTTP/1.1 would', () => {
+  const url: URL = new URL('https://api.test/a');
+
+  it('http2Headers_refusesAHeaderNamedLikeAPseudoHeader', () => {
+    expect(() => http2Headers(url, 'GET', { ':method': 'DELETE' }, null)).toThrow(
+      /":method" can't be sent as a header/,
+    );
+    expect(() => http2Headers(url, 'GET', { ':path': '/admin' }, null)).toThrow(/HTTP\/2's own/);
+  });
+
+  it('http2Headers_refusesALineBreakInAValue', () => {
+    expect(() => http2Headers(url, 'GET', { 'X-A': 'one\r\nx-b: two' }, null)).toThrow(
+      /line break/,
+    );
+    expect(() => http2Headers(url, 'GET', { 'X-A': 'one\ntwo' }, null)).toThrow(/line break/);
+  });
+
+  it('http2Headers_joinsCookiesWithASemicolon_andDropsHttp2Settings', () => {
+    expect(
+      http2Headers(
+        url,
+        'GET',
+        { Cookie: 'a=1', cookie: 'b=2', 'HTTP2-Settings': 'AAMAAABkAAQAAP__' },
+        null,
+      ),
+    ).toEqual({
+      cookie: 'a=1; b=2',
+      ':method': 'GET',
+      ':scheme': 'https',
+      ':authority': 'api.test',
+      ':path': '/a',
+    });
+  });
+});
+
+describe('serverIdentity', () => {
+  it('serverIdentity_isATypedHostWithoutItsPort_elseTheUrls', () => {
+    expect(serverIdentity('127.0.0.1', { Host: 'api.test:8443' })).toBe('api.test');
+    expect(serverIdentity('127.0.0.1', { host: '[::1]:443' })).toBe('::1');
+    expect(serverIdentity('api.test', {})).toBe('api.test');
+    expect(serverIdentity('api.test', { host: '  ' })).toBe('api.test');
+    expect(serverIdentity('api.test', { host: 'bad host/' })).toBe('api.test');
+  });
+});
+
 describe.skipIf(!hasOpenssl(openssl))('createApiTransport over HTTP/2', () => {
   let pki: TestPki;
   let h2: Http2SecureServer;
   let h1: HttpsServer;
+  let plain: HttpServer;
+  let plainPort: number;
   let h2Port: number;
   let h1Port: number;
   let visits: Visit[];
@@ -190,7 +245,10 @@ describe.skipIf(!hasOpenssl(openssl))('createApiTransport over HTTP/2', () => {
       const peer: string = String(
         (request.socket as TLSSocket).getPeerCertificate?.()?.subject?.CN ?? '',
       );
+      const servername: string | false | null | undefined = (request.socket as TLSSocket)
+        .servername;
       visits.push({
+        servername,
         server,
         version: request.httpVersion,
         method: request.method ?? '',
@@ -213,6 +271,15 @@ describe.skipIf(!hasOpenssl(openssl))('createApiTransport over HTTP/2', () => {
         reply.write('a');
       } else if (path === '/hang') {
         // Never answers.
+      } else if (path === '/reset') {
+        // Part of a body of no stated length, then a reset where its end would be.
+        reply.writeHead(200);
+        reply.write('partial');
+        setTimeout((): void => {
+          (response as Http2ServerResponse).stream.close(http2Constants.NGHTTP2_CANCEL);
+        }, 20);
+      } else if (path === '/refuse') {
+        (response as Http2ServerResponse).stream.close(http2Constants.NGHTTP2_NO_ERROR);
       } else if (path === '/same') {
         reply.writeHead(302, { location: '/landed' });
         reply.end();
@@ -231,7 +298,7 @@ describe.skipIf(!hasOpenssl(openssl))('createApiTransport over HTTP/2', () => {
    * @param listener The server.
    * @returns Returns a promise resolving its port.
    */
-  async function listen(listener: Http2SecureServer | HttpsServer): Promise<number> {
+  async function listen(listener: Http2SecureServer | HttpsServer | HttpServer): Promise<number> {
     listener.on('connection', (socket: Socket): void => {
       sockets.add(socket);
     });
@@ -284,6 +351,10 @@ describe.skipIf(!hasOpenssl(openssl))('createApiTransport over HTTP/2', () => {
     });
     h2Port = await listen(h2);
     h1Port = await listen(h1);
+    plain = createHttpServer((request: IncomingMessage, response: ServerResponse) => {
+      answer('h1', request, response);
+    });
+    plainPort = await listen(plain);
   });
 
   beforeEach(() => {
@@ -302,8 +373,8 @@ describe.skipIf(!hasOpenssl(openssl))('createApiTransport over HTTP/2', () => {
       socket.destroy();
     }
     await Promise.all(
-      [h2, h1].map(
-        (listener: Http2SecureServer | HttpsServer): Promise<void> =>
+      [h2, h1, plain].map(
+        (listener: Http2SecureServer | HttpsServer | HttpServer): Promise<void> =>
           new Promise<void>((resolve: () => void): void => {
             listener.close((): void => resolve());
           }),
@@ -340,14 +411,107 @@ describe.skipIf(!hasOpenssl(openssl))('createApiTransport over HTTP/2', () => {
   });
 
   it('plainHttp_isNeverOfferedHttp2', async () => {
-    // No h2c: an http:// address goes as HTTP/1.1, so a TLS server can't even be reached that way.
-    await expect(send({ url: `http://localhost:${h2Port}/` })).rejects.toThrow();
+    // No h2c: an http:// address goes as HTTP/1.1.
+    const response: TransportResponse = await send({ url: `http://localhost:${plainPort}/` });
+
+    expect(response.protocol).toBe('HTTP/1.1');
+    expect(visits[0]).toMatchObject({ version: '1.1' });
+    expect(visits[0].headers).not.toHaveProperty('upgrade');
+    expect(visits[0].headers).not.toHaveProperty('http2-settings');
+  });
+
+  it('aResetMidBody_rejects_ratherThanPassingForTheWholeBody', async () => {
+    await expect(send({ url: `https://localhost:${h2Port}/reset` })).rejects.toThrow(
+      /reset the HTTP\/2 stream.*\(CANCEL\)/,
+    );
+  });
+
+  it('aStreamClosedBeforeAnyAnswer_rejects_ratherThanHanging', async () => {
+    await expect(send({ url: `https://localhost:${h2Port}/refuse` })).rejects.toThrow(
+      /closed the HTTP\/2 stream without answering/,
+    );
+  });
+
+  it('aHeaderNodeRefuses_rejects_andClosesTheSession', async () => {
+    await expect(send({ headers: { 'bad name': 'x' } })).rejects.toThrow();
+    await until((): boolean =>
+      sessions.every((session: Http2Session): boolean => session.closed || session.destroyed),
+    );
+  });
+
+  it('aHeaderNamedLikeAPseudoHeader_isRefused_beforeAnythingIsSent', async () => {
+    await expect(send({ headers: { ':path': '/admin' } })).rejects.toThrow(/HTTP\/2's own/);
+    expect(visits).toEqual([]);
+  });
+
+  it('aTypedHost_namesTheServer_andIsWhatItsCertificateIsCheckedAgainst', async () => {
+    // Overall: an address the certificate names, and a Host it names too.
+    for (const [port, allowHttp2] of [
+      [h2Port, true],
+      [h1Port, true],
+      [h2Port, false],
+    ] as const) {
+      visits = [];
+      const response: TransportResponse = await send({
+        url: `https://127.0.0.1:${port}/`,
+        headers: { Host: `localhost:${port}` },
+        allowHttp2,
+      });
+
+      expect(response.status).toBe(200);
+      expect(visits[0].servername).toBe('localhost');
+    }
+  });
+
+  it('aTypedHostTheCertificateDoesntName_failsVerification', async () => {
+    for (const [port, allowHttp2] of [
+      [h2Port, true],
+      [h1Port, true],
+      [h2Port, false],
+    ] as const) {
+      await expect(
+        send({ url: `https://localhost:${port}/`, headers: { Host: 'wrong.test' }, allowHttp2 }),
+      ).rejects.toThrow(/wrong\.test|altnames/i);
+    }
+  });
+
+  it('aHostTheCertificateDoesntName_failsVerificationOverHttp2', async () => {
+    const proxy: TestProxy<HttpProxyVisit> = await startHttpProxy({ forwardTo: h2Port });
+    proxies.push(proxy);
+
+    await expect(
+      send(
+        { url: 'https://api.invalid/' },
+        { mode: 'custom', address: `http://127.0.0.1:${proxy.port}`, bypass: '' },
+      ),
+    ).rejects.toThrow(/api\.invalid|altnames/i);
+  });
+
+  it('anIpAddressThroughATunnel_isCheckedAgainstTheAddress_notTheProxysName', async () => {
+    // The proxy is called localhost, which the server's certificate names; the address isn't.
+    const proxy: TestProxy<HttpProxyVisit> = await startHttpProxy({ forwardTo: h2Port });
+    proxies.push(proxy);
+
+    for (const allowHttp2 of [true, false]) {
+      await expect(
+        send(
+          { url: 'https://10.0.0.1/', allowHttp2 },
+          { mode: 'custom', address: `http://localhost:${proxy.port}`, bypass: '' },
+        ),
+      ).rejects.toThrow(/10\.0\.0\.1|altnames/i);
+    }
+    expect(proxy.visits.map((visit: HttpProxyVisit): string => visit.target)).toEqual([
+      '10.0.0.1:443',
+      '10.0.0.1:443',
+    ]);
   });
 
   it('translatesTheHeaders_andPostsTheBody', async () => {
     const response: TransportResponse = await send({
       method: 'POST',
       url: `https://localhost:${h2Port}/echo`,
+      // The certificate doesn't name the Host below, which the check would now go by.
+      verifyTls: false,
       headers: {
         Host: 'custom.test',
         Connection: 'keep-alive',

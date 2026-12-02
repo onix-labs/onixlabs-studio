@@ -17,8 +17,8 @@ import {
 import { request as httpsRequest } from 'node:https';
 import { isIP, type Socket } from 'node:net';
 import type { Readable } from 'node:stream';
-import type { ConnectionOptions, TLSSocket } from 'node:tls';
-import { connect as tlsConnect } from 'node:tls';
+import type { ConnectionOptions, PeerCertificate, TLSSocket } from 'node:tls';
+import { checkServerIdentity, connect as tlsConnect } from 'node:tls';
 import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib';
 import type { ApiProxy, ApiSelfSignedPolicy, ResolvedTls } from '@shared/api/api-client-types';
 import { formatProxyAddress, proxyCredentialKey } from '@shared/api/api-proxy';
@@ -83,6 +83,7 @@ const ALPN_PROTOCOLS: readonly string[] = ['h2', 'http/1.1'];
 const CONNECTION_HEADERS: ReadonlySet<string> = new Set<string>([
   'connection',
   'host',
+  'http2-settings',
   'keep-alive',
   'proxy-connection',
   'transfer-encoding',
@@ -394,6 +395,13 @@ interface HopResponse {
   readonly body: Readable;
 
   /**
+   * Gets why the body ended early, when the server reset its stream (HTTP/2) rather than finishing
+   * it; null when it finished.
+   * @returns Returns the error, or null.
+   */
+  cutShort(): Error | null;
+
+  /**
    * Throws the body away, as a redirect's is.
    */
   discard(): void;
@@ -466,6 +474,7 @@ function fromHttp1(response: IncomingMessage): HopResponse {
     statusText: response.statusMessage ?? '',
     headers: response.headers,
     body: response,
+    cutShort: (): null => null,
     discard: (): void => {
       response.resume();
     },
@@ -478,12 +487,14 @@ function fromHttp1(response: IncomingMessage): HopResponse {
 /**
  * Translates a hop's headers into HTTP/2's: names in lower case, the connection's own left out, the
  * `Host` (the user's, if they set one) as `:authority`, and a body's length stated as HTTP/1.1 states
- * it.
+ * it. A header can't pass for a pseudo-header or carry a line break, so what reaches the server is
+ * what the request shows.
  * @param url The hop's URL.
  * @param method The method.
  * @param headers The headers, as they would go over HTTP/1.1.
  * @param body The body, or null for none.
- * @returns Returns the headers, pseudo-headers first.
+ * @returns Returns the headers.
+ * @throws {Error} When a header's name starts with a colon, or its value has a line break in it.
  */
 export function http2Headers(
   url: URL,
@@ -498,7 +509,16 @@ export function http2Headers(
     if (value === undefined) {
       continue;
     }
-    const text: string = Array.isArray(value) ? value.join(', ') : String(value);
+    if (key.startsWith(':')) {
+      throw new Error(
+        `"${name}" can't be sent as a header: names starting with ":" are HTTP/2's own`,
+      );
+    }
+    const separator: string = key === 'cookie' ? '; ' : ', ';
+    const text: string = Array.isArray(value) ? value.join(separator) : String(value);
+    if (/[\r\n]/.test(text)) {
+      throw new Error(`The ${name} header's value has a line break in it`);
+    }
     if (key === 'host') {
       authority = text;
     } else if (key === 'te') {
@@ -507,19 +527,86 @@ export function http2Headers(
         fields['te'] = 'trailers';
       }
     } else if (!CONNECTION_HEADERS.has(key)) {
-      fields[key] = key in fields ? `${fields[key]}, ${text}` : text;
+      fields[key] = key in fields ? `${fields[key]}${separator}${text}` : text;
     }
   }
   if (body !== null && !('content-length' in fields)) {
     fields['content-length'] = String(Buffer.byteLength(body));
   }
+  // Last, so nothing above can stand in for them.
   return {
+    ...fields,
     ':method': method,
     ':scheme': 'https',
     ':authority': authority,
     ':path': `${url.pathname}${url.search}`,
-    ...fields,
   };
+}
+
+/**
+ * Finds the name a server's certificate is checked against, as Node's HTTPS client does: the host of
+ * a `Host` header the user typed, else the URL's.
+ * @param hostname The URL's host name, without brackets.
+ * @param headers The hop's headers.
+ * @returns Returns the name, without a port or brackets.
+ */
+export function serverIdentity(hostname: string, headers: OutgoingHttpHeaders): string {
+  const typed: OutgoingHttpHeaders[string] = Object.entries(headers).find(
+    ([name]: [string, OutgoingHttpHeaders[string]]): boolean => name.toLowerCase() === 'host',
+  )?.[1];
+  if (typeof typed !== 'string' || typed.trim() === '') {
+    return hostname;
+  }
+  try {
+    return new URL(`https://${typed.trim()}`).hostname.replace(/^\[|\]$/g, '');
+  } catch {
+    return hostname;
+  }
+}
+
+/**
+ * Builds the TLS options that name a server and check its certificate against that name, wherever
+ * the connection goes: through a tunnel, Node would otherwise check it against the proxy's name.
+ * @param identity The name.
+ * @returns Returns the options.
+ */
+function identifiedAs(
+  identity: string,
+): Pick<ConnectionOptions, 'servername' | 'checkServerIdentity'> {
+  return {
+    ...(isIP(identity) === 0 ? { servername: identity } : {}),
+    checkServerIdentity: (_host: string, certificate: PeerCertificate): Error | undefined =>
+      checkServerIdentity(identity, certificate),
+  };
+}
+
+/**
+ * The names of HTTP/2's error codes (RFC 9113 §7), by code.
+ */
+const HTTP2_ERROR_NAMES: readonly string[] = [
+  'NO_ERROR',
+  'PROTOCOL_ERROR',
+  'INTERNAL_ERROR',
+  'FLOW_CONTROL_ERROR',
+  'SETTINGS_TIMEOUT',
+  'STREAM_CLOSED',
+  'FRAME_SIZE_ERROR',
+  'REFUSED_STREAM',
+  'CANCEL',
+  'COMPRESSION_ERROR',
+  'CONNECT_ERROR',
+  'ENHANCE_YOUR_CALM',
+  'INADEQUATE_SECURITY',
+  'HTTP_1_1_REQUIRED',
+];
+
+/**
+ * Names an HTTP/2 error code, for a message.
+ * @param code The code.
+ * @returns Returns its name, such as `CANCEL`, or the number for one the RFC doesn't name.
+ */
+function http2CodeName(code: number): string {
+  return HTTP2_ERROR_NAMES[code] ?? String(code);
 }
 
 /**
@@ -570,14 +657,32 @@ function exchangeHttp2(
       const session: ClientHttp2Session = http2Connect(hop.url.origin, {
         createConnection: (): TLSSocket => socket,
       });
-      const stream: ClientHttp2Stream = session.request(
-        http2Headers(hop.url, hop.method, headers, hop.body),
-        { endStream: hop.body === null },
-      );
+      let stream: ClientHttp2Stream;
+      try {
+        stream = session.request(http2Headers(hop.url, hop.method, headers, hop.body), {
+          endStream: hop.body === null,
+        });
+      } catch (error: unknown) {
+        // A header Node refuses throws here, before there's a stream to close the session with.
+        session.destroy();
+        socket.destroy();
+        reject(error instanceof Error ? error : new Error(String(error)));
+        return;
+      }
+      let answered: boolean = false;
       // No other stream will be opened: the session ends once this one has. (Closing it any sooner
       // can refuse the stream before the server has heard of it.)
       stream.once('close', (): void => {
         session.close();
+        if (!answered) {
+          // Reset, even with NO_ERROR, or refused by a GOAWAY, before any answer: without this the
+          // send would wait for its timeout, or for good.
+          reject(
+            new Error(
+              `The server closed the HTTP/2 stream without answering (${http2CodeName(stream.rstCode ?? http2Constants.NGHTTP2_NO_ERROR)})`,
+            ),
+          );
+        }
       });
       const destroy: (error?: Error) => void = (error?: Error): void => {
         stream.destroy(error);
@@ -598,6 +703,7 @@ function exchangeHttp2(
         { once: true },
       );
       stream.once('response', (head: IncomingHttpHeaders & IncomingHttpStatusHeader): void => {
+        answered = true;
         const status: number = Number(head[':status']);
         const fields: IncomingHttpHeaders = {};
         for (const [name, value] of Object.entries(head)) {
@@ -611,6 +717,12 @@ function exchangeHttp2(
           statusText: STATUS_CODES[status] ?? '',
           headers: fields,
           body: stream,
+          cutShort: (): Error | null =>
+            stream.rstCode === undefined || stream.rstCode === http2Constants.NGHTTP2_NO_ERROR
+              ? null
+              : new Error(
+                  `The server reset the HTTP/2 stream before the body ended (${http2CodeName(stream.rstCode)})`,
+                ),
           discard: (): void => {
             stream.close(http2Constants.NGHTTP2_CANCEL);
           },
@@ -691,13 +803,20 @@ async function sendHop(
   // A listener added below hears nothing of an abort that has already happened, which is what one
   // landing between redirect hops, or before the send began, would be.
   signal.throwIfAborted();
-  const servername: Pick<ConnectionOptions, 'servername'> =
-    isIP(hostname) === 0 ? { servername: hostname } : {};
+  // Through a tunnel the server is the URL's host, whatever the proxy is called.
+  const target: Pick<ConnectionOptions, 'servername' | 'checkServerIdentity'> =
+    identifiedAs(hostname);
   const negotiated: boolean = secure && hop.http2;
   if (route === null) {
+    // Directly, a Host the user typed names the server, as Node's HTTPS client has it name it.
     return negotiated
       ? exchangeNegotiated(
-          { ...(tls as ConnectionOptions), host: hostname, port, ...servername },
+          {
+            ...(tls as ConnectionOptions),
+            host: hostname,
+            port,
+            ...identifiedAs(serverIdentity(hostname, stripped.headers)),
+          },
           hop,
           options,
           signal,
@@ -707,7 +826,7 @@ async function sendHop(
   const { endpoint } = route;
   const label: string = formatProxyAddress(endpoint);
   const toServer: (socket: Socket) => Socket = (socket: Socket): Socket =>
-    secure ? tlsConnect({ ...(tls as ConnectionOptions), ...servername, socket }) : socket;
+    secure ? tlsConnect({ ...(tls as ConnectionOptions), ...target, socket }) : socket;
   const socks: boolean = endpoint.scheme === 'socks5' || endpoint.scheme === 'socks5h';
   // A password is the proxy's: one the user typed as a header is used only when none is kept.
   const authorization: string | null = socks
@@ -762,7 +881,7 @@ async function sendHop(
   }
   if (carried !== null && negotiated) {
     return exchangeNegotiated(
-      { ...(tls as ConnectionOptions), ...servername, socket: carried },
+      { ...(tls as ConnectionOptions), ...target, socket: carried },
       hop,
       options,
       signal,
@@ -835,7 +954,15 @@ function readBody(
           response.destroy();
         }
       });
-      stream.once('end', (): void => resolve({ body: Buffer.concat(chunks), truncated: false }));
+      stream.once('end', (): void => {
+        // A stream the server reset ends like one it finished; only its reset code tells them apart.
+        const cut: Error | null = response.cutShort();
+        if (cut === null) {
+          resolve({ body: Buffer.concat(chunks), truncated: false });
+        } else {
+          reject(cut);
+        }
+      });
       stream.once('error', reject);
       // A decompressor is not told when the connection under it is lost, and would wait for good.
       response.body.once('error', reject);

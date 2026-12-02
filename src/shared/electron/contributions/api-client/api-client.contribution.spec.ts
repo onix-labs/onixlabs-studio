@@ -336,6 +336,10 @@ describe('ApiClientContribution', () => {
 
     await send(request({ allowHttp2: false }));
     expect(sent?.allowHttp2).toBe(false);
+
+    // Only a boolean false turns it off.
+    await send(request({ allowHttp2: 0 as unknown as boolean }));
+    expect(sent?.allowHttp2).toBe(true);
   });
 
   it('send_saysWhichProtocolTheResponseCameBy', async () => {

@@ -357,7 +357,8 @@ export class ApiClientContribution implements MainContribution {
           ? {}
           : { maxRedirects: redirectLimit(request.maxRedirects) }),
         ...(request.tls === undefined ? {} : { tls: request.tls }),
-        allowHttp2: request.allowHttp2 ?? true,
+        // Only a plain `false` turns HTTP/2 off: anything else the renderer sent leaves it allowed.
+        allowHttp2: request.allowHttp2 !== false,
         proxy: request.proxy ?? { mode: 'none', address: '', bypass: '' },
         signal: controller.signal,
       });
