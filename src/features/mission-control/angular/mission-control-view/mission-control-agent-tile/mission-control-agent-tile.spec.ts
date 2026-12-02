@@ -101,6 +101,26 @@ describe('MissionControlAgentTile', () => {
     expect(state.focusWithin()).toBe('host-1');
   });
 
+  it('focus_movingToItsHeaderInTheGroupsTitleBar_isNotLeaving', () => {
+    const { fixture, state } = setUp();
+    const group: HTMLElement = document.createElement('app-dock-tab-group');
+    const header: HTMLElement = document.createElement('button');
+    group.append(header, fixture.nativeElement as HTMLElement);
+    document.body.appendChild(group);
+    fixture.detectChanges();
+    TestBed.tick();
+
+    (fixture.nativeElement as HTMLElement).dispatchEvent(
+      new FocusEvent('focusin', { bubbles: true }),
+    );
+    (fixture.nativeElement as HTMLElement).dispatchEvent(
+      new FocusEvent('focusout', { bubbles: true, relatedTarget: header }),
+    );
+
+    expect(state.focusWithin()).toBe('host-1');
+    group.remove();
+  });
+
   it('destroyed_withFocusInIt_reportsFocusGone', () => {
     const { fixture, state } = setUp();
     (fixture.nativeElement as HTMLElement).dispatchEvent(

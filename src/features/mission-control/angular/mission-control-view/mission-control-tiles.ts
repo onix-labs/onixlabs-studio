@@ -29,6 +29,16 @@ export class MissionControlTiles {
   private readonly elements: Map<string, HTMLElement> = new Map<string, HTMLElement>();
 
   /**
+   * Holds the row a reveal made room in past its last group, or null when none has.
+   */
+  private roomRow: HTMLElement | null = null;
+
+  /**
+   * Holds the observer that takes that room away once the row is resized, or null when none watches.
+   */
+  private roomObserver: ResizeObserver | null = null;
+
+  /**
    * Registers a host's tile element, returning a function that unregisters it. A later registration for
    * the same id wins; the unregister is a no-op if the entry has already been replaced.
    * @param id The host id the tile mirrors.
@@ -67,8 +77,44 @@ export class MissionControlTiles {
     const padding: number = Number.parseFloat(row.style.paddingInlineEnd) || 0;
     const content: number = row.scrollWidth - padding;
     const room: number = Math.max(0, row.clientWidth - (content - offset));
-    row.style.paddingInlineEnd = content > row.clientWidth && room > 0 ? `${room}px` : '';
+    this.clearRoom();
+    if (content > row.clientWidth && room > 0) {
+      row.style.paddingInlineEnd = `${room}px`;
+      this.watchRoom(row);
+    }
     row.scrollTo({ left: offset, behavior: 'smooth' });
+  }
+
+  /**
+   * Takes away the room a reveal made past the last group, which suits only the row it was made for: once
+   * the groups or the scroll mode change, or the row is resized, it would leave a blank end the groups no
+   * longer share.
+   */
+  public clearRoom(): void {
+    this.roomObserver?.disconnect();
+    this.roomObserver = null;
+    if (this.roomRow !== null) {
+      this.roomRow.style.paddingInlineEnd = '';
+      this.roomRow = null;
+    }
+  }
+
+  /**
+   * Takes the room away again once the row it was made in is resized.
+   * @param row The row.
+   */
+  private watchRoom(row: HTMLElement): void {
+    this.roomRow = row;
+    if (typeof ResizeObserver === 'undefined') {
+      return;
+    }
+    const width: number = row.clientWidth;
+    this.roomObserver = new ResizeObserver((): void => {
+      if (row.clientWidth !== width) {
+        this.clearRoom();
+      }
+    });
+    this.roomObserver.observe(row);
   }
 
   /**

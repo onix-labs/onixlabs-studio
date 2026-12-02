@@ -95,6 +95,13 @@ export class SplitPane {
   public readonly hostSize: InputSignal<number | null> = input<number | null>(null);
 
   /**
+   * Gets whether the host keeps the pane's size even while {@link hostSize} is null, which then means the
+   * pane takes a share: a divider reports the size it gives the pane and keeps none of its own, so when the
+   * host takes the size away the pane takes its share again.
+   */
+  public readonly hosted: InputSignal<boolean> = input<boolean>(false);
+
+  /**
    * Gets the least size, in pixels, the pane may be given along the split's axis, by a divider or by
    * the room there is.
    */
@@ -149,7 +156,7 @@ export class SplitPane {
    * Gets the pane's size in pixels, or null while its share sizes it.
    */
   public readonly size: Signal<number | null> = computed(
-    (): number | null => this.hostSize() ?? this.opened(),
+    (): number | null => this.hostSize() ?? (this.hosted() ? null : this.opened()),
   );
 
   /**
@@ -290,7 +297,7 @@ export class SplitPane {
    */
   public commitSize(size: number): void {
     const rounded: number = Math.round(size);
-    if (this.hostSize() !== null) {
+    if (this.hostSize() !== null || this.hosted()) {
       // The host may give back the size already bound, which would leave the preview's fraction behind.
       this.clearPreview();
       this.sizeChange.emit(rounded);

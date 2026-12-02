@@ -105,6 +105,11 @@ test.describe('Mission Control lanes', () => {
       .click();
     await expect(lanes(page)).toHaveCount(3);
     await expect.poll(() => laneWidths(page)).toEqual([520, 400, 400]);
+
+    // Reset Widths forgets it, and the lane takes its share again.
+    await (await ribbonButton(page, 'Reset Widths')).click();
+    await page.keyboard.press('Escape');
+    await expect.poll(() => laneWidths(page)).toEqual([400, 400, 400]);
   });
 
   test('anAgentsGroup_cannotBeDragged', async ({ page }) => {

@@ -1,4 +1,5 @@
 import {
+  afterNextRender,
   ChangeDetectionStrategy,
   Component,
   computed,
@@ -183,23 +184,35 @@ export class MissionControlAgentTile {
     const destroyRef: DestroyRef = inject(DestroyRef);
     destroyRef.onDestroy(unregister);
 
-    // Report whether focus rests inside this tile, so the agent the user is working in is spared by Hide
-    // Empty (see MissionControlState.hides). `focusin`/`focusout` bubble from the descendants; on the way
-    // out, only clear it when focus is genuinely leaving the tile rather than moving between its own
-    // children.
+    // Report whether focus rests inside this agent's group, so the agent the user is working in is spared
+    // by Hide Empty (see MissionControlState.hides). The whole group counts, not only this tile: its
+    // header's buttons are in the group's title bar, and pressing one must not count as leaving.
+    // `focusin`/`focusout` bubble from the descendants; on the way out, only clear it when focus is
+    // genuinely leaving the group rather than moving between its own parts. The group is known once the
+    // tile is in it.
+    let area: HTMLElement = element;
     const onFocusIn: () => void = (): void =>
       this.missionControl.setFocusWithin(this.host.id, true);
     const onFocusOut: (event: FocusEvent) => void = (event: FocusEvent): void => {
       const next: EventTarget | null = event.relatedTarget;
-      if (!(next instanceof Node) || !element.contains(next)) {
+      if (!(next instanceof Node) || !area.contains(next)) {
         this.missionControl.setFocusWithin(this.host.id, false);
       }
     };
-    element.addEventListener('focusin', onFocusIn);
-    element.addEventListener('focusout', onFocusOut);
+    const listen: (target: HTMLElement) => void = (target: HTMLElement): void => {
+      area.removeEventListener('focusin', onFocusIn);
+      area.removeEventListener('focusout', onFocusOut);
+      area = target;
+      area.addEventListener('focusin', onFocusIn);
+      area.addEventListener('focusout', onFocusOut);
+    };
+    listen(element);
+    afterNextRender((): void =>
+      listen(element.closest<HTMLElement>('app-dock-tab-group') ?? element),
+    );
     destroyRef.onDestroy((): void => {
-      element.removeEventListener('focusin', onFocusIn);
-      element.removeEventListener('focusout', onFocusOut);
+      area.removeEventListener('focusin', onFocusIn);
+      area.removeEventListener('focusout', onFocusOut);
       this.missionControl.setFocusWithin(this.host.id, false);
     });
 

@@ -32,6 +32,7 @@
           [resizable]="!isStrip(child)"
           [lockedSize]="lockedSize(child, node)"
           [hostSize]="size?.size ?? null"
+          [hosted]="node.lanes === true"
           [maxSize]="size?.max ?? Infinity"
           (sizeChange)="dockState.setNodeSize(child.id, $event)"
           [style.min-inline-size.px]="paneMinimum(child)?.inline ?? null"

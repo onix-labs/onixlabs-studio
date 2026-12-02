@@ -564,6 +564,48 @@ describe('SplitDivider', () => {
       expect(scrollingPanes()[2].style.flex).toBe('1 0 450px');
     });
 
+    it('drag_ofAPaneItsHostSizes_keepsNoSizeOfItsOwn_soTakingTheSizeAwayRestoresItsShare', () => {
+      @Component({
+        imports: [SplitPanel, SplitPane, SplitDivider],
+        template: `
+          <app-split-panel dir="row" [scrolls]="true">
+            <app-split-pane
+              [minSize]="400"
+              [hosted]="true"
+              [hostSize]="size()"
+              (sizeChange)="size.set($event)"
+            />
+            <app-split-divider />
+            <app-split-pane [minSize]="400" />
+          </app-split-panel>
+        `,
+      })
+      class HostedHost {
+        public readonly size: WritableSignal<number | null> = signal<number | null>(null);
+        public readonly panes: Signal<readonly SplitPane[]> = viewChildren<SplitPane>(SplitPane);
+      }
+      const hosted: ComponentFixture<HostedHost> = TestBed.createComponent(HostedHost);
+      hosted.detectChanges();
+      const element: HTMLElement = hosted.nativeElement as HTMLElement;
+      element.querySelector<HTMLElement>('app-split-pane')!.getBoundingClientRect = (): DOMRect =>
+        new DOMRect(0, 0, 600, 500);
+
+      element
+        .querySelector('app-split-divider')!
+        .dispatchEvent(
+          new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: 0 }),
+        );
+      move(100);
+      release();
+      hosted.detectChanges();
+      expect(hosted.componentInstance.panes()[0].size()).toBe(700);
+
+      hosted.componentInstance.size.set(null);
+      hosted.detectChanges();
+
+      expect(hosted.componentInstance.panes()[0].size()).toBeNull();
+    });
+
     it('render_whileAPaneIsSizedByShare_letsNoSizedPaneFill', () => {
       scrolling.componentInstance.third.set(450);
       scrolling.detectChanges();

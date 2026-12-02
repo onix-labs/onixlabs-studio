@@ -3,6 +3,7 @@ import {
   ChangeDetectionStrategy,
   Component,
   computed,
+  DestroyRef,
   effect,
   inject,
   Injector,
@@ -14,6 +15,7 @@ import {
   untracked,
 } from '@angular/core';
 import { Log } from '@shared/angular/services/log/log';
+import { Settings } from '@shared/angular/services/settings/settings';
 import {
   createViewInjectorRegistrar,
   ViewInjectorRegistrar,
@@ -98,6 +100,16 @@ export class MissionControlView implements OnInit {
    * Holds the view's dock, whose lanes follow the agents shown.
    */
   private readonly dockState: DockState = inject(DockState);
+
+  /**
+   * Holds the view-scoped registry that scrolls an agent's group into view, and the room it makes to.
+   */
+  private readonly tiles: MissionControlTiles = inject(MissionControlTiles);
+
+  /**
+   * Holds the settings, for the scroll mode a reveal follows.
+   */
+  private readonly settings: Settings = inject(Settings);
 
   /**
    * Holds the view's injector, the parent of each agent's per-host injector.
@@ -226,6 +238,13 @@ export class MissionControlView implements OnInit {
       const row: SplitNode | null = findLanes(this.dockState.layout());
       untracked((): void => this.rememberWidths(row));
     });
+    // Room made past the last group to align one to the left suits only the row it was made for.
+    effect((): void => {
+      this.lanes();
+      this.settings.missionControlTileScrollMode();
+      untracked((): void => this.tiles.clearRoom());
+    });
+    inject(DestroyRef).onDestroy((): void => this.tiles.clearRoom());
   }
 
   /**
