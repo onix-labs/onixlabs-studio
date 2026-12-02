@@ -14,7 +14,24 @@ import {
   TlsConnectionOptions,
   TlsMaterial,
 } from './api-client-tls';
-import { hasOpenssl, makeTestPki, pkiFile, TEST_PASSPHRASE, TestPki } from './test-pki.testing';
+import {
+  hasOpenssl,
+  makeTestPki,
+  pkiFile,
+  RunOpenssl,
+  TEST_PASSPHRASE,
+  TestPki,
+} from './test-pki.testing';
+
+/**
+ * Runs `openssl` for the test certificates. Here, in the spec, because only specs and the launcher
+ * may start programs in the main process's source (#1504).
+ * @param args The arguments.
+ * @param folder The folder to run it in.
+ */
+const openssl: RunOpenssl = (args: readonly string[], folder: string): void => {
+  execFileSync('openssl', args, { cwd: folder, stdio: 'ignore' });
+};
 
 /**
  * A certificate source over a map of files, counting what it reads.
@@ -127,7 +144,7 @@ describe('TlsMaterial.optionsFor', () => {
   });
 });
 
-describe.skipIf(!hasOpenssl())('TlsMaterial with real certificates', () => {
+describe.skipIf(!hasOpenssl(openssl))('TlsMaterial with real certificates', () => {
   let pki: TestPki;
 
   /**
@@ -163,7 +180,7 @@ describe.skipIf(!hasOpenssl())('TlsMaterial with real certificates', () => {
   }
 
   beforeAll(() => {
-    pki = makeTestPki();
+    pki = makeTestPki(openssl);
   });
 
   afterAll(() => {

@@ -1,4 +1,3 @@
-import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -55,12 +54,21 @@ export interface TestPki {
 }
 
 /**
+ * Runs `openssl` with some arguments in a folder, throwing when it fails.
+ *
+ * Handed in by the spec rather than started here: only the launcher (`process/launch.ts`) and specs
+ * may start programs in the main process's source (#1504), and this file is neither.
+ */
+export type RunOpenssl = (args: readonly string[], folder: string) => void;
+
+/**
  * Determines whether the `openssl` command is there to make a {@link TestPki} with.
+ * @param openssl Runs `openssl`.
  * @returns Returns true when it is.
  */
-export function hasOpenssl(): boolean {
+export function hasOpenssl(openssl: RunOpenssl): boolean {
   try {
-    execFileSync('openssl', ['version'], { stdio: 'ignore' });
+    openssl(['version'], tmpdir());
     return true;
   } catch {
     return false;
@@ -69,13 +77,14 @@ export function hasOpenssl(): boolean {
 
 /**
  * Makes a certificate authority, a server certificate and a client certificate with `openssl`.
+ * @param run Runs `openssl`.
  * @returns Returns the files.
  */
-export function makeTestPki(): TestPki {
+export function makeTestPki(run: RunOpenssl): TestPki {
   const folder: string = mkdtempSync(join(tmpdir(), 'studio-test-pki-'));
   const at: (name: string) => string = (name: string): string => join(folder, name);
   const openssl: (...args: readonly string[]) => void = (...args: readonly string[]): void => {
-    execFileSync('openssl', args, { cwd: folder, stdio: 'ignore' });
+    run(args, folder);
   };
   const sign: (name: string, subject: string, extensions: string) => void = (
     name: string,

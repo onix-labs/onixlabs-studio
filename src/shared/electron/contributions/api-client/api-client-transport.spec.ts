@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { rmSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { createServer as createHttpsServer, type Server as HttpsServer } from 'node:https';
@@ -7,7 +8,7 @@ import { gzipSync } from 'node:zlib';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { ApiProxy } from '@shared/api/api-client-types';
 import { readCertificateFile } from './api-client-tls';
-import { hasOpenssl, makeTestPki, pkiFile, TestPki } from './test-pki.testing';
+import { hasOpenssl, makeTestPki, pkiFile, RunOpenssl, TestPki } from './test-pki.testing';
 import {
   createApiTransport,
   isBypassed,
@@ -20,6 +21,16 @@ import {
   type TransportRequest,
   type TransportResponse,
 } from './api-client-transport';
+
+/**
+ * Runs `openssl` for the test certificates. Here, in the spec, because only specs and the launcher
+ * may start programs in the main process's source (#1504).
+ * @param args The arguments.
+ * @param folder The folder to run it in.
+ */
+const openssl: RunOpenssl = (args: readonly string[], folder: string): void => {
+  execFileSync('openssl', args, { cwd: folder, stdio: 'ignore' });
+};
 
 /**
  * Describes what a redirect carries over.
@@ -509,7 +520,7 @@ describe('shouldVerify', () => {
   });
 });
 
-describe.skipIf(!hasOpenssl())('createApiTransport against a mutual TLS fixture', () => {
+describe.skipIf(!hasOpenssl(openssl))('createApiTransport against a mutual TLS fixture', () => {
   let pki: TestPki;
   let server: HttpsServer;
   let origin: string;
@@ -539,7 +550,7 @@ describe.skipIf(!hasOpenssl())('createApiTransport against a mutual TLS fixture'
   }
 
   beforeAll(async () => {
-    pki = makeTestPki();
+    pki = makeTestPki(openssl);
     // The server asks for a certificate signed by the test authority, and refuses a connection without.
     server = createHttpsServer(
       {
