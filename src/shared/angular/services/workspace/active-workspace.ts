@@ -219,8 +219,7 @@ export interface WorkspaceWellHandlers {
  */
 export interface WorkspaceWell extends WorkspaceWellHandlers {
   /**
-   * Gets the well's key: the publishing view's scope id — the tab id, or the tab id qualified by the
-   * checkout for a worktree sub-view. An agent docked in the workspace runs with this as its owner.
+   * Gets the well's key: the publishing view's scope id. An agent docked in the workspace runs with this as its owner.
    */
   readonly scope: string;
 
@@ -282,9 +281,8 @@ export class ActiveWorkspace {
   >(new Map<string, string | null>());
 
   /**
-   * Holds each workspace view's published well, keyed by the view's scope id — NOT the tab id: a
-   * worktree container hosts one view per checkout in a single tab, and keying by tab let each
-   * sub-view overwrite the others, so one checkout's agent acted on another's well.
+   * Holds each workspace view's published well, keyed by the view's scope id, which the view's agent
+   * runs with as its owner.
    */
   private readonly wells: WritableSignal<ReadonlyMap<string, PublishedWell>> = signal<
     ReadonlyMap<string, PublishedWell>
@@ -373,7 +371,7 @@ export class ActiveWorkspace {
 
   /**
    * Finds the well a path belongs to, by the workspace roots open: the innermost root holding it, as a
-   * worktree's checkout sits inside its repository's. Unlike {@link activeWell}, it does not follow the
+   * git worktree kept in `.studio/worktrees` sits inside its repository's. Unlike {@link activeWell}, it does not follow the
    * user's focus, so an edit to one workspace's files is never carried out in another (#1211).
    * @param path The absolute path.
    * @returns Returns the well, or null when no open workspace holds the path.

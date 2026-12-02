@@ -3,14 +3,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { CloneChannel, CloneOutcome, CloneRequest } from '@shared/api/clone-channels';
 import { redactSecrets, stripUrlCredentials } from '@shared/api/redaction';
-import { STUDIO_DIR } from '@shared/api/studio';
 import type { VersionControlResponse } from '@shared/api/version-control-protocol';
-import {
-  defaultWorktreeConfig,
-  mintCheckoutId,
-  serializeWorktreeConfig,
-  WORKTREE_CONFIG_FILE,
-} from '@shared/api/worktree';
 import { showOpenDialog } from '../dialog-parent';
 import { logger } from '../logger';
 import type { RepositoryTrustChoice } from '../repository-trust';
@@ -238,12 +231,9 @@ export class CloneManager {
     // Monitor's agent reads, and not in an error, which the renderer shows (audit S7).
     logger.info(
       'CloneManager',
-      `Cloning ${stripUrlCredentials(parsed.url)} into ${destination} (${parsed.layout}${parsed.branch === undefined ? '' : `, ${parsed.branch}`})`,
+      `Cloning ${stripUrlCredentials(parsed.url)} into ${destination}${parsed.branch === undefined ? '' : ` (${parsed.branch})`}`,
     );
-    const outcome: CloneOutcome =
-      parsed.layout === 'worktree'
-        ? await this.cloneAsWorktree(plugin, parsed, destination)
-        : await this.cloneFlat(plugin, parsed, destination);
+    const outcome: CloneOutcome = await this.cloneInto(plugin, parsed, destination);
     if (outcome.ok) {
       this.trusted.remember(outcome.path);
       logger.info('CloneManager', `Cloned into ${outcome.path}`);
@@ -262,13 +252,13 @@ export class CloneManager {
   }
 
   /**
-   * Clones into the destination as a plain repository.
+   * Clones into the destination.
    * @param plugin The plugin that clones.
    * @param request The clone.
    * @param destination The folder to create.
    * @returns Returns the outcome.
    */
-  private async cloneFlat(
+  private async cloneInto(
     plugin: VersionControlDescriptor,
     request: CloneRequest,
     destination: string,
@@ -284,57 +274,6 @@ export class CloneManager {
     );
     return cloned.ok ? { ok: true, path: destination } : cloneFailure(cloned);
   }
-
-  /**
-   * Creates a worktree container at the destination, with the clone as its first checkout. A failed
-   * clone removes the container it created, so a retry finds the name free.
-   * @param plugin The plugin that clones.
-   * @param request The clone.
-   * @param destination The container folder to create.
-   * @returns Returns the outcome.
-   */
-  private async cloneAsWorktree(
-    plugin: VersionControlDescriptor,
-    request: CloneRequest,
-    destination: string,
-  ): Promise<CloneOutcome> {
-    const id: string = mintCheckoutId();
-    try {
-      fs.mkdirSync(destination);
-    } catch (error: unknown) {
-      return { ok: false, error: `The folder could not be created: ${message(error)}` };
-    }
-    const cloned: VersionControlResponse<'clone'> = await this.versionControl.cloneToChosenFolder(
-      plugin.id,
-      {
-        url: request.url,
-        directory: path.join(destination, id),
-        ...(request.branch === undefined ? {} : { branch: request.branch }),
-        ...cloneFlags(request),
-      },
-    );
-    if (!cloned.ok) {
-      fs.rmSync(destination, { recursive: true, force: true });
-      return cloneFailure(cloned);
-    }
-    try {
-      const studio: string = path.join(destination, STUDIO_DIR);
-      fs.mkdirSync(studio, { recursive: true });
-      // The container remembers where its checkouts come from, not how the first one authenticated:
-      // a token in the URL would otherwise sit in a file on disk for as long as the container exists.
-      fs.writeFileSync(
-        path.join(studio, WORKTREE_CONFIG_FILE),
-        serializeWorktreeConfig(defaultWorktreeConfig(stripUrlCredentials(request.url), [{ id }])),
-        'utf8',
-      );
-    } catch (error: unknown) {
-      return {
-        ok: false,
-        error: `The clone was made, but the container could not be set up: ${message(error)}`,
-      };
-    }
-    return { ok: true, path: destination };
-  }
 }
 
 /**
@@ -348,15 +287,12 @@ export function parseRequest(value: unknown): CloneRequest | string {
   if (typeof value !== 'object' || value === null) {
     return 'No clone was described.';
   }
-  const { url, name, layout, branch, submodules, shallow } = value as Record<string, unknown>;
+  const { url, name, branch, submodules, shallow } = value as Record<string, unknown>;
   if (typeof url !== 'string' || !REMOTE_URL.test(url.trim()) || /\s/.test(url.trim())) {
     return 'That is not a repository URL Studio can clone.';
   }
   if (typeof name !== 'string' || !FOLDER_NAME.test(name)) {
     return 'The folder name must be a single name, without slashes.';
-  }
-  if (layout !== 'flat' && layout !== 'worktree') {
-    return 'Choose a flat repository or a worktree.';
   }
   if (branch !== undefined && (typeof branch !== 'string' || !/^[^-\s][^\s]*$/.test(branch))) {
     return 'That is not a branch name.';
@@ -370,7 +306,6 @@ export function parseRequest(value: unknown): CloneRequest | string {
   return {
     url: url.trim(),
     name,
-    layout: layout,
     ...(branch === undefined ? {} : { branch }),
     ...(submodules === true ? { submodules } : {}),
     ...(shallow === true ? { shallow } : {}),

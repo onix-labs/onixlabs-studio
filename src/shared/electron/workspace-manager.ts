@@ -1,3 +1,4 @@
+import { isWorktreeFolder } from './worktree-folders';
 import {
   BrowserWindow,
   ipcMain,
@@ -1181,7 +1182,14 @@ export class WorkspaceManager {
    */
   private async readListing(directoryPath: string): Promise<DirectoryListing> {
     const dirents: Dirent[] = await fs.readdir(directoryPath, { withFileTypes: true });
+    // A worktree folder kept inside the repository is a whole other copy of its files, opened as a
+    // workspace of its own rather than browsed from this one (#1677).
+    const parent: string = path.basename(directoryPath);
     const entries: DirectoryEntry[] = dirents
+      .filter(
+        (dirent: Dirent): boolean =>
+          !(dirent.isDirectory() && isWorktreeFolder(parent, dirent.name)),
+      )
       .map((dirent: Dirent): DirectoryEntry => ({
         name: dirent.name,
         path: path.join(directoryPath, dirent.name),

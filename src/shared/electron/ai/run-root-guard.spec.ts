@@ -13,11 +13,11 @@ interface OpenWorkspace {
 }
 
 /**
- * Builds a registry with one open workspace root (a worktree container, say) under the temp folder.
+ * Builds a registry with one open workspace root (a repository, say) under the temp folder.
  * @returns Returns the registry and the root it holds.
  */
 function openWorkspace(): OpenWorkspace {
-  const root: string = path.join(os.tmpdir(), 'studio-run-root', 'container');
+  const root: string = path.join(os.tmpdir(), 'studio-run-root', 'repository');
   const open: WorkspaceContext = new WorkspaceContext();
   open.addRoot(root);
   return { open, root };
@@ -33,9 +33,11 @@ describe('checkRunRoot', () => {
     expect(checkRunRoot(root, open)).toEqual({ ok: true });
   });
 
-  it('checkRunRoot_whenACheckoutInsideAnOpenContainer_accepts', () => {
+  it('checkRunRoot_whenAWorktreeInsideAnOpenRoot_accepts', () => {
     const { open, root }: OpenWorkspace = openWorkspace();
-    expect(checkRunRoot(path.join(root, 'feature-branch'), open)).toEqual({ ok: true });
+    expect(checkRunRoot(path.join(root, '.studio', 'worktrees', 'feature-branch'), open)).toEqual({
+      ok: true,
+    });
   });
 
   it('checkRunRoot_whenNotOpen_refuses', () => {

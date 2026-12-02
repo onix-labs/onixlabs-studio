@@ -9,8 +9,6 @@ import {
   InputSignal,
   OnDestroy,
   OnInit,
-  output,
-  OutputEmitterRef,
   Provider,
   Signal,
   untracked,
@@ -180,7 +178,6 @@ import {
   SourceControlCommandHandler,
   SourceControlCommands,
 } from '@shared/angular/services/source-control-commands/source-control-commands';
-import { WorktreeSession } from '@features/workspace/angular/worktree/worktree-session';
 import { WorktreeRepository } from '@features/workspace/angular/worktree/worktree-repository';
 import { WorktreeDialogs } from '@features/workspace/angular/worktree/worktree-dialogs/worktree-dialogs';
 import { REPOSITORY_WORKTREES } from '@shared/angular/services/repository-worktrees/repository-worktrees';
@@ -290,8 +287,8 @@ function workspaceViewProviders(): Provider[] {
     // The files and folders the explorers, Expand All and Find leave out (#1252).
     ExplorerExclusions,
     Repository,
-    // The Repository panel's worktrees, per view beside its Repository: "the current worktree" is
-    // the checkout this view shows, which a container keeps one view alive for each of.
+    // The Repository panel's git worktrees, per view beside its Repository: "the current worktree"
+    // is the one this view shows.
     WorktreeRepository,
     { provide: REPOSITORY_WORKTREES, useExisting: WorktreeRepository },
     // The file paths this tab's terminals print, linked to this tab's files and opened in its well
@@ -414,8 +411,7 @@ function workspaceViewProviders(): Provider[] {
 }
 
 /**
- * A workspace view's services, which a move to another window keeps. (#1587) A worktree container's
- * checkouts each keep their own, inside the tab's
+ * A workspace view's services, which a move to another window keeps (#1587), kept inside the tab's
  * {@link import('../directory-host/directory-host-state').WORKSPACE_TAB_SCOPE}.
  */
 export const WORKSPACE_VIEW_SCOPE: TabScopedProviders = tabScopedProviders(workspaceViewProviders);
@@ -450,8 +446,7 @@ export class DirectoryView implements OnInit, OnDestroy {
   public readonly tabId: InputSignal<string> = input.required<string>();
 
   /**
-   * Gets a value indicating whether the view belongs to the active tab (and, for a worktree
-   * checkout's sub-view, the active checkout).
+   * Gets a value indicating whether the view belongs to the active tab.
    */
   public readonly isActive: InputSignal<boolean> = input<boolean>(false);
 
@@ -503,58 +498,10 @@ export class DirectoryView implements OnInit, OnDestroy {
   private lastRevealedPath: string | null = null;
 
   /**
-   * Gets the worktree checkout this view is scoped to, or null for an ordinary workspace view.
-   * Distinguishes the sub-views sharing one tab: keybinding scopes, pop-out dispatch, and status
-   * ownership key on the combined view scope rather than the raw tab id.
+   * Gets this view's scope id, which scope-keyed registries (keybindings, the well, status) key on: its
+   * tab's id.
    */
-  public readonly checkoutId: InputSignal<string | null> = input<string | null>(null);
-
-  /**
-   * Gets the path layout presets are keyed on, or null to key on this view's own root. A checkout's
-   * sub-view keys on its CONTAINER path, so all checkouts of one container share one preset pick.
-   */
-  public readonly layoutRoot: InputSignal<string | null> = input<string | null>(null);
-
-  /**
-   * Gets the host's promote action, or null when promotion is unavailable (the view is already a
-   * checkout inside a container, or the tab is not hosted). It is handed the id of the agent
-   * conversation open here, so the view the host rebuilds around the first worktree can take it over.
-   */
-  public readonly promoteHandler: InputSignal<((conversationId: string | null) => void) | null> =
-    input<((conversationId: string | null) => void) | null>(null);
-
-  /**
-   * Gets the id of an agent conversation this view takes over when it opens — the one a repository
-   * was converted to worktrees in the middle of — or null for none.
-   */
-  public readonly adoptConversation: InputSignal<string | null> = input<string | null>(null);
-
-  /**
-   * Emits this view's workspace root whenever it changes, so the host can re-resolve what the tab
-   * is (a folder opened in-view may turn out to be a worktree container).
-   */
-  public readonly rootChanged: OutputEmitterRef<string | null> = output<string | null>();
-
-  /**
-   * Gets this view's unique scope id: the tab id alone for an ordinary workspace, or the tab id
-   * qualified by the checkout for a container's sub-view — so sub-views sharing a tab never collide
-   * on scope-keyed registries.
-   */
-  private readonly viewScope: Signal<string> = computed((): string => {
-    const checkout: string | null = this.checkoutId();
-    return checkout === null ? this.tabId() : `${this.tabId()}:${checkout}`;
-  });
-
-  /**
-   * Holds the tab-level worktree session (host-provided): container state, the active-checkout
-   * selection, and host root-ownership claims.
-   */
-  private readonly worktreeSession: WorktreeSession = inject(WorktreeSession);
-
-  /**
-   * Holds this view's worktrees as the Repository panel reads them.
-   */
-  private readonly worktreeRepository: WorktreeRepository = inject(WorktreeRepository);
+  private readonly viewScope: Signal<string> = computed((): string => this.tabId());
 
   /**
    * Holds the notifications a refused promotion is reported through.
@@ -573,9 +520,8 @@ export class DirectoryView implements OnInit, OnDestroy {
 
   /**
    * Publishes this view's injector, while it is active, so the shell's status strip can mount the
-   * workspace status component inside it. A container tab's sub-views share the tab id, so the
-   * selected checkout's registration is the one the strip reads. Finalised in {@link ngOnInit} once
-   * the tab id is readable.
+   * workspace status component inside it. Finalised in {@link ngOnInit} once the tab id is
+   * readable.
    */
   private readonly statusHost: ViewInjectorRegistrar = createViewInjectorRegistrar({
     isActive: this.isActive,
@@ -1138,12 +1084,6 @@ export class DirectoryView implements OnInit, OnDestroy {
   private returnWhenCommitted: boolean = false;
 
   /**
-   * Holds the last root emitted through {@link rootChanged}, so the announcement fires only on a
-   * real change (the announcing effect also re-runs on activation).
-   */
-  private announcedRoot: string | null | undefined = undefined;
-
-  /**
    * Holds the disposer of the registered layout preset session, or null while inactive.
    */
   private disposeLayoutSession: (() => void) | null = null;
@@ -1315,67 +1255,7 @@ export class DirectoryView implements OnInit, OnDestroy {
   private readonly repositoryCommandHandler: SourceControlCommandHandler = {
     fetch: (): void => void this.repository.fetch(),
     stash: (): void => void this.repository.stash(),
-    // Promotion is the host's structural act (the tab is rebuilt as a container around this view),
-    // so the view only relays it; a checkout's sub-view gets no handler and cannot promote.
-    // Offered only when the serving plugin can make parallel checkouts (#818): a worktree container is
-    // nothing but several of them.
-    canPromoteToWorktree: computed(
-      (): boolean =>
-        this.promoteHandler() !== null && this.repository.supports('parallelCheckouts'),
-    ),
-    // Promotion moves every file in the folder. An agent at work in it would be writing to paths that
-    // are about to move, so promotion waits for it to finish.
-    promoteBlocker: computed((): string | null =>
-      this.agent.isRunning()
-        ? 'The agent is working in this folder — wait or stop it first.'
-        : null,
-    ),
-    promoteToWorktree: (): void => void this.promote(),
   };
-
-  /**
-   * Promotes this view's repository to worktrees, carrying the agent conversation across: it is saved
-   * now and handed to the host, whose new view for the first worktree takes it over. Re-checks the
-   * agent at the last moment, since a run can start between the confirmation and the click.
-   * @returns Returns a promise that resolves once the promotion has been handed to the host.
-   */
-  private async promote(): Promise<void> {
-    const handler: ((conversationId: string | null) => void) | null = this.promoteHandler();
-    const blocker: string | null = this.repositoryCommandHandler.promoteBlocker();
-    if (handler === null) {
-      return;
-    }
-    if (blocker !== null) {
-      this.log.warn('workspace', 'Promotion refused', blocker);
-      this.notifications.notify({
-        severity: 'warning',
-        title: 'Could not convert to worktrees',
-        detail: blocker,
-      });
-      return;
-    }
-    const conversationId: string | null = await this.agentConversation.flush();
-    this.log.info('workspace', 'Promoting to worktrees', conversationId ?? '(no conversation)');
-    handler(conversationId);
-  }
-
-  /**
-   * Resolves the worktree container's display name (its directory basename), or null when this view
-   * is not part of a container.
-   * @returns Returns the container name, or null.
-   */
-  private containerName(): string | null {
-    const root: string | null = this.worktreeSession.root();
-    if (root === null) {
-      return null;
-    }
-    return (
-      root
-        .split(/[\\/]/)
-        .filter((part: string): boolean => part.length > 0)
-        .pop() ?? null
-    );
-  }
 
   /**
    * Initializes a new instance of the {@link DirectoryView} class, wiring the document cleanup that
@@ -1537,22 +1417,14 @@ export class DirectoryView implements OnInit, OnDestroy {
 
     effect((): void => {
       const root: string | null = this.workspace.root()?.path ?? null;
-      // Only the visible view publishes the tab's root: a container tab hosts several sub-views
-      // under one tab id, and the hidden ones must not overwrite the active checkout's root.
       if (this.isActive()) {
         this.activeWorkspace.setRoot(this.tabId(), root);
       }
       this.dockTabContext.setRoot(root);
-      this.dockTabContext.setPresetRoot(this.layoutRoot());
       this.terminalSessions.setRoot(root);
-      if (root !== this.announcedRoot) {
-        this.announcedRoot = root;
-        this.rootChanged.emit(root);
-      }
     });
 
-    // The view's display label — "Baz (main)": the container name for a checkout (its directory is
-    // a GUID, never shown), else the folder name, plus the live branch. Surfaces titled per view
+    // The view's display label — "Baz (main)": the folder name, plus the live branch. Surfaces titled per view
     // (the solution explorer root, pop-out windows) read it from the dock context.
     effect((): void => {
       const root: string | null = this.workspace.root()?.path ?? null;
@@ -1561,12 +1433,10 @@ export class DirectoryView implements OnInit, OnDestroy {
         return;
       }
       const base: string =
-        this.containerName() ??
         root
           .split(/[\\/]/)
           .filter((part: string): boolean => part.length > 0)
-          .pop() ??
-        root;
+          .pop() ?? root;
       const branch: string | null = this.workspaceGit.branch();
       const suffix: string =
         branch !== null ? ` (${branch})` : this.workspaceGit.isRepository() ? ' (detached)' : '';
@@ -1632,9 +1502,8 @@ export class DirectoryView implements OnInit, OnDestroy {
     // Start the structure-aware language server as soon as a recognised project model opens, rather
     // than on the first file, so it begins loading the workspace up front: Roslyn for a .NET
     // solution, the TypeScript server for a Node/npm workspace, jdtls for a Gradle/Maven JVM build.
-    // Only for the VISIBLE view: this component is kept alive per tab and per worktree checkout, and
-    // prestarting for every hidden instance would run one multi-gigabyte server per checkout at
-    // once. A hidden view prestarts when it becomes active (this effect re-runs on activation).
+    // Only for the VISIBLE view: this component is kept alive per tab, and prestarting for every
+    // hidden instance would run one multi-gigabyte server per tab at once. A hidden view prestarts when it becomes active (this effect re-runs on activation).
     effect((): void => {
       const model: ProjectModel | null = this.solutionModel.model();
       const language: string | null =
@@ -1708,17 +1577,16 @@ export class DirectoryView implements OnInit, OnDestroy {
       untracked((): void => this.startTrustScan());
     });
 
-    // Release a long-hidden view's language servers, and bring them back on activation. A worktree
-    // container keeps every visited checkout's view alive with its own LSP client; without a reap,
-    // each visited checkout would hold its own live server (Roslyn on a big solution is easily
-    // multi-gigabyte) for the life of the tab. Mirrors the agent sessions' idle-reap idea.
+    // Release a long-hidden view's language servers, and bring them back on activation. Every open
+    // tab keeps its view alive with its own LSP client; without a reap, each background tab would
+    // hold its own live server (Roslyn on a big solution is easily multi-gigabyte) for its life. Mirrors the agent sessions' idle-reap idea.
     effect((onCleanup: (fn: () => void) => void): void => {
       if (this.isActive()) {
         untracked((): void => this.lspClient.resume());
         return;
       }
       // How long a view stays hidden before its servers go: Stop Idle Language Servers After — long
-      // enough that tab flipping never churns servers, short enough that a parked checkout stops
+      // enough that tab flipping never churns servers, short enough that a parked tab stops
       // holding a multi-gigabyte server. Never keeps them for as long as the view lives.
       const idleMs: number | null = idleStopMs(this.settings.value('lsp.idleStopMinutes')());
       if (idleMs === null) {
@@ -1795,15 +1663,6 @@ export class DirectoryView implements OnInit, OnDestroy {
     // being alive says nothing about anyone looking at it.
     effect((): void => {
       this.forgeRepository.setActive(this.isActive());
-    });
-
-    // The Repository panel reads its worktrees through this view: which checkout it is, and whether
-    // its flat repository can become worktrees (the ribbon's Promote, through the same handler).
-    this.worktreeRepository.bind({
-      checkoutId: this.checkoutId,
-      canConvert: this.repositoryCommandHandler.canPromoteToWorktree,
-      convertBlocker: this.repositoryCommandHandler.promoteBlocker,
-      convert: (): void => this.repositoryCommandHandler.promoteToWorktree(),
     });
   }
 
@@ -2359,9 +2218,8 @@ export class DirectoryView implements OnInit, OnDestroy {
     this.documents.setOwningTab(this.tabId());
     // Publish this workspace's document well, so something outside the tab's injector — the agent's
     // workbench tools — can open a file into it. The opener is provided per workspace tab, so this
-    // published closure is the only way to reach it from the root. Keyed by the VIEW scope: a
-    // worktree container's sub-views share a tab, and each must keep its own well — its agent runs
-    // with this scope as its owner and must reach this well, not a sibling checkout's.
+    // published closure is the only way to reach it from the root. Keyed by the VIEW scope, which the
+    // view's agent runs with as its owner.
     this.activeWorkspace.setWell(this.viewScope(), this.tabId(), this.wellHandlers);
     // Surface this workspace's well documents to the app-wide close flows for the tab's lifetime. The
     // documents are the tab's, not this view's: a move to another window keeps them registered.
@@ -2371,8 +2229,8 @@ export class DirectoryView implements OnInit, OnDestroy {
         releaseUnsavedWork();
       }
     });
-    // The dock context carries the VIEW scope, not the raw tab id: it feeds pop-out keybinding
-    // dispatch and other per-view registries, which must not collide across a container's sub-views.
+    // The dock context carries the VIEW scope: it feeds pop-out keybinding dispatch and other
+    // per-view registries.
     this.dockTabContext.setTabId(this.viewScope());
     // A view made again after its tab moved to another window finds the folder already open, and
     // whatever was to start here already started.
@@ -2384,13 +2242,6 @@ export class DirectoryView implements OnInit, OnDestroy {
     if (initial !== null) {
       this.log.info('workspace', 'Workspace folder opened', initial.path);
       this.workspace.openListing(initial);
-    }
-    // The conversation of a repository converted to worktrees carries on here, in the first
-    // worktree's view. Taken over only once the folder is open: adopting saves it under this view's
-    // root, which is how it moves into this worktree's history.
-    const adopted: string | null = this.adoptConversation();
-    if (adopted !== null) {
-      void this.agentConversation.adopt(adopted);
     }
     const start: WorkspaceAgentStart | undefined = this.workspaces.takeAgentStart(this.tabId());
     if (start !== undefined) {
@@ -2455,12 +2306,7 @@ export class DirectoryView implements OnInit, OnDestroy {
     this.debugger.unregister(this.debugSession);
     this.keybindings.forget(this.viewScope());
     this.forgeRepository.dispose();
-    // A sub-view destroyed while its tab stays open (a removed checkout, the promotion transition)
-    // must not clear the tab's published root — the successor view republishes it, but only the
-    // whole tab closing should drop the entry.
-    if (this.checkoutId() === null) {
-      this.activeWorkspace.clearRoot(this.tabId());
-    }
+    this.activeWorkspace.clearRoot(this.tabId());
     // The well is keyed by this view's own scope, so every view clears its own — identity-checked,
     // so a successor that already republished under the same scope keeps its well.
     this.activeWorkspace.clearWell(this.viewScope(), this.wellHandlers);
@@ -2468,14 +2314,7 @@ export class DirectoryView implements OnInit, OnDestroy {
     if (this.repository.isBound()) {
       void this.repository.close();
     }
-    // A host-claimed root (the container itself, or a checkout the host registered) outlives this
-    // view: release the local state and watcher, but leave the main-process root open.
-    const root: string | null = this.workspace.root()?.path ?? null;
-    if (root !== null && this.worktreeSession.isClaimed(root)) {
-      this.workspace.releaseFolder();
-    } else {
-      void this.workspace.closeFolder();
-    }
+    void this.workspace.closeFolder();
   }
 
   /**

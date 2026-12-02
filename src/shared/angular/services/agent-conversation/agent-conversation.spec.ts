@@ -404,8 +404,8 @@ describe('AgentConversation', () => {
   });
 
   it('flush_savesTheOpenConversationNow_andNamesIt', async () => {
-    // A repository converted to worktrees rebuilds the view the conversation lives in: it is saved
-    // there and then, rather than by an autosave that would land after the view is gone.
+    // Another view takes the conversation over: it is saved there and then, rather than by an
+    // autosave that would land after the handover.
     const conversation: AgentConversation = build();
     items.set([{ id: 'item-1', kind: 'user', text: 'refactor the settings page' }]);
     TestBed.tick();

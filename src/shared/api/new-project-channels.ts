@@ -5,7 +5,6 @@
 // With a hosted repository the code host makes it first and the project is a clone of it; with a local
 // one the version-control plugin makes it in place; with none, the folder is simply made.
 
-import type { CloneLayout } from './clone-channels';
 import type { InitialRepositoryFiles } from './repository-files';
 
 /**
@@ -124,11 +123,6 @@ export type NewProjectRepository =
        * Gets that the version-control plugin makes the repository, on this machine only.
        */
       readonly kind: 'local';
-
-      /**
-       * Gets how it is laid out.
-       */
-      readonly layout: CloneLayout;
     }
   | {
       /**
@@ -150,11 +144,6 @@ export type NewProjectRepository =
        * Gets whether only those given access can see it.
        */
       readonly private: boolean;
-
-      /**
-       * Gets how its clone is laid out.
-       */
-      readonly layout: CloneLayout;
     };
 
 /**

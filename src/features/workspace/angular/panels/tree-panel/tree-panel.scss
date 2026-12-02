@@ -10,8 +10,7 @@
 }
 
 // The delete confirmation — the one row command that still asks in a dialog, since the names are typed
-// into the tree. Matches the Worktrees panel's confirmation shape, which is the precedent for a
-// destructive prompt in a dock panel.
+// into the tree.
 .tree-panel__dialog-title {
   margin: 0 0 0.6rem;
   font-size: 1.05rem;

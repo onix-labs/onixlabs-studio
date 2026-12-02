@@ -32,14 +32,8 @@
     (rowClick)="onRowClick($event)"
     (rowDoubleClick)="onRowDoubleClick($event)"
     (contextMenuSelect)="onContextAction($event)"
-    [editingId]="renamingRowId()"
-    [editValue]="renaming()?.label ?? ''"
-    (editCommit)="onRenameCommit($event)"
-    (editCancel)="onRenameCancel()"
   >
-    <!-- While a worktree is being renamed, the tree's field takes the place of its name and glyphs;
-         the icon stays, so the row keeps its shape. -->
-    <ng-template let-row let-editing="editing">
+    <ng-template let-row>
       @let node = nodeOf(row);
       <app-icon
         class="tree-icon"
@@ -48,17 +42,15 @@
       />
       <!-- Nothing in the tree is bold: a section reads as a heading by its folder icon and its place
            at the top level, as an explorer's folders do. -->
-      @if (!editing) {
-        <span class="tree-name" [class.rail__muted]="node.muted">
-          {{ node.label }}
-          <!-- Collapsed, a worktree names the branch it has checked out, beside its own name;
-               expanded, that branch is the highlighted row beneath it, so saying it twice would be
-               noise. -->
-          @if (node.kind === 'worktree' && !row.expanded && node.worktree?.branch) {
-            <span class="rail__worktree-branch">({{ node.worktree.branch }})</span>
-          }
-        </span>
-      }
+      <span class="tree-name" [class.rail__muted]="node.muted">
+        {{ node.label }}
+        <!-- A worktree names the branch it has checked out beside its own name (#1677); expanded, the
+             current one's branch is the highlighted row beneath it, so saying it twice would be
+             noise. -->
+        @if (node.kind === 'worktree' && !row.expanded && node.worktree?.branch) {
+          <span class="rail__worktree-branch">({{ node.worktree.branch }})</span>
+        }
+      </span>
 
       <!-- A local branch whose work is already in the default branch (#887): dimmed by `muted`, and
            tagged in the merged purple GitHub uses, saying on hover where its work went. -->
@@ -111,37 +103,25 @@
         </span>
       }
 
-      @if (node.kind === 'worktree' && !editing && node.worktree; as worktree) {
-        <!-- The view shows one worktree at a time: an open eye on that one, a closed eye on the rest. -->
+      @if (node.kind === 'worktree' && node.worktree; as worktree) {
+        <!-- A worktree whose folder is gone: git forgets it on pruning. -->
+        @if (worktree.missing) {
+          <app-chip class="rail__tag" tone="warning" title="Its folder is gone">Missing</app-chip>
+        }
+        <!-- Its uncommitted changes, where they could be read: another's are only a count here, since
+             the way to them is opening that worktree. -->
+        @if (worktree.changes !== null) {
+          <span class="rail__delta" [title]="worktree.changes + ' uncommitted change(s)'">
+            <app-icon [icon]="Icon.GIT_COMMIT" />{{ worktree.changes }}
+          </span>
+        }
+        <!-- An open eye on the worktree this view shows; another opens as a workspace of its own. -->
         <app-icon
           class="rail__worktree-visibility"
           [class.rail__worktree-visibility--shown]="worktree.current"
           [icon]="worktree.current ? Icon.WORKTREE_SHOWN : Icon.WORKTREE_HIDDEN"
-          [title]="worktree.current ? 'Shown in this view' : 'Not shown — double-click to switch'"
+          [title]="worktree.current ? 'Shown in this view' : 'Double-click to open it'"
         />
-        @if (worktree.duplicateBranch) {
-          <app-icon
-            class="rail__worktree-warning"
-            [icon]="Icon.WARNING"
-            title="Another worktree has this branch checked out"
-          />
-        }
-      }
-
-      @if (node.worktreeBranch; as branch) {
-        <!-- Another worktree's branch reads like one of this worktree's: the same counts in the same
-             order. Its uncommitted changes are only a count here — the way to them is that worktree. -->
-        @if (node.changes !== undefined) {
-          <span class="rail__delta" [title]="node.changes + ' uncommitted change(s)'">
-            <app-icon [icon]="Icon.GIT_COMMIT" />{{ node.changes }}
-          </span>
-        }
-        <span class="rail__delta" title="Commits to push">
-          <app-icon [icon]="Icon.ARROW_UP" />{{ branch.ahead }}
-        </span>
-        <span class="rail__delta" title="Commits to pull">
-          <app-icon [icon]="Icon.ARROW_DOWN" />{{ branch.behind }}
-        </span>
       }
 
       @if (node.status; as status) {
@@ -179,12 +159,6 @@
 >
   <ng-template appModalContent>
     <h2 class="rail__dialog-title">New Branch</h2>
-    <!-- Made from a worktree's menu, the branch is made in that worktree: each is a clone of its own. -->
-    @if (branchTarget(); as target) {
-      <p class="rail__dialog-message rail__dialog-message--tight">
-        In the <strong>{{ target.label }}</strong> worktree.
-      </p>
-    }
     <app-text-field
       class="rail__dialog-input"
       variant="floating"
@@ -322,7 +296,6 @@
   (dismiss)="cancelDeleteBranch()"
 >
   <ng-template appModalContent>
-    @let place = deletionPlace(pendingDeleteBranch());
     <h2 class="rail__dialog-title">Delete This Branch?</h2>
     @if (pendingDeleteBranch()?.pullRequest; as pullRequest) {
       <!-- Merged by squash or rebase through a pull request (#887): git cannot see that merge, so the
@@ -342,9 +315,8 @@
       </p>
     } @else {
       <p class="rail__dialog-message">
-        <strong>{{ pendingDeleteBranch()?.name }}</strong> is deleted from {{ place.before
-        }}<strong>{{ place.name }}</strong
-        >{{ place.after }}. A copy already pushed to a remote stays there.
+        <strong>{{ pendingDeleteBranch()?.name }}</strong> is deleted from this repository. A copy
+        already pushed to a remote stays there.
       </p>
     }
     <app-button-row>
@@ -373,13 +345,11 @@
   (dismiss)="cancelForceDeleteBranch()"
 >
   <ng-template appModalContent>
-    @let place = deletionPlace(pendingForceDeleteBranch());
     <h2 class="rail__dialog-title">Delete It Anyway?</h2>
     <p class="rail__dialog-message">
       <strong>{{ pendingForceDeleteBranch()?.name }}</strong> has commits that are not merged into
-      the branch checked out in {{ place.before }}<strong>{{ place.name }}</strong
-      >{{ place.after }}, or into anything it tracks. Deleting it now loses them, and nothing brings
-      them back.
+      the branch checked out in this repository, or into anything it tracks. Deleting it now loses
+      them, and nothing brings them back.
     </p>
     <app-button-row>
       <app-button

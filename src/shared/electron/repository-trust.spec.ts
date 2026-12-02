@@ -27,14 +27,16 @@ describe('RepositoryTrust', () => {
 
   it('decide_appliesToTheFolderAndEverythingBeneathIt', () => {
     const trust: RepositoryTrust = new RepositoryTrust(file);
-    const container: string = path.resolve('/projects/container');
+    const repository: string = path.resolve('/projects/repository');
 
-    trust.decide(container, 'restricted');
+    trust.decide(repository, 'restricted');
 
-    expect(trust.decisionFor(container)).toBe('restricted');
-    expect(trust.decisionFor(path.join(container, 'checkout-1'))).toBe('restricted');
+    expect(trust.decisionFor(repository)).toBe('restricted');
+    expect(trust.decisionFor(path.join(repository, '.studio', 'worktrees', 'one'))).toBe(
+      'restricted',
+    );
     // A sibling folder is a different repository and has not been decided.
-    expect(trust.decisionFor(path.resolve('/projects/container-2'))).toBe('unknown');
+    expect(trust.decisionFor(path.resolve('/projects/repository-2'))).toBe('unknown');
   });
 
   it('decide_theNearerDecisionWins_andReplacesAnEarlierOneOnTheSameFolder', () => {

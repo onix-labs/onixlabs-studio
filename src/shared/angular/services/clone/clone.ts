@@ -65,7 +65,7 @@ export class Clone implements CloneClient {
    * @returns Returns where the result is, or why there is none.
    */
   public async clone(request: CloneRequest): Promise<CloneOutcome> {
-    this.log.info('clone', `Cloning ${request.url} as ${request.name} (${request.layout})`);
+    this.log.info('clone', `Cloning ${request.url} as ${request.name}`);
     if (this.bridge === undefined) {
       return { ok: false, error: 'Cloning is unavailable outside the desktop application.' };
     }

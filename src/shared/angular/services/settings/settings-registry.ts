@@ -2,7 +2,6 @@ import type { OllamaStart, OllamaStopOnQuit } from '@shared/api/startup-settings
 import type { PersonaReviewMode, LearningSchedule } from '@shared/api/persona-learning-protocol';
 import type { Severity } from '@shared/api/log-channels';
 import type { VcsPullMode, VcsSignCommits } from '@shared/api/version-control-protocol';
-import type { CloneLayout } from '@shared/api/clone-channels';
 import { encodingLabel, TEXT_ENCODINGS, type TextEncoding } from '@shared/api/text-encodings';
 import type { RunPresentation } from '@shared/api/studio';
 import { DEFAULT_POLLING_INTERVAL } from '@shared/api/polling-folders';
@@ -915,7 +914,6 @@ export interface SettingsValues {
   readonly 'versionControl.ciRunsScope': 'branch' | 'all';
   readonly 'versionControl.pullRequestAndIssueStates': 'open' | 'all';
   readonly 'versionControl.askWhereToClone': boolean;
-  readonly 'versionControl.cloneLayout': 'ask' | CloneLayout;
   readonly 'versionControl.cloneProtocol': 'https' | 'ssh';
   readonly 'versionControl.cloneSubmodules': boolean;
   readonly 'versionControl.shallowClone': 'full' | 'latest';
@@ -4720,20 +4718,6 @@ export const SETTINGS_REGISTRY: readonly SectionDef[] = [
           'Folder.',
         control: { kind: 'toggle' },
         default: true,
-      },
-      {
-        key: 'versionControl.cloneLayout',
-        title: 'Default Clone Layout',
-        description: 'How a clone is laid out on disk, or Ask to choose for each clone.',
-        control: {
-          kind: 'select',
-          options: [
-            { value: 'ask', label: 'Ask' },
-            { value: 'flat', label: 'Flat Repository' },
-            { value: 'worktree', label: 'Worktree Repository' },
-          ],
-        },
-        default: 'ask',
       },
       {
         key: 'versionControl.cloneProtocol',

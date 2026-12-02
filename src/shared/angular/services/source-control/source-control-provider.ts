@@ -1,7 +1,9 @@
 import type {
   VcsConflictResolution,
   VcsIgnoreRule,
+  VcsParams,
   VcsSshHost,
+  VcsWorktree,
 } from '@shared/api/version-control-protocol';
 import { GitMergeMode, GitOperationState } from '@shared/api/source-control-channels';
 import {
@@ -198,6 +200,34 @@ export interface SourceControlProvider {
    * @returns Returns the stashes.
    */
   getStashes(): Promise<GitStash[]>;
+
+  /**
+   * Reads the repository's worktrees, the main one first (#1677). Empty where the plugin has none.
+   * @returns Returns the worktrees.
+   */
+  getWorktrees(): Promise<VcsWorktree[]>;
+
+  /**
+   * Adds a worktree (#1677).
+   * @param worktree Its directory, its branch, whether to make the branch and from what, and the folder
+   * to keep out of version control first.
+   * @returns Returns the outcome.
+   */
+  addWorktree(worktree: VcsParams<'addWorktree'>): Promise<MutationResult>;
+
+  /**
+   * Removes a worktree and its directory (#1677).
+   * @param path Its directory.
+   * @param force Whether to remove it whatever changes it holds.
+   * @returns Returns the outcome.
+   */
+  removeWorktree(path: string, force: boolean): Promise<MutationResult>;
+
+  /**
+   * Forgets the worktrees whose directories are gone (#1677).
+   * @returns Returns the outcome.
+   */
+  pruneWorktrees(): Promise<MutationResult>;
 
   /**
    * Reads the files changed by a commit.

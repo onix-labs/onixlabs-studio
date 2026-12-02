@@ -1056,17 +1056,6 @@ describe('DirectoryRibbon', () => {
       expect(typeof ribbon['onStash']).toBe('function');
     });
 
-    it('offersNoPromote_theRepositoryPanelsConvertDoingTheSameConversion', () => {
-      // Promote went from the ribbon and the menu: the Repository panel's "Convert to Worktrees"
-      // performs the same conversion, so the ribbon carrying it too was a second way to the same
-      // restructuring of the folder on disk.
-      const ribbon: Record<string, unknown> = internals() as unknown as Record<string, unknown>;
-
-      expect(ribbon['onPromote']).toBeUndefined();
-      expect(ribbon['canPromote']).toBeUndefined();
-      expect(ribbon['promoteConfirmOpen']).toBeUndefined();
-    });
-
     it('menuSection_isNamedVersionControl_andListsCommitThenFetchPullPush', () => {
       const section: MenuContribution | undefined = menu
         .sections()
