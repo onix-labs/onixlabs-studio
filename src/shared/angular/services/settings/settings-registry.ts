@@ -833,6 +833,7 @@ export interface SettingsValues {
   readonly 'apiExplorer.proxyMode': ApiProxyMode;
   readonly 'apiExplorer.proxyAddress': string;
   readonly 'apiExplorer.proxyBypass': string;
+  readonly 'apiExplorer.proxyUsername': string;
   readonly 'apiExplorer.historySize': number;
   readonly 'apiExplorer.keepHistory': boolean;
   readonly 'apiExplorer.prettyPrintJson': boolean;
@@ -5775,38 +5776,6 @@ export const SETTINGS_REGISTRY: readonly SectionDef[] = [
         default: 'localhost',
       },
       {
-        key: 'apiExplorer.proxyMode',
-        title: 'Proxy',
-        description:
-          "How requests reach their servers: directly, through the system's proxy, or through your own. This machine is always reached directly.",
-        control: {
-          kind: 'select',
-          options: [
-            { value: 'none', label: 'None' },
-            { value: 'system', label: 'System' },
-            { value: 'custom', label: 'Custom' },
-          ],
-        },
-        default: 'system',
-      },
-      {
-        key: 'apiExplorer.proxyAddress',
-        title: 'Proxy Address',
-        description: 'The proxy to use, as host and port.',
-        control: { kind: 'text', placeholder: 'proxy.example.com:8080' },
-        visibleWhen: { key: 'apiExplorer.proxyMode', equals: ['custom'] },
-        default: '',
-      },
-      {
-        key: 'apiExplorer.proxyBypass',
-        title: 'Proxy Bypass List',
-        description:
-          'The hosts to reach directly, separated by commas. *.example.com covers a domain.',
-        control: { kind: 'text', placeholder: 'internal.example.com, *.corp.example.com' },
-        visibleWhen: { key: 'apiExplorer.proxyMode', equals: ['custom'] },
-        default: '',
-      },
-      {
         key: 'apiExplorer.historySize',
         title: 'History Size',
         description: 'How many sends the History panel keeps.',
@@ -5858,6 +5827,52 @@ export const SETTINGS_REGISTRY: readonly SectionDef[] = [
           'Start a new workspace with a collection, a request and an environment to try.',
         control: { kind: 'toggle' },
         default: false,
+      },
+    ],
+  },
+  {
+    id: 'api-explorer-proxy',
+    label: $localize`:Settings page title, under API Explorer:Proxy`,
+    settings: [
+      {
+        key: 'apiExplorer.proxyMode',
+        title: 'Proxy',
+        description:
+          "How requests reach their servers: directly, through the system's proxy, or through your own. This machine is always reached directly.",
+        control: {
+          kind: 'select',
+          options: [
+            { value: 'none', label: 'None' },
+            { value: 'system', label: 'System' },
+            { value: 'custom', label: 'Custom' },
+          ],
+        },
+        default: 'system',
+      },
+      {
+        key: 'apiExplorer.proxyAddress',
+        title: 'Proxy Address',
+        description: $localize`:Setting description:The proxy to use: host and port for an HTTP proxy, or with https://, socks5:// or socks5h:// in front for those kinds. socks5h:// has the proxy look names up.`,
+        control: { kind: 'text', placeholder: 'proxy.example.com:8080' },
+        visibleWhen: { key: 'apiExplorer.proxyMode', equals: ['custom'] },
+        default: '',
+      },
+      {
+        key: 'apiExplorer.proxyBypass',
+        title: 'Proxy Bypass List',
+        description:
+          'The hosts to reach directly, separated by commas. *.example.com covers a domain.',
+        control: { kind: 'text', placeholder: 'internal.example.com, *.corp.example.com' },
+        visibleWhen: { key: 'apiExplorer.proxyMode', equals: ['custom'] },
+        default: '',
+      },
+      {
+        key: 'apiExplorer.proxyUsername',
+        title: $localize`:Setting title, the username the API Explorer's proxy is signed in to with:Proxy Username`,
+        description: $localize`:Setting description:The username the proxy asks for, if it asks for one. Its password is kept in the system's secure storage, never in Settings.`,
+        control: { kind: 'text', placeholder: '' },
+        visibleWhen: { key: 'apiExplorer.proxyMode', equals: ['custom'] },
+        default: '',
       },
     ],
   },

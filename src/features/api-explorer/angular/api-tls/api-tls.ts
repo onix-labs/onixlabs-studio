@@ -16,8 +16,8 @@ export interface PassphraseQuestion {
 }
 
 /**
- * Owns the API Explorer's TLS dialogs (#1674): which collection's TLS is being edited, and the
- * question that asks for a key's passphrase when a send finds it locked.
+ * Owns the API Explorer's TLS dialogs (#1674): which collection's TLS or proxy is being edited, and
+ * the question that asks for a key's passphrase when a send finds it locked.
  *
  * The view renders both, so the tree's menu, a send from the ribbon and a send the agent asked for all
  * raise the same ones. Provided by the API Explorer view; it lives as long as the tab.
@@ -41,9 +41,19 @@ export class ApiTls {
   private answer: ((passphrase: string | null) => void) | null = null;
 
   /**
+   * Holds the identifier of the collection whose proxy is being edited, or null.
+   */
+  private readonly editingProxySignal: WritableSignal<string | null> = signal<string | null>(null);
+
+  /**
    * Gets the identifier of the collection whose TLS is being edited, or null.
    */
   public readonly editing: Signal<string | null> = this.editingSignal.asReadonly();
+
+  /**
+   * Gets the identifier of the collection whose proxy is being edited, or null.
+   */
+  public readonly editingProxy: Signal<string | null> = this.editingProxySignal.asReadonly();
 
   /**
    * Gets the passphrase being asked for, or null.
@@ -60,6 +70,32 @@ export class ApiTls {
    * loaded.
    */
   private readonly authoredUnverified: Set<string> = new Set<string>();
+
+  /**
+   * Holds the proxies the user set on collections in this tab since its document was loaded, by
+   * collection and route (`collectionRouteKey`).
+   */
+  private readonly authoredProxies: Set<string> = new Set<string>();
+
+  /**
+   * Records that the user set a collection's proxy to a route here, so sending that way is the user's
+   * own choice and is not asked about. Only that route: a file that later says otherwise is asked.
+   * @param id The collection's identifier.
+   * @param route The route, from `collectionRouteKey`.
+   */
+  public authorProxy(id: string, route: string): void {
+    this.authoredProxies.add(`${id}\u0000${route}`);
+  }
+
+  /**
+   * Determines whether the user set a collection's proxy to a route here.
+   * @param id The collection's identifier.
+   * @param route The route, from `collectionRouteKey`.
+   * @returns Returns true when they did.
+   */
+  public isAuthoredProxy(id: string, route: string): boolean {
+    return this.authoredProxies.has(`${id}\u0000${route}`);
+  }
 
   /**
    * Records that the user edited a client certificate entry here, so what it uses is the user's own
@@ -104,6 +140,7 @@ export class ApiTls {
   public forgetAuthored(): void {
     this.authoredCertificates.clear();
     this.authoredUnverified.clear();
+    this.authoredProxies.clear();
   }
 
   /**
@@ -119,6 +156,21 @@ export class ApiTls {
    */
   public closeEditor(): void {
     this.editingSignal.set(null);
+  }
+
+  /**
+   * Opens a collection's proxy dialog.
+   * @param collectionId The collection.
+   */
+  public editProxy(collectionId: string): void {
+    this.editingProxySignal.set(collectionId);
+  }
+
+  /**
+   * Closes the collection's proxy dialog.
+   */
+  public closeProxyEditor(): void {
+    this.editingProxySignal.set(null);
   }
 
   /**

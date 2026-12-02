@@ -34,6 +34,7 @@ import { FileNestingRules } from './sections/file-nesting-rules/file-nesting-rul
 import { FileAssociations } from './sections/file-associations/file-associations';
 import { PollingFolders } from './sections/polling-folders/polling-folders';
 import { ApiCertificatesSettings } from './sections/api-certificates/api-certificates';
+import { ApiProxyPassword } from './sections/api-proxy-password/api-proxy-password';
 import { NotificationTypesSettings } from './sections/notification-types/notification-types';
 import { ReadAloudVoice } from './sections/read-aloud-voice/read-aloud-voice';
 import { BrowserChoice } from './sections/browser-choice/browser-choice';
@@ -154,6 +155,7 @@ type SettingsSectionId =
   | 'system-monitor'
   | 'api-explorer'
   | 'api-explorer-certificates'
+  | 'api-explorer-proxy'
   | 'containers'
   | 'ai-manager'
   | 'ai-manager-persona'
@@ -340,6 +342,7 @@ interface SettingsTreeData {
     FileAssociations,
     PollingFolders,
     ApiCertificatesSettings,
+    ApiProxyPassword,
     NotificationTypesSettings,
     ReadAloudVoice,
     BrowserChoice,
@@ -631,6 +634,11 @@ export class SettingsView {
       icon: Icon.API_EXPLORER,
       children: [
         { id: 'api-explorer-general', label: 'General', sectionId: 'api-explorer' },
+        {
+          id: 'api-explorer-proxy-leaf',
+          label: $localize`:Settings page title, under API Explorer:Proxy`,
+          sectionId: 'api-explorer-proxy',
+        },
         {
           id: 'api-explorer-certificates-leaf',
           label: $localize`:Settings page title, under API Explorer:Certificates`,

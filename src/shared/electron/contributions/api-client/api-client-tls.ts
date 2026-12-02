@@ -160,6 +160,11 @@ export class TlsMaterial {
   private authorities: Promise<readonly (string | Buffer)[] | undefined> | null = null;
 
   /**
+   * Holds the authorities a proxy is checked against, once read.
+   */
+  private proxyAuthorities: Promise<readonly (string | Buffer)[] | undefined> | null = null;
+
+  /**
    * Holds each client certificate's files, once read, by its format and files.
    */
   private readonly clients: Map<string, Promise<ClientMaterial>> = new Map<
@@ -195,21 +200,43 @@ export class TlsMaterial {
   }
 
   /**
+   * Builds the TLS options an HTTPS proxy is reached with: verified against Node's authorities and
+   * Settings' own (never a collection's), and never shown a client certificate, which is meant for the
+   * server alone.
+   * @param verify Whether the proxy's certificate must verify.
+   * @returns Returns a promise resolving the options.
+   */
+  public async proxyOptions(verify: boolean): Promise<TlsConnectionOptions> {
+    this.proxyAuthorities ??= this.readAuthorities(this.tls.proxyCaPaths ?? []);
+    const ca: readonly (string | Buffer)[] | undefined = await this.proxyAuthorities;
+    return { rejectUnauthorized: verify, ...(ca === undefined ? {} : { ca }) };
+  }
+
+  /**
    * Reads the extra authorities, once, adding them to Node's own: an authority of the user's is
    * trusted as well as the public ones, not instead of them.
    * @returns Returns a promise resolving the authorities, or undefined for Node's alone.
    */
   private ca(): Promise<readonly (string | Buffer)[] | undefined> {
-    this.authorities ??= (async (): Promise<readonly (string | Buffer)[] | undefined> => {
-      if (this.tls.caPaths.length === 0) {
-        return undefined;
-      }
-      const extra: readonly Buffer[] = await Promise.all(
-        this.tls.caPaths.map((path: string): Promise<Buffer> => this.source.read(path)),
-      );
-      return [...rootCertificates, ...extra];
-    })();
+    this.authorities ??= this.readAuthorities(this.tls.caPaths);
     return this.authorities;
+  }
+
+  /**
+   * Reads some authorities, adding them to Node's own.
+   * @param paths The PEM files.
+   * @returns Returns a promise resolving the authorities, or undefined for Node's alone.
+   */
+  private async readAuthorities(
+    paths: readonly string[],
+  ): Promise<readonly (string | Buffer)[] | undefined> {
+    if (paths.length === 0) {
+      return undefined;
+    }
+    const extra: readonly Buffer[] = await Promise.all(
+      paths.map((path: string): Promise<Buffer> => this.source.read(path)),
+    );
+    return [...rootCertificates, ...extra];
   }
 
   /**

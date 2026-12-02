@@ -6,6 +6,7 @@ import {
   ApiPassphraseStatus,
 } from '@shared/api/api-client-channels';
 import { AS_AUTHORITY, ApiFileUse } from '@shared/api/api-client-types';
+import type { ApiCollectionRoute } from '@shared/api/api-proxy';
 import {
   sanitizeClientCertificates,
   sanitizeFileUses,
@@ -128,6 +129,66 @@ export class ApiCertificates {
   }
 
   /**
+   * Asks which proxies' usernames have a password kept, and whether one given now is kept across
+   * launches.
+   * @param keys The proxies and usernames, from `proxyCredentialKey`.
+   * @returns Returns a promise resolving the status.
+   */
+  public async proxyPasswordStatus(keys: readonly string[]): Promise<ApiPassphraseStatus> {
+    if (this.bridge === undefined) {
+      return NO_STATUS;
+    }
+    try {
+      return await this.bridge.invoke<ApiPassphraseStatus>(
+        ApiClientChannel.ProxyPasswordStatus,
+        keys,
+      );
+    } catch (error: unknown) {
+      this.log.warn('api-explorer.proxy', 'Proxy password status failed', error);
+      return NO_STATUS;
+    }
+  }
+
+  /**
+   * Hands a proxy password to the main process to keep.
+   * @param key The proxy and username it signs in with, from `proxyCredentialKey`.
+   * @param password The password.
+   * @returns Returns a promise resolving where it is kept, or null when it could not be.
+   */
+  public async setProxyPassword(
+    key: string,
+    password: string,
+  ): Promise<ApiPassphraseKeeping | null> {
+    if (this.bridge === undefined) {
+      return null;
+    }
+    try {
+      return await this.bridge.invoke<ApiPassphraseKeeping>(
+        ApiClientChannel.SetProxyPassword,
+        key,
+        password,
+      );
+    } catch (error: unknown) {
+      // The error, which names no password; never the arguments.
+      this.log.warn('api-explorer.proxy', 'Keeping a proxy password failed', error);
+      return null;
+    }
+  }
+
+  /**
+   * Has the main process forget a proxy password.
+   * @param key The proxy and username it signs in with.
+   * @returns Returns a promise resolving once forgotten.
+   */
+  public async forgetProxyPassword(key: string): Promise<void> {
+    try {
+      await this.bridge?.invoke<void>(ApiClientChannel.ForgetProxyPassword, key);
+    } catch (error: unknown) {
+      this.log.warn('api-explorer.proxy', 'Forgetting a proxy password failed', error);
+    }
+  }
+
+  /**
    * Gets the uses of files the user has allowed a collection to make.
    * @returns Returns the uses: a file and the host pattern it may be shown to.
    */
@@ -156,15 +217,18 @@ export class ApiCertificates {
    * @param collection The collection's name, for the question.
    * @param uses The uses of files it makes.
    * @param unverified How many of its requests not yet allowed turn certificate checks off.
+   * @param route How the collection would change the way its requests go, not yet allowed, or null
+   * for nothing to ask about.
    * @returns Returns a promise resolving true when the user allows it all.
    */
   public async allow(
     collection: string,
     uses: readonly ApiFileUse[],
     unverified: number,
+    route: ApiCollectionRoute | null = null,
   ): Promise<boolean> {
     const asked: readonly ApiFileUse[] = unapprovedUses(uniqueUses(uses), this.approved());
-    if (asked.length === 0 && unverified === 0) {
+    if (asked.length === 0 && unverified === 0 && route === null) {
       return true;
     }
     const lines: readonly string[] = [
@@ -174,23 +238,54 @@ export class ApiCertificates {
             $localize`:Line in the question about a collection, saying how many requests skip the server certificate check:Requests in this collection that don't check the server's certificate: ${unverified}:count:`,
           ]
         : []),
+      ...(route === null ? [] : this.routeLines(route)),
     ];
-    const allowed: boolean = await this.fileSystem.confirmDestructive({
-      title: $localize`:Title of the question asking to use a collection's certificate files:Certificate Files`,
-      message: $localize`:Question asked before a collection's certificate files or certificate settings are used for the first time:Let “${collection}:collection:” use these certificate settings?`,
-      detail: `${$localize`:Detail of the certificate files question, shown above the list of files:The collection names files on this computer that Studio hasn't been allowed to read, or changes how servers are checked. Only allow what you expect it to use.`}\n\n${lines.join('\n')}`,
-      confirmLabel: $localize`:Button that allows a collection to use certificate files:Allow`,
-    });
+    const allowed: boolean = await this.fileSystem.confirmDestructive(
+      route === null
+        ? {
+            title: $localize`:Title of the question asking to use a collection's certificate files:Certificate Files`,
+            message: $localize`:Question asked before a collection's certificate files or certificate settings are used for the first time:Let “${collection}:collection:” use these certificate settings?`,
+            detail: `${$localize`:Detail of the certificate files question, shown above the list of files:The collection names files on this computer that Studio hasn't been allowed to read, or changes how servers are checked. Only allow what you expect it to use.`}\n\n${lines.join('\n')}`,
+            confirmLabel: $localize`:Button that allows a collection to use certificate files:Allow`,
+          }
+        : {
+            title: $localize`:Title of the question asking to let a collection send through its own proxy:Collection Connection Settings`,
+            message: $localize`:Question asked before a collection's own proxy, certificate files or certificate settings are used for the first time:Let “${collection}:collection:” use these connection settings?`,
+            detail: `${$localize`:Detail of the question about a collection's own proxy and certificate settings, shown above the list:The collection changes which proxy its requests go through, and may name files on this computer or change how servers are checked. A proxy sees where every request goes. It can read any request that isn't HTTPS, or whose certificate check is off, including the collection's sign-in headers and tokens. Only allow what you expect it to use.`}\n\n${lines.join('\n')}`,
+            confirmLabel: $localize`:Button that allows a collection to use certificate files:Allow`,
+          },
+    );
     this.log.info('api-explorer.certificates', 'Asked to allow certificate settings', {
       collection,
       files: asked.length,
       unverified,
+      route,
       allowed,
     });
     if (allowed) {
       this.approve(asked);
     }
     return allowed;
+  }
+
+  /**
+   * Describes for the user how a collection would change the way its requests go.
+   * @param route The change.
+   * @returns Returns the lines the question shows.
+   */
+  private routeLines(route: ApiCollectionRoute): readonly string[] {
+    const proxy: string | null = route.via;
+    const hosts: string = route.bypass;
+    return [
+      proxy === null
+        ? $localize`:Line in the question about a collection, saying it sends its requests directly rather than through the proxy Settings uses:Sends its requests directly, not through the proxy Settings uses`
+        : $localize`:Line in the question about a collection, naming the proxy it sends its requests through:Sends its requests through the proxy ${proxy}:proxy:`,
+      ...(hosts === ''
+        ? []
+        : [
+            $localize`:Line in the question about a collection, listing the hosts it reaches without a proxy:Reaches these hosts directly, not through a proxy: ${hosts}:hosts:`,
+          ]),
+    ];
   }
 
   /**

@@ -114,4 +114,38 @@ describe('migrateApiDocument', () => {
     expect('maxRedirects' in after.requests[2]).toBe(false);
     expect('maxRedirects' in after.requests[3]).toBe(false);
   });
+
+  it('migrateApiDocument_keepsACollectionsProxy_cleaned_andNoFoldersProxy', () => {
+    const after: ApiDocument = migrateApiDocument(
+      versionOne({
+        folders: [
+          {
+            id: 'c1',
+            parentId: null,
+            name: 'Shop',
+            proxy: {
+              mode: 'custom',
+              address: 'socks5h://p.test:1080',
+              bypass: '',
+              username: 'ann',
+              password: 'leaked',
+            } as never,
+          },
+          { id: 'f1', parentId: 'c1', name: 'Inner', proxy: { mode: 'none' } },
+          { id: 'c2', parentId: null, name: 'Odd', proxy: { mode: 'sideways' } as never },
+        ],
+      }),
+    );
+
+    expect(after.folders).toEqual([
+      {
+        id: 'c1',
+        parentId: null,
+        name: 'Shop',
+        proxy: { mode: 'custom', address: 'socks5h://p.test:1080', bypass: '', username: 'ann' },
+      },
+      { id: 'f1', parentId: 'c1', name: 'Inner' },
+      { id: 'c2', parentId: null, name: 'Odd' },
+    ]);
+  });
 });

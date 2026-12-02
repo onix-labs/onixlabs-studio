@@ -13,9 +13,11 @@ import {
   MIN_REDIRECT_LIMIT,
   ResolvedHttpRequest,
 } from '@shared/api/api-client-types';
+import { isProxyCredentialKey } from '@shared/api/api-proxy';
 import { isAbsoluteFilePath } from '@shared/api/api-tls';
 import { ContributionContext, MainContribution } from '../main-contribution';
 import { ApiPassphrases, SecretFile, SecretStorage } from './api-client-passphrases';
+import { systemLookup } from './api-client-proxy';
 import { PassphraseNeededError, readCertificateFile } from './api-client-tls';
 import { ApiTransport, createApiTransport, TransportResponse } from './api-client-transport';
 
@@ -25,9 +27,21 @@ import { ApiTransport, createApiTransport, TransportResponse } from './api-clien
 const PASSPHRASE_FILE: string = 'api-client-passphrases.bin';
 
 /**
+ * The file in the profile the encrypted proxy passwords are kept in: apart from the passphrases, so
+ * the two are named by different things (a file, a proxy) and can't be mistaken for each other.
+ */
+const PROXY_PASSWORD_FILE: string = 'api-client-proxy-passwords.bin';
+
+/**
  * The longest passphrase accepted, bounding what the renderer can hand over.
  */
 const MAX_PASSPHRASE_LENGTH: number = 1024;
+
+/**
+ * The longest proxy password accepted: SOCKS5 carries its length in one byte, and an HTTP proxy's
+ * Basic sign-in has no need of more.
+ */
+const MAX_PROXY_PASSWORD_LENGTH: number = 255;
 
 /**
  * The longest path accepted.
@@ -59,14 +73,15 @@ export function redirectLimit(limit: number): number {
 }
 
 /**
- * Builds the passphrase store over Electron's secure storage and a file in the profile, both reached
- * only when first needed so the contribution can be built before the application is ready.
+ * Builds a secret store over Electron's secure storage and a file in the profile, both reached only
+ * when first needed so the contribution can be built before the application is ready.
+ * @param fileName The file in the profile the secrets are kept in.
  * @returns Returns the store.
  */
-function electronPassphrases(): ApiPassphrases {
+function electronSecrets(fileName: string): ApiPassphrases {
   const path: () => Promise<string> = async (): Promise<string> => {
     const { app } = await import('electron');
-    return join(app.getPath('userData'), PASSPHRASE_FILE);
+    return join(app.getPath('userData'), fileName);
   };
   const file: SecretFile = {
     read: async (): Promise<Buffer | null> => {
@@ -143,6 +158,11 @@ export class ApiClientContribution implements MainContribution {
   private readonly passphrases: ApiPassphrases;
 
   /**
+   * Holds the passwords of proxies' usernames, by `proxyCredentialKey`.
+   */
+  private readonly proxyPasswords: ApiPassphrases;
+
+  /**
    * Holds what sends a request and reads its response.
    */
   private readonly transport: ApiTransport;
@@ -150,11 +170,18 @@ export class ApiClientContribution implements MainContribution {
   /**
    * Initializes a new instance of the {@link ApiClientContribution} class.
    * @param transport Sends a request and reads its response; by default Node's client, reading
-   * certificate files from disk and their passphrases from {@link passphrases}.
+   * certificate files from disk and their passphrases from {@link passphrases}, and proxy passwords
+   * from {@link proxyPasswords}.
    * @param passphrases Keeps the passphrases; by default in the system's secure storage.
+   * @param proxyPasswords Keeps the proxy passwords; by default in the system's secure storage.
    */
-  public constructor(transport?: ApiTransport, passphrases?: ApiPassphrases) {
-    this.passphrases = passphrases ?? electronPassphrases();
+  public constructor(
+    transport?: ApiTransport,
+    passphrases?: ApiPassphrases,
+    proxyPasswords?: ApiPassphrases,
+  ) {
+    this.passphrases = passphrases ?? electronSecrets(PASSPHRASE_FILE);
+    this.proxyPasswords = proxyPasswords ?? electronSecrets(PROXY_PASSWORD_FILE);
     this.transport =
       transport ??
       createApiTransport(
@@ -165,6 +192,10 @@ export class ApiClientContribution implements MainContribution {
         {
           read: readCertificateFile,
           passphrase: (path: string): Promise<string | undefined> => this.passphrases.get(path),
+        },
+        {
+          password: (key: string): Promise<string | undefined> => this.proxyPasswords.get(key),
+          lookup: systemLookup,
         },
       );
   }
@@ -226,6 +257,49 @@ export class ApiClientContribution implements MainContribution {
         }
         await this.passphrases.forget(path);
         context.log.info('Forgot a passphrase', { path });
+      },
+    );
+
+    context.handle(
+      ApiClientChannel.ProxyPasswordStatus,
+      async (_event: IpcMainInvokeEvent, ...args: unknown[]): Promise<ApiPassphraseStatus> => {
+        const keys: readonly string[] = Array.isArray(args[0])
+          ? args[0].filter(isProxyCredentialKey).slice(0, MAX_STATUS_PATHS)
+          : [];
+        return {
+          persistent: await this.proxyPasswords.persistent(),
+          kept: await this.proxyPasswords.kept(keys),
+        };
+      },
+    );
+
+    context.handle(
+      ApiClientChannel.SetProxyPassword,
+      async (_event: IpcMainInvokeEvent, ...args: unknown[]): Promise<ApiPassphraseKeeping> => {
+        const [key, password]: unknown[] = args;
+        if (
+          !isProxyCredentialKey(key) ||
+          typeof password !== 'string' ||
+          password.length > MAX_PROXY_PASSWORD_LENGTH
+        ) {
+          throw new Error('Not a password for a proxy');
+        }
+        const keeping: ApiPassphraseKeeping = await this.proxyPasswords.set(key, password);
+        // The proxy and username it is for, and where it went; never the password.
+        context.log.info('Kept a proxy password', { proxy: key, keeping });
+        return keeping;
+      },
+    );
+
+    context.handle(
+      ApiClientChannel.ForgetProxyPassword,
+      async (_event: IpcMainInvokeEvent, ...args: unknown[]): Promise<void> => {
+        const key: unknown = args[0];
+        if (!isProxyCredentialKey(key)) {
+          throw new Error('Not a proxy');
+        }
+        await this.proxyPasswords.forget(key);
+        context.log.info('Forgot a proxy password', { proxy: key });
       },
     );
 

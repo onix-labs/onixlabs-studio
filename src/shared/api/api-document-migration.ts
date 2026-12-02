@@ -7,20 +7,26 @@ import {
   MAX_REDIRECT_LIMIT,
   MIN_REDIRECT_LIMIT,
 } from './api-client-types';
+import { sanitizeCollectionProxy } from './api-proxy';
 import { sanitizeCollectionTls } from './api-tls';
 
 /**
- * Reads a collection or folder, keeping a collection's TLS only in the shape this build writes. A
- * collection file can come from anyone, so what it says of certificate files is cleaned rather than
- * trusted.
+ * Reads a collection or folder, keeping a collection's TLS and proxy only in the shape this build
+ * writes. A collection file can come from anyone, so what it says of certificate files and proxies is
+ * cleaned rather than trusted.
  * @param folder The folder as read.
  * @returns Returns the folder.
  */
 function migrateFolder(folder: ApiFolder): ApiFolder {
-  const { tls, ...rest } = folder;
-  const cleaned: ApiFolder['tls'] =
-    folder.parentId === null ? sanitizeCollectionTls(tls) : undefined;
-  return cleaned === undefined ? rest : { ...rest, tls: cleaned };
+  const { tls, proxy, ...rest } = folder;
+  const root: boolean = folder.parentId === null;
+  const cleaned: ApiFolder['tls'] = root ? sanitizeCollectionTls(tls) : undefined;
+  const route: ApiFolder['proxy'] = root ? sanitizeCollectionProxy(proxy) : undefined;
+  return {
+    ...rest,
+    ...(cleaned === undefined ? {} : { tls: cleaned }),
+    ...(route === undefined ? {} : { proxy: route }),
+  };
 }
 
 /**
@@ -45,9 +51,10 @@ function migrateRequest(request: ApiRequest): ApiRequest {
 /**
  * Brings a document this build can read up to the version it writes.
  *
- * Version 1 is read unchanged: version 2 only added fields, all optional — a collection's TLS, and a
- * request's certificate check and redirect limit. A document newer than this build is not passed here;
- * the caller leaves it to the text editor, which is what an older build does with a version 2 file.
+ * Version 1 is read unchanged: version 2 only added fields, all optional — a collection's TLS and
+ * proxy, and a request's certificate check and redirect limit. A document newer than this build is not
+ * passed here; the caller leaves it to the text editor, which is what an older build does with a
+ * version 2 file.
  * @param document A document of this build's version or older, its shape already checked.
  * @returns Returns the document at {@link API_DOCUMENT_VERSION}.
  */

@@ -47,6 +47,68 @@
   </ng-template>
 </app-modal>
 
+<!-- How a collection's requests reach their servers: as Settings says, directly, or through a proxy
+     of its own. Edited in place, as the TLS dialog is. -->
+<app-modal
+  [open]="proxyCollection() !== null"
+  [width]="34"
+  [frameless]="true"
+  [ariaLabel]="text.proxyLabel"
+  (dismiss)="tls.closeProxyEditor()"
+>
+  <ng-template appModalContent>
+    <div class="api-tls" data-testid="collection-proxy">
+      <h2
+        class="api-explorer__dialog-title"
+        i18n="Title of a collection's proxy dialog, naming the collection"
+      >
+        Proxy for {{ proxyCollection()?.name }}
+      </h2>
+      <p class="api-explorer__dialog-message" i18n="Explains a collection's proxy dialog">
+        The collection's requests go this way instead of the way Settings says. This computer is
+        always reached directly. The collection file keeps the address and username, never the
+        password.
+      </p>
+      <app-dropdown
+        class="api-explorer__dialog-field"
+        [label]="text.proxyMode"
+        [options]="proxyModes"
+        [value]="proxyMode()"
+        [fullWidth]="true"
+        (valueChange)="setProxyMode($event)"
+      />
+      @if (customProxy(); as proxy) {
+        <app-text-field
+          class="api-explorer__dialog-field"
+          data-testid="collection-proxy-address"
+          [label]="text.proxyAddress"
+          [placeholder]="text.proxyAddressPlaceholder"
+          [value]="proxy.address"
+          (valueChange)="setProxyField('address', $event)"
+        />
+        <app-text-field
+          class="api-explorer__dialog-field"
+          data-testid="collection-proxy-username"
+          [label]="text.proxyUsername"
+          [value]="proxy.username ?? ''"
+          (valueChange)="setProxyField('username', $event)"
+        />
+        <app-proxy-password-field class="api-explorer__dialog-field" [proxyKey]="proxyKey()" />
+        <app-text-field
+          class="api-explorer__dialog-field"
+          [label]="text.proxyBypass"
+          [placeholder]="text.proxyBypassPlaceholder"
+          [value]="proxy.bypass"
+          (valueChange)="setProxyField('bypass', $event)"
+        />
+      }
+      <app-button-row class="api-explorer__dialog-actions">
+        <app-button variant="solid" [label]="text.done" (click)="tls.closeProxyEditor()" />
+      </app-button-row>
+    </div>
+  </ng-template>
+</app-modal>
+
 <!-- Asked when a send finds a key or PFX file locked and has no passphrase for it, or a wrong one. -->
 <app-modal
   [open]="tls.question() !== null"

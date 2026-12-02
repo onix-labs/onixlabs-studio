@@ -18,12 +18,14 @@ import {
   API_DOCUMENT_SUFFIX,
   API_DOCUMENT_VERSION,
   ApiClientCertificate,
+  ApiCollectionProxy,
   ApiCollectionTls,
   ApiDocument,
   ApiFileUse,
   ApiEnvironment,
   ApiFolder,
   ApiHistoryEntry,
+  ApiProxy,
   ApiRequest,
   HttpAuth,
   HttpBody,
@@ -41,6 +43,11 @@ import {
   secretPathOf,
   usesOf,
 } from '@shared/api/api-tls';
+import {
+  type ApiCollectionRoute,
+  collectionRoute,
+  collectionRouteKey,
+} from '@shared/api/api-proxy';
 import { ApiCertificates } from '@shared/angular/services/api-certificates/api-certificates';
 import { FileSystem } from '@shared/angular/services/file-system/file-system';
 import { Settings } from '@shared/angular/services/settings/settings';
@@ -63,6 +70,11 @@ const PASSPHRASE_ATTEMPTS: number = 3;
  * The most requests remembered as allowed to skip certificate checks; the oldest are dropped first.
  */
 const MAX_ALLOWED_UNVERIFIED: number = 1000;
+
+/**
+ * The most collection proxies remembered as allowed; the oldest are dropped first.
+ */
+const MAX_ALLOWED_PROXIES: number = 500;
 
 /**
  * The store key untitled workspaces used to share, kept only to hand its contents to the first tab
@@ -217,6 +229,11 @@ export class ApiWorkspace {
    * Holds the structured logger.
    */
   private readonly log: Log = inject(Log);
+
+  /**
+   * Holds the name this workspace's allows are remembered by while it is untitled.
+   */
+  private readonly untitledKey: string = `untitled:${newId()}`;
 
   /**
    * Holds the collections and folders.
@@ -502,7 +519,7 @@ export class ApiWorkspace {
       this.log.warn('api-explorer.workspace', 'Save failed', { path });
       return false;
     }
-    this.carryAllowedUnverified(this.filePathSignal(), path);
+    this.carryAllowedToFile(this.filePathSignal(), path);
     this.filePathSignal.set(path);
     this.dirtySignal.set(false);
     this.log.info('api-explorer.workspace', 'Saved API document', { path });
@@ -661,6 +678,27 @@ export class ApiWorkspace {
           return { ...folder, tls };
         }
         const { tls: previous, ...rest } = folder;
+        return previous === undefined ? folder : rest;
+      }),
+    );
+    this.persist();
+  }
+
+  /**
+   * Sets how a collection's requests reach their servers.
+   * @param id The collection identifier.
+   * @param proxy Its own proxy, or undefined for what Settings says.
+   */
+  public setCollectionProxy(id: string, proxy: ApiCollectionProxy | undefined): void {
+    this.foldersSignal.update((folders: readonly ApiFolder[]): readonly ApiFolder[] =>
+      folders.map((folder: ApiFolder): ApiFolder => {
+        if (folder.id !== id) {
+          return folder;
+        }
+        if (proxy !== undefined) {
+          return { ...folder, proxy };
+        }
+        const { proxy: previous, ...rest } = folder;
         return previous === undefined ? folder : rest;
       }),
     );
@@ -923,11 +961,42 @@ export class ApiWorkspace {
       acceptSelfSigned: this.settings.get('apiExplorer.acceptSelfSigned'),
       ...(request.verifyTls === undefined ? {} : { verifyTls: request.verifyTls }),
       tls: this.resolveTls(request),
-      proxy: {
-        mode: this.settings.get('apiExplorer.proxyMode'),
-        address: this.settings.get('apiExplorer.proxyAddress'),
-        bypass: this.settings.get('apiExplorer.proxyBypass'),
-      },
+      proxy: this.resolveProxy(request),
+    };
+  }
+
+  /**
+   * Gets the proxy Settings says requests go through.
+   * @returns Returns the proxy.
+   */
+  private settingsProxy(): ApiProxy {
+    const username: string = this.settings.get('apiExplorer.proxyUsername').trim();
+    return {
+      mode: this.settings.get('apiExplorer.proxyMode'),
+      address: this.settings.get('apiExplorer.proxyAddress'),
+      bypass: this.settings.get('apiExplorer.proxyBypass'),
+      ...(username === '' ? {} : { username }),
+    };
+  }
+
+  /**
+   * Works out how a request reaches its server: as its collection says, else as Settings says.
+   * @param request The request.
+   * @returns Returns the proxy.
+   */
+  private resolveProxy(request: ApiRequest): ApiProxy {
+    const own: ApiCollectionProxy | undefined = this.collectionOf(request.parentId)?.proxy;
+    if (own === undefined) {
+      return this.settingsProxy();
+    }
+    if (own.mode === 'none') {
+      return { mode: 'none', address: '', bypass: '' };
+    }
+    return {
+      mode: 'custom',
+      address: own.address,
+      bypass: own.bypass,
+      ...(own.username === undefined || own.username === '' ? {} : { username: own.username }),
     };
   }
 
@@ -948,6 +1017,7 @@ export class ApiWorkspace {
     return {
       clientCertificates: [...(own?.clientCertificates ?? []), ...certificates],
       caPaths: [...new Set<string>([...authorities, ...(own?.caPaths ?? [])])],
+      proxyCaPaths: authorities,
     };
   }
 
@@ -1063,8 +1133,13 @@ export class ApiWorkspace {
         !this.tls.isAuthoredUnverified(candidate.id) &&
         !remembered().includes(this.unverifiedKey(candidate)),
     );
-    if (!(await this.certificates.allow(collection.name, uses, asked.length))) {
+    const route: ApiCollectionRoute | null = this.unallowedRoute(collection);
+    if (!(await this.certificates.allow(collection.name, uses, asked.length, route))) {
       return false;
+    }
+    if (route !== null) {
+      const proxies: WritableSignal<readonly string[]> = this.allowedProxies();
+      proxies.set([...proxies(), this.proxyKey(route)].slice(-MAX_ALLOWED_PROXIES));
     }
     const keys: readonly string[] = unverified.map((candidate: ApiRequest): string =>
       this.unverifiedKey(candidate),
@@ -1076,6 +1151,56 @@ export class ApiWorkspace {
       remembered.set([...remembered(), ...added].slice(-MAX_ALLOWED_UNVERIFIED));
     }
     return true;
+  }
+
+  /**
+   * Finds how a collection's own proxy would change the way its requests go that the user has yet to
+   * allow: a proxy of the file's choosing, going directly where Settings sends through a proxy, or a
+   * bypass list of the file's. What the user set in this tab is theirs and isn't asked about; what a
+   * file brought is asked about once for that file.
+   * @param collection The collection.
+   * @returns Returns the change, or null when there is nothing to ask.
+   */
+  private unallowedRoute(collection: ApiFolder): ApiCollectionRoute | null {
+    const proxy: ApiCollectionProxy | undefined = collection.proxy;
+    const route: ApiCollectionRoute | null =
+      proxy === undefined ? null : collectionRoute(proxy, this.settingsProxy());
+    if (
+      route === null ||
+      this.tls.isAuthoredProxy(collection.id, collectionRouteKey(route)) ||
+      this.allowedProxies()().includes(this.proxyKey(route))
+    ) {
+      return null;
+    }
+    return route;
+  }
+
+  /**
+   * Gets the collection proxies allowed, remembered across launches.
+   * @returns Returns their keys, from {@link proxyKey}.
+   */
+  private allowedProxies(): WritableSignal<readonly string[]> {
+    return this.remembered.acrossLaunches<readonly string[]>('apiExplorer.allowedProxies', []);
+  }
+
+  /**
+   * Names a collection route for remembering that it is allowed: by the document the collection is
+   * in, and the proxy's address, username and bypass list.
+   * @param route The route.
+   * @returns Returns the key.
+   */
+  private proxyKey(route: ApiCollectionRoute): string {
+    return `${this.documentKey()}#${collectionRouteKey(route)}`;
+  }
+
+  /**
+   * Names this document for remembering what was allowed in it: its path, or while it is untitled a
+   * name of its own, so one untitled workspace's allows are never another's, nor carried into the file
+   * another is first saved as.
+   * @returns Returns the name.
+   */
+  private documentKey(): string {
+    return this.filePathSignal() ?? this.untitledKey;
   }
 
   /**
@@ -1095,7 +1220,7 @@ export class ApiWorkspace {
    * @returns Returns the key.
    */
   private unverifiedKey(request: ApiRequest): string {
-    return `${this.filePathSignal() ?? ''}#${request.id}#${this.serverOf(request)}`;
+    return `${this.documentKey()}#${request.id}#${this.serverOf(request)}`;
   }
 
   /**
@@ -1114,23 +1239,39 @@ export class ApiWorkspace {
   }
 
   /**
-   * Carries what was allowed for the document's requests to the file it is now saved as, so a first
-   * save or a Save As doesn't ask again about the user's own requests.
+   * Carries what was allowed for the document's requests and collection proxies to the file it is now
+   * saved as, so a first save or a Save As doesn't ask again about the user's own.
    * @param from The path it was saved at, or null while untitled.
    * @param to The path it is saved at now.
    */
-  private carryAllowedUnverified(from: string | null, to: string): void {
-    const before: string = `${from ?? ''}#`;
+  private carryAllowedToFile(from: string | null, to: string): void {
     if (from === to) {
       return;
     }
-    const remembered: WritableSignal<readonly string[]> = this.allowedUnverified();
+    this.carryAllowed(this.allowedUnverified(), from, to, MAX_ALLOWED_UNVERIFIED);
+    this.carryAllowed(this.allowedProxies(), from, to, MAX_ALLOWED_PROXIES);
+  }
+
+  /**
+   * Carries one list of what was allowed for the document to the file it is now saved as.
+   * @param remembered The list, of keys that start with the file's path and `#`.
+   * @param from The path it was saved at, or null while untitled.
+   * @param to The path it is saved at now.
+   * @param limit The most kept.
+   */
+  private carryAllowed(
+    remembered: WritableSignal<readonly string[]>,
+    from: string | null,
+    to: string,
+    limit: number,
+  ): void {
+    const before: string = `${from ?? this.untitledKey}#`;
     const carried: readonly string[] = remembered()
       .filter((key: string): boolean => key.startsWith(before))
       .map((key: string): string => `${to}#${key.slice(before.length)}`)
       .filter((key: string): boolean => !remembered().includes(key));
     if (carried.length > 0) {
-      remembered.set([...remembered(), ...carried].slice(-MAX_ALLOWED_UNVERIFIED));
+      remembered.set([...remembered(), ...carried].slice(-limit));
     }
   }
 

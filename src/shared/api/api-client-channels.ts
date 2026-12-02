@@ -40,6 +40,23 @@ export enum ApiClientChannel {
    * Forgets the passphrase of a key or PFX file (invoke).
    */
   ForgetPassphrase = 'api-client:forget-passphrase',
+
+  /**
+   * Reports, for some proxies (keys from `proxyCredentialKey`), which have a password kept, and
+   * whether one is kept across launches (invoke). Resolves an {@link ApiPassphraseStatus}.
+   */
+  ProxyPasswordStatus = 'api-client:proxy-password-status',
+
+  /**
+   * Keeps the password of a proxy's username (invoke). Resolves where it is kept, as
+   * {@link SetPassphrase} does.
+   */
+  SetProxyPassword = 'api-client:set-proxy-password',
+
+  /**
+   * Forgets the password of a proxy's username (invoke).
+   */
+  ForgetProxyPassword = 'api-client:forget-proxy-password',
 }
 
 /**
