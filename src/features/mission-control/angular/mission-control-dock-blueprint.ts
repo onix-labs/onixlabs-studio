@@ -32,6 +32,20 @@ export function missionControlAgentPanelId(hostId: string): string {
 }
 
 /**
+ * The prefix of the identifier of an agent's board panel, before its host's id.
+ */
+const BOARD_PANEL_PREFIX: string = 'board:';
+
+/**
+ * Builds the identifier of the panel holding the board of an agent's repository (#1684).
+ * @param hostId The agent's host id.
+ * @returns Returns the panel identifier.
+ */
+export function missionControlBoardPanelId(hostId: string): string {
+  return `${BOARD_PANEL_PREFIX}${hostId}`;
+}
+
+/**
  * The blueprint specialising a dock as Mission Control's (#1572, #1689): the list of agents on the left,
  * and a row of lanes beside it, one locked group per agent shown, that scrolls once they reach their
  * minimum width. The list can be collapsed, but not closed. There is no main group, so none keeps a share

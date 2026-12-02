@@ -53,7 +53,11 @@ import {
   MISSION_CONTROL_DOCK_BLUEPRINT,
   MISSION_CONTROL_EMPTY_PANEL_ID,
   missionControlAgentPanelId,
+  missionControlBoardPanelId,
 } from '../mission-control-dock-blueprint';
+import { AgentBoardList } from '@shared/angular/components/agent-board/agent-board-list/agent-board-list';
+import { Board } from '@shared/angular/services/agent-board/agent-board';
+import { SAMPLE_BOARD } from '@shared/angular/services/agent-board/sample-board';
 import { MissionControlTiles } from './mission-control-tiles';
 
 /**
@@ -76,7 +80,13 @@ const LANE_MINIMUM_REM: number = 25;
  */
 @Component({
   selector: 'app-mission-control-view',
-  imports: [DockContainer, DockTemplatePanel, MissionControlPanel, NgComponentOutlet],
+  imports: [
+    AgentBoardList,
+    DockContainer,
+    DockTemplatePanel,
+    MissionControlPanel,
+    NgComponentOutlet,
+  ],
   templateUrl: './mission-control-view.html',
   styleUrl: './mission-control-view.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -148,6 +158,12 @@ export class MissionControlView implements OnInit {
   protected readonly emptyPanel: string = MISSION_CONTROL_EMPTY_PANEL_ID;
 
   /**
+   * Gets the board an agent's Board tab shows: made-up work for now, so its design can be judged
+   * before anything fills it (#1684).
+   */
+  protected readonly sampleBoard: Board = SAMPLE_BOARD;
+
+  /**
    * Gets the narrowest an agent's group may be, in rem.
    */
   protected readonly laneMinimum: number = LANE_MINIMUM_REM;
@@ -202,7 +218,10 @@ export class MissionControlView implements OnInit {
     return shown.map((host: AgentHost): DockLane => {
       const width: number | undefined = this.missionControl.widthOf(keyOf(host));
       return {
-        panels: [missionControlAgentPanelId(host.id)],
+        panels: [
+          missionControlAgentPanelId(host.id),
+          ...(this.hasBoard(host) ? [missionControlBoardPanelId(host.id)] : []),
+        ],
         ...(width === undefined ? {} : { size: width }),
       };
     });
@@ -262,6 +281,25 @@ export class MissionControlView implements OnInit {
    */
   protected panelIdOf(host: AgentHost): string {
     return missionControlAgentPanelId(host.id);
+  }
+
+  /**
+   * Gets the identifier of the panel holding the board of a host's repository.
+   * @param host The host.
+   * @returns Returns the panel identifier.
+   */
+  protected boardIdOf(host: AgentHost): string {
+    return missionControlBoardPanelId(host.id);
+  }
+
+  /**
+   * Determines whether an agent's group has a Board tab: for now, whenever it works in a repository,
+   * standing in for one whose repository has issues (#1684).
+   * @param host The host.
+   * @returns Returns true when it does.
+   */
+  protected hasBoard(host: AgentHost): boolean {
+    return (host.branch?.() ?? null) !== null;
   }
 
   /**

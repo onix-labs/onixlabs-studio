@@ -1,0 +1,59 @@
+@let item = card();
+<div class="board-card__heading">
+  <span class="board-card__number">#{{ item.issue }}</span>
+  <span class="board-card__updated" [title]="'Last moved ' + item.updated + ' ago'">{{
+    item.updated
+  }}</span>
+</div>
+<p class="board-card__title">{{ item.title }}</p>
+
+@if (item.labels.length > 0) {
+  <div class="board-card__labels">
+    @for (label of item.labels; track label.name) {
+      <app-chip [tone]="label.tone">{{ label.name }}</app-chip>
+    }
+  </div>
+}
+
+<!-- What the work waits on the user for, where they cannot miss it. -->
+@if (item.needsYou; as reason) {
+  <div class="board-card__needs-you" role="note">
+    <app-icon [icon]="Icon.BELL" />
+    <span><strong>Needs you:</strong> {{ reason }}</span>
+  </div>
+}
+
+@if (item.worker; as worker) {
+  <div class="board-card__worker">
+    <app-pulse-dot
+      [tone]="worker.running ? 'accent' : 'neutral'"
+      [pulse]="worker.running"
+      [size]="0.5"
+    />
+    <span class="board-card__worker-name">{{ worker.name }}</span>
+    @if (item.note; as note) {
+      <span class="board-card__note" [title]="note">{{ note }}</span>
+    }
+  </div>
+}
+
+@if (item.branch !== undefined || item.pullRequest !== undefined) {
+  <div class="board-card__where">
+    @if (item.branch; as branch) {
+      <span class="board-card__branch" [title]="'Worktree on ' + branch">
+        <app-icon [icon]="Icon.BRANCH" />
+        <span>{{ branch }}</span>
+      </span>
+    }
+    @if (item.pullRequest; as pullRequest) {
+      <app-chip
+        class="board-card__pull-request"
+        [tone]="checksTone()"
+        [icon]="Icon.GIT_PULL_REQUEST"
+        [attr.aria-label]="'Pull request #' + pullRequest.number + ', ' + checksLabel()"
+        [title]="'Pull request #' + pullRequest.number + ', ' + checksLabel()"
+        >#{{ pullRequest.number }}</app-chip
+      >
+    }
+  </div>
+}

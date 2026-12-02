@@ -1196,6 +1196,16 @@ export class Icon {
   public static readonly GIT_PULL_REQUEST: Icon = new Icon('ph-duotone ph-git-pull-request');
 
   /**
+   * Gets the agent work board's icon, on its panel and its tab beside an agent (#1683).
+   */
+  public static readonly BOARD: Icon = new Icon('ph-duotone ph-kanban');
+
+  /**
+   * Gets the GitHub mark, beside a board kept in a GitHub project.
+   */
+  public static readonly GITHUB: Icon = new Icon('ph-duotone ph-github-logo');
+
+  /**
    * Gets the tag icon shown on the source-control tags section and tag refs.
    */
   public static readonly TAG: Icon = new Icon('ph-duotone ph-tag');

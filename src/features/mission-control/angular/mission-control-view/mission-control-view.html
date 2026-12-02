@@ -1,8 +1,10 @@
-<!-- One lane per agent shown (#1689): its body in the group, its header in the group's title bar. -->
+<!-- One lane per agent shown (#1689): its conversation in the group, its header in the group's title bar,
+     and beside the conversation the board of its repository when it has one (#1684). The header is the
+     agent's, whichever tab is in front. -->
 @for (host of shownHosts(); track host.id) {
   <ng-template
     [appDockPanel]="panelIdOf(host)"
-    [panelTitle]="host.label()"
+    panelTitle="Conversation"
     [panelIcon]="Icon.AGENT"
     [panelHeader]="header"
     [minInlineSize]="laneMinimum"
@@ -13,6 +15,17 @@
       [ngComponentOutletInputs]="tileInputs()"
     />
   </ng-template>
+  @if (hasBoard(host)) {
+    <ng-template
+      [appDockPanel]="boardIdOf(host)"
+      panelTitle="Board"
+      [panelIcon]="Icon.BOARD"
+      [panelHeader]="header"
+      [minInlineSize]="laneMinimum"
+    >
+      <app-agent-board-list [board]="sampleBoard" />
+    </ng-template>
+  }
   <ng-template #header>
     <ng-container [ngComponentOutlet]="Header" [ngComponentOutletInjector]="injectorFor(host)" />
   </ng-template>

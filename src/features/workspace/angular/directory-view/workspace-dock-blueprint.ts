@@ -1,4 +1,5 @@
 import { AgentPanel } from '@shared/angular/components/panels/agent-panel/agent-panel';
+import { BoardPanel } from '@features/workspace/angular/panels/board-panel/board-panel';
 import { DebugPanel } from '@features/workspace/angular/panels/debug-panel/debug-panel';
 import { OutputPanel } from '@features/workspace/angular/panels/output-panel/output-panel';
 import { PackagesPanel } from '@features/workspace/angular/panels/packages-panel/packages-panel';
@@ -150,6 +151,15 @@ export const WORKSPACE_DOCK_BLUEPRINT: DockBlueprint = {
       icon: Icon.TERMINAL,
       role: 'tool',
       component: TerminalPanel,
+    },
+    {
+      // The agent work board (#1680): catalogued for every workspace tab, out of the starting layout, and
+      // opened from View → Panels. Wide by nature, so best dropped on the centre or along the bottom.
+      id: 'board',
+      title: 'Board',
+      icon: Icon.BOARD,
+      role: 'tool',
+      component: BoardPanel,
     },
   ],
 };

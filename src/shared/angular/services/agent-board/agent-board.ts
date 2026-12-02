@@ -1,0 +1,196 @@
+import { ChipTone } from '@shared/angular/components/chip/chip';
+
+/**
+ * Names the stage a piece of work is at on an agent work board (#1683): Studio's own fixed stages, which
+ * a team's columns group as it likes.
+ */
+export type BoardStage =
+  'open' | 'in-progress' | 'testing' | 'pull-request' | 'review' | 'merged' | 'closed';
+
+/**
+ * Names how a pull request's checks stand.
+ */
+export type BoardChecks = 'pending' | 'passing' | 'failing';
+
+/**
+ * Describes who is working a card: the agent in charge, or one of the agents it started.
+ */
+export interface BoardWorker {
+  /**
+   * Gets the worker's name, as it is shown.
+   */
+  readonly name: string;
+
+  /**
+   * Gets whether the worker is the agent in charge, rather than one it started.
+   */
+  readonly parent: boolean;
+
+  /**
+   * Gets whether the worker is doing something now, rather than waiting.
+   */
+  readonly running: boolean;
+}
+
+/**
+ * Describes a label an issue carries.
+ */
+export interface BoardLabel {
+  /**
+   * Gets the label's name.
+   */
+  readonly name: string;
+
+  /**
+   * Gets the tone it is shown in.
+   */
+  readonly tone: ChipTone;
+}
+
+/**
+ * Describes a pull request a card's work is in.
+ */
+export interface BoardPullRequest {
+  /**
+   * Gets the pull request's number.
+   */
+  readonly number: number;
+
+  /**
+   * Gets how its checks stand.
+   */
+  readonly checks: BoardChecks;
+}
+
+/**
+ * Describes one card on an agent work board: an issue and how the work on it stands.
+ */
+export interface BoardCard {
+  /**
+   * Gets the issue's number.
+   */
+  readonly issue: number;
+
+  /**
+   * Gets the issue's title.
+   */
+  readonly title: string;
+
+  /**
+   * Gets the labels the issue carries.
+   */
+  readonly labels: readonly BoardLabel[];
+
+  /**
+   * Gets the stage the work is at.
+   */
+  readonly stage: BoardStage;
+
+  /**
+   * Gets what the work waits on the user for, or undefined when it waits on nothing.
+   */
+  readonly needsYou?: string;
+
+  /**
+   * Gets who is working it, or undefined when nobody is.
+   */
+  readonly worker?: BoardWorker;
+
+  /**
+   * Gets the branch its worktree is on, or undefined when it has none.
+   */
+  readonly branch?: string;
+
+  /**
+   * Gets the pull request its work is in, or undefined when there is none yet.
+   */
+  readonly pullRequest?: BoardPullRequest;
+
+  /**
+   * Gets the latest thing its worker said about it, or undefined when nothing has been said.
+   */
+  readonly note?: string;
+
+  /**
+   * Gets how long ago the card last moved, as it is shown.
+   */
+  readonly updated: string;
+}
+
+/**
+ * Describes a column of a board: its name, and the stages it holds.
+ */
+export interface BoardColumn {
+  /**
+   * Gets the column's name.
+   */
+  readonly title: string;
+
+  /**
+   * Gets the stages whose cards it holds.
+   */
+  readonly stages: readonly BoardStage[];
+}
+
+/**
+ * Describes a board as it is drawn.
+ */
+export interface Board {
+  /**
+   * Gets the name of the repository the board is for.
+   */
+  readonly repository: string;
+
+  /**
+   * Gets the GitHub project the board is kept in, or undefined for Studio's own.
+   */
+  readonly project?: string;
+
+  /**
+   * Gets the most agents the board lets work at once.
+   */
+  readonly maxAgents: number;
+
+  /**
+   * Gets the board's columns, in order.
+   */
+  readonly columns: readonly BoardColumn[];
+
+  /**
+   * Gets the board's cards.
+   */
+  readonly cards: readonly BoardCard[];
+}
+
+/**
+ * The name each stage is shown by.
+ */
+export const BOARD_STAGE_TITLES: Readonly<Record<BoardStage, string>> = {
+  open: 'Open',
+  'in-progress': 'In Progress',
+  testing: 'Testing',
+  'pull-request': 'Pull Request',
+  review: 'Review',
+  merged: 'Merged',
+  closed: 'Closed',
+};
+
+/**
+ * The tone each stage is shown in.
+ */
+export const BOARD_STAGE_TONES: Readonly<Record<BoardStage, ChipTone>> = {
+  open: 'neutral',
+  'in-progress': 'accent',
+  testing: 'info',
+  'pull-request': 'warning',
+  review: 'warning',
+  merged: 'merged',
+  closed: 'success',
+};
+
+/**
+ * The columns a board has when its team has named none: one per stage.
+ */
+export const DEFAULT_BOARD_COLUMNS: readonly BoardColumn[] = (
+  Object.keys(BOARD_STAGE_TITLES) as BoardStage[]
+).map((stage: BoardStage): BoardColumn => ({ title: BOARD_STAGE_TITLES[stage], stages: [stage] }));

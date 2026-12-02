@@ -244,6 +244,7 @@ const PANEL_ANCHORS: Readonly<Record<string, readonly string[]>> = {
   hierarchy: ['references', 'errors', 'terminal'],
   debug: ['errors', 'terminal'],
   history: ['errors', 'terminal'],
+  board: ['errors', 'terminal'],
 };
 
 /**

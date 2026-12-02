@@ -1,0 +1,72 @@
+// The board fills its panel: the toolbar, then the columns, which take the rest and scroll sideways only
+// when the panel is too narrow for them all.
+:host {
+  display: flex;
+  flex-direction: column;
+  block-size: 100%;
+  min-block-size: 0;
+}
+
+.board__repository {
+  font-weight: 600;
+}
+
+.board__agents {
+  color: var(--gray-500);
+  font-size: 0.8rem;
+}
+
+.board__columns {
+  display: flex;
+  flex: 1 1 auto;
+  gap: 0.5rem;
+  min-block-size: 0;
+  padding: 0.5rem;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+// A column: its name and count, then its cards, which scroll on their own.
+// Columns share the width equally, never below 15rem, whatever their cards hold.
+.board__column {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-inline-size: 15rem;
+  min-block-size: 0;
+  background: color-mix(in srgb, var(--panel-surface-color) 88%, black);
+  border-radius: calc(0.375rem * var(--border-radius-multiplier));
+  corner-shape: var(--app-corner-shape, squircle);
+}
+
+.board__column-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.5rem 0.65rem 0.35rem;
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+.board__column-count {
+  color: var(--gray-500);
+  font-weight: normal;
+}
+
+.board__cards {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 0.4rem;
+  min-block-size: 0;
+  padding: 0.15rem 0.4rem 0.5rem;
+  overflow-y: auto;
+}
+
+.board__column-empty {
+  margin: 0.5rem 0.25rem;
+  color: var(--gray-500);
+  font-size: 0.8rem;
+  font-style: italic;
+}

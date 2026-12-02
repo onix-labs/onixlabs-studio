@@ -1,0 +1,93 @@
+// The board as one list fills its tab: the toolbar, then the rows, which scroll.
+:host {
+  display: flex;
+  flex-direction: column;
+  block-size: 100%;
+  min-block-size: 0;
+}
+
+.board-list {
+  flex: 1 1 auto;
+  min-block-size: 0;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+// A row: the issue and its stage, what it waits on the user for, then who works it and where.
+.board-list__row {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  padding: 0.5rem 0.75rem;
+  border-block-end: var(--hairline) solid var(--dock-border-color);
+  font-size: 0.8rem;
+}
+
+.board-list__row--needs-you {
+  box-shadow: inset 0.1875rem 0 0 var(--warning-color);
+  background: rgba(var(--warning-color-rgb), 0.06);
+}
+
+.board-list__line {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-inline-size: 0;
+}
+
+.board-list__line--detail {
+  color: var(--gray-500);
+}
+
+.board-list__number {
+  flex: none;
+  color: var(--gray-500);
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+}
+
+.board-list__title {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.board-list__stage {
+  flex: none;
+}
+
+.board-list__needs-you {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.35rem;
+  color: var(--warning-color);
+  line-height: 1.3;
+}
+
+.board-list__worker {
+  flex: none;
+  color: var(--dock-title-foreground-color--focused);
+  font-weight: 600;
+}
+
+.board-list__note {
+  min-inline-size: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.board-list__spacer {
+  flex: 1 1 auto;
+}
+
+.board-list__empty {
+  padding: 1rem 0.75rem;
+  color: var(--gray-500);
+  font-style: italic;
+}
