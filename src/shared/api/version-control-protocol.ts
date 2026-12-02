@@ -937,7 +937,9 @@ export interface VersionControlOperations {
 
   /**
    * Adds a worktree at a new directory, checking out a branch: one made from `base` (the current head
-   * when absent) when `create` is set, else one that exists.
+   * when absent) when `create` is set, else one that exists. `exclude` names a folder, relative to the
+   * repository root with forward slashes, that the version-control system is first told to ignore in
+   * this clone only — never in a committed ignore file — for worktrees kept inside the repository.
    */
   readonly addWorktree: {
     readonly params: {
@@ -945,6 +947,7 @@ export interface VersionControlOperations {
       readonly branch: string;
       readonly create?: boolean;
       readonly base?: string;
+      readonly exclude?: string;
     };
     readonly result: Done;
   };

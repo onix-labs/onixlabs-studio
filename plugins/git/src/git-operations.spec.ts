@@ -999,6 +999,46 @@ describe('GitVersionControl operations', () => {
       expect(await worktrees()).toEqual(['repo main main']);
     });
 
+    it('keepsAFolderInsideTheRepositoryOutOfVersionControl_inThisCloneOnly', SLOW, async () => {
+      const directory: string = path.join(repo, '.studio', 'worktrees', 'one');
+
+      for (const branch of ['one', 'two']) {
+        expect(
+          (
+            await ask('addWorktree', {
+              path: path.join(repo, '.studio', 'worktrees', branch),
+              branch,
+              create: true,
+              exclude: '.studio/worktrees',
+            })
+          ).ok,
+        ).toBe(true);
+      }
+
+      const exclude: string = await fs.readFile(path.join(repo, '.git', 'info', 'exclude'), 'utf8');
+      expect(
+        exclude.split('\n').filter((line: string): boolean => line === '/.studio/worktrees/'),
+      ).toHaveLength(1);
+      expect(await read('.gitignore')).toBeNull();
+      expect(await git(repo, 'status', '--porcelain')).toBe('');
+      expect(await fs.readFile(path.join(directory, 'README.md'), 'utf8')).toBe('one\n');
+    });
+
+    it('refusesAFolderToExcludeThatLeavesTheRepository', SLOW, async () => {
+      for (const exclude of ['../outside', '/absolute', '-x', 'a//b']) {
+        expect(
+          (
+            await ask('addWorktree', {
+              path: path.join(base, 'x'),
+              branch: 'x',
+              create: true,
+              exclude,
+            })
+          ).ok,
+        ).toBe(false);
+      }
+    });
+
     it('prunesOneWhoseDirectoryIsGone', SLOW, async () => {
       const directory: string = path.join(base, 'one');
       await ask('addWorktree', { path: directory, branch: 'one', create: true });

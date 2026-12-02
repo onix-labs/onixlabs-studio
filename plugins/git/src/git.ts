@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import * as path from 'node:path';
 import {
   VERSION_CONTROL_CAPABILITIES,
@@ -1222,6 +1222,12 @@ export class GitVersionControl {
     if (base !== undefined && !isSafeOperand(base)) {
       return fail('Invalid base');
     }
+    if (params['exclude'] !== undefined) {
+      const excluded: Outcome = await this.excludeLocally(root, params['exclude']);
+      if (!excluded.ok) {
+        return excluded;
+      }
+    }
     const args: readonly string[] =
       params['create'] === true
         ? ['worktree', 'add', '-b', branch, directory, ...(base === undefined ? [] : [base])]
@@ -1239,6 +1245,50 @@ export class GitVersionControl {
           `The branch ${branch} is already checked out in another worktree, at ${elsewhere[1]}. Git allows a branch in only one worktree at a time.`,
           'branch-in-use',
         );
+  }
+
+  /**
+   * Keeps a folder out of this clone's version control without touching a committed file (#1677): a
+   * rule in git's own `info/exclude`, added unless it is there already. Git finds the file for a linked
+   * worktree too, in the repository's common directory.
+   * @param root The repository root.
+   * @param folder The folder, relative to the root with forward slashes.
+   * @returns Returns the outcome.
+   */
+  private async excludeLocally(root: string, folder: unknown): Promise<Outcome> {
+    if (
+      typeof folder !== 'string' ||
+      !/^[^/\\-][^\\]*$/.test(folder) ||
+      folder
+        .split('/')
+        .some((part: string): boolean => part === '..' || part === '.' || part === '')
+    ) {
+      return fail('Invalid folder to exclude');
+    }
+    const located: GitRun = await this.git(root, ['rev-parse', '--git-path', 'info/exclude']);
+    if (!located.success || located.stdout.trim().length === 0) {
+      return fail(located.error ?? 'Could not find the exclude file');
+    }
+    const file: string = path.resolve(root, located.stdout.trim());
+    const rule: string = `/${folder}/`;
+    let existing: string = '';
+    try {
+      existing = await readFile(file, 'utf8');
+    } catch {
+      // No exclude file yet: this creates one.
+    }
+    if (existing.split(/\r?\n/).some((line: string): boolean => line.trim() === rule)) {
+      return ok(DONE);
+    }
+    const separator: string = existing.length === 0 || existing.endsWith('\n') ? '' : '\n';
+    try {
+      await mkdir(path.dirname(file), { recursive: true });
+      await writeFile(file, `${existing}${separator}${rule}\n`, 'utf8');
+    } catch (error: unknown) {
+      note('GitVersionControl', 'Failed to write the exclude file', error);
+      return fail(`Failed to write ${file}: ${String(error)}`);
+    }
+    return ok(DONE);
   }
 
   /**
