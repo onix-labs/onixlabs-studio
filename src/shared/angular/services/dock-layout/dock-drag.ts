@@ -19,7 +19,7 @@ import { DockFocus } from './dock-focus';
 import { DockPanel } from './dock-panel';
 import { DockPanelAvailability } from './dock-panel-availability';
 import { DockPanelRegistry } from './dock-panel-registry';
-import { DockNode, DockSide, isStackNode, StackNode, StackRole } from './dock-node';
+import { DockNode, DockSide, isLocked, isStackNode, StackNode, StackRole } from './dock-node';
 import { DockRoom } from './dock-room';
 import { DockState } from './dock-state';
 import { findNode, findStackOfPanel, firstStackOfRole } from './dock-tree';
@@ -452,7 +452,7 @@ export class DockDrag {
       return;
     }
     const source: StackNode | null = findStackOfPanel(this.dockState.layout(), panelId);
-    if (source?.role === 'main') {
+    if (source?.role === 'main' || source?.locked === true) {
       return;
     }
     this.arm({ kind: 'panel', panel }, source?.id ?? null, event);
@@ -467,7 +467,13 @@ export class DockDrag {
    */
   public beginGroup(stackId: string, event: MouseEvent): void {
     const node: DockNode | null = findNode(this.dockState.layout(), stackId);
-    if (node === null || !isStackNode(node) || node.role === 'main' || node.panels.length === 0) {
+    if (
+      node === null ||
+      !isStackNode(node) ||
+      node.role === 'main' ||
+      node.locked === true ||
+      node.panels.length === 0
+    ) {
       return;
     }
     const shown: readonly string[] = node.panels.filter((id: string): boolean =>
@@ -645,7 +651,14 @@ export class DockDrag {
       this.groupSnapshot !== null
         ? hitInSnapshot(this.groupSnapshot, x, y)
         : this.geometry.groupAt(x, y);
-    if (hit === null || (subject.kind === 'group' && hit.stackId === subject.stackId)) {
+    // Nothing docks against a locked group (#1689), so it offers no compass either.
+    const hovered: DockNode | null =
+      hit === null ? null : findNode(this.dockState.layout(), hit.stackId);
+    if (
+      hit === null ||
+      (subject.kind === 'group' && hit.stackId === subject.stackId) ||
+      isLocked(hovered)
+    ) {
       this.currentTarget = null;
       this.previewRect.set(null);
       this.compassState.set(null);
@@ -658,7 +671,6 @@ export class DockDrag {
     // but can never tab into a well that holds documents. Its splits are open either way.
     const centerX: number = hit.rect.left + hit.rect.width / 2;
     const centerY: number = hit.rect.top + hit.rect.height / 2;
-    const hovered: DockNode | null = findNode(this.dockState.layout(), hit.stackId);
     const targetEmpty: boolean =
       hovered !== null && isStackNode(hovered) && hovered.panels.length === 0;
     const group: boolean = subject.kind === 'group';
