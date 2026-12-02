@@ -151,9 +151,12 @@ export class ApiPassphrases {
     }
     const loaded: Map<string, string> = new Map<string, string>();
     const storage: SecretStorage = await this.storage();
-    const encrypted: Buffer | null = storage.isEncryptionAvailable()
-      ? await this.file.read()
-      : null;
+    if (!storage.isEncryptionAvailable()) {
+      // Not kept: the file may hold passphrases that can be read once secure storage is back, and an
+      // empty read kept here would have the next one stored then write over them.
+      return loaded;
+    }
+    const encrypted: Buffer | null = await this.file.read();
     if (encrypted !== null) {
       try {
         const parsed: unknown = JSON.parse(storage.decryptString(encrypted));

@@ -4,13 +4,10 @@ import {
   ApiDocument,
   ApiFolder,
   ApiRequest,
+  MAX_REDIRECT_LIMIT,
+  MIN_REDIRECT_LIMIT,
 } from './api-client-types';
 import { sanitizeCollectionTls } from './api-tls';
-
-/**
- * Holds the most redirects a request may ask to follow.
- */
-const MOST_REDIRECTS: number = 100;
 
 /**
  * Reads a collection or folder, keeping a collection's TLS only in the shape this build writes. A
@@ -36,8 +33,8 @@ function migrateRequest(request: ApiRequest): ApiRequest {
   const limit: boolean =
     typeof maxRedirects === 'number' &&
     Number.isInteger(maxRedirects) &&
-    maxRedirects >= 0 &&
-    maxRedirects <= MOST_REDIRECTS;
+    maxRedirects >= MIN_REDIRECT_LIMIT &&
+    maxRedirects <= MAX_REDIRECT_LIMIT;
   return {
     ...rest,
     ...(typeof verifyTls === 'boolean' ? { verifyTls } : {}),

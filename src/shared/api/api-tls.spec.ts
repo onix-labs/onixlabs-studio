@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import type { ApiClientCertificate } from './api-client-types';
+import { AS_AUTHORITY, type ApiClientCertificate, type ApiFileUse } from './api-client-types';
 import {
   certificateFor,
-  collectionFiles,
+  collectionUses,
   effectivePort,
   hostMatches,
   isCompleteCertificate,
@@ -10,7 +10,8 @@ import {
   sanitizeClientCertificates,
   sanitizeCollectionTls,
   secretPathOf,
-  unapprovedFiles,
+  sanitizeFileUses,
+  unapprovedUses,
 } from './api-tls';
 
 /**
@@ -80,7 +81,7 @@ describe('effectivePort', () => {
   });
 });
 
-describe('secretPathOf and collectionFiles', () => {
+describe('secretPathOf and collectionUses', () => {
   it('secretPathOf_isTheKeyOrThePfxFile', () => {
     expect(secretPathOf(pem())).toBe('/certs/client.key');
     expect(secretPathOf(pem({ format: 'pfx', certPath: '/certs/c.pfx', keyPath: '' }))).toBe(
@@ -88,14 +89,18 @@ describe('secretPathOf and collectionFiles', () => {
     );
   });
 
-  it('collectionFiles_listsEveryFileOnce', () => {
+  it('collectionUses_pairsEachFileWithItsHostPattern_andAuthoritiesWithNone', () => {
     expect(
-      collectionFiles({
-        clientCertificates: [pem(), pem({ id: 'c2' })],
-        caPaths: ['/certs/ca.pem', '/certs/client.pem'],
+      collectionUses({
+        clientCertificates: [pem({ host: ' API.test ' }), pem({ id: 'c2', host: 'api.test' })],
+        caPaths: ['/certs/ca.pem'],
       }),
-    ).toEqual(['/certs/client.pem', '/certs/client.key', '/certs/ca.pem']);
-    expect(collectionFiles(undefined)).toEqual([]);
+    ).toEqual([
+      { path: '/certs/client.pem', host: 'api.test' },
+      { path: '/certs/client.key', host: 'api.test' },
+      { path: '/certs/ca.pem', host: AS_AUTHORITY },
+    ]);
+    expect(collectionUses(undefined)).toEqual([]);
   });
 
   it('isCompleteCertificate_needsAHostAndEveryFile', () => {
@@ -106,14 +111,42 @@ describe('secretPathOf and collectionFiles', () => {
   });
 });
 
-describe('unapprovedFiles', () => {
-  it('unapprovedFiles_leavesOnlyWhatHasNotBeenAllowed', () => {
-    expect(unapprovedFiles(['/a', '/b', '/c'], ['/b'])).toEqual(['/a', '/c']);
-    expect(unapprovedFiles(['/a'], ['/a'])).toEqual([]);
+describe('unapprovedUses', () => {
+  it('unapprovedUses_leavesOnlyWhatHasNotBeenAllowed', () => {
+    const key: ApiFileUse = { path: '/k', host: 'api.test' };
+    const ca: ApiFileUse = { path: '/ca', host: AS_AUTHORITY };
+
+    expect(unapprovedUses([key, ca], [key])).toEqual([ca]);
+    expect(unapprovedUses([key], [key])).toEqual([]);
   });
 
-  it('unapprovedFiles_matchesWholePathsOnly', () => {
-    expect(unapprovedFiles(['/certs/key.pem'], ['/certs'])).toEqual(['/certs/key.pem']);
+  it('unapprovedUses_anAllowedFileForAnotherHost_isAskedAboutAgain', () => {
+    // A shared collection naming the user's own key must not show it to a host of its choosing.
+    expect(unapprovedUses([{ path: '/k', host: '*' }], [{ path: '/k', host: 'api.test' }])).toEqual(
+      [{ path: '/k', host: '*' }],
+    );
+  });
+
+  it('unapprovedUses_anAuthorityAllowance_doesNotAllowShowingTheFileToAHost', () => {
+    expect(
+      unapprovedUses([{ path: '/k', host: 'a.test' }], [{ path: '/k', host: AS_AUTHORITY }]),
+    ).toHaveLength(1);
+  });
+
+  it('sanitizeFileUses_keepsWellFormedUsesOnce_normalisingHosts', () => {
+    expect(
+      sanitizeFileUses([
+        { path: '/k', host: 'API.test' },
+        { path: '/k', host: 'api.test' },
+        { path: 'relative', host: 'a' },
+        '/just-a-path',
+        { path: '/ca', host: '' },
+      ]),
+    ).toEqual([
+      { path: '/k', host: 'api.test' },
+      { path: '/ca', host: AS_AUTHORITY },
+    ]);
+    expect(sanitizeFileUses(null)).toEqual([]);
   });
 });
 
@@ -144,6 +177,14 @@ describe('sanitizing what a file says', () => {
       { id: 'x', host: 'a.test', format: 'pem', certPath: '/c.pem', keyPath: '' },
       { id: 'y', host: 'b.test', format: 'pfx', certPath: '/c.pfx', keyPath: '' },
     ]);
+  });
+
+  it('sanitizeClientCertificates_dropsARepeatedId', () => {
+    expect(
+      sanitizeClientCertificates([pem(), pem({ host: 'other.test' })]).map(
+        (entry: ApiClientCertificate): string => entry.host,
+      ),
+    ).toEqual(['api.test']);
   });
 
   it('sanitizeClientCertificates_neverKeepsAPassphrase', () => {

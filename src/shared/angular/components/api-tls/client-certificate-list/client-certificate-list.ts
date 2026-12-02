@@ -202,6 +202,8 @@ export class ClientCertificateList {
     this.certificatesChange.emit(
       this.certificates().filter((entry: ApiClientCertificate): boolean => entry !== certificate),
     );
+    // After the change is stored, so the entry no longer counts as naming the file.
+    void this.files.forgetIfUnused(secretPathOf(certificate));
   }
 
   /**
@@ -298,6 +300,9 @@ export class ClientCertificateList {
         entry === before ? after : entry,
       ),
     );
+    if (secretPathOf(before) !== secretPathOf(after)) {
+      void this.files.forgetIfUnused(secretPathOf(before));
+    }
   }
 
   /**

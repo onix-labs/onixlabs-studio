@@ -6,10 +6,12 @@
  * Only paths travel. A key's contents are read in the main process when a send needs them, and a
  * passphrase never leaves it.
  */
-import type {
-  ApiCertificateFormat,
-  ApiClientCertificate,
-  ApiCollectionTls,
+import {
+  AS_AUTHORITY,
+  type ApiCertificateFormat,
+  type ApiClientCertificate,
+  type ApiCollectionTls,
+  type ApiFileUse,
 } from './api-client-types';
 
 /**
@@ -26,6 +28,11 @@ const MAX_HOST_LENGTH: number = 253;
  * Holds the most entries one list may carry, bounding untrusted input from a collection file.
  */
 const MAX_ENTRIES: number = 50;
+
+/**
+ * Holds the most allowed file uses kept.
+ */
+const MAX_APPROVALS: number = 500;
 
 /**
  * Holds the highest TCP port.
@@ -125,31 +132,106 @@ export function filesOf(certificate: ApiClientCertificate): readonly string[] {
 }
 
 /**
- * Lists every file a collection's TLS names, once each, in the order they appear.
- * @param tls The collection's TLS, or undefined for none.
- * @returns Returns the absolute paths.
+ * Reduces a host pattern to the form allows are remembered in: trimmed and lower-cased.
+ * @param host The pattern.
+ * @returns Returns the pattern.
  */
-export function collectionFiles(tls: ApiCollectionTls | undefined): readonly string[] {
-  if (tls === undefined) {
-    return [];
-  }
-  const files: readonly string[] = [...tls.clientCertificates.flatMap(filesOf), ...tls.caPaths];
-  return [...new Set<string>(files.filter((file: string): boolean => file !== ''))];
+export function normaliseHostPattern(host: string): string {
+  return host.trim().toLowerCase();
 }
 
 /**
- * Finds the files a collection names that the user has not allowed Studio to read on this machine. A
- * collection can come from anyone, and naming a file in one must not be enough to have it read.
- * @param files The files the collection names.
- * @param approved The files the user has allowed.
- * @returns Returns the files still to ask about.
+ * Names a file use as one string, for comparing and de-duplicating.
+ * @param use The use.
+ * @returns Returns its key.
  */
-export function unapprovedFiles(
-  files: readonly string[],
-  approved: readonly string[],
-): readonly string[] {
-  const allowed: ReadonlySet<string> = new Set<string>(approved);
-  return files.filter((file: string): boolean => !allowed.has(file));
+function useKey(use: ApiFileUse): string {
+  return `${use.host}\u0000${use.path}`;
+}
+
+/**
+ * Lists the uses of files a certificate entry makes: each of its files, shown to its host pattern.
+ * @param certificate The certificate.
+ * @returns Returns the uses.
+ */
+export function usesOf(certificate: ApiClientCertificate): readonly ApiFileUse[] {
+  const host: string = normaliseHostPattern(certificate.host);
+  return filesOf(certificate)
+    .filter((path: string): boolean => path !== '')
+    .map((path: string): ApiFileUse => ({ path, host }));
+}
+
+/**
+ * Lists every use a collection's TLS makes of files on this machine, once each, in the order they
+ * appear: its certificates' files with their host patterns, and its authorities.
+ * @param tls The collection's TLS, or undefined for none.
+ * @returns Returns the uses.
+ */
+export function collectionUses(tls: ApiCollectionTls | undefined): readonly ApiFileUse[] {
+  if (tls === undefined) {
+    return [];
+  }
+  return uniqueUses([
+    ...tls.clientCertificates.flatMap(usesOf),
+    ...tls.caPaths.map((path: string): ApiFileUse => ({ path, host: AS_AUTHORITY })),
+  ]);
+}
+
+/**
+ * Drops repeated uses, keeping the first of each.
+ * @param uses The uses.
+ * @returns Returns them once each.
+ */
+export function uniqueUses(uses: readonly ApiFileUse[]): readonly ApiFileUse[] {
+  const seen: Set<string> = new Set<string>();
+  return uses.filter((use: ApiFileUse): boolean => {
+    const key: string = useKey(use);
+    if (seen.has(key)) {
+      return false;
+    }
+    seen.add(key);
+    return true;
+  });
+}
+
+/**
+ * Finds the uses of files a collection makes that the user has not allowed on this machine. A
+ * collection can come from anyone: naming a file in one must not be enough to have it read, and an
+ * allowed key must not be shown to hosts it was not allowed for.
+ * @param uses The uses the collection makes.
+ * @param approved The uses the user has allowed.
+ * @returns Returns the uses still to ask about.
+ */
+export function unapprovedUses(
+  uses: readonly ApiFileUse[],
+  approved: readonly ApiFileUse[],
+): readonly ApiFileUse[] {
+  const allowed: ReadonlySet<string> = new Set<string>(approved.map(useKey));
+  return uses.filter((use: ApiFileUse): boolean => !allowed.has(useKey(use)));
+}
+
+/**
+ * Cleans the allowed file uses read from Settings: absolute paths, sensible host patterns, once each.
+ * @param value The value as read.
+ * @returns Returns the uses.
+ */
+export function sanitizeFileUses(value: unknown): readonly ApiFileUse[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  const uses: ApiFileUse[] = [];
+  for (const entry of value as unknown[]) {
+    if (typeof entry !== 'object' || entry === null) {
+      continue;
+    }
+    const use: Partial<Record<keyof ApiFileUse, unknown>> = entry;
+    const path: string = pathField(use.path);
+    if (path === '' || typeof use.host !== 'string' || use.host.length > MAX_HOST_LENGTH) {
+      continue;
+    }
+    uses.push({ path, host: normaliseHostPattern(use.host) });
+  }
+  return uniqueUses(uses).slice(0, MAX_APPROVALS);
 }
 
 /**
@@ -225,9 +307,17 @@ export function sanitizeClientCertificates(value: unknown): readonly ApiClientCe
   if (!Array.isArray(value)) {
     return [];
   }
+  // Ids are the file's to choose, so a repeat is dropped rather than left to be confused with the first.
+  const ids: Set<string> = new Set<string>();
   return value
     .map(sanitizeCertificate)
-    .filter((entry: ApiClientCertificate | null): entry is ApiClientCertificate => entry !== null)
+    .filter((entry: ApiClientCertificate | null): entry is ApiClientCertificate => {
+      if (entry === null || ids.has(entry.id)) {
+        return false;
+      }
+      ids.add(entry.id);
+      return true;
+    })
     .slice(0, MAX_ENTRIES);
 }
 

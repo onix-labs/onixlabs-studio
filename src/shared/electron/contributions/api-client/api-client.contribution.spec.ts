@@ -22,6 +22,7 @@ function answer(values: Partial<TransportResponse> = {}): TransportResponse {
     finalUrl: 'https://api.test/thing',
     redirected: false,
     firstByteMs: 1,
+    unverified: false,
     ...values,
   };
 }
@@ -277,6 +278,25 @@ describe('ApiClientContribution', () => {
     await send(request({ verifyTls: false, maxRedirects: 3, tls }));
 
     expect(sent).toMatchObject({ verifyTls: false, maxRedirects: 3, tls });
+  });
+
+  it('send_boundsTheRedirectLimit_whateverTheRendererSent', async () => {
+    await send(request({ maxRedirects: 10_000 }));
+    expect(sent?.maxRedirects).toBe(50);
+
+    await send(request({ maxRedirects: 0 }));
+    expect(sent?.maxRedirects).toBe(1);
+
+    await send(request({ maxRedirects: Number.NaN }));
+    expect(sent?.maxRedirects).toBe(50);
+  });
+
+  it('send_whenACertificateWentUnchecked_saysSoOnTheResponse', async () => {
+    transport = (): Promise<TransportResponse> => Promise.resolve(answer({ unverified: true }));
+    expect(await send(request())).toMatchObject({ kind: 'response', unverified: true });
+
+    transport = (): Promise<TransportResponse> => Promise.resolve(answer());
+    expect('unverified' in (await send(request()))).toBe(false);
   });
 
   it('send_whenAKeyIsLocked_saysWhichFile_soTheUserCanBeAsked', async () => {

@@ -5,7 +5,14 @@ import {
   ApiPassphraseKeeping,
   ApiPassphraseStatus,
 } from '@shared/api/api-client-channels';
-import { sanitizeCertificatePaths, unapprovedFiles } from '@shared/api/api-tls';
+import { AS_AUTHORITY, ApiFileUse } from '@shared/api/api-client-types';
+import {
+  sanitizeClientCertificates,
+  sanitizeFileUses,
+  secretPathOf,
+  unapprovedUses,
+  uniqueUses,
+} from '@shared/api/api-tls';
 import { FileSystem } from '@shared/angular/services/file-system/file-system';
 import { Log } from '@shared/angular/services/log/log';
 import { Settings } from '@shared/angular/services/settings/settings';
@@ -44,6 +51,13 @@ export class ApiCertificates {
    * Holds the structured logger.
    */
   private readonly log: Log = inject(Log);
+
+  /**
+   * Holds what else names key and PFX files, such as open workspaces' collections.
+   */
+  private readonly secretPathProviders: Set<() => readonly string[]> = new Set<
+    () => readonly string[]
+  >();
 
   /**
    * Opens the file dialog for a certificate, key or PFX file.
@@ -114,52 +128,108 @@ export class ApiCertificates {
   }
 
   /**
-   * Gets the files the user has allowed a collection to name.
-   * @returns Returns the absolute paths.
+   * Gets the uses of files the user has allowed a collection to make.
+   * @returns Returns the uses: a file and the host pattern it may be shown to.
    */
-  public approved(): readonly string[] {
-    return sanitizeCertificatePaths(this.settings.get('apiExplorer.approvedCertificateFiles'));
+  public approved(): readonly ApiFileUse[] {
+    return sanitizeFileUses(this.settings.get('apiExplorer.approvedCertificateFiles'));
   }
 
   /**
-   * Allows collections to name some files on this machine.
-   * @param paths The files.
+   * Allows collections to make some uses of files on this machine.
+   * @param uses The uses.
    */
-  public approve(paths: readonly string[]): void {
-    const approved: readonly string[] = this.approved();
-    const added: readonly string[] = unapprovedFiles(paths, approved);
+  public approve(uses: readonly ApiFileUse[]): void {
+    const approved: readonly ApiFileUse[] = this.approved();
+    const added: readonly ApiFileUse[] = unapprovedUses(uniqueUses(uses), approved);
     if (added.length > 0) {
       this.settings.set('apiExplorer.approvedCertificateFiles', [...approved, ...added]);
     }
   }
 
   /**
-   * Makes sure the user allows the files a collection names, asking about any not yet allowed. A
-   * collection file can come from anyone, and naming a file in one must not be enough to have Studio
-   * read it — a key from somebody else's machine, or something that isn't a certificate at all.
+   * Makes sure the user allows what a collection asks of this machine, asking once about all of it: the
+   * uses of files not yet allowed, and the requests that would go without checking the server's
+   * certificate. A collection file can come from anyone, and naming a key in one must not be enough to
+   * have it read and shown to a host of the file's choosing, nor to have certificate checks quietly
+   * turned off.
    * @param collection The collection's name, for the question.
-   * @param files The files it names.
-   * @returns Returns a promise resolving true when every file is allowed.
+   * @param uses The uses of files it makes.
+   * @param unverified How many of its requests not yet allowed turn certificate checks off.
+   * @returns Returns a promise resolving true when the user allows it all.
    */
-  public async allow(collection: string, files: readonly string[]): Promise<boolean> {
-    const asked: readonly string[] = unapprovedFiles(files, this.approved());
-    if (asked.length === 0) {
+  public async allow(
+    collection: string,
+    uses: readonly ApiFileUse[],
+    unverified: number,
+  ): Promise<boolean> {
+    const asked: readonly ApiFileUse[] = unapprovedUses(uniqueUses(uses), this.approved());
+    if (asked.length === 0 && unverified === 0) {
       return true;
     }
+    const lines: readonly string[] = [
+      ...asked.map((use: ApiFileUse): string =>
+        use.host === AS_AUTHORITY
+          ? $localize`:A file in the question about a collection's files, trusted as a certificate authority:${use.path}:path: (as an authority)`
+          : $localize`:A file in the question about a collection's files, and the hosts it is shown to:${use.path}:path: (shown to ${use.host}:host:)`,
+      ),
+      ...(unverified > 0
+        ? [
+            $localize`:Line in the question about a collection, saying how many requests skip the server certificate check:Requests in this collection that don't check the server's certificate: ${unverified}:count:`,
+          ]
+        : []),
+    ];
     const allowed: boolean = await this.fileSystem.confirmDestructive({
       title: $localize`:Title of the question asking to use a collection's certificate files:Certificate Files`,
-      message: $localize`:Question asked before a collection's certificate files are read for the first time:Let “${collection}:collection:” use these certificate files?`,
-      detail: `${$localize`:Detail of the certificate files question, shown above the list of files:The collection names files on this computer that Studio hasn't been allowed to read. Only allow files you expect it to use.`}\n\n${asked.join('\n')}`,
+      message: $localize`:Question asked before a collection's certificate files or certificate settings are used for the first time:Let “${collection}:collection:” use these certificate settings?`,
+      detail: `${$localize`:Detail of the certificate files question, shown above the list of files:The collection names files on this computer that Studio hasn't been allowed to read, or changes how servers are checked. Only allow what you expect it to use.`}\n\n${lines.join('\n')}`,
       confirmLabel: $localize`:Button that allows a collection to use certificate files:Allow`,
     });
-    this.log.info('api-explorer.certificates', 'Asked to allow certificate files', {
+    this.log.info('api-explorer.certificates', 'Asked to allow certificate settings', {
       collection,
       files: asked.length,
+      unverified,
       allowed,
     });
     if (allowed) {
       this.approve(asked);
     }
     return allowed;
+  }
+
+  /**
+   * Registers something else that names key and PFX files, such as an open workspace's collections,
+   * so a passphrase is not forgotten while it still names the file.
+   * @param provider Lists the files it names.
+   * @returns Returns a function that unregisters it.
+   */
+  public registerSecretPaths(provider: () => readonly string[]): () => void {
+    this.secretPathProviders.add(provider);
+    return (): void => {
+      this.secretPathProviders.delete(provider);
+    };
+  }
+
+  /**
+   * Forgets a key's passphrase once nothing names the file any more: no client certificate in
+   * Settings, and none in an open workspace's collections.
+   * @param path The key or PFX file.
+   * @returns Returns a promise resolving once done.
+   */
+  public async forgetIfUnused(path: string): Promise<void> {
+    if (path === '') {
+      return;
+    }
+    const named: boolean =
+      sanitizeClientCertificates(this.settings.get('apiExplorer.clientCertificates'))
+        .map(secretPathOf)
+        .includes(path) ||
+      [...this.secretPathProviders].some((provider: () => readonly string[]): boolean =>
+        provider().includes(path),
+      );
+    if (!named) {
+      this.log.info('api-explorer.certificates', 'Forgetting an unused passphrase', { path });
+      await this.forgetPassphrase(path);
+    }
   }
 }

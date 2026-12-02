@@ -97,6 +97,8 @@ describe('migrateApiDocument', () => {
         requests: [
           request({ verifyTls: 'yes' as unknown as boolean, maxRedirects: -1 }),
           request({ id: 'r2', maxRedirects: 2.5 }),
+          request({ id: 'r3', maxRedirects: 0 }),
+          request({ id: 'r4', maxRedirects: 51 }),
         ],
       }),
     );
@@ -109,5 +111,7 @@ describe('migrateApiDocument', () => {
     expect('verifyTls' in after.requests[0]).toBe(false);
     expect('maxRedirects' in after.requests[0]).toBe(false);
     expect('maxRedirects' in after.requests[1]).toBe(false);
+    expect('maxRedirects' in after.requests[2]).toBe(false);
+    expect('maxRedirects' in after.requests[3]).toBe(false);
   });
 });

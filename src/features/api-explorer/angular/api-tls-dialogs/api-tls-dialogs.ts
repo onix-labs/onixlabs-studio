@@ -9,10 +9,11 @@ import {
   WritableSignal,
 } from '@angular/core';
 import type { ApiPassphraseStatus } from '@shared/api/api-client-channels';
-import type {
-  ApiClientCertificate,
-  ApiCollectionTls,
-  ApiFolder,
+import {
+  AS_AUTHORITY,
+  type ApiClientCertificate,
+  type ApiCollectionTls,
+  type ApiFolder,
 } from '@shared/api/api-client-types';
 import { CertificateFileList } from '@shared/angular/components/api-tls/certificate-file-list/certificate-file-list';
 import { ClientCertificateList } from '@shared/angular/components/api-tls/client-certificate-list/client-certificate-list';
@@ -140,6 +141,17 @@ export class ApiTlsDialogs {
    * @param clientCertificates The certificates.
    */
   protected setCertificates(clientCertificates: readonly ApiClientCertificate[]): void {
+    const before: readonly ApiClientCertificate[] = this.collectionTls().clientCertificates;
+    // An entry the user added or changed here is theirs: what it uses is allowed when it is sent. One
+    // the file brought and the user left alone is still asked about.
+    for (const entry of clientCertificates) {
+      const previous: ApiClientCertificate | undefined = before.find(
+        (candidate: ApiClientCertificate): boolean => candidate.id === entry.id,
+      );
+      if (previous === undefined || JSON.stringify(previous) !== JSON.stringify(entry)) {
+        this.tls.authorCertificate(entry.id);
+      }
+    }
     this.write({ ...this.collectionTls(), clientCertificates });
   }
 
@@ -152,11 +164,11 @@ export class ApiTlsDialogs {
   }
 
   /**
-   * Allows the collection to use a file the user chose.
+   * Allows collections to trust an authority the user chose.
    * @param path The file.
    */
-  protected allow(path: string): void {
-    this.certificates.approve([path]);
+  protected allowAuthority(path: string): void {
+    this.certificates.approve([{ path, host: AS_AUTHORITY }]);
   }
 
   /**

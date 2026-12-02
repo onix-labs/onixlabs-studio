@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, MockInstance, vi } from 'v
 import { TestBed } from '@angular/core/testing';
 import {
   API_DOCUMENT_VERSION,
+  AS_AUTHORITY,
   ApiDocument,
   ApiEnvironment,
   ApiFolder,
@@ -780,10 +781,74 @@ describe('ApiWorkspace', () => {
       expect(asked[0]).toContain('/own.key');
       expect(http.sent).toHaveLength(2);
       expect(TestBed.inject(ApiCertificates).approved()).toEqual([
-        '/own.pem',
-        '/own.key',
-        '/own-ca.pem',
+        { path: '/own.pem', host: 'api.test' },
+        { path: '/own.key', host: 'api.test' },
+        { path: '/own-ca.pem', host: AS_AUTHORITY },
       ]);
+    });
+
+    it('send_anAllowedKeyPairedWithAnotherHost_isAskedAboutAgain', async () => {
+      TestBed.inject(ApiCertificates).approve([
+        { path: '/own.pem', host: 'elsewhere.test' },
+        { path: '/own.key', host: 'elsewhere.test' },
+        { path: '/own-ca.pem', host: AS_AUTHORITY },
+      ]);
+
+      await workspace.send(requestWithTls().id);
+
+      expect(asked).toHaveLength(1);
+      expect(asked[0]).toContain('/own.key (shown to api.test)');
+      expect(asked[0]).not.toContain('own-ca.pem');
+    });
+
+    it('send_anEntryTheUserEditedInThisTab_isAllowedWithoutAsking', async () => {
+      const saved: ApiRequest = requestWithTls();
+      TestBed.inject(ApiTls).authorCertificate('own');
+      TestBed.inject(ApiCertificates).approve([{ path: '/own-ca.pem', host: AS_AUTHORITY }]);
+
+      await workspace.send(saved.id);
+
+      expect(asked).toHaveLength(0);
+      expect(TestBed.inject(ApiCertificates).approved()).toContainEqual({
+        path: '/own.key',
+        host: 'api.test',
+      });
+    });
+
+    it('send_requestsTheFileSetToSkipTheCheck_areAskedAboutOnce_thenRemembered', async () => {
+      const collection: ApiFolder = workspace.addCollection('Shared');
+      const sent: ApiRequest = workspace.addRequest(collection.id, { url: 'https://api.test/' });
+      const other: ApiRequest = workspace.addRequest(collection.id, { url: 'https://api.test/' });
+      workspace.updateRequest(sent.id, { verifyTls: false });
+      workspace.updateRequest(other.id, { verifyTls: false });
+
+      await workspace.send(sent.id);
+      await workspace.send(other.id);
+
+      expect(asked).toHaveLength(1);
+      expect(asked[0]).toContain("don't check the server's certificate: 2");
+      expect(http.sent).toHaveLength(2);
+    });
+
+    it('send_aCheckTheUserTurnedOffInThisTab_isNotAskedAbout', async () => {
+      const collection: ApiFolder = workspace.addCollection('Mine');
+      const saved: ApiRequest = workspace.addRequest(collection.id, { url: 'https://api.test/' });
+      workspace.updateRequest(saved.id, { verifyTls: false });
+      TestBed.inject(ApiTls).authorUnverified(saved.id);
+
+      await workspace.send(saved.id);
+
+      expect(asked).toHaveLength(0);
+    });
+
+    it('load_forgetsWhatTheUserEdited_soAFileReusingTheIdsIsAskedAbout', async () => {
+      TestBed.inject(ApiTls).authorCertificate('own');
+      const saved: ApiRequest = requestWithTls();
+      workspace.load(workspace.toDocument(), '/shared.api.json');
+
+      await workspace.send(saved.id);
+
+      expect(asked).toHaveLength(1);
     });
 
     it('send_whenTheFilesAreNotAllowed_sendsNothing', async () => {

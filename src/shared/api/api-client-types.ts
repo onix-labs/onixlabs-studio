@@ -75,6 +75,39 @@ export interface ApiClientCertificate {
 }
 
 /**
+ * The host pattern a file is allowed for when it is trusted as an authority rather than shown to a
+ * server as a client certificate.
+ */
+export const AS_AUTHORITY: string = '';
+
+/**
+ * One way a collection may use a file on this machine: a certificate or key shown to the hosts a
+ * pattern covers, or ({@link AS_AUTHORITY}) an authority trusted. An allow is remembered for the pair,
+ * so a collection that pairs an allowed key with another host pattern is asked about again.
+ */
+export interface ApiFileUse {
+  /**
+   * Gets the absolute path of the file.
+   */
+  readonly path: string;
+
+  /**
+   * Gets the host pattern it is shown to, normalised, or {@link AS_AUTHORITY}.
+   */
+  readonly host: string;
+}
+
+/**
+ * The fewest redirects a request can be told to follow; not following them is a switch of its own.
+ */
+export const MIN_REDIRECT_LIMIT: number = 1;
+
+/**
+ * The most redirects a request can be told to follow.
+ */
+export const MAX_REDIRECT_LIMIT: number = 50;
+
+/**
  * A collection's own TLS: client certificates tried before the ones in Settings, and certificate
  * authorities trusted as well as the ones in Settings.
  */
@@ -557,6 +590,12 @@ export interface HttpResponse {
    * Gets where the time went.
    */
   readonly timings: HttpTimings;
+
+  /**
+   * Gets whether a server's certificate went unchecked on the way, by the request's own say or by
+   * Accept Self-Signed Certificates.
+   */
+  readonly unverified?: boolean;
 }
 
 /**

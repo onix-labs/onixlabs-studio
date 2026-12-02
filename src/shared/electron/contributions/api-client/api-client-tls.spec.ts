@@ -247,6 +247,33 @@ describe.skipIf(!hasOpenssl())('TlsMaterial with real certificates', () => {
     expect((await unlocked.optionsFor(new URL('https://a.test/'), true)).pfx).toBeDefined();
   });
 
+  it('optionsFor_entriesSharingAnId_eachShowTheirOwnFiles', async () => {
+    // The id is the collection file's to choose; what was read is remembered by the files themselves.
+    const material: TlsMaterial = new TlsMaterial(
+      tls({
+        clientCertificates: [
+          certificate({ id: 'same', host: 'a.test' }),
+          certificate({
+            id: 'same',
+            host: 'b.test',
+            format: 'pfx',
+            certPath: pki.clientPfx,
+            keyPath: '',
+          }),
+        ],
+      }),
+      source(new Map([[pki.clientPfx, TEST_PASSPHRASE]])),
+    );
+
+    const a: TlsConnectionOptions = await material.optionsFor(new URL('https://a.test/'), true);
+    const b: TlsConnectionOptions = await material.optionsFor(new URL('https://b.test/'), true);
+
+    expect(a.cert).toBeDefined();
+    expect(a.pfx).toBeUndefined();
+    expect(b.pfx).toBeDefined();
+    expect(b.cert).toBeUndefined();
+  });
+
   it('optionsFor_aKeyThatIsNotTheCertificates_failsByName', async () => {
     const material: TlsMaterial = new TlsMaterial(
       tls({ clientCertificates: [certificate({ keyPath: pki.clientCert })] }),

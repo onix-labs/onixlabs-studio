@@ -1,6 +1,14 @@
 import { ChangeDetectionStrategy, Component, computed, inject, Signal } from '@angular/core';
-import type { ApiClientCertificate } from '@shared/api/api-client-types';
-import { sanitizeCertificatePaths, sanitizeClientCertificates } from '@shared/api/api-tls';
+import {
+  AS_AUTHORITY,
+  type ApiClientCertificate,
+  type ApiFileUse,
+} from '@shared/api/api-client-types';
+import {
+  sanitizeCertificatePaths,
+  sanitizeClientCertificates,
+  sanitizeFileUses,
+} from '@shared/api/api-tls';
 import { CertificateFileList } from '@shared/angular/components/api-tls/certificate-file-list/certificate-file-list';
 import { ClientCertificateList } from '@shared/angular/components/api-tls/client-certificate-list/client-certificate-list';
 import { SettingRow } from '@shared/angular/components/forms/setting-row/setting-row';
@@ -85,10 +93,18 @@ export class ApiCertificatesSettings {
   );
 
   /**
-   * Gets the files collections have been allowed to use.
+   * Gets the uses of files collections have been allowed to make.
+   */
+  private readonly approvedUses: Signal<readonly ApiFileUse[]> = computed(
+    (): readonly ApiFileUse[] =>
+      sanitizeFileUses(this.settings.value('apiExplorer.approvedCertificateFiles')()),
+  );
+
+  /**
+   * Gets the allowed uses as the list shows them: each file with the hosts it may be shown to.
    */
   protected readonly approved: Signal<readonly string[]> = computed((): readonly string[] =>
-    sanitizeCertificatePaths(this.settings.value('apiExplorer.approvedCertificateFiles')()),
+    this.approvedUses().map((use: ApiFileUse): string => this.describe(use)),
   );
 
   /**
@@ -114,7 +130,21 @@ export class ApiCertificatesSettings {
    * @param paths The files.
    */
   protected setApproved(paths: readonly string[]): void {
-    this.log.info('settings.api-explorer', 'Allowed collection files changed', paths.length);
-    this.settings.set('apiExplorer.approvedCertificateFiles', paths);
+    const kept: readonly ApiFileUse[] = this.approvedUses().filter((use: ApiFileUse): boolean =>
+      paths.includes(this.describe(use)),
+    );
+    this.log.info('settings.api-explorer', 'Allowed collection files changed', kept.length);
+    this.settings.set('apiExplorer.approvedCertificateFiles', kept);
+  }
+
+  /**
+   * Describes an allowed use of a file, as the list shows it.
+   * @param use The use.
+   * @returns Returns the file and the hosts it may be shown to, or that it is an authority.
+   */
+  private describe(use: ApiFileUse): string {
+    return use.host === AS_AUTHORITY
+      ? $localize`:A file in the question about a collection's files, trusted as a certificate authority:${use.path}:path: (as an authority)`
+      : $localize`:A file in the question about a collection's files, and the hosts it is shown to:${use.path}:path: (shown to ${use.host}:host:)`;
   }
 }

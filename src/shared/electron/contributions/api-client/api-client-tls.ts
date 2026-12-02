@@ -1,10 +1,11 @@
 import { Buffer } from 'node:buffer';
-import { stat, readFile } from 'node:fs/promises';
+import { open, type FileHandle } from 'node:fs/promises';
 import type { Stats } from 'node:fs';
 import { createSecureContext, rootCertificates } from 'node:tls';
 import type { ApiClientCertificate, ResolvedTls } from '@shared/api/api-client-types';
 import {
   certificateFor,
+  filesOf,
   isAbsoluteFilePath,
   isCompleteCertificate,
   secretPathOf,
@@ -119,14 +120,21 @@ export async function readCertificateFile(path: string): Promise<Buffer> {
   if (!isAbsoluteFilePath(path)) {
     throw new Error(`Certificate files are named by absolute path, not ${path}`);
   }
-  const info: Stats = await stat(path);
-  if (!info.isFile()) {
-    throw new Error(`${path} is not a file`);
+  // Checked and read through one handle, so what is read is what was checked: the path can't be
+  // swapped for something else in between.
+  const handle: FileHandle = await open(path, 'r');
+  try {
+    const info: Stats = await handle.stat();
+    if (!info.isFile()) {
+      throw new Error(`${path} is not a file`);
+    }
+    if (info.size > MAX_CERTIFICATE_BYTES) {
+      throw new Error(`${path} is too big to be a certificate`);
+    }
+    return await handle.readFile();
+  } finally {
+    await handle.close();
   }
-  if (info.size > MAX_CERTIFICATE_BYTES) {
-    throw new Error(`${path} is too big to be a certificate`);
-  }
-  return readFile(path);
 }
 
 /**
@@ -150,7 +158,7 @@ export class TlsMaterial {
   private authorities: Promise<readonly (string | Buffer)[] | undefined> | null = null;
 
   /**
-   * Holds each client certificate's files, once read, by entry id.
+   * Holds each client certificate's files, once read, by its format and files.
    */
   private readonly clients: Map<string, Promise<ClientMaterial>> = new Map<
     string,
@@ -208,10 +216,12 @@ export class TlsMaterial {
    * @returns Returns a promise resolving what the connection is given.
    */
   private client(certificate: ApiClientCertificate): Promise<ClientMaterial> {
-    let material: Promise<ClientMaterial> | undefined = this.clients.get(certificate.id);
+    // Keyed by its files, not its id: the id is the collection file's to choose.
+    const key: string = [certificate.format, ...filesOf(certificate)].join('\u0000');
+    let material: Promise<ClientMaterial> | undefined = this.clients.get(key);
     if (material === undefined) {
       material = this.unlock(certificate);
-      this.clients.set(certificate.id, material);
+      this.clients.set(key, material);
     }
     return material;
   }

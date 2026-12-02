@@ -379,7 +379,9 @@ test.describe('the API Explorer over TLS', () => {
 
     const withAuthority: Locator = await sendSaved(page, 'Server with authority');
     await expect(withAuthority.locator('.request__status')).toContainText('200');
+    await expect(withAuthority.locator('[data-testid="response-unverified"]')).toHaveCount(0);
 
+    // The file turns certificate checks off for two of Bare's requests: that is asked about too.
     const withoutCertificate: Locator = await sendSaved(page, 'Mutual without certificate');
     await expect(withoutCertificate.locator('.request__failure')).toBeVisible();
 
@@ -388,8 +390,13 @@ test.describe('the API Explorer over TLS', () => {
 
     const notVerified: Locator = await sendSaved(page, 'Server not verified');
     await expect(notVerified.locator('.request__status')).toContainText('200');
+    await expect(notVerified.locator('[data-testid="response-unverified"]')).toBeVisible();
 
-    expect(await messageBoxesAsked(app)).toHaveLength(1);
+    // Once for each collection, and not again for Bare's second unchecked request.
+    expect(await messageBoxesAsked(app)).toEqual([
+      expect.stringContaining('Trusting'),
+      expect.stringContaining('Bare'),
+    ]);
   });
 
   test('aLockedPfxFile_isUnlockedWithThePassphraseAskedFor', async ({ app, page, scratch }) => {
@@ -425,7 +432,10 @@ test.describe('the API Explorer over TLS', () => {
     );
     await withSettings(app, page, {
       'apiExplorer.acceptSelfSigned': 'never',
-      'apiExplorer.approvedCertificateFiles': [pki.clientPfx, pki.ca],
+      'apiExplorer.approvedCertificateFiles': [
+        { path: pki.clientPfx, host: 'localhost' },
+        { path: pki.ca, host: '' },
+      ],
     });
     await answerMessageBoxWith(app, 'Allow');
     await openDocument(app, page, file);

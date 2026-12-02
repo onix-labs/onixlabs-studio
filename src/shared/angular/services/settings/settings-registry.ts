@@ -7,7 +7,7 @@ import { encodingLabel, TEXT_ENCODINGS, type TextEncoding } from '@shared/api/te
 import type { RunPresentation } from '@shared/api/studio';
 import { DEFAULT_POLLING_INTERVAL } from '@shared/api/polling-folders';
 import { SYSTEM_BROWSER } from '@shared/api/browsers';
-import type { ApiClientCertificate } from '@shared/api/api-client-types';
+import type { ApiClientCertificate, ApiFileUse } from '@shared/api/api-client-types';
 import type {
   AiConnection,
   AiPermissionPosture,
@@ -841,7 +841,7 @@ export interface SettingsValues {
   readonly 'apiExplorer.sampleContent': boolean;
   readonly 'apiExplorer.clientCertificates': readonly ApiClientCertificate[];
   readonly 'apiExplorer.caCertificates': readonly string[];
-  readonly 'apiExplorer.approvedCertificateFiles': readonly string[];
+  readonly 'apiExplorer.approvedCertificateFiles': readonly ApiFileUse[];
 
   readonly 'plugins.notifyUpdates': boolean;
   readonly 'plugins.showUnsupported': boolean;
@@ -5883,7 +5883,7 @@ export const SETTINGS_REGISTRY: readonly SectionDef[] = [
       {
         key: 'apiExplorer.approvedCertificateFiles',
         title: $localize`:Setting title, certificate files collections have been allowed to use:Allowed Collection Files`,
-        description: $localize`:Setting description:Certificate files you've let a collection use on this computer. Remove one and Studio asks again before a collection reads it.`,
+        description: $localize`:Setting description:Certificate files you've let a collection use on this computer, and the hosts each may be shown to. Remove one and Studio asks again before a collection uses it that way.`,
         control: { kind: 'custom', component: 'api-certificate-files' },
         default: [],
       },

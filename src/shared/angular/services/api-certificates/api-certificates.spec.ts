@@ -1,5 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { AS_AUTHORITY, type ApiFileUse } from '@shared/api/api-client-types';
 import type { ConfirmDestructiveRequest } from '@shared/api/file-channels';
 import { FileSystem } from '@shared/angular/services/file-system/file-system';
 import { Settings } from '@shared/angular/services/settings/settings';
@@ -28,46 +29,98 @@ describe('ApiCertificates', () => {
     localStorage.removeItem('settings');
   });
 
-  it('approve_addsEachFileOnce', () => {
-    certificates.approve(['/a.pem', '/b.key']);
-    certificates.approve(['/b.key', '/c.pem']);
+  /**
+   * A key shown to `api.test`.
+   */
+  const key: ApiFileUse = { path: '/b.key', host: 'api.test' };
 
-    expect(certificates.approved()).toEqual(['/a.pem', '/b.key', '/c.pem']);
+  /**
+   * An authority.
+   */
+  const ca: ApiFileUse = { path: '/ca.pem', host: AS_AUTHORITY };
+
+  it('approve_addsEachUseOnce', () => {
+    certificates.approve([key, ca]);
+    certificates.approve([ca, { path: '/b.key', host: '*' }]);
+
+    expect(certificates.approved()).toEqual([key, ca, { path: '/b.key', host: '*' }]);
   });
 
-  it('allow_asksOnlyAboutFilesNotYetAllowed_namingTheCollection', async () => {
-    certificates.approve(['/a.pem']);
+  it('allow_asksOnlyAboutUsesNotYetAllowed_namingTheCollectionAndTheHosts', async () => {
+    certificates.approve([ca]);
 
-    expect(await certificates.allow('Payments', ['/a.pem', '/b.key'])).toBe(true);
+    expect(await certificates.allow('Payments', [ca, key], 0)).toBe(true);
 
     expect(questions).toHaveLength(1);
     expect(questions[0].message).toContain('Payments');
-    expect(questions[0].detail).toContain('/b.key');
-    expect(questions[0].detail).not.toContain('/a.pem');
-    expect(certificates.approved()).toEqual(['/a.pem', '/b.key']);
+    expect(questions[0].detail).toContain('/b.key (shown to api.test)');
+    expect(questions[0].detail).not.toContain('/ca.pem');
+    expect(certificates.approved()).toEqual([ca, key]);
   });
 
-  it('allow_whenEveryFileIsAllowed_asksNothing', async () => {
-    certificates.approve(['/a.pem']);
+  it('allow_anAllowedFilePairedWithAnotherHost_asksAgain', async () => {
+    certificates.approve([key]);
 
-    expect(await certificates.allow('Payments', ['/a.pem'])).toBe(true);
+    expect(await certificates.allow('Shared', [{ path: '/b.key', host: '*' }], 0)).toBe(true);
+
+    expect(questions).toHaveLength(1);
+    expect(questions[0].detail).toContain('/b.key (shown to *)');
+  });
+
+  it('allow_requestsThatSkipTheCheck_areAskedAbout_evenWithNoFiles', async () => {
+    answer = false;
+
+    expect(await certificates.allow('Shared', [], 2)).toBe(false);
+
+    expect(questions[0].detail).toContain(
+      "Requests in this collection that don't check the server's certificate: 2",
+    );
+  });
+
+  it('allow_whenEverythingIsAllowed_asksNothing', async () => {
+    certificates.approve([key]);
+
+    expect(await certificates.allow('Payments', [key], 0)).toBe(true);
     expect(questions).toHaveLength(0);
   });
 
   it('allow_whenRefused_remembersNothing', async () => {
     answer = false;
 
-    expect(await certificates.allow('Payments', ['/b.key'])).toBe(false);
+    expect(await certificates.allow('Payments', [key], 0)).toBe(false);
     expect(certificates.approved()).toEqual([]);
   });
 
-  it('approved_ignoresWhatIsNotAnAbsolutePath', () => {
+  it('approved_ignoresWhatIsNotAUse', () => {
     TestBed.inject(Settings).set('apiExplorer.approvedCertificateFiles', [
-      'relative.pem',
-      '/ok.pem',
+      { path: 'relative.pem', host: 'a' },
+      '/old-style.pem' as unknown as ApiFileUse,
+      key,
     ]);
 
-    expect(certificates.approved()).toEqual(['/ok.pem']);
+    expect(certificates.approved()).toEqual([key]);
+  });
+
+  it('forgetIfUnused_keepsAPassphraseSomethingStillNames_andForgetsOneNothingDoes', async () => {
+    const forgotten: string[] = [];
+    certificates.forgetPassphrase = (path: string): Promise<void> => {
+      forgotten.push(path);
+      return Promise.resolve();
+    };
+    TestBed.inject(Settings).set('apiExplorer.clientCertificates', [
+      { id: 's', host: 'a.test', format: 'pem', certPath: '/s.pem', keyPath: '/settings.key' },
+    ]);
+    const unregister: () => void = certificates.registerSecretPaths((): readonly string[] => [
+      '/collection.key',
+    ]);
+
+    await certificates.forgetIfUnused('/settings.key');
+    await certificates.forgetIfUnused('/collection.key');
+    await certificates.forgetIfUnused('/gone.key');
+    unregister();
+    await certificates.forgetIfUnused('/collection.key');
+
+    expect(forgotten).toEqual(['/gone.key', '/collection.key']);
   });
 
   it('outsideElectron_keepsNoPassphrase_andSaysSo', async () => {

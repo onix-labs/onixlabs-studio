@@ -50,6 +50,7 @@ import { SplitPanel } from '@shared/angular/components/split-panel/split-panel/s
 import { ApiFind } from '../../api-find/api-find';
 import { ApiRequestOpener } from '../../api-request-opener/api-request-opener';
 import { ApiWorkspace } from '../../api-workspace/api-workspace';
+import { ApiTls } from '../../api-tls/api-tls';
 import { diagnosticsForBody } from './api-body-diagnostics';
 import { languageForBodyKind, languageForContentType } from './api-body-language';
 import { indentJson } from './indent-json';
@@ -171,6 +172,11 @@ export class ApiRequestPanel {
   private readonly remembered: RememberedState = inject(RememberedState);
 
   /**
+   * Holds the TLS dialogs' state, which records the certificate checks the user turned off here.
+   */
+  private readonly tls: ApiTls = inject(ApiTls);
+
+  /**
    * Holds the explorer's Find, which searches this request's bodies while it is in front.
    */
   private readonly find: ApiFind = inject(ApiFind);
@@ -273,12 +279,22 @@ export class ApiRequestPanel {
    * Gets the texts of the TLS and redirect-limit rows, marked here because a binding can't be.
    */
   protected readonly tlsText: Readonly<
-    Record<'verify' | 'verifyDescription' | 'maxRedirects' | 'maxRedirectsDescription', string>
+    Record<
+      | 'verify'
+      | 'verifyDescription'
+      | 'maxRedirects'
+      | 'maxRedirectsDescription'
+      | 'unverified'
+      | 'unverifiedTitle',
+      string
+    >
   > = {
     verify: $localize`:Label of a request's setting that says whether the server's certificate is checked:Verify TLS Certificates`,
     verifyDescription: $localize`:Description of a request's certificate check setting:Whether this request checks the server's certificate.`,
     maxRedirects: $localize`:Label of a request's setting for the most redirects it follows:Maximum Redirects`,
     maxRedirectsDescription: $localize`:Description of a request's redirect limit setting:The most redirects this request follows.`,
+    unverified: $localize`:Mark on a response whose server certificate was not checked:certificate not verified`,
+    unverifiedTitle: $localize`:Tooltip on the mark of a response whose server certificate was not checked:The server's certificate wasn't checked, by this request's Settings tab or by Accept Self-Signed Certificates in Settings.`,
   };
 
   /**
@@ -620,6 +636,10 @@ export class ApiRequestPanel {
    * @param value The choice: `on`, `off`, or the empty string for the setting's.
    */
   protected setVerifyChoice(value: string): void {
+    if (value === 'off') {
+      // The user's own choice, so sending it doesn't ask whether the collection may.
+      this.tls.authorUnverified(this.panel().id);
+    }
     this.update({ verifyTls: value === '' ? undefined : value === 'on' });
   }
 

@@ -165,6 +165,11 @@ export interface TransportResponse {
    * Gets when the headers arrived, as the time since the send began, in milliseconds.
    */
   readonly firstByteMs: number;
+
+  /**
+   * Gets whether any HTTPS hop went without checking the server's certificate.
+   */
+  readonly unverified: boolean;
 }
 
 /**
@@ -515,15 +520,16 @@ export function createApiTransport(
     const maxRedirects: number = request.maxRedirects ?? MAX_REDIRECTS;
     let hop: Pick<TransportRequest, 'method' | 'url' | 'headers' | 'body'> = request;
     let wasRedirected: boolean = false;
+    let unverified: boolean = false;
     for (let hops: number = 0; ; hops += 1) {
       const url: URL = new URL(hop.url);
       if (!WEB_SCHEMES.has(url.protocol)) {
         throw new Error(`Refused to send a request to ${url.protocol}`);
       }
+      const verify: boolean = shouldVerify(request, url);
       const tls: TlsConnectionOptions | null =
-        url.protocol === 'https:'
-          ? await material.optionsFor(url, shouldVerify(request, url))
-          : null;
+        url.protocol === 'https:' ? await material.optionsFor(url, verify) : null;
+      unverified ||= tls !== null && !verify;
       const response: IncomingMessage = await sendHop(
         url,
         hop.method,
@@ -561,6 +567,7 @@ export function createApiTransport(
         finalUrl: hop.url,
         redirected: wasRedirected,
         firstByteMs,
+        unverified,
       };
     }
   };

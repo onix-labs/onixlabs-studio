@@ -289,6 +289,16 @@
               @if (response.redirected) {
                 <span class="request__metric" [title]="response.finalUrl">redirected</span>
               }
+              @if (response.unverified) {
+                <span
+                  class="request__metric request__unverified"
+                  data-testid="response-unverified"
+                  [title]="tlsText.unverifiedTitle"
+                >
+                  <app-icon [icon]="Icon.WARNING" />
+                  {{ tlsText.unverified }}
+                </span>
+              }
               @if (response.truncated) {
                 <span
                   class="request__metric"

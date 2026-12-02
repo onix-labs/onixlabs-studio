@@ -138,6 +138,19 @@ describe('ApiPassphrases', () => {
     expect(await passphrases.get('/a.key')).toBeUndefined();
   });
 
+  it('aReadWhileSecureStorageWasAway_doesNotLeadToTheStoredOnesBeingOverwritten', async () => {
+    await passphrases.set('/a.key', 'one');
+    storage.available = false;
+    const later: ApiPassphrases = launch();
+    expect(await later.get('/a.key')).toBeUndefined();
+
+    storage.available = true;
+    await later.set('/b.key', 'two');
+
+    expect(await launch().get('/a.key')).toBe('one');
+    expect(await launch().get('/b.key')).toBe('two');
+  });
+
   it('get_whenSecureStorageHasGone_doesNotReadTheFile', async () => {
     await passphrases.set('/a.key', 'one');
     storage.available = false;

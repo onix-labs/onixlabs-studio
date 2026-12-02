@@ -2,7 +2,15 @@ import { EditorConfigs } from '@shared/angular/services/editor-config/editor-con
 import { RememberedState } from '@shared/angular/services/remembered-state/remembered-state';
 import type { TextEditorSettings } from '@shared/angular/services/settings/settings';
 import type { EditorConfigProperties } from '@shared/api/editor-config-channels';
-import { computed, inject, Service, Signal, signal, WritableSignal } from '@angular/core';
+import {
+  computed,
+  DestroyRef,
+  inject,
+  Service,
+  Signal,
+  signal,
+  WritableSignal,
+} from '@angular/core';
 import { Log } from '@shared/angular/services/log/log';
 import { SettingsStore } from '@shared/angular/services/settings-store/settings-store';
 import {
@@ -12,6 +20,7 @@ import {
   ApiClientCertificate,
   ApiCollectionTls,
   ApiDocument,
+  ApiFileUse,
   ApiEnvironment,
   ApiFolder,
   ApiHistoryEntry,
@@ -25,9 +34,11 @@ import {
   ResolvedTls,
 } from '@shared/api/api-client-types';
 import {
-  collectionFiles,
+  collectionUses,
   sanitizeCertificatePaths,
   sanitizeClientCertificates,
+  secretPathOf,
+  usesOf,
 } from '@shared/api/api-tls';
 import { ApiCertificates } from '@shared/angular/services/api-certificates/api-certificates';
 import { FileSystem } from '@shared/angular/services/file-system/file-system';
@@ -46,6 +57,11 @@ import { ApiTls } from '../api-tls/api-tls';
  * asked for again, but not for ever.
  */
 const PASSPHRASE_ATTEMPTS: number = 3;
+
+/**
+ * The most requests remembered as allowed to skip certificate checks; the oldest are dropped first.
+ */
+const MAX_ALLOWED_UNVERIFIED: number = 1000;
 
 /**
  * The store key untitled workspaces used to share, kept only to hand its contents to the first tab
@@ -340,6 +356,14 @@ export class ApiWorkspace {
       this.seed();
     }
     this.dirtySignal.set(false);
+    // So a passphrase is not forgotten while one of this tab's collections still names its file.
+    inject(DestroyRef).onDestroy(
+      this.certificates.registerSecretPaths((): readonly string[] =>
+        this.foldersSignal().flatMap((folder: ApiFolder): readonly string[] =>
+          (folder.tls?.clientCertificates ?? []).map(secretPathOf),
+        ),
+      ),
+    );
   }
 
   /**
@@ -380,6 +404,7 @@ export class ApiWorkspace {
    * @param path The absolute path it was read from.
    */
   public load(document: ApiDocument, path: string): void {
+    this.tls.forgetAuthored();
     this.foldersSignal.set(document.folders);
     this.requestsSignal.set(document.requests);
     this.environmentsSignal.set(document.environments);
@@ -959,7 +984,7 @@ export class ApiWorkspace {
       (ids: ReadonlySet<string>): ReadonlySet<string> => new Set<string>([...ids, id]),
     );
     try {
-      const outcome: HttpOutcome = (await this.allowCollectionFiles(request))
+      const outcome: HttpOutcome = (await this.allowCollection(request))
         ? await this.attemptUnlocking(resolved, at)
         : {
             kind: 'failure',
@@ -992,17 +1017,73 @@ export class ApiWorkspace {
   }
 
   /**
-   * Makes sure the user allows the certificate files a request's collection names, asking about any
-   * not yet allowed on this machine.
+   * Makes sure the user allows what a request's collection asks of this machine, asking once about all
+   * of it: files shown to hosts they were not allowed for, and requests that skip the server's
+   * certificate check. What the user set up in this tab themselves is allowed without asking.
    * @param request The request.
    * @returns Returns a promise resolving true when the send may go ahead.
    */
-  private allowCollectionFiles(request: ApiRequest): Promise<boolean> {
+  private async allowCollection(request: ApiRequest): Promise<boolean> {
     const collection: ApiFolder | undefined = this.collectionOf(request.parentId);
-    const files: readonly string[] = collectionFiles(collection?.tls);
-    return files.length === 0 || collection === undefined
-      ? Promise.resolve(true)
-      : this.certificates.allow(collection.name, files);
+    if (collection === undefined) {
+      return true;
+    }
+    const certificates: readonly ApiClientCertificate[] = collection.tls?.clientCertificates ?? [];
+    const authored: readonly ApiClientCertificate[] = certificates.filter(
+      (entry: ApiClientCertificate): boolean => this.tls.isAuthoredCertificate(entry.id),
+    );
+    this.certificates.approve(authored.flatMap(usesOf));
+    const uses: readonly ApiFileUse[] = collectionUses(
+      collection.tls === undefined
+        ? undefined
+        : {
+            ...collection.tls,
+            clientCertificates: certificates.filter(
+              (entry: ApiClientCertificate): boolean => !authored.includes(entry),
+            ),
+          },
+    );
+    const remembered: WritableSignal<readonly string[]> = this.allowedUnverified();
+    const unverified: readonly ApiRequest[] = this.requestsSignal().filter(
+      (candidate: ApiRequest): boolean =>
+        candidate.verifyTls === false && this.collectionOf(candidate.parentId) === collection,
+    );
+    const asked: readonly ApiRequest[] = unverified.filter(
+      (candidate: ApiRequest): boolean =>
+        !this.tls.isAuthoredUnverified(candidate.id) &&
+        !remembered().includes(this.unverifiedKey(candidate.id)),
+    );
+    if (!(await this.certificates.allow(collection.name, uses, asked.length))) {
+      return false;
+    }
+    const keys: readonly string[] = unverified.map((candidate: ApiRequest): string =>
+      this.unverifiedKey(candidate.id),
+    );
+    const added: readonly string[] = keys.filter(
+      (key: string): boolean => !remembered().includes(key),
+    );
+    if (added.length > 0) {
+      remembered.set([...remembered(), ...added].slice(-MAX_ALLOWED_UNVERIFIED));
+    }
+    return true;
+  }
+
+  /**
+   * Gets the requests allowed to skip certificate checks, remembered across launches.
+   * @returns Returns their keys, from {@link unverifiedKey}.
+   */
+  private allowedUnverified(): WritableSignal<readonly string[]> {
+    return this.remembered.acrossLaunches<readonly string[]>('apiExplorer.allowedUnverified', []);
+  }
+
+  /**
+   * Names a request for remembering that it may skip certificate checks: by the file it is saved in
+   * as well as its id, because the id is the file's to choose and another file could reuse it.
+   * @param id The request's identifier.
+   * @returns Returns the key.
+   */
+  private unverifiedKey(id: string): string {
+    return `${this.filePathSignal() ?? ''}#${id}`;
   }
 
   /**

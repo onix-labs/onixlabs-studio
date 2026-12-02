@@ -51,6 +51,62 @@ export class ApiTls {
   public readonly question: Signal<PassphraseQuestion | null> = this.questionSignal.asReadonly();
 
   /**
+   * Holds the client certificate entries the user edited in this tab since its document was loaded.
+   */
+  private readonly authoredCertificates: Set<string> = new Set<string>();
+
+  /**
+   * Holds the requests the user turned certificate checks off for in this tab since its document was
+   * loaded.
+   */
+  private readonly authoredUnverified: Set<string> = new Set<string>();
+
+  /**
+   * Records that the user edited a client certificate entry here, so what it uses is the user's own
+   * choice and is allowed when it is sent rather than asked about.
+   * @param id The entry's identifier.
+   */
+  public authorCertificate(id: string): void {
+    this.authoredCertificates.add(id);
+  }
+
+  /**
+   * Records that the user turned certificate checks off for a request here.
+   * @param id The request's identifier.
+   */
+  public authorUnverified(id: string): void {
+    this.authoredUnverified.add(id);
+  }
+
+  /**
+   * Determines whether the user edited a client certificate entry here.
+   * @param id The entry's identifier.
+   * @returns Returns true when they did.
+   */
+  public isAuthoredCertificate(id: string): boolean {
+    return this.authoredCertificates.has(id);
+  }
+
+  /**
+   * Determines whether the user turned certificate checks off for a request here.
+   * @param id The request's identifier.
+   * @returns Returns true when they did.
+   */
+  public isAuthoredUnverified(id: string): boolean {
+    return this.authoredUnverified.has(id);
+  }
+
+  /**
+   * Forgets what the user edited, because a document from disk has replaced it: the file's ids are
+   * the file's to choose, so an edit made before must not vouch for an entry it happens to share an
+   * id with.
+   */
+  public forgetAuthored(): void {
+    this.authoredCertificates.clear();
+    this.authoredUnverified.clear();
+  }
+
+  /**
    * Opens a collection's TLS dialog.
    * @param collectionId The collection.
    */

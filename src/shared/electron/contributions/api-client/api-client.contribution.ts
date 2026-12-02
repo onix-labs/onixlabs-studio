@@ -6,7 +6,13 @@ import {
   ApiPassphraseKeeping,
   ApiPassphraseStatus,
 } from '@shared/api/api-client-channels';
-import { HttpFailure, HttpOutcome, ResolvedHttpRequest } from '@shared/api/api-client-types';
+import {
+  HttpFailure,
+  HttpOutcome,
+  MAX_REDIRECT_LIMIT,
+  MIN_REDIRECT_LIMIT,
+  ResolvedHttpRequest,
+} from '@shared/api/api-client-types';
 import { isAbsoluteFilePath } from '@shared/api/api-tls';
 import { ContributionContext, MainContribution } from '../main-contribution';
 import { ApiPassphrases, SecretFile, SecretStorage } from './api-client-passphrases';
@@ -40,6 +46,16 @@ const MAX_STATUS_PATHS: number = 200;
  */
 function isSecretPath(value: unknown): value is string {
   return typeof value === 'string' && value.length <= MAX_PATH_LENGTH && isAbsoluteFilePath(value);
+}
+
+/**
+ * Bounds a request's redirect limit to what the API Explorer offers, whatever the renderer sent.
+ * @param limit The limit asked for.
+ * @returns Returns a whole number from {@link MIN_REDIRECT_LIMIT} to {@link MAX_REDIRECT_LIMIT}.
+ */
+export function redirectLimit(limit: number): number {
+  const whole: number = Number.isFinite(limit) ? Math.round(limit) : MAX_REDIRECT_LIMIT;
+  return Math.min(MAX_REDIRECT_LIMIT, Math.max(MIN_REDIRECT_LIMIT, whole));
 }
 
 /**
@@ -263,7 +279,9 @@ export class ApiClientContribution implements MainContribution {
         maxBodyBytes: request.maxBodyBytes ?? MAX_BODY_BYTES,
         acceptSelfSigned: request.acceptSelfSigned ?? 'never',
         ...(request.verifyTls === undefined ? {} : { verifyTls: request.verifyTls }),
-        ...(request.maxRedirects === undefined ? {} : { maxRedirects: request.maxRedirects }),
+        ...(request.maxRedirects === undefined
+          ? {}
+          : { maxRedirects: redirectLimit(request.maxRedirects) }),
         ...(request.tls === undefined ? {} : { tls: request.tls }),
         proxy: request.proxy ?? { mode: 'none', address: '', bypass: '' },
         signal: controller.signal,
@@ -282,6 +300,7 @@ export class ApiClientContribution implements MainContribution {
         finalUrl: response.finalUrl,
         redirected: response.redirected,
         timings: { firstByteMs: response.firstByteMs, totalMs },
+        ...(response.unverified ? { unverified: true } : {}),
       };
     } catch (error: unknown) {
       return this.toFailure(request, error, performance.now() - started, context);

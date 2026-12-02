@@ -197,6 +197,7 @@ describe('createApiTransport against a local fixture', () => {
     expect(answer.sizeBytes).toBe(5);
     expect(answer.headers['set-cookie']).toBe('a=1, b=2');
     expect(answer.redirected).toBe(false);
+    expect(answer.unverified).toBe(false);
     expect(answer.truncated).toBe(false);
   });
 
@@ -583,6 +584,7 @@ describe.skipIf(!hasOpenssl())('createApiTransport against a mutual TLS fixture'
     });
 
     expect(answer.status).toBe(200);
+    expect(answer.unverified).toBe(false);
     expect(new TextDecoder().decode(answer.body)).toBe('hello Studio Test Client');
   });
 
@@ -612,5 +614,6 @@ describe.skipIf(!hasOpenssl())('createApiTransport against a mutual TLS fixture'
     });
 
     expect(answer.status).toBe(200);
+    expect(answer.unverified).toBe(true);
   });
 });

@@ -27,7 +27,6 @@
       <app-client-certificate-list
         [certificates]="collectionTls().clientCertificates"
         (certificatesChange)="setCertificates($event)"
-        (chosen)="allow($event)"
       />
 
       <h3 class="api-tls__heading" i18n="Heading of a collection's certificate authorities">
@@ -38,7 +37,7 @@
         [addLabel]="text.addAuthority"
         [emptyText]="text.noAuthorities"
         (pathsChange)="setAuthorities($event)"
-        (chosen)="allow($event)"
+        (chosen)="allowAuthority($event)"
       />
 
       <app-button-row class="api-explorer__dialog-actions">
