@@ -23,6 +23,7 @@ import {
   proxyAuthenticationError,
   type ProxyCredentials,
   type ProxyRoute,
+  ProxyHandshakeError,
   ProxyUnreachableError,
   type Route,
   routesFor,
@@ -428,6 +429,15 @@ async function sendHop(
     : credentials === null
       ? stripped.typed
       : basicProxyAuthorization(credentials);
+  if (
+    endpoint.scheme === 'https' &&
+    proxyTls?.rejectUnauthorized === false &&
+    authorization !== null
+  ) {
+    throw new Error(
+      `Studio won't send a password to the proxy at ${label}, because its certificate isn't being checked (Accept Self-Signed Certificates). Have its certificate checked, or use it without a username.`,
+    );
+  }
   const proxySocket: Socket = await connectToProxy(
     endpoint,
     endpoint.scheme === 'https' ? (proxyTls ?? { rejectUnauthorized: true }) : null,
@@ -599,9 +609,15 @@ async function sendThrough(
   proxies: ProxyServices,
 ): Promise<{ readonly response: IncomingMessage; readonly unverified: boolean }> {
   for (const [index, route] of routes.entries()) {
+    // The proxy is checked as Settings say, never by the request's own switch: a request (or a
+    // collection file) that turns its server's check off must not turn off the check of the proxy
+    // its password goes to.
     const verifyProxy: boolean =
       route !== null && route.endpoint.scheme === 'https'
-        ? shouldVerify(request, new URL(formatProxyAddress(route.endpoint)))
+        ? shouldVerify(
+            { acceptSelfSigned: request.acceptSelfSigned },
+            new URL(formatProxyAddress(route.endpoint)),
+          )
         : true;
     const proxyTls: TlsConnectionOptions | null =
       route !== null && route.endpoint.scheme === 'https'
@@ -623,7 +639,9 @@ async function sendThrough(
       };
     } catch (error: unknown) {
       const last: boolean = index === routes.length - 1;
-      if (!(error instanceof ProxyUnreachableError) || last || request.signal.aborted) {
+      const passOver: boolean =
+        error instanceof ProxyUnreachableError || error instanceof ProxyHandshakeError;
+      if (!passOver || last || request.signal.aborted) {
         throw error;
       }
     }

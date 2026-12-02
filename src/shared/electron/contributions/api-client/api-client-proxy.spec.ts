@@ -7,6 +7,7 @@ import {
   connectToProxy,
   ipv6Bytes,
   parsePacResult,
+  ProxyHandshakeError,
   ProxyUnreachableError,
   socksConnect,
   type HostLookup,
@@ -219,5 +220,120 @@ describe('socksConnect against a local SOCKS5 server', () => {
     await expect(connect('socks5h', 'api.invalid', null, { reply: 2 })).rejects.toThrow(
       'not allowed by its rules (2)',
     );
+  });
+});
+
+describe('socksConnect against a misbehaving server', () => {
+  let server: Server;
+  let reply: (socket: Socket, data: Buffer) => void;
+  const opened: Socket[] = [];
+
+  /**
+   * Connects to the server and runs the handshake.
+   * @param credentials What to sign in with.
+   * @param timeoutMs How long the server has.
+   * @returns Returns the handshake's promise.
+   */
+  async function handshake(
+    credentials: ProxyCredentials | null = null,
+    timeoutMs: number = 2_000,
+  ): Promise<void> {
+    const endpoint: ApiProxyEndpoint = {
+      scheme: 'socks5h',
+      host: '127.0.0.1',
+      port: (server.address() as AddressInfo).port,
+    };
+    const socket: Socket = await connectToProxy(endpoint, null, new AbortController().signal);
+    socket.on('error', (): void => undefined);
+    opened.push(socket);
+    return socksConnect(
+      socket,
+      endpoint,
+      'api.invalid',
+      80,
+      credentials,
+      (): Promise<string> => Promise.reject(new Error('unused')),
+      timeoutMs,
+    );
+  }
+
+  beforeEach(async () => {
+    reply = (): void => undefined;
+    server = createServer((socket: Socket): void => {
+      opened.push(socket);
+      socket.on('error', (): void => undefined);
+      socket.on('data', (data: Buffer): void => {
+        reply(socket, data);
+      });
+    });
+    await new Promise<void>((resolve: () => void): void => {
+      server.listen(0, '127.0.0.1', resolve);
+    });
+  });
+
+  afterEach(async () => {
+    for (const socket of opened.splice(0)) {
+      socket.destroy();
+    }
+    await new Promise<void>((resolve: () => void): void => {
+      server.close((): void => resolve());
+    });
+  });
+
+  it('aServerThatSaysNothing_timesOut_asAHandshakeFailure', async () => {
+    const attempt: Promise<void> = handshake(null, 100);
+
+    await expect(attempt).rejects.toBeInstanceOf(ProxyHandshakeError);
+    await expect(attempt).rejects.toThrow("didn't answer in time");
+  });
+
+  it('aServerThatIsntSocks5_isAHandshakeFailure', async () => {
+    reply = (socket: Socket): void => {
+      socket.write('HTTP/1.1 400 Bad Request\r\n\r\n');
+    };
+
+    await expect(handshake()).rejects.toBeInstanceOf(ProxyHandshakeError);
+  });
+
+  it('choosingUsernameAndPasswordThatWerentOffered_saysTheyreNeeded', async () => {
+    reply = (socket: Socket): void => {
+      socket.write(Buffer.from([0x05, 0x02]));
+    };
+
+    await expect(handshake()).rejects.toThrow('needs a username and password');
+  });
+
+  it('aSignInAnswerOfAnotherVersion_isRefused', async () => {
+    reply = (socket: Socket, data: Buffer): void => {
+      socket.write(Buffer.from(data[0] === 0x05 ? [0x05, 0x02] : [0x05, 0x00]));
+    };
+
+    await expect(handshake({ username: 'a', password: 'b' })).rejects.toThrow(
+      'answered the sign-in with something else',
+    );
+  });
+
+  it('aConnectReplyOfAnotherVersion_isRefused', async () => {
+    reply = (socket: Socket, data: Buffer): void => {
+      socket.write(
+        Buffer.from(data.length > 4 ? [0x04, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0] : [0x05, 0x00]),
+      );
+    };
+
+    await expect(handshake()).rejects.toThrow('something other than SOCKS5');
+  });
+
+  it('aConnectReplyWithAnUnknownAddressType_isRefused', async () => {
+    reply = (socket: Socket, data: Buffer): void => {
+      socket.write(
+        Buffer.from(data.length > 4 ? [0x05, 0x00, 0x00, 0x09, 0, 0, 0, 0, 0, 0] : [0x05, 0x00]),
+      );
+    };
+
+    const attempt: Promise<void> = handshake();
+
+    await expect(attempt).rejects.toThrow('unknown type 9');
+    // After the CONNECT command: not passed over for another proxy.
+    await expect(attempt).rejects.not.toBeInstanceOf(ProxyHandshakeError);
   });
 });

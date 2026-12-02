@@ -72,26 +72,29 @@ export class ApiTls {
   private readonly authoredUnverified: Set<string> = new Set<string>();
 
   /**
-   * Holds the collections whose proxy the user set in this tab since its document was loaded.
+   * Holds the proxies the user set on collections in this tab since its document was loaded, by
+   * collection and route (`collectionRouteKey`).
    */
   private readonly authoredProxies: Set<string> = new Set<string>();
 
   /**
-   * Records that the user set a collection's proxy here, so sending through it is the user's own
-   * choice and is not asked about.
+   * Records that the user set a collection's proxy to a route here, so sending that way is the user's
+   * own choice and is not asked about. Only that route: a file that later says otherwise is asked.
    * @param id The collection's identifier.
+   * @param route The route, from `collectionRouteKey`.
    */
-  public authorProxy(id: string): void {
-    this.authoredProxies.add(id);
+  public authorProxy(id: string, route: string): void {
+    this.authoredProxies.add(`${id}\u0000${route}`);
   }
 
   /**
-   * Determines whether the user set a collection's proxy here.
+   * Determines whether the user set a collection's proxy to a route here.
    * @param id The collection's identifier.
+   * @param route The route, from `collectionRouteKey`.
    * @returns Returns true when they did.
    */
-  public isAuthoredProxy(id: string): boolean {
-    return this.authoredProxies.has(id);
+  public isAuthoredProxy(id: string, route: string): boolean {
+    return this.authoredProxies.has(`${id}\u0000${route}`);
   }
 
   /**

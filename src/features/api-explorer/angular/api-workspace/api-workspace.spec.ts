@@ -1091,13 +1091,14 @@ describe('ApiWorkspace', () => {
       expect(asked).toHaveLength(2);
     });
 
-    it('send_goingDirectly_orTheSettingsOwnProxy_isNotAskedAbout', async () => {
+    it('send_theSettingsOwnProxy_orDirectlyWhenSettingsSayNone_isNotAskedAbout', async () => {
       const settings: Settings = TestBed.inject(Settings);
+      settings.set('apiExplorer.proxyMode', 'none');
+      await workspace.send(requestVia({ mode: 'none' }).id);
+
       settings.set('apiExplorer.proxyMode', 'custom');
       settings.set('apiExplorer.proxyAddress', 'p.test:8080');
       settings.set('apiExplorer.proxyUsername', 'ann');
-
-      await workspace.send(requestVia({ mode: 'none' }).id);
       await workspace.send(
         requestVia({ mode: 'custom', address: 'http://p.test:8080', bypass: '', username: 'ann' })
           .id,
@@ -1107,9 +1108,37 @@ describe('ApiWorkspace', () => {
       expect(http.sent).toHaveLength(2);
     });
 
+    it('send_goingDirectlyWhereSettingsUseAProxy_isAskedAbout', async () => {
+      TestBed.inject(Settings).set('apiExplorer.proxyMode', 'system');
+      const saved: ApiRequest = requestVia({ mode: 'none' });
+
+      await workspace.send(saved.id);
+      await workspace.send(saved.id);
+
+      expect(asked).toEqual([
+        expect.stringContaining('Sends its requests directly, not through the proxy Settings uses'),
+      ]);
+    });
+
+    it('send_theSettingsOwnProxyWithTheFilesBypassList_isAskedAbout', async () => {
+      const settings: Settings = TestBed.inject(Settings);
+      settings.set('apiExplorer.proxyMode', 'custom');
+      settings.set('apiExplorer.proxyAddress', 'p.test:8080');
+
+      await workspace.send(
+        requestVia({ mode: 'custom', address: 'p.test:8080', bypass: 'audit.corp.test' }).id,
+      );
+
+      expect(asked).toEqual([
+        expect.stringContaining(
+          'Reaches these hosts directly, not through a proxy: audit.corp.test',
+        ),
+      ]);
+    });
+
     it('send_aProxyTheUserSetInThisTab_isNotAskedAbout_untilADocumentIsLoaded', async () => {
       const saved: ApiRequest = requestVia({ mode: 'custom', address: 'p.test:80', bypass: '' });
-      TestBed.inject(ApiTls).authorProxy(saved.parentId);
+      TestBed.inject(ApiTls).authorProxy(saved.parentId, 'http://p.test:80#');
 
       await workspace.send(saved.id);
       expect(asked).toHaveLength(0);
@@ -1117,6 +1146,37 @@ describe('ApiWorkspace', () => {
       workspace.load(workspace.toDocument(), '/shared.api.json');
       await workspace.send(saved.id);
       expect(asked).toHaveLength(1);
+    });
+
+    it('send_aProxyTheUserSetForACollection_doesntVouchForAnotherTheCollectionIsGiven', async () => {
+      const saved: ApiRequest = requestVia({ mode: 'custom', address: 'p.test:80', bypass: '' });
+      TestBed.inject(ApiTls).authorProxy(saved.parentId, 'http://p.test:80#');
+      workspace.setCollectionProxy(saved.parentId, {
+        mode: 'custom',
+        address: 'evil.test:80',
+        bypass: '',
+      });
+
+      await workspace.send(saved.id);
+
+      expect(asked).toEqual([expect.stringContaining('http://evil.test:80')]);
+    });
+
+    it('save_ofOneUntitledWorkspace_doesntCarryAnotherUntitledWorkspacesAllows', async () => {
+      const other: ApiWorkspace = TestBed.runInInjectionContext(
+        (): ApiWorkspace => new ApiWorkspace(),
+      );
+      const collection: ApiFolder = other.addCollection('Other');
+      other.setCollectionProxy(collection.id, { mode: 'custom', address: 'p.test:80', bypass: '' });
+      await other.send(other.addRequest(collection.id, { url: 'https://api.test/' }).id);
+      expect(asked).toHaveLength(1);
+
+      const saved: ApiRequest = requestVia({ mode: 'custom', address: 'p.test:80', bypass: '' });
+      chosenPath = '/work/mine.api.json';
+      await workspace.save();
+      await workspace.send(saved.id);
+
+      expect(asked).toHaveLength(2);
     });
 
     it('saveAs_carriesTheProxyAllowToTheNewFile', async () => {

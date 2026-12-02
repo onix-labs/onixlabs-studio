@@ -103,9 +103,11 @@ describe('routesFor', () => {
   it('routesFor_whenCustomAddressIsNotOne_saysSo', async () => {
     const proxy: ApiProxy = { mode: 'custom', address: 'http://ann:pw@p:1', bypass: '' };
 
-    await expect(routesFor(new URL('https://a.test'), proxy, direct)).rejects.toThrow(
-      "isn't one Studio can use",
-    );
+    const attempt: Promise<unknown> = routesFor(new URL('https://a.test'), proxy, direct);
+
+    await expect(attempt).rejects.toThrow("isn't one Studio can use");
+    // Never repeated: a password typed into the address must not reach the logs or the agent.
+    await expect(attempt).rejects.not.toThrow('pw');
   });
 
   it('routesFor_whenSystem_takesEveryAnswerInOrder_withoutTheCustomUsername', async () => {

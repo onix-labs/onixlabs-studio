@@ -43,7 +43,11 @@ import {
   secretPathOf,
   usesOf,
 } from '@shared/api/api-tls';
-import { describeCollectionProxy, isSettingsProxy } from '@shared/api/api-proxy';
+import {
+  type ApiCollectionRoute,
+  collectionRoute,
+  collectionRouteKey,
+} from '@shared/api/api-proxy';
 import { ApiCertificates } from '@shared/angular/services/api-certificates/api-certificates';
 import { FileSystem } from '@shared/angular/services/file-system/file-system';
 import { Settings } from '@shared/angular/services/settings/settings';
@@ -225,6 +229,11 @@ export class ApiWorkspace {
    * Holds the structured logger.
    */
   private readonly log: Log = inject(Log);
+
+  /**
+   * Holds the name this workspace's allows are remembered by while it is untitled.
+   */
+  private readonly untitledKey: string = `untitled:${newId()}`;
 
   /**
    * Holds the collections and folders.
@@ -1008,6 +1017,7 @@ export class ApiWorkspace {
     return {
       clientCertificates: [...(own?.clientCertificates ?? []), ...certificates],
       caPaths: [...new Set<string>([...authorities, ...(own?.caPaths ?? [])])],
+      proxyCaPaths: authorities,
     };
   }
 
@@ -1123,13 +1133,13 @@ export class ApiWorkspace {
         !this.tls.isAuthoredUnverified(candidate.id) &&
         !remembered().includes(this.unverifiedKey(candidate)),
     );
-    const proxy: string | null = this.unallowedProxy(collection);
-    if (!(await this.certificates.allow(collection.name, uses, asked.length, proxy))) {
+    const route: ApiCollectionRoute | null = this.unallowedRoute(collection);
+    if (!(await this.certificates.allow(collection.name, uses, asked.length, route))) {
       return false;
     }
-    if (proxy !== null) {
+    if (route !== null) {
       const proxies: WritableSignal<readonly string[]> = this.allowedProxies();
-      proxies.set([...proxies(), this.proxyKey(proxy)].slice(-MAX_ALLOWED_PROXIES));
+      proxies.set([...proxies(), this.proxyKey(route)].slice(-MAX_ALLOWED_PROXIES));
     }
     const keys: readonly string[] = unverified.map((candidate: ApiRequest): string =>
       this.unverifiedKey(candidate),
@@ -1144,23 +1154,25 @@ export class ApiWorkspace {
   }
 
   /**
-   * Finds the proxy of a collection's own that the user has yet to allow it to send through. One the
-   * user set in this tab, or the one Settings already sends through, is theirs and isn't asked about;
-   * one a file brought is asked about once for that file.
+   * Finds how a collection's own proxy would change the way its requests go that the user has yet to
+   * allow: a proxy of the file's choosing, going directly where Settings sends through a proxy, or a
+   * bypass list of the file's. What the user set in this tab is theirs and isn't asked about; what a
+   * file brought is asked about once for that file.
    * @param collection The collection.
-   * @returns Returns the proxy as the question names it, or null when there is nothing to ask.
+   * @returns Returns the change, or null when there is nothing to ask.
    */
-  private unallowedProxy(collection: ApiFolder): string | null {
+  private unallowedRoute(collection: ApiFolder): ApiCollectionRoute | null {
     const proxy: ApiCollectionProxy | undefined = collection.proxy;
+    const route: ApiCollectionRoute | null =
+      proxy === undefined ? null : collectionRoute(proxy, this.settingsProxy());
     if (
-      proxy === undefined ||
-      this.tls.isAuthoredProxy(collection.id) ||
-      isSettingsProxy(proxy, this.settingsProxy())
+      route === null ||
+      this.tls.isAuthoredProxy(collection.id, collectionRouteKey(route)) ||
+      this.allowedProxies()().includes(this.proxyKey(route))
     ) {
       return null;
     }
-    const named: string | null = describeCollectionProxy(proxy);
-    return named === null || this.allowedProxies()().includes(this.proxyKey(named)) ? null : named;
+    return route;
   }
 
   /**
@@ -1172,13 +1184,23 @@ export class ApiWorkspace {
   }
 
   /**
-   * Names a collection proxy for remembering that it is allowed: by the file the collection is saved
-   * in, and the proxy's address and username.
-   * @param proxy The proxy, as `describeCollectionProxy` names it.
+   * Names a collection route for remembering that it is allowed: by the document the collection is
+   * in, and the proxy's address, username and bypass list.
+   * @param route The route.
    * @returns Returns the key.
    */
-  private proxyKey(proxy: string): string {
-    return `${this.filePathSignal() ?? ''}#${proxy}`;
+  private proxyKey(route: ApiCollectionRoute): string {
+    return `${this.documentKey()}#${collectionRouteKey(route)}`;
+  }
+
+  /**
+   * Names this document for remembering what was allowed in it: its path, or while it is untitled a
+   * name of its own, so one untitled workspace's allows are never another's, nor carried into the file
+   * another is first saved as.
+   * @returns Returns the name.
+   */
+  private documentKey(): string {
+    return this.filePathSignal() ?? this.untitledKey;
   }
 
   /**
@@ -1198,7 +1220,7 @@ export class ApiWorkspace {
    * @returns Returns the key.
    */
   private unverifiedKey(request: ApiRequest): string {
-    return `${this.filePathSignal() ?? ''}#${request.id}#${this.serverOf(request)}`;
+    return `${this.documentKey()}#${request.id}#${this.serverOf(request)}`;
   }
 
   /**
@@ -1243,7 +1265,7 @@ export class ApiWorkspace {
     to: string,
     limit: number,
   ): void {
-    const before: string = `${from ?? ''}#`;
+    const before: string = `${from ?? this.untitledKey}#`;
     const carried: readonly string[] = remembered()
       .filter((key: string): boolean => key.startsWith(before))
       .map((key: string): string => `${to}#${key.slice(before.length)}`)

@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import type { ApiProxy } from './api-client-types';
 import {
+  collectionProxyKey,
+  collectionRoute,
+  collectionRouteKey,
   describeCollectionProxy,
   formatProxyAddress,
   isProxyCredentialKey,
@@ -178,5 +182,46 @@ describe('sanitizeCollectionProxy', () => {
       address: 'p:1',
       bypass: '',
     });
+  });
+});
+
+describe('collectionRoute', () => {
+  const viaSettings: ApiProxy = { mode: 'custom', address: 'p.test:8080', bypass: '' };
+  const none: ApiProxy = { mode: 'none', address: '', bypass: '' };
+
+  it('collectionRoute_goingDirectly_isAskedOnlyWhenSettingsUseAProxy', () => {
+    expect(collectionRoute({ mode: 'none' }, none)).toBeNull();
+    expect(collectionRoute({ mode: 'none' }, viaSettings)).toEqual({ via: null, bypass: '' });
+    expect(collectionRoute({ mode: 'none' }, { ...none, mode: 'system' })).toEqual({
+      via: null,
+      bypass: '',
+    });
+  });
+
+  it('collectionRoute_theSettingsProxy_isAskedOnlyWithABypassListOfItsOwn', () => {
+    expect(
+      collectionRoute({ mode: 'custom', address: 'p.test:8080', bypass: '' }, viaSettings),
+    ).toBeNull();
+    expect(
+      collectionRoute({ mode: 'custom', address: 'p.test:8080', bypass: ' a.test ' }, viaSettings),
+    ).toEqual({ via: 'http://p.test:8080', bypass: 'a.test' });
+  });
+
+  it('collectionRoute_anotherProxy_isAsked_andAnUnusableOneIsNot', () => {
+    expect(collectionRoute({ mode: 'custom', address: 'q.test:1', bypass: '' }, none)).toEqual({
+      via: 'http://q.test:1',
+      bypass: '',
+    });
+    expect(collectionRoute({ mode: 'custom', address: 'ftp://q', bypass: '' }, none)).toBeNull();
+  });
+
+  it('collectionProxyKey_namesTheRouteAsCollectionRouteKeyDoes', () => {
+    expect(collectionProxyKey({ mode: 'none' })).toBe(
+      collectionRouteKey({ via: null, bypass: '' }),
+    );
+    expect(collectionProxyKey({ mode: 'custom', address: 'q.test:1', bypass: 'a.test ' })).toBe(
+      collectionRouteKey({ via: 'http://q.test:1', bypass: 'a.test' }),
+    );
+    expect(collectionProxyKey({ mode: 'custom', address: 'ftp://q', bypass: '' })).toBeNull();
   });
 });

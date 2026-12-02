@@ -530,8 +530,12 @@ test.describe('the API Explorer through proxies', () => {
 
     expect(socks.seen).toEqual(['refused', `${HOST}:80`, `${HOST}:80`]);
     expect(httpProxy.seen).toEqual([]);
-    // The collection chose its own proxy: asked once, before anything went through it.
-    expect(await messageBoxesAsked(app)).toEqual([expect.stringContaining('Via SOCKS')]);
+    // Each collection changed how its requests go: asked once each, before anything was sent. Going
+    // directly while Settings use a proxy is asked about too.
+    expect(await messageBoxesAsked(app)).toEqual([
+      expect.stringContaining('Via SOCKS'),
+      expect.stringContaining('Direct'),
+    ]);
     expect(fs.readFileSync(file, 'utf8')).not.toContain(SOCKS_USER.password);
   });
 

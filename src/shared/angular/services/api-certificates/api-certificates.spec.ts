@@ -144,13 +144,31 @@ describe('ApiCertificates', () => {
   it('allow_aCollectionsOwnProxy_isAskedAbout_namingIt', async () => {
     answer = false;
 
-    expect(await certificates.allow('Shared', [], 0, 'socks5h://ann@p.test:1080')).toBe(false);
+    expect(
+      await certificates.allow('Shared', [], 0, {
+        via: 'socks5h://ann@p.test:1080',
+        bypass: 'a.test',
+      }),
+    ).toBe(false);
 
     expect(questions).toHaveLength(1);
     expect(questions[0].message).toContain('connection settings');
     expect(questions[0].detail).toContain('A proxy sees where every request goes');
+    expect(questions[0].detail).toContain('whose certificate check is off');
+    expect(questions[0].detail).toContain('sign-in headers and tokens');
     expect(questions[0].detail).toContain(
       'Sends its requests through the proxy socks5h://ann@p.test:1080',
+    );
+    expect(questions[0].detail).toContain(
+      'Reaches these hosts directly, not through a proxy: a.test',
+    );
+  });
+
+  it('allow_goingDirectly_saysItAvoidsTheSettingsProxy', async () => {
+    await certificates.allow('Shared', [], 0, { via: null, bypass: '' });
+
+    expect(questions[0].detail).toContain(
+      'Sends its requests directly, not through the proxy Settings uses',
     );
   });
 

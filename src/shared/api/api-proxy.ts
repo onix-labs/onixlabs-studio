@@ -188,7 +188,7 @@ export function describeCollectionProxy(proxy: ApiCollectionProxy): string | nul
 
 /**
  * Determines whether a collection's proxy is the one Settings already sends through, with the same
- * username, so sending a collection's requests through it is nothing the user hasn't chosen.
+ * username. Its bypass list is not compared: {@link collectionRoute} asks about one separately.
  * @param proxy The collection's proxy.
  * @param settings The proxy Settings says.
  * @returns Returns true when they are the same.
@@ -208,6 +208,70 @@ export function isSettingsProxy(proxy: ApiCollectionProxy, settings: ApiProxy): 
         ...(settings.username === undefined ? {} : { username: settings.username }),
       })
   );
+}
+
+/**
+ * How a collection file would change the way its requests go, as the allow question names it.
+ */
+export interface ApiCollectionRoute {
+  /**
+   * Gets the proxy the collection sends through, as {@link describeCollectionProxy} names it, or null
+   * when it sends directly what Settings would send through a proxy.
+   */
+  readonly via: string | null;
+
+  /**
+   * Gets the hosts the collection reaches directly, as its file lists them, or empty for none.
+   */
+  readonly bypass: string;
+}
+
+/**
+ * Finds what a collection's own proxy changes that the user should be asked about: sending through a
+ * proxy of the file's choosing, sending directly what Settings would send through a proxy, or a
+ * bypass list of the file's that takes hosts off the proxy. Using the very proxy Settings uses, with
+ * no bypass list of its own, changes nothing.
+ * @param proxy The collection's proxy.
+ * @param settings The proxy Settings says.
+ * @returns Returns what to ask about, or null when there is nothing to ask (or the collection's
+ * proxy isn't one Studio can use, in which case nothing is sent anyway).
+ */
+export function collectionRoute(
+  proxy: ApiCollectionProxy,
+  settings: ApiProxy,
+): ApiCollectionRoute | null {
+  if (proxy.mode === 'none') {
+    return settings.mode === 'none' ? null : { via: null, bypass: '' };
+  }
+  const via: string | null = describeCollectionProxy(proxy);
+  const bypass: string = proxy.bypass.trim();
+  if (via === null || (bypass === '' && isSettingsProxy(proxy, settings))) {
+    return null;
+  }
+  return { via, bypass };
+}
+
+/**
+ * Names a collection route for remembering that it was allowed, or set by the user.
+ * @param route The route.
+ * @returns Returns the key.
+ */
+export function collectionRouteKey(route: ApiCollectionRoute): string {
+  return `${route.via ?? 'DIRECT'}#${route.bypass}`;
+}
+
+/**
+ * Names the route a collection's own proxy takes, the way {@link collectionRouteKey} names it, for
+ * recording that the user set it.
+ * @param proxy The collection's proxy.
+ * @returns Returns the key, or null when the proxy isn't one Studio can use.
+ */
+export function collectionProxyKey(proxy: ApiCollectionProxy): string | null {
+  if (proxy.mode === 'none') {
+    return collectionRouteKey({ via: null, bypass: '' });
+  }
+  const via: string | null = describeCollectionProxy(proxy);
+  return via === null ? null : collectionRouteKey({ via, bypass: proxy.bypass.trim() });
 }
 
 /**

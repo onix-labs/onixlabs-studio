@@ -89,6 +89,27 @@ export class ProxyUnreachableError extends Error {
 }
 
 /**
+ * Reports that a proxy failed before anything of the request was given to it (a SOCKS5 proxy that
+ * didn't speak SOCKS5, didn't answer in time, or refused to sign in), so the next one the system
+ * named can be tried. The message is the plain one, for when there is no next one.
+ */
+export class ProxyHandshakeError extends Error {
+  /**
+   * Initializes a new instance of the {@link ProxyHandshakeError} class.
+   * @param cause What went wrong.
+   */
+  public constructor(cause: Error) {
+    super(cause.message, { cause });
+    this.name = 'ProxyHandshakeError';
+  }
+}
+
+/**
+ * How long a SOCKS5 proxy has to answer the whole handshake, in milliseconds.
+ */
+export const SOCKS_HANDSHAKE_TIMEOUT_MS: number = 10_000;
+
+/**
  * What SOCKS5 replies mean (RFC 1928, section 6), by code.
  */
 const SOCKS_REPLIES: Readonly<Record<number, string>> = {
@@ -131,8 +152,8 @@ const SOCKS_IPV6: number = 0x04;
 
 /**
  * Reads the system's answer about a URL as the routes to try, in order. `SOCKS` (which a PAC file
- * means as SOCKS4) is tried as SOCKS5, which most SOCKS proxies also speak, and one that doesn't
- * fails over to the next entry. SOCKS proxies the system names are given host names, as Chromium
+ * means as SOCKS4) is tried as SOCKS5, which most SOCKS proxies also speak; one that doesn't answer
+ * the SOCKS5 greeting is passed over for the next entry, since nothing of the request has gone to it. SOCKS proxies the system names are given host names, as Chromium
  * gives them. Anything this build can't speak is skipped; an answer with nothing left goes directly.
  * @param answer The PAC answer.
  * @returns Returns the routes.
@@ -217,7 +238,9 @@ export async function routesFor(
     const endpoint: ApiProxyEndpoint | null = parseProxyAddress(proxy.address);
     if (endpoint === null) {
       throw new Error(
-        `The proxy address “${proxy.address}” isn't one Studio can use. Give it as host:port, or as http://, https://, socks5:// or socks5h:// with a host and port, and put a username in its own field.`,
+        // Not the address itself: one typed with a password in it must not reach the logs, the
+        // history or the agent by way of this message.
+        `The proxy address isn't one Studio can use. Give it as host:port, or as http://, https://, socks5:// or socks5h:// with a host and port, and put a username in its own field.`,
       );
     }
     const username: string = proxy.username?.trim() ?? '';
@@ -415,22 +438,103 @@ async function socksSignIn(
       password,
     ]),
   );
-  const [, status]: Buffer = await readExactly(socket, 2, `The SOCKS proxy at ${label}`);
+  const [version, status]: Buffer = await readExactly(socket, 2, `The SOCKS proxy at ${label}`);
+  if (version !== 0x01) {
+    throw new Error(`The SOCKS proxy at ${label} answered the sign-in with something else`);
+  }
   if (status !== 0x00) {
     throw new Error(`The SOCKS proxy at ${label} didn't accept the username and password`);
   }
 }
 
 /**
+ * Greets a SOCKS5 proxy and signs in if it asks: everything before the CONNECT command, so nothing
+ * of the request has been given to it yet.
+ * @param socket The connection to the proxy.
+ * @param label The proxy, for messages.
+ * @param credentials The username and password, or null for none.
+ * @returns Returns a promise resolving once the proxy will take a command.
+ */
+async function socksGreet(
+  socket: Socket,
+  label: string,
+  credentials: ProxyCredentials | null,
+): Promise<void> {
+  const methods: readonly number[] =
+    credentials === null ? [SOCKS_NO_AUTH] : [SOCKS_NO_AUTH, SOCKS_USER_PASS];
+  socket.write(Buffer.from([SOCKS_VERSION, methods.length, ...methods]));
+  const [version, method]: Buffer = await readExactly(socket, 2, `The SOCKS proxy at ${label}`);
+  if (version !== SOCKS_VERSION) {
+    throw new Error(`${label} isn't a SOCKS5 proxy`);
+  }
+  if (method === SOCKS_NO_AUTH) {
+    return;
+  }
+  if (method === SOCKS_USER_PASS && credentials !== null) {
+    await socksSignIn(socket, label, credentials);
+    return;
+  }
+  if (method === SOCKS_USER_PASS || (method === SOCKS_NO_ACCEPTABLE && credentials === null)) {
+    throw new Error(`The SOCKS proxy at ${label} needs a username and password`);
+  }
+  throw new Error(
+    method === SOCKS_NO_ACCEPTABLE
+      ? `The SOCKS proxy at ${label} accepts no way of signing in that Studio offers`
+      : `The SOCKS proxy at ${label} chose a way of signing in that Studio didn't offer`,
+  );
+}
+
+/**
+ * Reads a SOCKS5 proxy's answer to CONNECT, refusing one that isn't SOCKS5 or names an address type
+ * there is none of.
+ * @param socket The connection to the proxy.
+ * @param label The proxy, for messages.
+ * @param host The host asked for.
+ * @param port The port asked for.
+ * @returns Returns a promise resolving once the answer is read and the proxy connected.
+ */
+async function socksReply(
+  socket: Socket,
+  label: string,
+  host: string,
+  port: number,
+): Promise<void> {
+  const what: string = `The SOCKS proxy at ${label}`;
+  const [version, reply, , type]: Buffer = await readExactly(socket, 4, what);
+  if (version !== SOCKS_VERSION) {
+    throw new Error(`The SOCKS proxy at ${label} answered with something other than SOCKS5`);
+  }
+  if (reply !== 0x00) {
+    throw new Error(
+      `The SOCKS proxy at ${label} couldn't connect to ${host}:${port}: ${SOCKS_REPLIES[reply] ?? 'refused'} (${reply})`,
+    );
+  }
+  // The address the proxy connected from, which nothing here needs, then its port.
+  let length: number;
+  if (type === SOCKS_IPV4) {
+    length = 4;
+  } else if (type === SOCKS_IPV6) {
+    length = 16;
+  } else if (type === SOCKS_DOMAIN) {
+    length = (await readExactly(socket, 1, what)).readUInt8(0);
+  } else {
+    throw new Error(`The SOCKS proxy at ${label} answered with an address of unknown type ${type}`);
+  }
+  await readExactly(socket, length + 2, what);
+}
+
+/**
  * Asks a SOCKS5 proxy (RFC 1928) to connect to a host, signing in first if it asks. Over `socks5` a
  * name is looked up here and the proxy is given the address; over `socks5h` the proxy is given the
- * name, so it is looked up where the proxy is.
+ * name, so it is looked up where the proxy is. The whole handshake has {@link timeoutMs}; a failure
+ * before the CONNECT command is a {@link ProxyHandshakeError}, so another proxy can be tried.
  * @param socket The connection to the proxy.
  * @param endpoint The proxy.
  * @param host The host to reach.
  * @param port The port to reach.
  * @param credentials The username and password, or null for none.
  * @param lookup Looks a name up, for `socks5`.
+ * @param timeoutMs How long the proxy has to answer, in milliseconds.
  * @returns Returns a promise resolving once the proxy is connected; the socket then carries the
  * connection to the host.
  */
@@ -441,51 +545,38 @@ export async function socksConnect(
   port: number,
   credentials: ProxyCredentials | null,
   lookup: HostLookup,
+  timeoutMs: number = SOCKS_HANDSHAKE_TIMEOUT_MS,
 ): Promise<void> {
   const label: string = formatProxyAddress(endpoint);
-  const what: string = `The SOCKS proxy at ${label}`;
   const target: string =
     endpoint.scheme === 'socks5' && isIP(host) === 0 ? await lookup(host) : host;
-  const methods: readonly number[] =
-    credentials === null ? [SOCKS_NO_AUTH] : [SOCKS_NO_AUTH, SOCKS_USER_PASS];
-  socket.write(Buffer.from([SOCKS_VERSION, methods.length, ...methods]));
-  const [version, method]: Buffer = await readExactly(socket, 2, what);
-  if (version !== SOCKS_VERSION) {
-    throw new Error(`${label} isn't a SOCKS5 proxy`);
-  }
-  if (method === SOCKS_NO_ACCEPTABLE) {
-    throw new Error(
-      credentials === null
-        ? `The SOCKS proxy at ${label} needs a username and password`
-        : `The SOCKS proxy at ${label} accepts no way of signing in that Studio offers`,
+  const timedOut: Error = new Error(`The SOCKS proxy at ${label} didn't answer in time`);
+  let expired: boolean = false;
+  const timer: ReturnType<typeof setTimeout> = setTimeout((): void => {
+    expired = true;
+    socket.destroy(timedOut);
+  }, timeoutMs);
+  try {
+    try {
+      await socksGreet(socket, label, credentials);
+    } catch (error: unknown) {
+      throw new ProxyHandshakeError(
+        expired ? timedOut : error instanceof Error ? error : new Error(String(error)),
+      );
+    }
+    const portBytes: Buffer = Buffer.alloc(2);
+    portBytes.writeUInt16BE(port);
+    socket.write(
+      Buffer.concat([Buffer.from([SOCKS_VERSION, 0x01, 0x00]), socksAddress(target), portBytes]),
     );
+    try {
+      await socksReply(socket, label, host, port);
+    } catch (error: unknown) {
+      throw expired ? timedOut : error;
+    }
+  } finally {
+    clearTimeout(timer);
   }
-  if (method === SOCKS_USER_PASS && credentials !== null) {
-    await socksSignIn(socket, label, credentials);
-  } else if (method !== SOCKS_NO_AUTH) {
-    throw new Error(
-      `The SOCKS proxy at ${label} chose a way of signing in that Studio didn't offer`,
-    );
-  }
-  const portBytes: Buffer = Buffer.alloc(2);
-  portBytes.writeUInt16BE(port);
-  socket.write(
-    Buffer.concat([Buffer.from([SOCKS_VERSION, 0x01, 0x00]), socksAddress(target), portBytes]),
-  );
-  const [, reply, , type]: Buffer = await readExactly(socket, 4, what);
-  if (reply !== 0x00) {
-    throw new Error(
-      `The SOCKS proxy at ${label} couldn't connect to ${host}:${port}: ${SOCKS_REPLIES[reply] ?? 'refused'} (${reply})`,
-    );
-  }
-  // The address the proxy connected from, which nothing here needs, then its port.
-  const length: number =
-    type === SOCKS_IPV4
-      ? 4
-      : type === SOCKS_IPV6
-        ? 16
-        : (await readExactly(socket, 1, what)).readUInt8(0);
-  await readExactly(socket, length + 2, what);
 }
 
 /**

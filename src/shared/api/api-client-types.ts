@@ -143,6 +143,13 @@ export interface ResolvedTls {
    * Gets the absolute paths of the PEM files of the authorities trusted besides Node's own.
    */
   readonly caPaths: readonly string[];
+
+  /**
+   * Gets the absolute paths of the authorities an HTTPS proxy's certificate is checked against
+   * besides Node's own: Settings' alone, never a collection's, or undefined for none. A collection
+   * file must not be able to vouch for a proxy the user's password is sent to.
+   */
+  readonly proxyCaPaths?: readonly string[];
 }
 
 /**

@@ -417,6 +417,21 @@ describe('createApiTransport through proxies', () => {
       expect(socks.visits).toHaveLength(1);
     });
 
+    it('aSocksEntryThatFailsItsHandshake_isPassedOverForTheNext', async () => {
+      const notSocks: TestProxy<HttpProxyVisit> = await httpProxy();
+      const socks: TestProxy<SocksVisit> = await socksProxy();
+
+      const answer: TransportResponse = await send(
+        { mode: 'system', address: '', bypass: '' },
+        {},
+        (): Promise<string> =>
+          Promise.resolve(`SOCKS 127.0.0.1:${notSocks.port}; SOCKS5 127.0.0.1:${socks.port}`),
+      );
+
+      expect(answer.status).toBe(200);
+      expect(socks.visits).toHaveLength(1);
+    });
+
     it('aProxyThatAnswers_isNotPassedOver_evenWithA407', async () => {
       const first: TestProxy<HttpProxyVisit> = await httpProxy({ username: 'a', password: 'b' });
       const second: TestProxy<HttpProxyVisit> = await httpProxy();
@@ -603,7 +618,10 @@ describe.skipIf(!hasOpenssl(openssl))('createApiTransport through proxies, over 
 
     const answer: TransportResponse = await send(
       { mode: 'custom', address: `https://localhost:${proxy.port}`, bypass: '', username: 'ann' },
-      { url: 'http://api.invalid/x', tls: { clientCertificates: [], caPaths: [pki.ca] } },
+      {
+        url: 'http://api.invalid/x',
+        tls: { clientCertificates: [], caPaths: [], proxyCaPaths: [pki.ca] },
+      },
     );
 
     expect(answer.status).toBe(200);
@@ -621,7 +639,7 @@ describe.skipIf(!hasOpenssl(openssl))('createApiTransport through proxies, over 
 
     const answer: TransportResponse = await send(
       { mode: 'custom', address: `https://localhost:${proxy.port}`, bypass: '' },
-      { verifyTls: false },
+      { verifyTls: false, tls: { clientCertificates: [], caPaths: [], proxyCaPaths: [pki.ca] } },
     );
 
     expect(answer.status).toBe(200);
@@ -658,5 +676,66 @@ describe.skipIf(!hasOpenssl(openssl))('createApiTransport through proxies, over 
 
     expect(answer.status).toBe(200);
     expect(answer.unverified).toBe(true);
+  });
+
+  /**
+   * Starts an HTTPS proxy signed by the test authority, requiring a sign-in, closed after the test.
+   * @returns Returns the proxy, with its password kept.
+   */
+  async function signedInHttpsProxy(): Promise<TestProxy<HttpProxyVisit>> {
+    const proxy: TestProxy<HttpProxyVisit> = await startHttpProxy({
+      forwardTo: plainPort,
+      tls: { cert: pkiFile(pki.serverCert), key: pkiFile(pki.serverKey) },
+      credentials: { username: 'ann', password: 'pw' },
+    });
+    proxies.push(proxy);
+    keep(`https://localhost:${proxy.port}`, 'ann', 'pw');
+    return proxy;
+  }
+
+  it('aRequestsOwnVerifyOff_neverTurnsOffTheProxysCheck', async () => {
+    const proxy: TestProxy<HttpProxyVisit> = await signedInHttpsProxy();
+
+    await expect(
+      send(
+        { mode: 'custom', address: `https://localhost:${proxy.port}`, bypass: '', username: 'ann' },
+        { url: 'http://api.invalid/x', verifyTls: false },
+      ),
+    ).rejects.toThrow(/certificate/i);
+    expect(proxy.visits).toEqual([]);
+  });
+
+  it('aCollectionsAuthority_neverVouchesForTheProxy', async () => {
+    const proxy: TestProxy<HttpProxyVisit> = await signedInHttpsProxy();
+
+    await expect(
+      send(
+        { mode: 'custom', address: `https://localhost:${proxy.port}`, bypass: '', username: 'ann' },
+        { url: 'http://api.invalid/x', tls: { clientCertificates: [], caPaths: [pki.ca] } },
+      ),
+    ).rejects.toThrow(/certificate/i);
+    expect(proxy.visits).toEqual([]);
+  });
+
+  it('aPassword_isNeverSentToAProxyWhoseCertificateIsntChecked', async () => {
+    const proxy: TestProxy<HttpProxyVisit> = await signedInHttpsProxy();
+
+    await expect(
+      send(
+        { mode: 'custom', address: `https://localhost:${proxy.port}`, bypass: '', username: 'ann' },
+        { url: 'http://api.invalid/x', acceptSelfSigned: 'always' },
+      ),
+    ).rejects.toThrow("won't send a password to the proxy");
+    await expect(
+      send(
+        { mode: 'custom', address: `https://localhost:${proxy.port}`, bypass: '' },
+        {
+          url: 'http://api.invalid/x',
+          acceptSelfSigned: 'always',
+          headers: { 'Proxy-Authorization': 'Basic x' },
+        },
+      ),
+    ).rejects.toThrow("won't send a password to the proxy");
+    expect(proxy.visits).toEqual([]);
   });
 });

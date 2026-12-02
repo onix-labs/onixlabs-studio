@@ -6,6 +6,7 @@ import {
   ApiPassphraseStatus,
 } from '@shared/api/api-client-channels';
 import { AS_AUTHORITY, ApiFileUse } from '@shared/api/api-client-types';
+import type { ApiCollectionRoute } from '@shared/api/api-proxy';
 import {
   sanitizeClientCertificates,
   sanitizeFileUses,
@@ -216,18 +217,18 @@ export class ApiCertificates {
    * @param collection The collection's name, for the question.
    * @param uses The uses of files it makes.
    * @param unverified How many of its requests not yet allowed turn certificate checks off.
-   * @param proxy The proxy of its own it sends through that is not yet allowed, as
-   * `describeCollectionProxy` names it, or null for none.
+   * @param route How the collection would change the way its requests go, not yet allowed, or null
+   * for nothing to ask about.
    * @returns Returns a promise resolving true when the user allows it all.
    */
   public async allow(
     collection: string,
     uses: readonly ApiFileUse[],
     unverified: number,
-    proxy: string | null = null,
+    route: ApiCollectionRoute | null = null,
   ): Promise<boolean> {
     const asked: readonly ApiFileUse[] = unapprovedUses(uniqueUses(uses), this.approved());
-    if (asked.length === 0 && unverified === 0 && proxy === null) {
+    if (asked.length === 0 && unverified === 0 && route === null) {
       return true;
     }
     const lines: readonly string[] = [
@@ -237,14 +238,10 @@ export class ApiCertificates {
             $localize`:Line in the question about a collection, saying how many requests skip the server certificate check:Requests in this collection that don't check the server's certificate: ${unverified}:count:`,
           ]
         : []),
-      ...(proxy === null
-        ? []
-        : [
-            $localize`:Line in the question about a collection, naming the proxy it sends its requests through:Sends its requests through the proxy ${proxy}:proxy:`,
-          ]),
+      ...(route === null ? [] : this.routeLines(route)),
     ];
     const allowed: boolean = await this.fileSystem.confirmDestructive(
-      proxy === null
+      route === null
         ? {
             title: $localize`:Title of the question asking to use a collection's certificate files:Certificate Files`,
             message: $localize`:Question asked before a collection's certificate files or certificate settings are used for the first time:Let “${collection}:collection:” use these certificate settings?`,
@@ -254,7 +251,7 @@ export class ApiCertificates {
         : {
             title: $localize`:Title of the question asking to let a collection send through its own proxy:Collection Connection Settings`,
             message: $localize`:Question asked before a collection's own proxy, certificate files or certificate settings are used for the first time:Let “${collection}:collection:” use these connection settings?`,
-            detail: `${$localize`:Detail of the question about a collection's own proxy and certificate settings, shown above the list:The collection sends its requests through a proxy of its own, and may name files on this computer or change how servers are checked. A proxy sees where every request goes, and can read any that aren't HTTPS. Only allow what you expect it to use.`}\n\n${lines.join('\n')}`,
+            detail: `${$localize`:Detail of the question about a collection's own proxy and certificate settings, shown above the list:The collection changes which proxy its requests go through, and may name files on this computer or change how servers are checked. A proxy sees where every request goes. It can read any request that isn't HTTPS, or whose certificate check is off, including the collection's sign-in headers and tokens. Only allow what you expect it to use.`}\n\n${lines.join('\n')}`,
             confirmLabel: $localize`:Button that allows a collection to use certificate files:Allow`,
           },
     );
@@ -262,13 +259,33 @@ export class ApiCertificates {
       collection,
       files: asked.length,
       unverified,
-      proxy,
+      route,
       allowed,
     });
     if (allowed) {
       this.approve(asked);
     }
     return allowed;
+  }
+
+  /**
+   * Describes for the user how a collection would change the way its requests go.
+   * @param route The change.
+   * @returns Returns the lines the question shows.
+   */
+  private routeLines(route: ApiCollectionRoute): readonly string[] {
+    const proxy: string | null = route.via;
+    const hosts: string = route.bypass;
+    return [
+      proxy === null
+        ? $localize`:Line in the question about a collection, saying it sends its requests directly rather than through the proxy Settings uses:Sends its requests directly, not through the proxy Settings uses`
+        : $localize`:Line in the question about a collection, naming the proxy it sends its requests through:Sends its requests through the proxy ${proxy}:proxy:`,
+      ...(hosts === ''
+        ? []
+        : [
+            $localize`:Line in the question about a collection, listing the hosts it reaches without a proxy:Reaches these hosts directly, not through a proxy: ${hosts}:hosts:`,
+          ]),
+    ];
   }
 
   /**

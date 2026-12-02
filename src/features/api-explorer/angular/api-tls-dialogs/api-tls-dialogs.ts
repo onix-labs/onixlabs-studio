@@ -16,7 +16,7 @@ import {
   type ApiCollectionTls,
   type ApiFolder,
 } from '@shared/api/api-client-types';
-import { proxyCredentialKeyFor } from '@shared/api/api-proxy';
+import { collectionProxyKey, proxyCredentialKeyFor } from '@shared/api/api-proxy';
 import { CertificateFileList } from '@shared/angular/components/api-tls/certificate-file-list/certificate-file-list';
 import { ClientCertificateList } from '@shared/angular/components/api-tls/client-certificate-list/client-certificate-list';
 import { ProxyPasswordField } from '@shared/angular/components/api-tls/proxy-password-field/proxy-password-field';
@@ -288,16 +288,20 @@ export class ApiTlsDialogs {
   }
 
   /**
-   * Writes the collection's proxy. One set here is the user's own: sending through it isn't asked
-   * about.
+   * Writes the collection's proxy. A route the user sets here is their own: sending that way isn't
+   * asked about. What the file said and the user left alone still is.
    * @param proxy The proxy, or undefined for what Settings says.
    */
   private writeProxy(proxy: ApiCollectionProxy | undefined): void {
     const collection: ApiFolder | null = this.proxyCollection();
-    if (collection !== null) {
-      this.tls.authorProxy(collection.id);
-      this.workspace.setCollectionProxy(collection.id, proxy);
+    if (collection === null) {
+      return;
     }
+    const key: string | null = proxy === undefined ? null : collectionProxyKey(proxy);
+    if (key !== null && JSON.stringify(collection.proxy) !== JSON.stringify(proxy)) {
+      this.tls.authorProxy(collection.id, key);
+    }
+    this.workspace.setCollectionProxy(collection.id, proxy);
   }
 
   /**
