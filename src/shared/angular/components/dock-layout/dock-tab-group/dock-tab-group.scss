@@ -40,6 +40,20 @@
     font-size: 0.8rem;
   }
 
+  // A panel's own header, in place of the title: it takes the room the buttons leave, and its own
+  // weight.
+  &-header {
+    display: flex;
+    flex: 1;
+    min-inline-size: 0;
+    font-weight: normal;
+  }
+
+  // A locked group never moves, so its title bar is no handle.
+  &--locked {
+    cursor: default;
+  }
+
   // Layout only: `app-button` owns how each control is drawn, exactly as it does in a tool panel's
   // header. The title bar's own weight would otherwise be inherited by the glyphs.
   &-buttons {

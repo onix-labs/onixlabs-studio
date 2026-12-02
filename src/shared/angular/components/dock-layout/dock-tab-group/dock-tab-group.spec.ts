@@ -1,11 +1,11 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { signal, WritableSignal } from '@angular/core';
+import { Component, Signal, signal, TemplateRef, viewChild, WritableSignal } from '@angular/core';
 import { MockInstance, vi } from 'vitest';
 import { DOCK_BLUEPRINT } from '../../../services/dock-layout/dock-blueprint';
 import { TEST_DOCK_BLUEPRINT } from '../../../services/dock-layout/dock-test-blueprint';
 import { DockDrag } from '../../../services/dock-layout/dock-drag';
 import { DockFloating } from '../../../services/dock-layout/dock-floating';
-import { mkStack, StackNode } from '../../../services/dock-layout/dock-node';
+import { mkLane, mkStack, StackNode } from '../../../services/dock-layout/dock-node';
 import { DockPanelAvailability } from '../../../services/dock-layout/dock-panel-availability';
 import { DockPanelRegistry } from '../../../services/dock-layout/dock-panel-registry';
 import { DockState } from '../../../services/dock-layout/dock-state';
@@ -14,6 +14,17 @@ import { Icon } from '@shared/angular/icons/icon';
 import { DockPanelPlaceholder } from '../dock-panel-placeholder/dock-panel-placeholder';
 import { findStackOfPanel } from '../../../services/dock-layout/dock-tree';
 import { DockTabGroup } from './dock-tab-group';
+
+/**
+ * Holds a header a panel brings for its group's title bar.
+ */
+@Component({
+  template: '<ng-template #header><span class="probe-header">Agent header</span></ng-template>',
+})
+class HeaderHost {
+  public readonly header: Signal<TemplateRef<void>> =
+    viewChild.required<TemplateRef<void>>('header');
+}
 
 describe('DockTabGroup', () => {
   let component: DockTabGroup;
@@ -644,5 +655,44 @@ describe('DockTabGroup', () => {
     expect(tabs.length).toBe(2);
     expect(tabs[0].classList.contains('dock-tab--active')).toBe(true);
     expect(tabs[0].getAttribute('aria-selected')).toBe('true');
+  });
+  describe('a locked group (#1689)', () => {
+    it('render_showsNoneOfTheDocksButtons', () => {
+      render(mkLane({ panels: ['output', 'errors'] }));
+
+      const element: HTMLElement = fixture.nativeElement as HTMLElement;
+      for (const label of ['Auto Hide', 'Float', 'Open in New Window', 'Close']) {
+        expect(element.querySelector(`button[aria-label="${label}"]`)).toBeNull();
+      }
+      expect(element.querySelectorAll('.dock-tab').length).toBe(2);
+    });
+
+    it('startDrag_whenTitleBarPressedAndDragged_startsNoDrag', () => {
+      render(mkLane({ panels: ['output'] }));
+
+      const element: HTMLElement = fixture.nativeElement as HTMLElement;
+      element
+        .querySelector<HTMLElement>('.dock-tab-group__title')
+        ?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: 10, clientY: 10 }));
+      document.dispatchEvent(new MouseEvent('mousemove', { clientX: 60, clientY: 60 }));
+
+      expect(drag.panel()).toBeNull();
+      document.dispatchEvent(new MouseEvent('mouseup'));
+    });
+  });
+
+  it('render_whenThePanelBringsAHeader_showsItInPlaceOfTheTitle', () => {
+    render(mkStack('tool', ['output']));
+    const host: ComponentFixture<HeaderHost> = TestBed.createComponent(HeaderHost);
+    host.detectChanges();
+    const registry: DockPanelRegistry = TestBed.inject(DockPanelRegistry);
+    registry.register({ ...registry.get('output')!, header: host.componentInstance.header() });
+    fixture.detectChanges();
+
+    const element: HTMLElement = fixture.nativeElement as HTMLElement;
+    expect(element.querySelector('.dock-tab-group__title .probe-header')?.textContent).toBe(
+      'Agent header',
+    );
+    expect(element.querySelector('.dock-tab-group__title-text')).toBeNull();
   });
 });

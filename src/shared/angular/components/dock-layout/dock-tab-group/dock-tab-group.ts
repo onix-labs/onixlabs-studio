@@ -1,5 +1,6 @@
 import { CdkDrag, CdkDragDrop, CdkDropList } from '@angular/cdk/drag-drop';
 import { CdkContextMenuTrigger, CdkMenuTrigger } from '@angular/cdk/menu';
+import { NgTemplateOutlet } from '@angular/common';
 import {
   afterNextRender,
   afterRenderEffect,
@@ -90,6 +91,7 @@ const FILL_THRESHOLD_PX: number = 16;
 @Component({
   selector: 'app-dock-tab-group',
   imports: [
+    NgTemplateOutlet,
     DockPanelOutlet,
     DockStatusStrip,
     CdkDropList,
@@ -803,7 +805,7 @@ export class DockTabGroup {
    */
   protected startDrag(event: MouseEvent): void {
     const active: string | undefined = this.activePanel()?.id;
-    if (active !== undefined) {
+    if (active !== undefined && this.stack().locked !== true) {
       this.dockDrag.begin(active, event);
     }
   }
