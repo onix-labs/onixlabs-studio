@@ -52,6 +52,14 @@ export interface SplitNode {
    * until one has.
    */
   readonly size?: number;
+
+  /**
+   * Gets whether the split is a row of lanes (#1689): locked groups its view adds and removes as what they
+   * show comes and goes (see {@link import('./dock-tree').setLanes}). It shares its room between them down
+   * to their minimums and then scrolls, keeping the size a divider gives one. Nothing is docked into it,
+   * and it stays a split however many lanes it holds, none included. Absent on every other split.
+   */
+  readonly lanes?: boolean;
 }
 
 /**
@@ -123,6 +131,29 @@ export interface StackNode {
    * Gets the size, in pixels along its parent split, a divider last gave this node while it kept a size
    * of its own rather than a share (see {@link import('./dock-group-sizes').DockGroupSizes}). Absent
    * until one has.
+   */
+  readonly size?: number;
+
+  /**
+   * Gets whether the group is locked where it is (#1689): its tabs show and can be chosen between, but none
+   * leaves it and nothing joins it, and the group itself is never moved, docked against, collapsed,
+   * closed, floated or popped out. A lane is one. Absent on every other group.
+   */
+  readonly locked?: boolean;
+}
+
+/**
+ * Describes one lane of a row of lanes: the panels its locked group holds, the first naming the lane.
+ */
+export interface DockLane {
+  /**
+   * Gets the identifiers of the panels the lane holds, in tab order. The first names the lane: a lane
+   * whose first panel is the same is the same lane, and keeps its group.
+   */
+  readonly panels: readonly string[];
+
+  /**
+   * Gets the size, in pixels, the lane keeps, or undefined to take its share.
    */
   readonly size?: number;
 }
@@ -253,6 +284,38 @@ export function mkSplit(
     children: [...children],
     sizes: sizes !== undefined ? [...sizes] : children.map((): number => 1),
   };
+}
+
+/**
+ * Creates an empty row of lanes with a fresh identifier, for a view to fill (see
+ * {@link import('./dock-tree').setLanes}).
+ * @param dir The orientation in which to lay out the lanes.
+ * @returns Returns a new {@link SplitNode} marked as lanes.
+ */
+export function mkLanes(dir: SplitDirection): SplitNode {
+  return { ...mkSplit(dir, []), lanes: true };
+}
+
+/**
+ * Creates a locked group holding one lane's panels, with a fresh identifier.
+ * @param lane The lane.
+ * @returns Returns a new locked tool {@link StackNode}.
+ */
+export function mkLane(lane: DockLane): StackNode {
+  return {
+    ...mkStack('tool', lane.panels),
+    locked: true,
+    ...(lane.size !== undefined ? { size: lane.size } : {}),
+  };
+}
+
+/**
+ * Determines whether a node is a locked group.
+ * @param node The node, or null.
+ * @returns Returns true when it is.
+ */
+export function isLocked(node: DockNode | null): boolean {
+  return node !== null && isStackNode(node) && node.locked === true;
 }
 
 /**

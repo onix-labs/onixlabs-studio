@@ -12,6 +12,14 @@ import {
 import { AgentConversation } from '@shared/angular/services/agent-conversation/agent-conversation';
 import { Settings } from '@shared/angular/services/settings/settings';
 import { TileScrollMode } from '@shared/angular/services/settings/settings-registry';
+import { DockState } from '@shared/angular/services/dock-layout/dock-state';
+import { DockLane, SplitNode } from '@shared/angular/services/dock-layout/dock-node';
+import { findLanes } from '@shared/angular/services/dock-layout/dock-tree';
+import { SHELL_WINDOW } from '@shared/angular/services/tabs/tabs';
+import {
+  MissionControl,
+  MissionControlState,
+} from '@features/mission-control/angular/mission-control/mission-control';
 import { MissionControlView } from './mission-control-view';
 
 /**
@@ -21,6 +29,8 @@ import { MissionControlView } from './mission-control-view';
 interface ViewInternals {
   injectorFor(host: AgentHost): Injector;
   readonly tileInputs: Signal<Record<string, unknown>>;
+  readonly lanes: Signal<readonly DockLane[]>;
+  rememberWidths(row: SplitNode | null): void;
 }
 
 /**
@@ -32,10 +42,14 @@ interface ViewInternals {
 function makeHost(id: string): AgentHost {
   const host: unknown = {
     id,
-    tabId: null,
+    tabId: `tab-${id}`,
     label: signal<string>(id),
     surface: 'agent' as AgentSurface,
-    agent: { name: `${id}-agent` },
+    agent: {
+      name: `${id}-agent`,
+      isRunning: signal<boolean>(false),
+      items: signal<readonly unknown[]>([{}]),
+    },
     conversation: { name: `${id}-conversation` },
     isActive: signal<boolean>(false),
   };
@@ -45,9 +59,11 @@ function makeHost(id: string): AgentHost {
 describe('MissionControlView', () => {
   let fixture: ComponentFixture<MissionControlView>;
   let view: ViewInternals;
+  let hosts: WritableSignal<readonly AgentHost[]>;
+  let state: MissionControlState;
 
   beforeEach(() => {
-    const hosts: WritableSignal<readonly AgentHost[]> = signal<readonly AgentHost[]>([]);
+    hosts = signal<readonly AgentHost[]>([]);
     const scrollMode: WritableSignal<TileScrollMode> = signal<TileScrollMode>('into-view');
     TestBed.configureTestingModule({
       imports: [MissionControlView],
@@ -70,6 +86,8 @@ describe('MissionControlView', () => {
     fixture = TestBed.createComponent(MissionControlView);
     fixture.componentRef.setInput('tabId', 'mc-tab');
     view = fixture.componentInstance as unknown as ViewInternals;
+    state = TestBed.inject(MissionControl).inWindow(TestBed.inject(SHELL_WINDOW));
+    state.setHideEmpty(false);
   });
 
   it('should create', () => {
@@ -109,5 +127,45 @@ describe('MissionControlView', () => {
 
     fixture.componentRef.setInput('isActive', true);
     expect(view.tileInputs()).toEqual({ active: true });
+  });
+  describe('lanes (#1689)', () => {
+    it('withNoAgent_isTheEmptyLane', () => {
+      expect(view.lanes()).toEqual([{ panels: ['no-agents'] }]);
+    });
+
+    it('areOnePerAgentShown_inOrder', () => {
+      hosts.set([makeHost('a'), makeHost('b')]);
+
+      expect(view.lanes()).toEqual([{ panels: ['agent:a'] }, { panels: ['agent:b'] }]);
+    });
+
+    it('leaveOutAHiddenAgent_andAreTheEmptyLaneWhenEveryAgentIs', () => {
+      hosts.set([makeHost('a'), makeHost('b')]);
+
+      state.setHostHidden('a', true);
+      expect(view.lanes()).toEqual([{ panels: ['agent:b'] }]);
+
+      state.setHideIdle(true);
+      expect(view.lanes()).toEqual([{ panels: ['no-agents'] }]);
+    });
+
+    it('carryTheWidthAnAgentsGroupWasDraggedTo', () => {
+      hosts.set([makeHost('a'), makeHost('b')]);
+
+      state.setWidth('tab-b', 520);
+
+      expect(view.lanes()).toEqual([{ panels: ['agent:a'] }, { panels: ['agent:b'], size: 520 }]);
+    });
+
+    it('aWidthADividerGives_isRememberedForTheAgent', () => {
+      hosts.set([makeHost('a'), makeHost('b')]);
+      const dock: DockState = fixture.debugElement.injector.get(DockState);
+      dock.setLanes([{ panels: ['agent:a'], size: 610 }, { panels: ['agent:b'] }]);
+
+      view.rememberWidths(findLanes(dock.layout()));
+
+      expect(state.widthOf('tab-a')).toBe(610);
+      expect(state.widthOf('tab-b')).toBeUndefined();
+    });
   });
 });

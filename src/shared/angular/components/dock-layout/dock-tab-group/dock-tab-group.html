@@ -1,7 +1,18 @@
 @if (!isEmpty()) {
   @if (!isDocuments()) {
-    <div class="dock-tab-group__title" (mousedown)="startDrag($event)">
-      <span class="dock-tab-group__title-text">{{ activePanel()?.title }}</span>
+    <div
+      class="dock-tab-group__title"
+      [class.dock-tab-group__title--locked]="stack().locked === true"
+      (mousedown)="startDrag($event)"
+    >
+      <!-- A panel may bring a header of its own for the title bar, in place of its title (#1689). -->
+      @if (activePanel()?.header; as header) {
+        <div class="dock-tab-group__title-header">
+          <ng-container [ngTemplateOutlet]="header" />
+        </div>
+      } @else {
+        <span class="dock-tab-group__title-text">{{ activePanel()?.title }}</span>
+      }
       <!-- The same button a tool panel's header wears, so the dock's own controls and a panel's own
            controls are one control at two call sites. `mousedown` is stopped on each so pressing one
            does not start the title bar's drag. -->

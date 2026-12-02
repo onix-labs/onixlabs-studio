@@ -1,11 +1,10 @@
 import { NgComponentOutlet } from '@angular/common';
 import {
-  afterRenderEffect,
   ChangeDetectionStrategy,
   Component,
   computed,
   DestroyRef,
-  ElementRef,
+  effect,
   inject,
   Injector,
   input,
@@ -13,10 +12,10 @@ import {
   OnInit,
   Signal,
   Type,
-  viewChild,
+  untracked,
 } from '@angular/core';
-import { Settings } from '@shared/angular/services/settings/settings';
 import { Log } from '@shared/angular/services/log/log';
+import { Settings } from '@shared/angular/services/settings/settings';
 import {
   createViewInjectorRegistrar,
   ViewInjectorRegistrar,
@@ -32,9 +31,13 @@ import { SHELL_WINDOW } from '@shared/angular/services/tabs/tabs';
 import { AgentConversation } from '@shared/angular/services/agent-conversation/agent-conversation';
 import { MissionControlPanel } from './mission-control-panel/mission-control-panel';
 import { MissionControlAgentTile } from './mission-control-agent-tile/mission-control-agent-tile';
+import { MissionControlAgentHeader } from './mission-control-agent-header/mission-control-agent-header';
 import { DockContainer } from '@shared/angular/components/dock-layout/dock-container/dock-container';
 import { DockTemplatePanel } from '@shared/angular/components/dock-layout/dock-template-panel/dock-template-panel';
 import { dockProviders } from '@shared/angular/services/dock-layout/dock-providers';
+import { DockState } from '@shared/angular/services/dock-layout/dock-state';
+import { DockLane, isStackNode, SplitNode } from '@shared/angular/services/dock-layout/dock-node';
+import { findLanes } from '@shared/angular/services/dock-layout/dock-tree';
 import {
   createDockTabRegistrar,
   DockTabRegistrar,
@@ -42,22 +45,34 @@ import {
 import { Icon } from '@shared/angular/icons/icon';
 import { DockSides } from '@shared/angular/services/dock-layout/dock-sides';
 import {
+  MissionControl,
+  MissionControlState,
+} from '@features/mission-control/angular/mission-control/mission-control';
+import {
   MISSION_CONTROL_AGENTS_PANEL_ID,
-  MISSION_CONTROL_COLUMNS_PANEL_ID,
   MISSION_CONTROL_DOCK_BLUEPRINT,
+  MISSION_CONTROL_EMPTY_PANEL_ID,
+  missionControlAgentPanelId,
 } from '../mission-control-dock-blueprint';
 import { MissionControlTiles } from './mission-control-tiles';
 
 /**
+ * The narrowest an agent's group may be, in rem (#1689): the groups share the room while it gives each at
+ * least this, and the row scrolls once it does not.
+ */
+const LANE_MINIMUM_REM: number = 25;
+
+/**
  * The Mission Control feature view: a single place to manage every live agent. A left
- * {@link MissionControlPanel} lists every live agent as a rail — clicking a row scrolls its column into
- * view and each row answers that agent's pending requests inline — and mirrors the permission settings;
- * the main area is a horizontally-scrolling row of {@link MissionControlAgentTile}s, one per **live
- * agent host** ({@link AgentHosts}) — an agent tab, or a docked agent panel that has been opened. Each
- * tile mirrors its host's live {@link Agent}/{@link AgentConversation}: the view builds a per-host
- * injector that provides those instances (and the host handle), so the tile drives the very same session
- * as the origin rather than a copy. A view-scoped {@link MissionControlTiles} registry lets the rail
- * scroll a tile into view.
+ * {@link MissionControlPanel} lists every live agent — clicking a row scrolls its group into view and
+ * each row answers that agent's pending requests inline — and mirrors the permission settings. Beside it,
+ * each **live agent host** ({@link AgentHosts}) shown has a group of its own in a row of lanes (#1689),
+ * which share the room down to their minimum width and then scroll; a divider sets a group's width, which
+ * it keeps. A group's body is a {@link MissionControlAgentTile} and its title bar a
+ * {@link MissionControlAgentHeader}, both mirroring the host's live {@link Agent}/{@link AgentConversation}:
+ * the view builds a per-host injector that provides those instances (and the host handle), so they drive
+ * the very same session as the origin rather than a copy. A view-scoped {@link MissionControlTiles}
+ * registry lets the list scroll a group into view.
  */
 @Component({
   selector: 'app-mission-control-view',
@@ -69,23 +84,35 @@ import { MissionControlTiles } from './mission-control-tiles';
 })
 export class MissionControlView implements OnInit {
   /**
-   * Holds the live hosts of the window this view is in, which the agent columns mirror (#1587).
+   * Holds the live hosts of the window this view is in, which the agents' groups mirror (#1587).
    */
   private readonly agentHosts: WindowAgentHosts = inject(AgentHosts).inWindow(inject(SHELL_WINDOW));
 
   /**
-   * Holds the view-scoped tile registry the rail scrolls columns through, and whose trailing spacer this
-   * view keeps sized.
+   * Holds the window's Mission Control state: which agents are hidden, and the widths their groups were
+   * dragged to.
+   */
+  private readonly missionControl: MissionControlState = inject(MissionControl).inWindow(
+    inject(SHELL_WINDOW),
+  );
+
+  /**
+   * Holds the view's dock, whose lanes follow the agents shown.
+   */
+  private readonly dockState: DockState = inject(DockState);
+
+  /**
+   * Holds the view-scoped registry that scrolls an agent's group into view, and the room it makes to.
    */
   private readonly tiles: MissionControlTiles = inject(MissionControlTiles);
 
   /**
-   * Holds the settings service, so the trailing spacer follows the scroll-mode setting.
+   * Holds the settings, for the scroll mode a reveal follows.
    */
   private readonly settings: Settings = inject(Settings);
 
   /**
-   * Holds the view's injector, the parent of each tile's per-host injector.
+   * Holds the view's injector, the parent of each agent's per-host injector.
    */
   private readonly injector: Injector = inject(Injector);
 
@@ -95,35 +122,7 @@ export class MissionControlView implements OnInit {
   private readonly log: Log = inject(Log);
 
   /**
-   * Gets the scrolling row element (present only while there are agents to show).
-   */
-  private readonly rowRef: Signal<ElementRef<HTMLElement> | undefined> =
-    viewChild<ElementRef<HTMLElement>>('row');
-
-  /**
-   * Gets the row's trailing spacer element.
-   */
-  private readonly spacerRef: Signal<ElementRef<HTMLElement> | undefined> =
-    viewChild<ElementRef<HTMLElement>>('spacer');
-
-  /**
-   * Holds the row currently registered with the tile registry, so the row is wired (and observed) once
-   * per rendered instance.
-   */
-  private observedRow: HTMLElement | null = null;
-
-  /**
-   * Holds the tile registry's row cleanup, called when the row is torn down.
-   */
-  private rowCleanup: (() => void) | null = null;
-
-  /**
-   * Holds the observer that re-sizes the trailing spacer when the row's size changes.
-   */
-  private resizeObserver: ResizeObserver | null = null;
-
-  /**
-   * Caches one injector per live host, so a tile is not torn down and rebuilt every change detection.
+   * Caches one injector per live host, so a group is not torn down and rebuilt every change detection.
    * Weakly keyed so an unregistered host's injector is collected with it.
    */
   private readonly injectors: WeakMap<AgentHost, Injector> = new WeakMap<AgentHost, Injector>();
@@ -139,14 +138,19 @@ export class MissionControlView implements OnInit {
   protected readonly DockSides: typeof DockSides = DockSides;
 
   /**
-   * Gets the identifier of the panel holding the agents' columns.
-   */
-  protected readonly columnsPanel: string = MISSION_CONTROL_COLUMNS_PANEL_ID;
-
-  /**
    * Gets the identifier of the panel listing the agents.
    */
   protected readonly agentsPanel: string = MISSION_CONTROL_AGENTS_PANEL_ID;
+
+  /**
+   * Gets the identifier of the lane shown when no agent is.
+   */
+  protected readonly emptyPanel: string = MISSION_CONTROL_EMPTY_PANEL_ID;
+
+  /**
+   * Gets the narrowest an agent's group may be, in rem.
+   */
+  protected readonly laneMinimum: number = LANE_MINIMUM_REM;
 
   /**
    * Registers this tab's dock. Finalised in {@link ngOnInit} once the tab id is readable.
@@ -154,9 +158,14 @@ export class MissionControlView implements OnInit {
   private readonly dockTab: DockTabRegistrar = createDockTabRegistrar();
 
   /**
-   * Gets the tile component the outlet mounts per host, exposed for the template.
+   * Gets the body component the outlet mounts per host, exposed for the template.
    */
   protected readonly Tile: Type<MissionControlAgentTile> = MissionControlAgentTile;
+
+  /**
+   * Gets the header component the outlet mounts per host, exposed for the template.
+   */
+  protected readonly Header: Type<MissionControlAgentHeader> = MissionControlAgentHeader;
 
   /**
    * Gets the identifier of the Mission Control tab.
@@ -169,9 +178,35 @@ export class MissionControlView implements OnInit {
   public readonly isActive: InputSignal<boolean> = input<boolean>(false);
 
   /**
-   * Gets the window's live agent hosts, one column each.
+   * Gets the window's live agent hosts.
    */
   protected readonly hosts: Signal<readonly AgentHost[]> = this.agentHosts.hosts;
+
+  /**
+   * Gets the live agent hosts shown, one group each: every one the user has not hidden, and that no
+   * blanket toggle catches.
+   */
+  protected readonly shownHosts: Signal<readonly AgentHost[]> = computed((): readonly AgentHost[] =>
+    this.hosts().filter((host: AgentHost): boolean => !this.missionControl.hides(host)),
+  );
+
+  /**
+   * Gets the lanes the dock shows: one per agent shown, at the width its group was dragged to, or the
+   * empty lane when there is none.
+   */
+  private readonly lanes: Signal<readonly DockLane[]> = computed((): readonly DockLane[] => {
+    const shown: readonly AgentHost[] = this.shownHosts();
+    if (shown.length === 0) {
+      return [{ panels: [MISSION_CONTROL_EMPTY_PANEL_ID] }];
+    }
+    return shown.map((host: AgentHost): DockLane => {
+      const width: number | undefined = this.missionControl.widthOf(keyOf(host));
+      return {
+        panels: [missionControlAgentPanelId(host.id)],
+        ...(width === undefined ? {} : { size: width }),
+      };
+    });
+  });
 
   /**
    * Gets the inputs passed to every tile: whether Mission Control is the active tab, so mirrors follow
@@ -182,11 +217,6 @@ export class MissionControlView implements OnInit {
   );
 
   /**
-   * Initializes a new instance of the {@link MissionControlView} class, wiring the scrolling row to the
-   * tile registry once it renders and keeping its trailing spacer sized as the agent set, the scroll
-   * mode, or the row's size changes (so left-alignment can reach the last columns).
-   */
-  /**
    * Publishes this view's injector while it is active, so the status strip mounts Mission Control's
    * status (#882) inside it.
    */
@@ -194,31 +224,27 @@ export class MissionControlView implements OnInit {
     isActive: this.isActive,
   });
 
+  /**
+   * Initializes a new instance of the {@link MissionControlView} class, keeping the dock's lanes in step
+   * with the agents shown, and remembering the width a divider gives an agent's group, so it keeps it
+   * while it is hidden and shown again.
+   */
   public constructor() {
-    afterRenderEffect((): void => {
-      const row: HTMLElement | undefined = this.rowRef()?.nativeElement;
-      const spacer: HTMLElement | undefined = this.spacerRef()?.nativeElement;
-      // Re-run when the agent set or scroll mode changes, so the spacer is re-measured against the new
-      // layout after the DOM has settled.
-      this.hosts();
-      this.settings.missionControlTileScrollMode();
-      if (row === undefined || spacer === undefined) {
-        return;
-      }
-      if (row !== this.observedRow) {
-        this.teardownRow();
-        this.rowCleanup = this.tiles.setRow(row, spacer);
-        this.resizeObserver =
-          typeof ResizeObserver === 'undefined'
-            ? null
-            : new ResizeObserver((): void => this.tiles.refreshSpacer());
-        this.resizeObserver?.observe(row);
-        this.observedRow = row;
-      }
-      this.tiles.refreshSpacer();
+    effect((): void => {
+      const lanes: readonly DockLane[] = this.lanes();
+      untracked((): void => this.dockState.setLanes(lanes));
     });
-
-    inject(DestroyRef).onDestroy((): void => this.teardownRow());
+    effect((): void => {
+      const row: SplitNode | null = findLanes(this.dockState.layout());
+      untracked((): void => this.rememberWidths(row));
+    });
+    // Room made past the last group to align one to the left suits only the row it was made for.
+    effect((): void => {
+      this.lanes();
+      this.settings.missionControlTileScrollMode();
+      untracked((): void => this.tiles.clearRoom());
+    });
+    inject(DestroyRef).onDestroy((): void => this.tiles.clearRoom());
   }
 
   /**
@@ -230,22 +256,19 @@ export class MissionControlView implements OnInit {
   }
 
   /**
-   * Disconnects the row observer and clears its registration.
+   * Gets the identifier of the panel holding a host's conversation.
+   * @param host The host.
+   * @returns Returns the panel identifier.
    */
-  private teardownRow(): void {
-    this.resizeObserver?.disconnect();
-    this.resizeObserver = null;
-    this.rowCleanup?.();
-    this.rowCleanup = null;
-    this.observedRow = null;
+  protected panelIdOf(host: AgentHost): string {
+    return missionControlAgentPanelId(host.id);
   }
 
   /**
-   * Gets the injector for a host's tile, providing the host's live agent session and conversation (so
-   * the reused agent UI drives the same instances) and the host handle for the tile's chrome. Cached
-   * per host.
+   * Gets the injector for a host's group, providing the host's live agent session and conversation (so
+   * the reused agent UI drives the same instances) and the host handle for its header. Cached per host.
    * @param host The host to build (or reuse) an injector for.
-   * @returns Returns the host's tile injector.
+   * @returns Returns the host's injector.
    */
   protected injectorFor(host: AgentHost): Injector {
     let injector: Injector | undefined = this.injectors.get(host);
@@ -259,11 +282,42 @@ export class MissionControlView implements OnInit {
         ],
       });
       this.injectors.set(host, injector);
-      this.log.debug('mission-control', 'Built tile injector for host', {
+      this.log.debug('mission-control', 'Built group injector for host', {
         host: host.id,
         tab: host.tabId,
       });
     }
     return injector;
   }
+
+  /**
+   * Remembers the width each agent's group in the row keeps.
+   * @param row The dock's row of lanes, or null when it has none.
+   */
+  private rememberWidths(row: SplitNode | null): void {
+    const byPanel: ReadonlyMap<string, AgentHost> = new Map<string, AgentHost>(
+      this.shownHosts().map((host: AgentHost): [string, AgentHost] => [
+        missionControlAgentPanelId(host.id),
+        host,
+      ]),
+    );
+    for (const lane of row?.children ?? []) {
+      const host: AgentHost | undefined = isStackNode(lane)
+        ? byPanel.get(lane.panels[0] ?? '')
+        : undefined;
+      if (host !== undefined && lane.size !== undefined) {
+        this.missionControl.setWidth(keyOf(host), lane.size);
+      }
+    }
+  }
+}
+
+/**
+ * Gets the key an agent's width is remembered under: its origin tab id, or the host's own id for one with
+ * no tab, so the width outlives the host while its tab does.
+ * @param host The host.
+ * @returns Returns the key.
+ */
+function keyOf(host: AgentHost): string {
+  return host.tabId ?? host.id;
 }

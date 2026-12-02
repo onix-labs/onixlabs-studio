@@ -1,4 +1,4 @@
-import { DockNode, mkSplit, mkStack, SplitNode, StackNode } from './dock-node';
+import { DockNode, mkLane, mkLanes, mkSplit, mkStack, SplitNode, StackNode } from './dock-node';
 import { restoreLayout } from './dock-persistence';
 
 describe('dock-persistence', () => {
@@ -267,6 +267,51 @@ describe('dock-persistence', () => {
 
         expect(restoreLayout(saved, known, own)).toBeNull();
       }
+    });
+  });
+  describe('lanes (#1689)', () => {
+    it('restore_keepsTheRowDroppingLanesWhosePanelsAreGone', () => {
+      const agents: StackNode = mkStack('tool', ['agents']);
+      const saved: DockNode = mkSplit('row', [
+        agents,
+        { ...mkLanes('row'), children: [mkLane({ panels: ['agent:1'] })], sizes: [1] },
+      ]);
+
+      const restored: SplitNode = restoreLayout(
+        JSON.parse(JSON.stringify(saved)),
+        new Set(['agents']),
+      ) as SplitNode;
+
+      expect(restored.children.length).toBe(2);
+      const row: DockNode = restored.children[1];
+      expect(row.kind === 'split' && row.lanes === true && row.children.length === 0).toBe(true);
+    });
+
+    it('restore_keepsALockedGroupLocked', () => {
+      const saved: DockNode = mkSplit('row', [
+        mkStack('tool', ['agents']),
+        { ...mkLanes('row'), children: [mkLane({ panels: ['a'] })], sizes: [1] },
+      ]);
+
+      const restored: SplitNode = restoreLayout(
+        JSON.parse(JSON.stringify(saved)),
+        new Set(['agents', 'a']),
+      ) as SplitNode;
+
+      const row: DockNode = restored.children[1];
+      const lane: DockNode | undefined = row.kind === 'split' ? row.children[0] : undefined;
+      expect(lane?.kind === 'stack' && lane.locked === true).toBe(true);
+    });
+
+    it('restore_whenAFlagIsNotABoolean_seedsAfresh', () => {
+      const saved: unknown = {
+        ...mkSplit('row', [
+          mkStack('tool', ['agents']),
+          { ...mkLanes('row'), lanes: 'yes' },
+        ] as never),
+      };
+
+      expect(restoreLayout(saved, new Set(['agents']))).toBeNull();
     });
   });
 });

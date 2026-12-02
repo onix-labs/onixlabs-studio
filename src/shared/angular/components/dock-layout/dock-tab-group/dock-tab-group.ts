@@ -1,5 +1,6 @@
 import { CdkDrag, CdkDragDrop, CdkDropList } from '@angular/cdk/drag-drop';
 import { CdkContextMenuTrigger, CdkMenuTrigger } from '@angular/cdk/menu';
+import { NgTemplateOutlet } from '@angular/common';
 import {
   afterNextRender,
   afterRenderEffect,
@@ -35,6 +36,7 @@ import { DockSide, StackNode } from '../../../services/dock-layout/dock-node';
 import { layoutAfterDrop } from '../../../services/dock-layout/dock-drop';
 import { DockRoom } from '../../../services/dock-layout/dock-room';
 import { DockState } from '../../../services/dock-layout/dock-state';
+import { findStackOfPanel } from '../../../services/dock-layout/dock-tree';
 import { DockMinimums } from '../../../services/dock-layout/dock-minimums';
 import { PopoutPanels } from '../../../services/dock-layout/popout-panels';
 import { Icon } from '@shared/angular/icons/icon';
@@ -89,6 +91,7 @@ const FILL_THRESHOLD_PX: number = 16;
 @Component({
   selector: 'app-dock-tab-group',
   imports: [
+    NgTemplateOutlet,
     DockPanelOutlet,
     DockStatusStrip,
     CdkDropList,
@@ -340,11 +343,15 @@ export class DockTabGroup {
 
   /**
    * Gets a value indicating whether the group shows its tabs. In the simple look a tool group showing a
-   * single panel doesn't: its title bar already names it.
+   * single panel doesn't: its title bar already names it. A locked group always does (#1689), so lanes
+   * side by side line up whether or not each has company.
    */
   protected readonly showsTabs: Signal<boolean> = computed(
     (): boolean =>
-      this.isDocuments() || this.blueprint?.appearance !== 'simple' || this.panels().length > 1,
+      this.isDocuments() ||
+      this.blueprint?.appearance !== 'simple' ||
+      this.stack().locked === true ||
+      this.panels().length > 1,
   );
 
   /**
@@ -654,7 +661,7 @@ export class DockTabGroup {
    * @returns Returns true when it does.
    */
   protected shows(button: DockButton): boolean {
-    return this.buttons.includes(button);
+    return this.stack().locked !== true && this.buttons.includes(button);
   }
 
   /**
@@ -670,7 +677,7 @@ export class DockTabGroup {
    * is literal tab-strip membership, distinct from the compass's occupy rule: a tool taking over an
    * empty centre well replaces the well (a compass drop through {@link DockDrag}), it never becomes a
    * tab in a documents-only strip, so that case must not enter here. Nor does a tab the group has no room
-   * for, or that may not be on the group's side.
+   * for, or that may not be on the group's side, and no tab enters or leaves a locked group (#1689).
    * @param drag The tab being dragged, whose data is the panel identifier.
    * @returns Returns true when the tab may drop here; otherwise, false.
    */
@@ -678,6 +685,13 @@ export class DockTabGroup {
     drag: CdkDrag<string>,
   ): boolean => {
     const panel: DockPanel | undefined = this.registry.get(drag.data);
+    const source: StackNode | null = findStackOfPanel(this.dockState.layout(), drag.data);
+    if (
+      source?.id !== this.stack().id &&
+      (source?.locked === true || this.stack().locked === true)
+    ) {
+      return false;
+    }
     return (
       panel?.role === this.stack().role &&
       this.room.admits(
@@ -795,7 +809,7 @@ export class DockTabGroup {
    */
   protected startDrag(event: MouseEvent): void {
     const active: string | undefined = this.activePanel()?.id;
-    if (active !== undefined) {
+    if (active !== undefined && this.stack().locked !== true) {
       this.dockDrag.begin(active, event);
     }
   }

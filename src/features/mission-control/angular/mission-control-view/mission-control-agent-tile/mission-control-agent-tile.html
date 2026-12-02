@@ -1,120 +1,15 @@
-<header class="tile__header">
-  <div class="tile__identity">
-    <!-- Sized to the full height of the title-over-branch stack beside it (see `.tile__icon`), so it
-         reads as one glyph against both lines rather than as a bullet on the first. -->
-    @if (tabIcon(); as icon) {
-      <app-icon class="tile__icon" [icon]="icon" [size]="2.175" />
-    }
-    <div class="tile__identity-text">
-      <div class="tile__title">
-        @if (hasTab()) {
-          <button
-            type="button"
-            class="tile__name tile__name--link"
-            [title]="'Go to ' + host.label()"
-            (click)="onOpenTab()"
-          >
-            {{ host.label() }}
-          </button>
-        } @else {
-          <span class="tile__name" [title]="host.label()">{{ host.label() }}</span>
-        }
-      </div>
-      <!-- A workspace or repository column names the branch it is working on, on its own line beneath
-           the title so a long branch never competes with the name the column is identified by. Columns
-           with no repository behind them say so, rather than losing the line. -->
-      <span
-        class="tile__branch"
-        [class.tile__branch--none]="branch() === null"
-        [title]="branch() === null ? 'No repository' : 'On branch ' + branchLabel()"
-      >
-        {{ branchLabel() }}
-      </span>
-    </div>
-  </div>
-  <div class="tile__status" [class.tile__status--busy]="isRunning()">
-    <app-pulse-dot [tone]="isRunning() ? 'accent' : 'neutral'" [pulse]="isRunning()" [size]="0.5" />
-    <span class="tile__status-label">{{ statusLabel() }}</span>
-  </div>
-  <div class="tile__actions">
-    <!-- Run the workspace's default configuration in its own workspace, shown only for a
-         workspace-backed column that designates a default (defaultRun() is null otherwise). The one
-         button carries three states: while launching, a red spinner that reveals Stop on hover and
-         stops on click; a plain red Stop once running; and Play otherwise. -->
-    @if (defaultRun(); as configuration) {
-      @if (runStarting()) {
-        <app-button
-          variant="none"
-          tone="danger"
-          [icon]="Icon.STOP"
-          [loading]="true"
-          [loadingInteractive]="true"
-          ariaLabel="Stop"
-          [tooltip]="'Stop ' + configuration.name"
-          (click)="onStop()"
-        />
-      } @else if (runRunning()) {
-        <app-button
-          variant="none"
-          tone="danger"
-          [icon]="Icon.STOP"
-          ariaLabel="Stop"
-          [tooltip]="'Stop ' + configuration.name"
-          (click)="onStop()"
-        />
-      } @else {
-        <app-button
-          variant="none"
-          [icon]="Icon.PLAY"
-          ariaLabel="Run"
-          [tooltip]="'Run ' + configuration.name"
-          (click)="onRun()"
-        />
-      }
-    }
-    <!-- The per-agent hide toggle, mirroring the rail row's, sitting immediately left of the Focus
-         (modal) button. Hiding collapses this column; it is shown again from the rail. -->
-    <app-button
-      variant="none"
-      [icon]="manuallyHidden() ? Icon.AGENT_HIDDEN : Icon.AGENT_VISIBLE"
-      [pressed]="manuallyHidden()"
-      [ariaLabel]="manuallyHidden() ? 'Show agent column' : 'Hide agent column'"
-      [tooltip]="manuallyHidden() ? 'Show agent column' : 'Hide agent column'"
-      (click)="toggleHidden()"
-    />
-    <app-button
-      variant="none"
-      [icon]="Icon.FRAME_CORNERS"
-      ariaLabel="Focus"
-      tooltip="Focus"
-      (click)="openFocus()"
-    />
-  </div>
-</header>
-
-<!-- The column body mirrors a live AgentChat, which re-renders (transcript fold + markdown re-parse +
-     a scroll-position write) on every streaming token. Because the view stays mounted when it is not
-     the active tab, and a hidden tile (Hide Idle/Empty) is display:none, rendering it in those states
-     would burn a full per-token render for something no one can see — across every mirrored agent,
-     app-wide. Only mount it when this tile is actually visible. Focus mode mounts its own copy, gated
-     by `focusOpen()` below. -->
-<div class="tile__body">
-  @if (active() && !hidden()) {
-    <ng-container [ngTemplateOutlet]="panelBody" />
-  }
-</div>
-
-<div
-  class="tile__resize"
-  role="separator"
-  aria-orientation="vertical"
-  aria-label="Resize agent"
-  (pointerdown)="onResizeDown($event)"
-></div>
+<!-- The body mirrors a live AgentChat, which re-renders (transcript fold + markdown re-parse + a
+     scroll-position write) on every streaming token. Because the view stays mounted when it is not the
+     active tab, rendering it then would burn a full per-token render for something no one can see —
+     across every mirrored agent, app-wide. Only mount it while Mission Control is in front. Focus mode
+     mounts its own copy, gated by `focusOpen()` below. -->
+@if (active()) {
+  <ng-container [ngTemplateOutlet]="panelBody" />
+}
 
 <!-- Focus mode: the same live session presented large and centred. The panel body is mounted afresh
      inside the modal only while open (a second live mirror of the same agent), so opening and closing
-     focus never disturbs the column or the conversation. -->
+     focus never disturbs the group or the conversation. -->
 <app-modal
   [open]="focusOpen()"
   [width]="72"
@@ -127,14 +22,12 @@
       <div class="tile__focus">
         <header class="tile__focus-header">
           <div class="tile__identity">
-            <!-- Sized to this header's own stack, whose name line is larger than the column's. -->
+            <!-- Sized to this header's own stack: 1.05 × 1.25 + 0.05 + 0.75 × 1.25 = 2.3rem. -->
             @if (tabIcon(); as icon) {
               <app-icon class="tile__icon" [icon]="icon" [size]="2.3" />
             }
             <div class="tile__identity-text">
-              <div class="tile__title">
-                <span class="tile__focus-name" [title]="host.label()">{{ host.label() }}</span>
-              </div>
+              <span class="tile__focus-name" [title]="host.label()">{{ host.label() }}</span>
               <span
                 class="tile__branch"
                 [class.tile__branch--none]="branch() === null"
@@ -150,7 +43,7 @@
               [pulse]="isRunning()"
               [size]="0.5"
             />
-            <span class="tile__status-label">{{ statusLabel() }}</span>
+            <span>{{ statusLabel() }}</span>
           </div>
         </header>
         <div class="tile__focus-body">

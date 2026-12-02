@@ -1,12 +1,15 @@
 import { SplitDirection } from '@shared/angular/components/split-panel/split-direction';
 import {
   axisOf,
+  DockLane,
   DockNode,
   DockSide,
   isSplitNode,
   isStackNode,
+  mkLane,
   mkSplit,
   mkStack,
+  SplitNode,
   StackNode,
   StackRole,
 } from './dock-node';
@@ -219,6 +222,10 @@ export function removeNode(tree: DockNode, id: string): DockNode | null {
   if (!changed) {
     return tree;
   }
+  // A row of lanes stays one however few it holds: its view fills it again.
+  if (tree.lanes === true) {
+    return { ...tree, children, sizes };
+  }
   if (children.length === 0) {
     return null;
   }
@@ -373,7 +380,8 @@ function pruneEmptyStack(tree: DockNode, stack: StackNode): DockNode {
   const otherPrimary: boolean =
     primary !== null && primary.id !== stack.id && primary.collapsed !== true;
 
-  if (!otherDocumentWell && !otherPrimary) {
+  // A layout built around a row of lanes (#1689) opens no documents, and so needs no home for them.
+  if (!otherDocumentWell && !otherPrimary && findLanes(tree) === null) {
     // The last documents-home: keep it. A tool-occupied primary centre reverts to an empty well.
     return stack.role === 'document'
       ? tree
@@ -710,7 +718,7 @@ function insertBeside(
     (child: DockNode): boolean => child.id === targetId,
   );
   if (index >= 0) {
-    if (node.dir === dir) {
+    if (node.dir === dir && node.lanes !== true) {
       const at: number = before ? index : index + 1;
       const children: DockNode[] = [...node.children];
       const sizes: number[] = [...node.sizes];
@@ -745,7 +753,7 @@ function insertBeside(
 export function dockNodeEdge(tree: DockNode, node: DockNode, side: DockSide): DockNode {
   const dir: SplitDirection = axisOf(side);
   const before: boolean = isBefore(side);
-  if (isSplitNode(tree) && tree.dir === dir) {
+  if (isSplitNode(tree) && tree.dir === dir && tree.lanes !== true) {
     const slab: number = average(tree.sizes);
     const children: DockNode[] = before ? [node, ...tree.children] : [...tree.children, node];
     const sizes: number[] = before ? [slab, ...tree.sizes] : [...tree.sizes, slab];
@@ -1178,6 +1186,86 @@ export function setSizes(tree: DockNode, splitId: string, sizes: readonly number
     return tree;
   }
   return replaceNode(tree, splitId, { ...target, sizes: [...sizes] });
+}
+
+/**
+ * Finds a layout's row of lanes.
+ * @param tree The root of the tree to search.
+ * @returns Returns the first row of lanes, or null when the layout has none.
+ */
+export function findLanes(tree: DockNode): SplitNode | null {
+  if (isStackNode(tree)) {
+    return null;
+  }
+  if (tree.lanes === true) {
+    return tree;
+  }
+  for (const child of tree.children) {
+    const found: SplitNode | null = findLanes(child);
+    if (found !== null) {
+      return found;
+    }
+  }
+  return null;
+}
+
+/**
+ * Fills a layout's row of lanes with exactly the lanes given, in order, at the sizes given (#1689). A lane
+ * already there, known by its first panel, keeps its group and the tab in front; a new one gets a locked
+ * group of its own. Every lane given no size takes an equal share of the room the others leave.
+ * @param tree The root of the tree to transform.
+ * @param lanes The lanes, in order.
+ * @returns Returns the transformed tree, or the original when it has no row of lanes or the row already
+ * holds these lanes.
+ */
+export function setLanes(tree: DockNode, lanes: readonly DockLane[]): DockNode {
+  const row: SplitNode | null = findLanes(tree);
+  if (row === null) {
+    return tree;
+  }
+  const byName: ReadonlyMap<string, StackNode> = new Map<string, StackNode>(
+    row.children
+      .filter(isStackNode)
+      .map((stack: StackNode): readonly [string, StackNode] => [stack.panels[0] ?? '', stack]),
+  );
+  const children: readonly DockNode[] = lanes.map((lane: DockLane): DockNode => {
+    const existing: StackNode | undefined = byName.get(lane.panels[0] ?? '');
+    if (existing === undefined) {
+      return mkLane(lane);
+    }
+    if (samePanels(existing.panels, lane.panels)) {
+      return withSize(existing, lane.size);
+    }
+    const active: string | null =
+      existing.active !== null && lane.panels.includes(existing.active)
+        ? existing.active
+        : (lane.panels[0] ?? null);
+    return withSize({ ...existing, panels: [...lane.panels], active }, lane.size);
+  });
+  if (
+    children.length === row.children.length &&
+    children.every((child: DockNode, index: number): boolean => child === row.children[index])
+  ) {
+    return tree;
+  }
+  return replaceNode(tree, row.id, {
+    ...row,
+    children: [...children],
+    sizes: children.map((): number => 1),
+  });
+}
+
+/**
+ * Determines whether two lists of panel identifiers are the same, in the same order.
+ * @param left The first list.
+ * @param right The second list.
+ * @returns Returns true when they are.
+ */
+function samePanels(left: readonly string[], right: readonly string[]): boolean {
+  return (
+    left.length === right.length &&
+    left.every((id: string, index: number): boolean => id === right[index])
+  );
 }
 
 /**

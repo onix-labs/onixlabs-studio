@@ -1,289 +1,212 @@
 import { signal, WritableSignal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-
 import { Settings } from '@shared/angular/services/settings/settings';
 import { TileScrollMode } from '@shared/angular/services/settings/settings-registry';
 import { MissionControlTiles } from './mission-control-tiles';
 
 /**
- * A fake tile element that records the scroll calls made against it and reports a fixed geometry, so
- * the registry's scroll and measurement logic can be exercised without a real layout engine.
- */
-interface FakeTile {
-  /**
-   * Gets the element handed to the registry (a stand-in for the tile's root element).
-   */
-  readonly element: HTMLElement;
-
-  /**
-   * Gets the arguments of each {@link HTMLElement.scrollIntoView} call, in order.
-   */
-  readonly scrollIntoViewCalls: unknown[];
-}
-
-/**
- * A fake scrolling row that records its {@link HTMLElement.scrollBy} calls and reports a fixed width
- * and viewport rect, standing in for the horizontally-scrolling column row.
+ * A row of lanes laid out the way the dock draws Mission Control's (#1689): a scrolling split whose panes
+ * each hold a tile, with the geometry jsdom cannot work out given by hand.
  */
 interface FakeRow {
   /**
-   * Gets the row element handed to the registry.
+   * Gets the scrolling split.
    */
-  readonly element: HTMLElement;
+  readonly row: HTMLElement;
 
   /**
-   * Gets the arguments of each {@link Element.scrollBy} call, in order.
+   * Gets each lane's tile, in order.
    */
-  readonly scrollByCalls: unknown[];
+  readonly tiles: readonly HTMLElement[];
+
+  /**
+   * Gets the arguments of each scroll the row was asked for.
+   */
+  readonly scrolls: ScrollToOptions[];
+
+  /**
+   * Gets the lanes each tile asked to be scrolled into view.
+   */
+  readonly intoView: HTMLElement[];
 }
 
 /**
- * Creates a fake tile with the given laid-out width and left offset. It is reported as visible
- * (a non-null `offsetParent`) unless stated otherwise, so it counts toward the column measurements.
- * @param offsetWidth The tile's laid-out width in pixels.
- * @param left The tile's left viewport offset in pixels.
- * @param visible Whether the tile is on screen (a non-null `offsetParent`).
- * @returns Returns the fake tile.
+ * Lays out a row of lanes, each 400 pixels wide, in a row 1000 pixels wide.
+ * @param count How many lanes there are.
+ * @param scrollLeft How far the row is scrolled.
+ * @returns Returns the row.
  */
-function makeTile(offsetWidth: number, left: number = 0, visible: boolean = true): FakeTile {
-  const scrollIntoViewCalls: unknown[] = [];
-  const element: unknown = {
-    offsetWidth,
-    offsetParent: visible ? ({} as Element) : null,
-    getBoundingClientRect: (): DOMRect => ({ left }) as DOMRect,
-    scrollIntoView: (arg: unknown): void => {
-      scrollIntoViewCalls.push(arg);
-    },
-  };
-  return { element: element as HTMLElement, scrollIntoViewCalls };
-}
-
-/**
- * Creates a fake spacer element whose `style.flex` writes can be read back.
- * @returns Returns the fake spacer element.
- */
-function makeSpacer(): HTMLElement {
-  return { style: { flex: '' } } as unknown as HTMLElement;
-}
-
-/**
- * A fake spacer that counts how many times its `style.flex` is assigned, to prove no-op writes are
- * skipped.
- */
-interface CountingSpacer {
-  readonly element: HTMLElement;
-  readonly writes: () => number;
-}
-
-/**
- * Creates a spacer whose `style.flex` setter records each assignment.
- * @returns Returns the counting spacer.
- */
-function makeCountingSpacer(): CountingSpacer {
-  let flex: string = '';
-  let writes: number = 0;
-  const element: unknown = {
-    style: {
-      get flex(): string {
-        return flex;
-      },
-      set flex(value: string) {
-        flex = value;
-        writes += 1;
-      },
-    },
-  };
-  return { element: element as HTMLElement, writes: (): number => writes };
-}
-
-/**
- * Creates a fake row containing the given children, with the given inner width and left offset.
- * @param children The row's children (columns and, typically, the trailing spacer).
- * @param clientWidth The row's inner width in pixels.
- * @param left The row's left viewport offset in pixels.
- * @returns Returns the fake row.
- */
-function makeRow(children: readonly HTMLElement[], clientWidth: number, left: number = 0): FakeRow {
-  const scrollByCalls: unknown[] = [];
-  const element: unknown = {
-    children,
-    clientWidth,
-    getBoundingClientRect: (): DOMRect => ({ left }) as DOMRect,
-    scrollBy: (arg: unknown): void => {
-      scrollByCalls.push(arg);
-    },
-  };
-  return { element: element as HTMLElement, scrollByCalls };
+function layOut(count: number, scrollLeft: number = 0): FakeRow {
+  const row: HTMLElement = document.createElement('div');
+  row.className = 'split-panel--scrolls';
+  const scrolls: ScrollToOptions[] = [];
+  const intoView: HTMLElement[] = [];
+  Object.defineProperty(row, 'clientWidth', { value: 1000, configurable: true });
+  Object.defineProperty(row, 'scrollWidth', {
+    get: (): number => count * 400 + (Number.parseFloat(row.style.paddingInlineEnd) || 0),
+  });
+  Object.defineProperty(row, 'scrollLeft', { value: scrollLeft });
+  row.getBoundingClientRect = (): DOMRect => new DOMRect(300, 0, 1000, 800);
+  row.scrollTo = ((options: ScrollToOptions): void => void scrolls.push(options)) as never;
+  const tiles: HTMLElement[] = [];
+  for (let index: number = 0; index < count; index += 1) {
+    const lane: HTMLElement = document.createElement('app-split-pane');
+    lane.getBoundingClientRect = (): DOMRect =>
+      new DOMRect(300 + index * 400 - scrollLeft, 0, 400, 800);
+    lane.scrollIntoView = (): void => void intoView.push(lane);
+    const tile: HTMLElement = document.createElement('app-mission-control-agent-tile');
+    lane.appendChild(tile);
+    row.appendChild(lane);
+    tiles.push(tile);
+  }
+  document.body.appendChild(row);
+  return { row, tiles, scrolls, intoView };
 }
 
 describe('MissionControlTiles', () => {
   let tiles: MissionControlTiles;
-  let scrollMode: WritableSignal<TileScrollMode>;
+  let mode: WritableSignal<TileScrollMode>;
 
   beforeEach(() => {
-    scrollMode = signal<TileScrollMode>('into-view');
-    const settingsStub: Partial<Settings> = { missionControlTileScrollMode: scrollMode };
+    mode = signal<TileScrollMode>('into-view');
     TestBed.configureTestingModule({
-      providers: [MissionControlTiles, { provide: Settings, useValue: settingsStub }],
+      providers: [
+        MissionControlTiles,
+        { provide: Settings, useValue: { missionControlTileScrollMode: mode } },
+      ],
     });
     tiles = TestBed.inject(MissionControlTiles);
   });
 
-  it('reveal_whenIdRegistered_scrollsThatTileIntoView', () => {
-    const tile: FakeTile = makeTile(200);
-    tiles.register('h1', tile.element);
-
-    tiles.reveal('h1');
-
-    expect(tile.scrollIntoViewCalls).toEqual([
-      { behavior: 'smooth', block: 'nearest', inline: 'nearest' },
-    ]);
+  afterEach(() => {
+    document.body.replaceChildren();
   });
 
-  it('reveal_whenIdNotRegistered_isASilentNoOp', () => {
-    expect((): void => tiles.reveal('missing')).not.toThrow();
+  it('reveal_scrollsTheAgentsLaneIntoView', () => {
+    const fake: FakeRow = layOut(3);
+    tiles.register('b', fake.tiles[1]);
+
+    tiles.reveal('b');
+
+    expect(fake.intoView).toEqual([fake.tiles[1].parentElement]);
   });
 
-  it('register_laterRegistrationForSameId_wins_andTheStaleUnregisterIsANoOp', () => {
-    const first: FakeTile = makeTile(200);
-    const second: FakeTile = makeTile(200);
-    const unregisterFirst: () => void = tiles.register('h1', first.element);
-    tiles.register('h1', second.element);
+  it('reveal_whenNothingIsRegistered_doesNothing', () => {
+    const fake: FakeRow = layOut(3);
 
-    // The superseded registration must not evict the winner when its cleanup runs.
-    unregisterFirst();
-    tiles.reveal('h1');
+    tiles.reveal('b');
 
-    expect(first.scrollIntoViewCalls).toEqual([]);
-    expect(second.scrollIntoViewCalls.length).toBe(1);
+    expect(fake.intoView).toEqual([]);
+    expect(fake.scrolls).toEqual([]);
   });
 
-  it('register_unregister_dropsTheTile_soRevealBecomesANoOp', () => {
-    const tile: FakeTile = makeTile(200);
-    const unregister: () => void = tiles.register('h1', tile.element);
+  it('register_aLaterRegistrationWins_andTheStaleUnregisterDoesNothing', () => {
+    const fake: FakeRow = layOut(3);
+    const unregister: () => void = tiles.register('b', fake.tiles[0]);
+    tiles.register('b', fake.tiles[1]);
 
     unregister();
-    tiles.reveal('h1');
+    tiles.reveal('b');
 
-    expect(tile.scrollIntoViewCalls).toEqual([]);
+    expect(fake.intoView).toEqual([fake.tiles[1].parentElement]);
   });
 
-  it('reveal_inAbsoluteLeftMode_alignsTheColumnLeadingEdgeToTheRow', () => {
-    scrollMode.set('absolute-left');
-    const target: FakeTile = makeTile(300, 500);
-    const other: FakeTile = makeTile(300, 800);
-    const spacer: HTMLElement = makeSpacer();
-    // Columns (600px) overflow the 400px row, so left-alignment is meaningful.
-    const row: FakeRow = makeRow([target.element, other.element, spacer], 400, 100);
-    tiles.setRow(row.element, spacer);
-    tiles.register('h1', target.element);
+  it('unregister_dropsTheTile', () => {
+    const fake: FakeRow = layOut(3);
+    tiles.register('b', fake.tiles[1])();
 
-    tiles.reveal('h1');
+    tiles.reveal('b');
 
-    // Aligns the target's left (500) to the row's left (100): scroll by the 400px difference.
-    expect(row.scrollByCalls).toEqual([{ left: 400, behavior: 'smooth' }]);
-    // In absolute-left mode the minimal-scroll path is not used.
-    expect(target.scrollIntoViewCalls).toEqual([]);
+    expect(fake.intoView).toEqual([]);
   });
 
-  it('reveal_inAbsoluteLeftMode_whenNoRowRegistered_fallsBackToScrollIntoView', () => {
-    scrollMode.set('absolute-left');
-    const tile: FakeTile = makeTile(200);
-    tiles.register('h1', tile.element);
+  describe('aligned to the left', () => {
+    beforeEach(() => {
+      mode.set('absolute-left');
+    });
 
-    tiles.reveal('h1');
+    it('reveal_alignsTheLanesLeadingEdgeToTheRows', () => {
+      const fake: FakeRow = layOut(4, 100);
+      tiles.register('b', fake.tiles[1]);
 
-    expect(tile.scrollIntoViewCalls.length).toBe(1);
-  });
+      tiles.reveal('b');
 
-  it('refreshSpacer_inIntoViewMode_collapsesTheSpacerToZero', () => {
-    const spacer: HTMLElement = makeSpacer();
-    const row: FakeRow = makeRow([makeTile(300).element, spacer], 400);
+      expect(fake.scrolls).toEqual([{ left: 400, behavior: 'smooth' }]);
+      expect(fake.row.style.paddingInlineEnd).toBe('');
+    });
 
-    // setRow calls refreshSpacer once on registration.
-    tiles.setRow(row.element, spacer);
+    it('reveal_ofTheLastLane_makesRoomPastItSoItCanReachTheLeadingEdge', () => {
+      const fake: FakeRow = layOut(4);
+      tiles.register('d', fake.tiles[3]);
 
-    expect(spacer.style.flex).toBe('0 0 0px');
-  });
+      tiles.reveal('d');
 
-  it('refreshSpacer_inAbsoluteLeftMode_whenColumnsFit_collapsesToZero', () => {
-    scrollMode.set('absolute-left');
-    const spacer: HTMLElement = makeSpacer();
-    // Two 150px columns (300px) fit inside the 400px row.
-    const row: FakeRow = makeRow([makeTile(150).element, makeTile(150).element, spacer], 400);
+      // 1600 of lanes in a 1000-pixel row: the last starts at 1200, so 600 more lets it reach the edge.
+      expect(fake.row.style.paddingInlineEnd).toBe('600px');
+      expect(fake.scrolls).toEqual([{ left: 1200, behavior: 'smooth' }]);
+    });
 
-    tiles.setRow(row.element, spacer);
+    it('clearRoom_takesAwayTheRoomARevealMade', () => {
+      const fake: FakeRow = layOut(4);
+      tiles.register('d', fake.tiles[3]);
+      tiles.reveal('d');
 
-    expect(spacer.style.flex).toBe('0 0 0px');
-  });
+      tiles.clearRoom();
 
-  it('refreshSpacer_inAbsoluteLeftMode_whenColumnsOverflow_sizesToRowMinusLastColumn', () => {
-    scrollMode.set('absolute-left');
-    const spacer: HTMLElement = makeSpacer();
-    // Columns (300 + 300 = 600px) overflow the 400px row; the trailing room is row - last = 400 - 300.
-    const row: FakeRow = makeRow([makeTile(300).element, makeTile(300).element, spacer], 400);
+      expect(fake.row.style.paddingInlineEnd).toBe('');
+    });
 
-    tiles.setRow(row.element, spacer);
+    it('theRoom_goesWhenTheRowIsResized', () => {
+      const observers: ResizeObserverCallback[] = [];
+      const original: typeof ResizeObserver = globalThis.ResizeObserver;
+      globalThis.ResizeObserver = class {
+        public constructor(callback: ResizeObserverCallback) {
+          observers.push(callback);
+        }
+        public observe(): void {
+          // Only the callback is driven here.
+        }
+        public disconnect(): void {
+          // Nothing to let go of.
+        }
+        public unobserve(): void {
+          // Nothing to let go of.
+        }
+      };
+      try {
+        const fake: FakeRow = layOut(4);
+        tiles.register('d', fake.tiles[3]);
+        tiles.reveal('d');
+        expect(fake.row.style.paddingInlineEnd).toBe('600px');
 
-    expect(spacer.style.flex).toBe('0 0 100px');
-  });
+        Object.defineProperty(fake.row, 'clientWidth', { value: 800 });
+        observers[0]([], {} as ResizeObserver);
 
-  it('refreshSpacer_ignoresOffScreenColumns', () => {
-    scrollMode.set('absolute-left');
-    const spacer: HTMLElement = makeSpacer();
-    // The hidden 300px column does not count, so the two visible 150px columns fit and the spacer stays 0.
-    const hidden: HTMLElement = makeTile(300, 0, false).element;
-    const row: FakeRow = makeRow(
-      [makeTile(150).element, makeTile(150).element, hidden, spacer],
-      400,
-    );
+        expect(fake.row.style.paddingInlineEnd).toBe('');
+      } finally {
+        globalThis.ResizeObserver = original;
+      }
+    });
 
-    tiles.setRow(row.element, spacer);
+    it('reveal_whenTheLanesFit_makesNoRoom', () => {
+      const fake: FakeRow = layOut(2);
+      tiles.register('b', fake.tiles[1]);
 
-    expect(spacer.style.flex).toBe('0 0 0px');
-  });
+      tiles.reveal('b');
 
-  it('setRow_clear_isGuardedByIdentity_soAReplacedRowIsNotTornDown', () => {
-    scrollMode.set('absolute-left');
-    const spacerA: HTMLElement = makeSpacer();
-    // Two 300px columns (600px) overflow the 400px row, so the spacer takes on a non-zero width.
-    const rowA: FakeRow = makeRow([makeTile(300).element, makeTile(300).element, spacerA], 400);
-    const clearA: () => void = tiles.setRow(rowA.element, spacerA);
+      expect(fake.row.style.paddingInlineEnd).toBe('');
+    });
 
-    const spacerB: HTMLElement = makeSpacer();
-    const rowB: FakeRow = makeRow([makeTile(300).element, makeTile(300).element, spacerB], 400);
-    tiles.setRow(rowB.element, spacerB);
+    it('reveal_outsideARowOfLanes_scrollsIntoViewInstead', () => {
+      const tile: HTMLElement = document.createElement('div');
+      const intoView: Element[] = [];
+      tile.scrollIntoView = (): void => void intoView.push(tile);
+      document.body.appendChild(tile);
+      tiles.register('x', tile);
 
-    // The superseded row's cleanup must leave the current row wired.
-    clearA();
-    spacerB.style.flex = '';
-    tiles.refreshSpacer();
-    expect(spacerB.style.flex).toBe('0 0 100px');
-  });
+      tiles.reveal('x');
 
-  it('refreshSpacer_writesTheSpacerOnceAndSkipsNoOpUpdates', () => {
-    const spacer: CountingSpacer = makeCountingSpacer();
-    const row: FakeRow = makeRow([makeTile(300).element, spacer.element], 400);
-
-    // setRow performs the first refresh (into-view mode collapses to `0 0 0px`).
-    tiles.setRow(row.element, spacer.element);
-    expect(spacer.writes()).toBe(1);
-
-    // Nothing changed, so a repeated refresh must not re-touch the spacer (no layout invalidation).
-    tiles.refreshSpacer();
-    tiles.refreshSpacer();
-    expect(spacer.writes()).toBe(1);
-  });
-
-  it('setRow_clear_dropsTheRow_soRefreshSpacerBecomesANoOp', () => {
-    const spacer: HTMLElement = makeSpacer();
-    const row: FakeRow = makeRow([makeTile(300).element, spacer], 400);
-    const clear: () => void = tiles.setRow(row.element, spacer);
-
-    clear();
-    spacer.style.flex = 'untouched';
-    tiles.refreshSpacer();
-
-    expect(spacer.style.flex).toBe('untouched');
+      expect(intoView).toEqual([tile]);
+    });
   });
 });

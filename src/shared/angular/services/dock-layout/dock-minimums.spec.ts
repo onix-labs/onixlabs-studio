@@ -2,7 +2,7 @@ import { Component } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { Icon } from '@shared/angular/icons/icon';
 import { DockMinimum, DockMinimums } from './dock-minimums';
-import { mkSplit, mkStack, SplitNode, StackNode } from './dock-node';
+import { mkLane, mkLanes, mkSplit, mkStack, SplitNode, StackNode } from './dock-node';
 import { DockPanelRegistry } from './dock-panel-registry';
 
 /**
@@ -101,5 +101,14 @@ describe('DockMinimums (#1064)', () => {
 
     expect(before.block).toBe(106);
     expect(minimums.minimumOf(group).block).toBe(96);
+  });
+  it('aRowOfLanes_needsItsWidestLaneOnly_forItScrolls', () => {
+    const row: SplitNode = {
+      ...mkLanes('row'),
+      children: [mkLane({ panels: ['files'] }), mkLane({ panels: ['agent'] })],
+      sizes: [1, 1],
+    };
+
+    expect(minimums.minimumOf(row).inline).toBe(320);
   });
 });

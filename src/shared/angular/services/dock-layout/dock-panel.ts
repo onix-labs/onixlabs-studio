@@ -43,6 +43,12 @@ export interface DockPanel {
   readonly template?: TemplateRef<void>;
 
   /**
+   * Gets what the group's title bar shows while the panel is in front, in place of its title: a header
+   * of the view's own, beside the dock's buttons (#1689). Absent for a title bar that shows the title.
+   */
+  readonly header?: TemplateRef<void>;
+
+  /**
    * Gets whether the panel's document has unsaved changes, driving the tab's dirty marker. Present
    * only for panels backed by an editable document; absent for tool panels.
    */

@@ -1,30 +1,32 @@
 import { Service, signal, Signal, WritableSignal } from '@angular/core';
+import type { AgentHost } from '@shared/angular/services/agent-hosts/agent-hosts';
 
 /**
- * Specifies the width, in pixels, a Mission Control agent tile opens at before the user resizes it.
- */
-export const DEFAULT_TILE_WIDTH: number = 420;
-
-/**
- * Specifies the smallest width, in pixels, a Mission Control agent tile can be dragged to. Matches the
- * floor the docked agent panels use across the app so the agent UI stays usable.
- */
-export const MIN_TILE_WIDTH: number = 240;
-
-/**
- * One window's Mission Control view state (#1587): the per-tile width overrides the user sets by
- * dragging (keyed so a tile keeps its width while the view is open) and which run states are shown.
- * The view, its tiles and its contextual ribbon (mounted by the shell in a different injector branch)
- * share it through {@link MissionControl.inWindow}. The live agent list itself lives in
+ * One window's Mission Control view state (#1587): the width the user dragged each agent's group to
+ * (keyed so an agent keeps its width while it is hidden and shown again), which run states are shown,
+ * which agent the user is working in, and which is in the focus pop-up. The view, its agents' groups and
+ * its contextual ribbon (mounted by the shell in a different injector branch) share it through
+ * {@link MissionControl.inWindow}. The live agent list itself lives in
  * {@link import('@shared/angular/services/agent-hosts/agent-hosts').AgentHosts}.
  */
 export class MissionControlState {
   /**
-   * Holds the per-tile width overrides, keyed by tile key. A tile with no entry uses the default width.
+   * Holds the width each agent's group was dragged to, keyed by agent key (#1689). An agent with no entry
+   * shares the room with the others.
    */
   private readonly widthMap: WritableSignal<ReadonlyMap<string, number>> = signal<
     ReadonlyMap<string, number>
   >(new Map<string, number>());
+
+  /**
+   * Holds the id of the host keyboard focus rests in, or null when it rests in none.
+   */
+  private readonly focusWithinState: WritableSignal<string | null> = signal<string | null>(null);
+
+  /**
+   * Holds the id of the host shown in the focus pop-up, or null when it is closed.
+   */
+  private readonly focusedState: WritableSignal<string | null> = signal<string | null>(null);
 
   /**
    * Holds whether empty agent tiles (no conversation, not running) are hidden. On by default: an empty
@@ -72,34 +74,68 @@ export class MissionControlState {
   public readonly hiddenHosts: Signal<ReadonlySet<string>> = this.hiddenHostsState.asReadonly();
 
   /**
-   * Gets the width, in pixels, a tile should render at: the user's override for that key, or the
-   * default.
-   * @param key The tile's stable key.
-   * @returns Returns the tile's width in pixels.
+   * Gets the id of the host keyboard focus rests in, which Hide Empty spares.
    */
-  public widthFor(key: string): number {
-    return this.widthMap().get(key) ?? DEFAULT_TILE_WIDTH;
+  public readonly focusWithin: Signal<string | null> = this.focusWithinState.asReadonly();
+
+  /**
+   * Gets the id of the host shown in the focus pop-up, or null when it is closed.
+   */
+  public readonly focused: Signal<string | null> = this.focusedState.asReadonly();
+
+  /**
+   * Gets the width, in pixels, an agent's group was dragged to.
+   * @param key The agent's stable key.
+   * @returns Returns the width, or undefined when the group shares the room with the others.
+   */
+  public widthOf(key: string): number | undefined {
+    return this.widthMap().get(key);
   }
 
   /**
-   * Sets a tile's width, clamped to the minimum. Called live as the user drags a tile's resize grip.
-   * @param key The tile's stable key.
-   * @param width The desired width in pixels.
+   * Remembers the width an agent's group was dragged to, leaving the map untouched when it is already
+   * that, so the groups are not laid out again for nothing.
+   * @param key The agent's stable key.
+   * @param width The width in pixels.
    */
   public setWidth(key: string, width: number): void {
-    const clamped: number = Math.max(MIN_TILE_WIDTH, Math.round(width));
+    const rounded: number = Math.round(width);
+    if (this.widthMap().get(key) === rounded) {
+      return;
+    }
     this.widthMap.update((current: ReadonlyMap<string, number>): ReadonlyMap<string, number> => {
       const next: Map<string, number> = new Map<string, number>(current);
-      next.set(key, clamped);
+      next.set(key, rounded);
       return next;
     });
   }
 
   /**
-   * Clears every tile width override, returning all tiles to the default width.
+   * Forgets every width the groups were dragged to, so they share the room again.
    */
   public resetWidths(): void {
     this.widthMap.set(new Map<string, number>());
+  }
+
+  /**
+   * Records whether keyboard focus rests in a host's group.
+   * @param id The host id.
+   * @param within Whether focus rests in it.
+   */
+  public setFocusWithin(id: string, within: boolean): void {
+    if (within) {
+      this.focusWithinState.set(id);
+    } else if (this.focusWithinState() === id) {
+      this.focusWithinState.set(null);
+    }
+  }
+
+  /**
+   * Shows a host in the focus pop-up, or closes it.
+   * @param id The host id, or null to close the pop-up.
+   */
+  public setFocused(id: string | null): void {
+    this.focusedState.set(id);
   }
 
   /**
@@ -124,6 +160,32 @@ export class MissionControlState {
    */
   public setHideWorking(value: boolean): void {
     this.hideWorkingState.set(value);
+  }
+
+  /**
+   * Determines whether an agent is hidden, its group taken out of the row until it is shown again: the
+   * user has hidden it, or a blanket toggle catches its run state, empty, idle or working.
+   *
+   * The conditions are OR-ed: the per-agent hide toggle hides an agent outright, independently of the
+   * blanket Hide Empty, Hide Idle and Hide Working toggles. The three run states partition every agent —
+   * empty (nothing said), idle (a settled conversation), working (a run in flight) — so the toggles
+   * compose: pressing all three empties the view, and pressing Hide Idle and Hide Empty together leaves
+   * exactly the agents currently doing something. Hide Empty spares the agent the user is working in
+   * ({@link focusWithin}): New chat empties the transcript, and hiding the group out from under the button
+   * just clicked is the bug this avoids, while every other empty agent is decluttered as usual. The manual
+   * hide carries no such exemption: it is the user's explicit choice.
+   * @param host The agent's host.
+   * @returns Returns true when it is hidden.
+   */
+  public hides(host: AgentHost): boolean {
+    const running: boolean = host.agent.isRunning();
+    const said: boolean = host.agent.items().length > 0;
+    return (
+      this.hiddenHostsState().has(host.id) ||
+      (said && !running && this.hideIdleState()) ||
+      (running && this.hideWorkingState()) ||
+      (!said && !running && this.hideEmptyState() && this.focusWithinState() !== host.id)
+    );
   }
 
   /**

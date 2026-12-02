@@ -2,6 +2,8 @@ import {
   DockNode,
   isSplitNode,
   isStackNode,
+  mkLane,
+  mkLanes,
   mkSplit,
   mkStack,
   SplitNode,
@@ -16,6 +18,7 @@ import {
   dockNodeEdge,
   dockStackEdge,
   findDocumentWell,
+  findLanes,
   findNode,
   findPrimaryStack,
   findStackOfPanel,
@@ -32,6 +35,7 @@ import {
   seatDocuments,
   setActive,
   setCollapsed,
+  setLanes,
   setNodeSize,
   setSizes,
   splitPanelOut,
@@ -1260,6 +1264,115 @@ describe('dock-tree', () => {
       const next: DockNode = splitStackBeside(tree, agent.id, main.id, 'bottom');
 
       expect(findStackOfPanel(next, 'agent')?.size).toBeUndefined();
+    });
+  });
+  describe('lanes (#1689)', () => {
+    /**
+     * Builds a list beside a row of lanes, the way Mission Control lays itself out.
+     * @returns Returns the layout.
+     */
+    function withLanes(): DockNode {
+      return mkSplit('row', [mkStack('tool', ['agents']), mkLanes('row')]);
+    }
+
+    /**
+     * Gets the lanes a layout's row holds, by their panels.
+     * @param tree The layout.
+     * @returns Returns each lane's panels, in order.
+     */
+    function lanesOf(tree: DockNode): readonly (readonly string[])[] {
+      return (findLanes(tree)?.children ?? []).map((child: DockNode): readonly string[] =>
+        isStackNode(child) ? child.panels : [],
+      );
+    }
+
+    it('setLanes_fillsTheRowWithLockedGroupsInOrder', () => {
+      const next: DockNode = setLanes(withLanes(), [{ panels: ['a'] }, { panels: ['b'] }]);
+
+      expect(lanesOf(next)).toEqual([['a'], ['b']]);
+      expect(
+        findLanes(next)?.children.every(
+          (child: DockNode): boolean => isStackNode(child) && child.locked === true,
+        ),
+      ).toBe(true);
+    });
+
+    it('setLanes_whenALaneStays_keepsItsGroupAndActiveTab', () => {
+      const start: DockNode = setLanes(withLanes(), [
+        { panels: ['a', 'a-board'] },
+        { panels: ['b'] },
+      ]);
+      const a: StackNode = findStackOfPanel(start, 'a')!;
+      const active: DockNode = setActive(start, a.id, 'a-board');
+
+      const next: DockNode = setLanes(active, [{ panels: ['c'] }, { panels: ['a', 'a-board'] }]);
+
+      const kept: StackNode = findStackOfPanel(next, 'a')!;
+      expect(kept.id).toBe(a.id);
+      expect(kept.active).toBe('a-board');
+      expect(lanesOf(next)).toEqual([['c'], ['a', 'a-board']]);
+    });
+
+    it('setLanes_givesEachLaneTheSizeGiven_andTakesAwayOneNotGiven', () => {
+      const start: DockNode = setLanes(withLanes(), [
+        { panels: ['a'], size: 480 },
+        { panels: ['b'] },
+      ]);
+      expect(findStackOfPanel(start, 'a')?.size).toBe(480);
+
+      const next: DockNode = setLanes(start, [{ panels: ['a'] }, { panels: ['b'], size: 520 }]);
+
+      expect(findStackOfPanel(next, 'a')?.size).toBeUndefined();
+      expect(findStackOfPanel(next, 'b')?.size).toBe(520);
+    });
+
+    it('setLanes_whenNothingChanges_returnsTheSameTree', () => {
+      const start: DockNode = setLanes(withLanes(), [{ panels: ['a'] }]);
+
+      expect(setLanes(start, [{ panels: ['a'] }])).toBe(start);
+    });
+
+    it('setLanes_toNone_leavesAnEmptyRow', () => {
+      const start: DockNode = setLanes(withLanes(), [{ panels: ['a'] }]);
+
+      const next: DockNode = setLanes(start, []);
+
+      expect(findLanes(next)).not.toBeNull();
+      expect(lanesOf(next)).toEqual([]);
+    });
+
+    it('setLanes_withoutARow_changesNothing', () => {
+      const tree: DockNode = mkSplit('row', [mkStack('tool', ['a']), mkStack('main', ['m'])]);
+
+      expect(setLanes(tree, [{ panels: ['x'] }])).toBe(tree);
+    });
+
+    it('removeNode_leavingOneLane_keepsTheRow', () => {
+      const lane: StackNode = mkLane({ panels: ['a'] });
+      const tree: DockNode = mkSplit('row', [
+        mkStack('tool', ['agents']),
+        { ...mkLanes('row'), children: [lane, mkLane({ panels: ['b'] })], sizes: [1, 1] },
+      ]);
+
+      const next: DockNode = removeNode(tree, findStackOfPanel(tree, 'b')!.id)!;
+
+      expect(findLanes(next)?.children).toEqual([lane]);
+    });
+
+    it('dockStackEdge_whenTheRowIsLeftAsTheRoot_docksBesideItNotIntoIt', () => {
+      const agents: StackNode = mkStack('tool', ['agents']);
+      const tree: DockNode = setLanes(mkSplit('row', [agents, mkLanes('row')]), [
+        { panels: ['a'] },
+        { panels: ['b'] },
+      ]);
+
+      const next: DockNode = dockStackEdge(tree, agents.id, 'right');
+
+      expect(lanesOf(next)).toEqual([['a'], ['b']]);
+      expect(isSplitNode(next) && next.lanes !== true).toBe(true);
+      expect(
+        isSplitNode(next) ? next.children.map((child: DockNode): string => child.kind) : [],
+      ).toEqual(['split', 'stack']);
     });
   });
 });
