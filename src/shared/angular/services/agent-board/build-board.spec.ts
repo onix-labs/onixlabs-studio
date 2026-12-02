@@ -187,4 +187,26 @@ describe('buildBoard (#1683)', () => {
 
     expect(board.cards.map((card: BoardCard): number => card.issue)).toEqual([1, 2, 3]);
   });
+
+  it('anOpenPullRequestForTheBranch_winsOverAMergedOneOfTheSameName', () => {
+    // A branch name reused after an earlier merge is new work, not merged work.
+    const card: BoardCard | undefined = cardOf(1, {
+      issues: [issueOf(1)],
+      pullRequests: [pullRequestOf(30, 'fix/1', 'merged'), pullRequestOf(20, 'fix/1')],
+      entries: [entryOf(1, { branch: 'fix/1' })],
+    });
+
+    expect(card?.pullRequest?.number).toBe(20);
+    expect(card?.stage).toBe('pull-request');
+  });
+
+  it('aMergedPullRequest_winsOverAClosedOne', () => {
+    expect(
+      cardOf(1, {
+        issues: [issueOf(1)],
+        pullRequests: [pullRequestOf(31, 'fix/1', 'closed'), pullRequestOf(30, 'fix/1', 'merged')],
+        entries: [entryOf(1, { branch: 'fix/1' })],
+      })?.stage,
+    ).toBe('merged');
+  });
 });

@@ -62,4 +62,21 @@ describe('AgentBoards (#1683)', () => {
 
     expect(boards.entries('k')).toHaveLength(1);
   });
+
+  it('aBoardWithNothingSaid_isTheSameEmptyListEveryTime', () => {
+    const boards: AgentBoards = TestBed.inject(AgentBoards);
+
+    expect(boards.entries('none')).toBe(boards.entries('none'));
+  });
+
+  it('aReadAnsweredAfterANewerChange_doesNotOverwriteIt', async () => {
+    const boards: AgentBoards = TestBed.inject(AgentBoards);
+    boards.entries('k');
+    changed?.({ key: 'k', entries: [] });
+
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(boards.entries('k')).toEqual([]);
+  });
 });

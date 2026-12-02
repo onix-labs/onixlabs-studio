@@ -736,9 +736,11 @@ export class ForgeRepository {
   }
 
   /**
-   * Holds the section keys currently being watched — those a user has open in front of them.
+   * Holds the section keys currently being watched — those a user has open in front of them — each with
+   * the owners watching it (#1683). A key is kept current while any owner watches it, so one surface
+   * letting go (the Repository panel closing) never stops another (the Board) being kept current.
    */
-  private readonly watched: Set<string> = new Set<string>();
+  private readonly watched: Map<string, Set<string>> = new Map<string, Set<string>>();
 
   /**
    * Holds the poll timer, or null while nothing is being watched.
@@ -763,31 +765,42 @@ export class ForgeRepository {
   ]);
 
   /**
-   * Begins watching a section, so it is kept current while the user has it open.
+   * Begins watching a section for an owner, so it is kept current while the user has it open.
    * @param key The section key.
+   * @param owner Who watches it: each surface its own name.
    */
-  public watch(key: string): void {
+  public watch(key: string, owner: string): void {
     if (!this.readers.has(key)) {
       return;
     }
-    this.watched.add(key);
+    const owners: Set<string> = this.watched.get(key) ?? new Set<string>();
+    owners.add(owner);
+    this.watched.set(key, owners);
     this.syncPoll();
   }
 
   /**
-   * Stops watching a section.
+   * Stops an owner watching a section. The section stays watched while another owner watches it.
    * @param key The section key.
+   * @param owner Who stops watching it.
    */
-  public unwatch(key: string): void {
-    this.watched.delete(key);
+  public unwatch(key: string, owner: string): void {
+    const owners: Set<string> | undefined = this.watched.get(key);
+    owners?.delete(owner);
+    if (owners?.size === 0) {
+      this.watched.delete(key);
+    }
     this.syncPoll();
   }
 
   /**
-   * Stops watching everything, for a panel going away.
+   * Stops an owner watching everything, for a surface going away. Other owners' watches stay.
+   * @param owner Who stops watching.
    */
-  public unwatchAll(): void {
-    this.watched.clear();
+  public unwatchAll(owner: string): void {
+    for (const key of [...this.watched.keys()]) {
+      this.unwatch(key, owner);
+    }
     this.syncPoll();
   }
 
@@ -838,7 +851,7 @@ export class ForgeRepository {
    * process without a request — which is also how it recovers, once the window rolls over.
    */
   private poll(): void {
-    for (const key of this.watched) {
+    for (const key of this.watched.keys()) {
       void this.readers.get(key)?.();
     }
   }
@@ -847,7 +860,8 @@ export class ForgeRepository {
    * Stops the poll and forgets what was being watched. Called when the view is destroyed.
    */
   public dispose(): void {
-    this.unwatchAll();
+    this.watched.clear();
+    this.syncPoll();
     this.stopCiWatch();
   }
 

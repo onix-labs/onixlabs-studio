@@ -615,6 +615,7 @@ export class DirectoryView implements OnInit, OnDestroy {
     // Mission Control's Board tab beside this workspace's agent (#1684), read through a closure for the
     // same field-initializer reason.
     board: (): Board | null => this.workspaceBoard.board(),
+    attachBoard: (): (() => void) => this.workspaceBoard.attach(),
   });
 
   /**

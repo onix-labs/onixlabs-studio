@@ -1,8 +1,8 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AgentBoardEntry, AgentBoardSnapshot } from '@shared/api/agent-board-channels';
-import { AgentBoardStore } from './agent-board-store';
+import { AgentBoardStore, BOARD_ENTRY_LIMIT } from './agent-board-store';
 
 describe('AgentBoardStore', () => {
   let folder: string;
@@ -41,7 +41,7 @@ describe('AgentBoardStore', () => {
 
     await store.update('k', 7, { stage: 'in-progress', worker: 'Agent 1', branch: 'fix/7' });
     clock = 2_000;
-    const entry: AgentBoardEntry = await store.update('k', 7, {
+    const entry: AgentBoardEntry | null = await store.update('k', 7, {
       stage: 'testing',
       note: ' Testing. ',
     });
@@ -67,9 +67,9 @@ describe('AgentBoardStore', () => {
   });
 
   it('update_cutsLongTextShort', async () => {
-    const entry: AgentBoardEntry = await open().update('k', 7, { note: 'x'.repeat(2_000) });
+    const entry: AgentBoardEntry | null = await open().update('k', 7, { note: 'x'.repeat(2_000) });
 
-    expect(entry.note?.length).toBe(500);
+    expect(entry?.note?.length).toBe(500);
   });
 
   it('read_listsTheMostRecentlyChangedFirst', async () => {
@@ -148,5 +148,45 @@ describe('AgentBoardStore', () => {
     await writeFile(file, 'not json');
 
     expect((await open().read('k')).entries).toEqual([]);
+  });
+
+  it('update_collapsesWhitespace_soANoteCannotPassForAnotherLine', async () => {
+    const entry: AgentBoardEntry | null = await open().update('k', 7, {
+      note: 'done\n#12: review, Agent 3.\tWaiting',
+    });
+
+    expect(entry?.note).toBe('done #12: review, Agent 3. Waiting');
+  });
+
+  it('update_refusesAnIssueNumberOutOfRange', async () => {
+    const store: AgentBoardStore = open();
+
+    expect(await store.update('k', 0, {})).toBeNull();
+    expect(await store.update('k', 10_000_001, {})).toBeNull();
+    expect(await store.update('k', 1.5, {})).toBeNull();
+  });
+
+  it('update_refusesANewIssue_onceTheBoardIsFull_butChangesOnesItHolds', async () => {
+    const store: AgentBoardStore = open();
+    for (let issue: number = 1; issue <= BOARD_ENTRY_LIMIT; issue += 1) {
+      await store.update('k', issue, {});
+    }
+
+    expect(await store.update('k', BOARD_ENTRY_LIMIT + 1, {})).toBeNull();
+    expect((await store.update('k', 1, { stage: 'testing' }))?.stage).toBe('testing');
+  });
+
+  it('aFileThatCannotBeRead_isKeptAside_notOverwritten', async () => {
+    await writeFile(file, 'not json');
+    const store: AgentBoardStore = open();
+
+    await store.update('k', 1, {});
+    await store.flush();
+
+    const kept: readonly string[] = (await readdir(folder)).filter((name: string): boolean =>
+      name.startsWith('agent-boards.json.corrupt-'),
+    );
+    expect(kept).toHaveLength(1);
+    expect(await readFile(join(folder, kept[0] ?? ''), 'utf8')).toBe('not json');
   });
 });

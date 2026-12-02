@@ -8,6 +8,11 @@ import {
 import { Log } from '@shared/angular/services/log/log';
 
 /**
+ * The entries of a board nobody has said anything about, shared so a computed reading one sees no change.
+ */
+const NO_ENTRIES: readonly AgentBoardEntry[] = [];
+
+/**
  * Reads the agent work boards Studio keeps in its main process (#1683): what the agents have said about
  * each repository's issues. A board is read the first time it is asked for and followed from then on,
  * as the agents' board tools change it, so every surface showing it moves together.
@@ -36,9 +41,15 @@ export class AgentBoards {
    */
   private readonly asked: Set<string> = new Set<string>();
 
+  /**
+   * Holds the keys of the boards a change has been heard for, whose reads, answered late, are older.
+   */
+  private readonly heard: Set<string> = new Set<string>();
+
   public constructor() {
     this.bridge?.on(AgentBoardChannel.Changed, (snapshot: unknown): void => {
       if (isSnapshot(snapshot)) {
+        this.heard.add(snapshot.key);
         this.put(snapshot);
       }
     });
@@ -56,7 +67,7 @@ export class AgentBoards {
       this.asked.add(key);
       void this.read(key);
     }
-    return this.boards().get(key) ?? [];
+    return this.boards().get(key) ?? NO_ENTRIES;
   }
 
   /**
@@ -67,7 +78,7 @@ export class AgentBoards {
   public watch(key: () => string | null): Signal<readonly AgentBoardEntry[]> {
     return computed((): readonly AgentBoardEntry[] => {
       const resolved: string | null = key();
-      return resolved === null ? [] : this.entries(resolved);
+      return resolved === null ? NO_ENTRIES : this.entries(resolved);
     });
   }
 
@@ -81,7 +92,8 @@ export class AgentBoards {
     }
     try {
       const snapshot: unknown = await this.bridge.invoke<unknown>(AgentBoardChannel.Read, key);
-      if (isSnapshot(snapshot)) {
+      // A change heard while the read was answered is newer than the read.
+      if (isSnapshot(snapshot) && !this.heard.has(key)) {
         this.put(snapshot);
       }
     } catch (error: unknown) {

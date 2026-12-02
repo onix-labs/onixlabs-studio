@@ -7,7 +7,9 @@
   } @else {
     <app-chip>Studio board</app-chip>
   }
-  <span class="board__agents">{{ working() }} of {{ current.maxAgents }} agents working</span>
+  <span class="board__agents"
+    >{{ working() }} {{ working() === 1 ? 'agent' : 'agents' }} working</span
+  >
   <span class="panel-toolbar__spacer"></span>
   <app-button
     variant="none"

@@ -147,11 +147,6 @@ export interface Board {
   readonly project?: string;
 
   /**
-   * Gets the most agents the board lets work at once.
-   */
-  readonly maxAgents: number;
-
-  /**
    * Gets the board's columns, in order.
    */
   readonly columns: readonly BoardColumn[];

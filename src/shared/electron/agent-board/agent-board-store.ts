@@ -14,6 +14,16 @@ import { logger } from '@shared/electron/logger';
 const TEXT_LIMIT: number = 500;
 
 /**
+ * The most issues one board holds, so an agent claiming in a loop cannot grow it without end.
+ */
+export const BOARD_ENTRY_LIMIT: number = 500;
+
+/**
+ * The highest issue number a board accepts.
+ */
+export const BOARD_ISSUE_LIMIT: number = 10_000_000;
+
+/**
  * Describes a change an agent makes to an issue on a board. Only what is present changes; `needsYou`
  * set to null clears it.
  */
@@ -115,17 +125,24 @@ export class AgentBoardStore {
    * @param key The repository's key.
    * @param issue The issue's number.
    * @param patch The change.
-   * @returns Returns the issue's entry as it now stands.
+   * @returns Returns the issue's entry as it now stands, or null when the board would not take it: an
+   * issue number out of range, or a new issue on a board already holding {@link BOARD_ENTRY_LIMIT}.
    */
   public async update(
     key: string,
     issue: number,
     patch: AgentBoardPatch,
-  ): Promise<AgentBoardEntry> {
+  ): Promise<AgentBoardEntry | null> {
+    if (!Number.isInteger(issue) || issue <= 0 || issue > BOARD_ISSUE_LIMIT) {
+      return null;
+    }
     const boards: Map<string, Map<number, AgentBoardEntry>> = await this.load();
     const board: Map<number, AgentBoardEntry> =
       boards.get(key) ?? new Map<number, AgentBoardEntry>();
     const current: AgentBoardEntry | undefined = board.get(issue);
+    if (current === undefined && board.size >= BOARD_ENTRY_LIMIT) {
+      return null;
+    }
     const next: AgentBoardEntry = applyPatch(
       current ?? { issue, stage: 'in-progress', worker: 'Agent', updatedAt: 0 },
       patch,
@@ -206,7 +223,16 @@ export class AgentBoardStore {
         }
       } catch (error: unknown) {
         if (!isMissing(error)) {
-          logger.warn('AgentBoardStore', 'Could not read the agent boards; starting afresh', error);
+          // Kept aside rather than overwritten by the next save, so nothing is lost for good.
+          const aside: string = `${this.file}.corrupt-${this.now()}`;
+          logger.warn(
+            'AgentBoardStore',
+            `Could not read the agent boards; moved to ${aside}`,
+            error,
+          );
+          await rename(this.file, aside).catch((renameError: unknown): void => {
+            logger.error('AgentBoardStore', 'Could not move the agent boards aside', renameError);
+          });
         }
       }
       this.boards = boards;
@@ -284,12 +310,14 @@ function applyPatch(entry: AgentBoardEntry, patch: AgentBoardPatch, now: number)
 }
 
 /**
- * Trims a piece of text to what is kept.
+ * Trims a piece of text to what is kept: one line, its runs of whitespace single spaces.
  * @param text The text.
  * @returns Returns it trimmed and cut to {@link TEXT_LIMIT}, or undefined when nothing is left.
  */
 function clip(text: string): string | undefined {
-  const trimmed: string = text.trim().slice(0, TEXT_LIMIT);
+  // One line: what an agent writes is shown on a card and read back to other agents, where a line of
+  // its own could pass for another entry.
+  const trimmed: string = text.replace(/\s+/g, ' ').trim().slice(0, TEXT_LIMIT);
   return trimmed.length === 0 ? undefined : trimmed;
 }
 

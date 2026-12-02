@@ -16,11 +16,6 @@ import {
 } from './agent-board';
 
 /**
- * The most agents a board lets work at once, until a team says otherwise (#1683).
- */
-const DEFAULT_MAX_AGENTS: number = 4;
-
-/**
  * How each state of a host's checks reads on a card.
  */
 const CHECKS: Readonly<Record<HostedCheckStatus, BoardChecks>> = {
@@ -84,7 +79,6 @@ export function buildBoard(sources: BoardSources): Board {
   const numbers: readonly number[] = [...new Set<number>([...open.keys(), ...entries.keys()])];
   return {
     repository: sources.repository,
-    maxAgents: DEFAULT_MAX_AGENTS,
     columns: DEFAULT_BOARD_COLUMNS,
     cards: numbers.map((issue: number): BoardCard => {
       const entry: AgentBoardEntry | undefined = entries.get(issue);
@@ -169,8 +163,20 @@ function stageOf(
 }
 
 /**
- * Finds the pull request an agent's work is in: the most recent one proposing the branch it said it was
- * on.
+ * The order pull requests for one branch are preferred in: work still under way over work merged, and
+ * either over a pull request closed without merging. A plugin that predates states lists only open ones.
+ */
+const PULL_REQUEST_PREFERENCE: Readonly<Record<'open' | 'merged' | 'closed', number>> = {
+  open: 0,
+  merged: 1,
+  closed: 2,
+};
+
+/**
+ * Finds the pull request an agent's work is in: of those proposing the branch it said it was on, an open
+ * one first, else a merged one, else a closed one, and the most recent among them. Matched by branch name
+ * alone, since a host does not say whose fork a pull request comes from: a fork's branch of the same
+ * name can match.
  * @param entry What the agents said about the issue, or undefined when nobody claimed it.
  * @param pullRequests The repository's pull requests.
  * @returns Returns the pull request, or undefined when there is none.
@@ -186,8 +192,16 @@ function pullRequestOf(
   return pullRequests
     .filter((pullRequest: HostedPullRequest): boolean => pullRequest.headRef === branch)
     .reduce<HostedPullRequest | undefined>(
-      (latest: HostedPullRequest | undefined, pullRequest: HostedPullRequest): HostedPullRequest =>
-        latest === undefined || pullRequest.number > latest.number ? pullRequest : latest,
+      (best: HostedPullRequest | undefined, pullRequest: HostedPullRequest): HostedPullRequest => {
+        if (best === undefined) {
+          return pullRequest;
+        }
+        const rank: number = PULL_REQUEST_PREFERENCE[pullRequest.state ?? 'open'];
+        const bestRank: number = PULL_REQUEST_PREFERENCE[best.state ?? 'open'];
+        return rank < bestRank || (rank === bestRank && pullRequest.number > best.number)
+          ? pullRequest
+          : best;
+      },
       undefined,
     );
 }

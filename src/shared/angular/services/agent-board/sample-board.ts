@@ -6,7 +6,6 @@ import { Board, DEFAULT_BOARD_COLUMNS } from './agent-board';
  */
 export const SAMPLE_BOARD: Board = {
   repository: 'onix-labs/onixlabs-studio',
-  maxAgents: 4,
   columns: DEFAULT_BOARD_COLUMNS,
   cards: [
     {

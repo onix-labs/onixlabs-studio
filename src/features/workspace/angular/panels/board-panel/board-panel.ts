@@ -1,6 +1,7 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  DestroyRef,
   inject,
   input,
   InputSignal,
@@ -32,5 +33,14 @@ export class BoardPanel {
   /**
    * Gets the board shown, or null while the workspace is in no repository on a host.
    */
-  protected readonly board: Signal<Board | null> = inject(WorkspaceBoard).board;
+  protected readonly board: Signal<Board | null>;
+
+  /**
+   * Keeps the board current for as long as the panel shows it.
+   */
+  public constructor() {
+    const workspaceBoard: WorkspaceBoard = inject(WorkspaceBoard);
+    this.board = workspaceBoard.board;
+    inject(DestroyRef).onDestroy(workspaceBoard.attach());
+  }
 }

@@ -78,6 +78,11 @@ export function createAgentHostRegistrar(options: {
    * a host with no project behind it. Read lazily, as {@link branch} is.
    */
   readonly board?: () => Board | null;
+  /**
+   * Keeps the board current while a surface shows it, returning a function to stop; undefined for a host
+   * with no board. Called lazily, as {@link branch} is read.
+   */
+  readonly attachBoard?: () => () => void;
 }): AgentHostRegistrar {
   const agent: Agent = inject(Agent);
   const conversation: AgentConversation = inject(AgentConversation);
@@ -99,6 +104,7 @@ export function createAgentHostRegistrar(options: {
     | undefined = options.run;
 
   const resolveBoard: (() => Board | null) | undefined = options.board;
+  const attachBoard: (() => () => void) | undefined = options.attachBoard;
   const resolveContext: (() => ConversationContext | undefined) | undefined = options.context;
   const resolveLanguage: (() => string | undefined) | undefined = options.language;
 
@@ -146,6 +152,7 @@ export function createAgentHostRegistrar(options: {
           branch,
           run,
           board,
+          ...(attachBoard === undefined ? {} : { attachBoard }),
           surface: options.surface,
           agent,
           conversation,

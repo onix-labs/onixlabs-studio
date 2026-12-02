@@ -24,6 +24,8 @@
   @for (card of rows(); track card.issue) {
     <app-agent-board-card role="listitem" [card]="card" [showStage]="true" />
   } @empty {
-    <p class="board-list__empty">Nothing on the board.</p>
+    <p class="board-list__empty">
+      The repository has no open issues, and no agent has claimed one.
+    </p>
   }
 </div>

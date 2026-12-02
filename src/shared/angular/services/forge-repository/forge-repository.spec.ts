@@ -793,11 +793,11 @@ describe('ForgeRepository', () => {
     it('pollsAWatchedSection_andStopsWhenItIsUnwatched', async () => {
       vi.useFakeTimers();
       try {
-        service.watch('pullRequests');
+        service.watch('pullRequests', 'panel');
         await vi.advanceTimersByTimeAsync(60_000);
         expect(forge.readCounts.pullRequests).toBe(1);
 
-        service.unwatch('pullRequests');
+        service.unwatch('pullRequests', 'panel');
         await vi.advanceTimersByTimeAsync(5 * 60_000);
         expect(forge.readCounts.pullRequests).toBe(1);
       } finally {
@@ -809,7 +809,7 @@ describe('ForgeRepository', () => {
       // Every view stays mounted while hidden, so a live panel says nothing about anyone looking.
       vi.useFakeTimers();
       try {
-        service.watch('pullRequests');
+        service.watch('pullRequests', 'panel');
         service.setActive(false);
         await vi.advanceTimersByTimeAsync(5 * 60_000);
         expect(forge.readCounts.pullRequests).toBe(0);
@@ -822,10 +822,34 @@ describe('ForgeRepository', () => {
       }
     });
 
+    it('oneOwnerLettingGo_leavesAnotherOwnersWatch_andViceVersa', async () => {
+      // The Repository panel unwatches everything as it goes; the Board must keep being kept current.
+      vi.useFakeTimers();
+      try {
+        service.watch('pullRequests', 'panel');
+        service.watch('pullRequests', 'board');
+
+        service.unwatchAll('panel');
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(forge.readCounts.pullRequests).toBe(1);
+
+        service.watch('pullRequests', 'panel');
+        service.unwatchAll('board');
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(forge.readCounts.pullRequests).toBe(2);
+
+        service.unwatch('pullRequests', 'panel');
+        await vi.advanceTimersByTimeAsync(5 * 60_000);
+        expect(forge.readCounts.pullRequests).toBe(2);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it('dispose_stopsThePoll', async () => {
       vi.useFakeTimers();
       try {
-        service.watch('pullRequests');
+        service.watch('pullRequests', 'panel');
         service.dispose();
         await vi.advanceTimersByTimeAsync(5 * 60_000);
 
@@ -838,7 +862,7 @@ describe('ForgeRepository', () => {
     it('watch_ignoresASectionThatIsNotForgeBacked', async () => {
       vi.useFakeTimers();
       try {
-        service.watch('tags');
+        service.watch('tags', 'panel');
         await vi.advanceTimersByTimeAsync(5 * 60_000);
 
         expect(forge.readCounts.pullRequests).toBe(0);

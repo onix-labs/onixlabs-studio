@@ -55,7 +55,7 @@ import {
   missionControlAgentPanelId,
   missionControlBoardPanelId,
 } from '../mission-control-dock-blueprint';
-import { AgentBoardList } from '@shared/angular/components/agent-board/agent-board-list/agent-board-list';
+import { MissionControlBoardTab } from './mission-control-board-tab/mission-control-board-tab';
 import { Board } from '@shared/angular/services/agent-board/agent-board';
 import { MissionControlTiles } from './mission-control-tiles';
 
@@ -80,7 +80,7 @@ const LANE_MINIMUM_REM: number = 25;
 @Component({
   selector: 'app-mission-control-view',
   imports: [
-    AgentBoardList,
+    MissionControlBoardTab,
     DockContainer,
     DockTemplatePanel,
     MissionControlPanel,
@@ -286,13 +286,13 @@ export class MissionControlView implements OnInit {
   }
 
   /**
-   * Gets the board an agent's Board tab shows: its repository's, whenever that has issues (#1684).
+   * Gets the board an agent's Board tab shows: its repository's, whenever the repository is on a host
+   * (#1684).
    * @param host The host.
    * @returns Returns the board, or null when the agent has no Board tab.
    */
   protected boardOf(host: AgentHost): Board | null {
-    const board: Board | null = host.board?.() ?? null;
-    return board !== null && board.cards.length > 0 ? board : null;
+    return host.board?.() ?? null;
   }
 
   /**
