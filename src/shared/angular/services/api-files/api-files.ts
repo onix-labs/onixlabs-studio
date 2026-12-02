@@ -7,6 +7,7 @@ import {
   ApiFolder,
   ApiRequest,
 } from '@shared/api/api-client-types';
+import { migrateApiDocument } from '@shared/api/api-document-migration';
 import { FileInfo } from '@shared/api/file-channels';
 import { Log } from '@shared/angular/services/log/log';
 import { RecentItems } from '@shared/angular/services/recent-items/recent-items';
@@ -150,13 +151,13 @@ export class ApiFiles {
     ) {
       return null;
     }
-    return {
+    return migrateApiDocument({
       kind: API_DOCUMENT_KIND,
       version: candidate.version,
       folders: candidate.folders as readonly ApiFolder[],
       requests: candidate.requests as readonly ApiRequest[],
       environments: candidate.environments as readonly ApiEnvironment[],
       activeEnvironmentId: candidate.activeEnvironmentId ?? null,
-    };
+    });
   }
 }

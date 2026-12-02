@@ -1,19 +1,36 @@
+import { execFileSync } from 'node:child_process';
+import { rmSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { createServer as createHttpsServer, type Server as HttpsServer } from 'node:https';
 import type { AddressInfo, Socket } from 'node:net';
+import type { TLSSocket } from 'node:tls';
 import { gzipSync } from 'node:zlib';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { ApiProxy } from '@shared/api/api-client-types';
+import { readCertificateFile } from './api-client-tls';
+import { hasOpenssl, makeTestPki, pkiFile, RunOpenssl, TestPki } from './test-pki.testing';
 import {
   createApiTransport,
   isBypassed,
   isLocalHost,
   proxyFor,
   redirected,
+  shouldVerify,
   type ApiTransport,
   type SystemProxyResolver,
   type TransportRequest,
   type TransportResponse,
 } from './api-client-transport';
+
+/**
+ * Runs `openssl` for the test certificates. Here, in the spec, because only specs and the launcher
+ * may start programs in the main process's source (#1504).
+ * @param args The arguments.
+ * @param folder The folder to run it in.
+ */
+const openssl: RunOpenssl = (args: readonly string[], folder: string): void => {
+  execFileSync('openssl', args, { cwd: folder, stdio: 'ignore' });
+};
 
 /**
  * Describes what a redirect carries over.
@@ -191,6 +208,7 @@ describe('createApiTransport against a local fixture', () => {
     expect(answer.sizeBytes).toBe(5);
     expect(answer.headers['set-cookie']).toBe('a=1, b=2');
     expect(answer.redirected).toBe(false);
+    expect(answer.unverified).toBe(false);
     expect(answer.truncated).toBe(false);
   });
 
@@ -358,6 +376,19 @@ describe('createApiTransport against a local fixture', () => {
       expect(hops).toBe(21);
     });
 
+    it('stopsAtTheRequestsOwnLimit', async () => {
+      let hops: number = 0;
+      handler = (_request: IncomingMessage, response: ServerResponse): void => {
+        hops += 1;
+        response.statusCode = 302;
+        response.setHeader('location', '/again');
+        response.end();
+      };
+
+      await expect(send({ maxRedirects: 3 })).rejects.toThrow('Stopped after 3 redirects');
+      expect(hops).toBe(4);
+    });
+
     it('refusesToLeaveHttp', async () => {
       // A server must not be able to send the request anywhere but another web address. Aimed at the
       // fixture's own port, so a regression lands here and nowhere else on this machine.
@@ -469,5 +500,131 @@ describe('createApiTransport against a local fixture', () => {
       );
       expect(connects).toEqual(['api.invalid:443']);
     });
+  });
+});
+
+describe('shouldVerify', () => {
+  const remote: URL = new URL('https://api.test/');
+  const local: URL = new URL('https://localhost/');
+
+  it('shouldVerify_withoutARequestsOwnSay_followsThePolicy', () => {
+    expect(shouldVerify({ acceptSelfSigned: 'never' }, local)).toBe(true);
+    expect(shouldVerify({ acceptSelfSigned: 'localhost' }, local)).toBe(false);
+    expect(shouldVerify({ acceptSelfSigned: 'localhost' }, remote)).toBe(true);
+    expect(shouldVerify({ acceptSelfSigned: 'always' }, remote)).toBe(false);
+  });
+
+  it('shouldVerify_aRequestsOwnSay_winsEitherWay', () => {
+    expect(shouldVerify({ acceptSelfSigned: 'always', verifyTls: true }, remote)).toBe(true);
+    expect(shouldVerify({ acceptSelfSigned: 'never', verifyTls: false }, remote)).toBe(false);
+  });
+});
+
+describe.skipIf(!hasOpenssl(openssl))('createApiTransport against a mutual TLS fixture', () => {
+  let pki: TestPki;
+  let server: HttpsServer;
+  let origin: string;
+  const transport: ApiTransport = createApiTransport(
+    (): Promise<string> => Promise.reject(new Error('The fixture never asks the system.')),
+    { read: readCertificateFile, passphrase: (): Promise<undefined> => Promise.resolve(undefined) },
+  );
+
+  /**
+   * Sends a GET to the fixture.
+   * @param overrides The fields to set.
+   * @returns Returns the response.
+   */
+  function send(overrides: Partial<TransportRequest> = {}): Promise<TransportResponse> {
+    return transport({
+      method: 'GET',
+      url: `${origin}/`,
+      headers: {},
+      body: null,
+      followRedirects: true,
+      maxBodyBytes: 1024,
+      acceptSelfSigned: 'never',
+      proxy: { mode: 'none', address: '', bypass: '' },
+      signal: new AbortController().signal,
+      ...overrides,
+    });
+  }
+
+  beforeAll(async () => {
+    pki = makeTestPki(openssl);
+    // The server asks for a certificate signed by the test authority, and refuses a connection without.
+    server = createHttpsServer(
+      {
+        cert: pkiFile(pki.serverCert),
+        key: pkiFile(pki.serverKey),
+        ca: pkiFile(pki.ca),
+        requestCert: true,
+        rejectUnauthorized: true,
+      },
+      (request: IncomingMessage, response: ServerResponse): void => {
+        const peer: string = String((request.socket as TLSSocket).getPeerCertificate().subject?.CN);
+        response.end(`hello ${peer}`);
+      },
+    );
+    await new Promise<void>((resolve: () => void): void => {
+      server.listen(0, '127.0.0.1', resolve);
+    });
+    origin = `https://localhost:${(server.address() as AddressInfo).port}`;
+  });
+
+  afterAll(async () => {
+    await new Promise<void>((resolve: () => void): void => {
+      server.close((): void => resolve());
+    });
+    rmSync(pki.folder, { recursive: true, force: true });
+  });
+
+  it('withTheCertificateAndTheAuthority_isAnswered', async () => {
+    const answer: TransportResponse = await send({
+      tls: {
+        clientCertificates: [
+          {
+            id: 'c',
+            host: 'localhost',
+            format: 'pem',
+            certPath: pki.clientCert,
+            keyPath: pki.clientKey,
+          },
+        ],
+        caPaths: [pki.ca],
+      },
+    });
+
+    expect(answer.status).toBe(200);
+    expect(answer.unverified).toBe(false);
+    expect(new TextDecoder().decode(answer.body)).toBe('hello Studio Test Client');
+  });
+
+  it('withoutTheAuthority_failsToVerifyTheServer', async () => {
+    await expect(send()).rejects.toThrow(/certificate/i);
+  });
+
+  it('withTheAuthorityButNoCertificate_isRefusedByTheServer', async () => {
+    await expect(send({ tls: { clientCertificates: [], caPaths: [pki.ca] } })).rejects.toThrow();
+  });
+
+  it('withVerificationOff_reachesTheServerWithoutTheAuthority', async () => {
+    const answer: TransportResponse = await send({
+      verifyTls: false,
+      tls: {
+        clientCertificates: [
+          {
+            id: 'c',
+            host: 'localhost',
+            format: 'pem',
+            certPath: pki.clientCert,
+            keyPath: pki.clientKey,
+          },
+        ],
+        caPaths: [],
+      },
+    });
+
+    expect(answer.status).toBe(200);
+    expect(answer.unverified).toBe(true);
   });
 });

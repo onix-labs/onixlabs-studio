@@ -2,7 +2,10 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { ApiClientChannel } from '@shared/api/api-client-channels';
 import { HttpOutcome, ResolvedHttpRequest } from '@shared/api/api-client-types';
 import { ContributionListener, ContributionLogger, InvokeHandler } from '../main-contribution';
+import { ApiPassphraseStatus } from '@shared/api/api-client-channels';
 import { ApiClientContribution } from './api-client.contribution';
+import { ApiPassphrases, SecretStorage } from './api-client-passphrases';
+import { PassphraseNeededError } from './api-client-tls';
 import { TransportRequest, TransportResponse } from './api-client-transport';
 
 /**
@@ -19,6 +22,7 @@ function answer(values: Partial<TransportResponse> = {}): TransportResponse {
     finalUrl: 'https://api.test/thing',
     redirected: false,
     firstByteMs: 1,
+    unverified: false,
     ...values,
   };
 }
@@ -81,17 +85,22 @@ class FakeContext {
   }
 
   /**
-   * Swallows the contribution's logging.
+   * Holds everything the contribution logged, as text.
+   */
+  public readonly logged: string[] = [];
+
+  /**
+   * Records the contribution's logging.
    */
   public readonly log: ContributionLogger = {
-    error: (): void => {
-      // Swallowed.
+    error: (...args: unknown[]): void => {
+      this.logged.push(JSON.stringify(args));
     },
-    warn: (): void => {
-      // Swallowed.
+    warn: (...args: unknown[]): void => {
+      this.logged.push(JSON.stringify(args));
     },
-    info: (): void => {
-      // Swallowed.
+    info: (...args: unknown[]): void => {
+      this.logged.push(JSON.stringify(args));
     },
   };
 }
@@ -116,6 +125,7 @@ describe('ApiClientContribution', () => {
   let context: FakeContext;
   let transport: (request: TransportRequest) => Promise<TransportResponse>;
   let sent: TransportRequest | undefined;
+  let passphrases: ApiPassphrases;
 
   /**
    * Sends a request through the registered handler.
@@ -128,11 +138,30 @@ describe('ApiClientContribution', () => {
   beforeEach(() => {
     sent = undefined;
     transport = (): Promise<TransportResponse> => Promise.resolve(answer());
+    // No secure storage, so nothing reaches a file.
+    passphrases = new ApiPassphrases(
+      (): Promise<SecretStorage> =>
+        Promise.resolve({
+          isEncryptionAvailable: (): boolean => false,
+          encryptString: (): Buffer => {
+            throw new Error('unavailable');
+          },
+          decryptString: (): string => {
+            throw new Error('unavailable');
+          },
+        }),
+      {
+        read: (): Promise<null> => Promise.resolve(null),
+        write: (): Promise<void> => Promise.reject(new Error('unavailable')),
+        remove: (): Promise<void> => Promise.resolve(),
+      },
+    );
     const contribution: ApiClientContribution = new ApiClientContribution(
       (request: TransportRequest): Promise<TransportResponse> => {
         sent = request;
         return transport(request);
       },
+      passphrases,
     );
     context = new FakeContext();
     contribution.activate(context);
@@ -236,5 +265,77 @@ describe('ApiClientContribution', () => {
       acceptSelfSigned: 'always',
       proxy: { mode: 'custom', address: 'p:1' },
     });
+  });
+
+  it('send_passesTheCertificateCheckRedirectLimitAndTlsThrough', async () => {
+    const tls: NonNullable<ResolvedHttpRequest['tls']> = {
+      clientCertificates: [
+        { id: 'c', host: 'api.test', format: 'pem', certPath: '/c.pem', keyPath: '/c.key' },
+      ],
+      caPaths: ['/ca.pem'],
+    };
+
+    await send(request({ verifyTls: false, maxRedirects: 3, tls }));
+
+    expect(sent).toMatchObject({ verifyTls: false, maxRedirects: 3, tls });
+  });
+
+  it('send_boundsTheRedirectLimit_whateverTheRendererSent', async () => {
+    await send(request({ maxRedirects: 10_000 }));
+    expect(sent?.maxRedirects).toBe(50);
+
+    await send(request({ maxRedirects: 0 }));
+    expect(sent?.maxRedirects).toBe(1);
+
+    await send(request({ maxRedirects: Number.NaN }));
+    expect(sent?.maxRedirects).toBe(50);
+  });
+
+  it('send_whenACertificateWentUnchecked_saysSoOnTheResponse', async () => {
+    transport = (): Promise<TransportResponse> => Promise.resolve(answer({ unverified: true }));
+    expect(await send(request())).toMatchObject({ kind: 'response', unverified: true });
+
+    transport = (): Promise<TransportResponse> => Promise.resolve(answer());
+    expect('unverified' in (await send(request()))).toBe(false);
+  });
+
+  it('send_whenAKeyIsLocked_saysWhichFile_soTheUserCanBeAsked', async () => {
+    transport = (): Promise<TransportResponse> =>
+      Promise.reject(new PassphraseNeededError('/c.key', false));
+
+    expect(await send(request())).toMatchObject({
+      kind: 'failure',
+      passphraseFor: '/c.key',
+      cancelled: false,
+    });
+  });
+
+  it('setPassphrase_keepsIt_withoutLoggingIt', async () => {
+    const set: InvokeHandler = context.handlers.get(ApiClientChannel.SetPassphrase)!;
+    const status: InvokeHandler = context.handlers.get(ApiClientChannel.PassphraseStatus)!;
+
+    expect(await set({} as never, '/c.key', 'hunter2')).toBe('session');
+
+    expect(await passphrases.get('/c.key')).toBe('hunter2');
+    expect((await status({} as never, ['/c.key', '/d.key'])) as ApiPassphraseStatus).toEqual({
+      persistent: false,
+      kept: ['/c.key'],
+    });
+    expect(context.logged.join('\n')).not.toContain('hunter2');
+  });
+
+  it('setPassphrase_forSomethingThatIsNotAFile_isRefused', async () => {
+    const set: InvokeHandler = context.handlers.get(ApiClientChannel.SetPassphrase)!;
+
+    await expect(Promise.resolve(set({} as never, 'relative.key', 'x'))).rejects.toThrow();
+    await expect(Promise.resolve(set({} as never, '/c.key', 7))).rejects.toThrow();
+  });
+
+  it('forgetPassphrase_forgetsIt', async () => {
+    await passphrases.set('/c.key', 'hunter2');
+
+    await context.handlers.get(ApiClientChannel.ForgetPassphrase)!({} as never, '/c.key');
+
+    expect(await passphrases.get('/c.key')).toBeUndefined();
   });
 });

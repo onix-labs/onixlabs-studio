@@ -136,6 +136,14 @@
   color: var(--form-muted-foreground-color);
 }
 
+// Not checking a server's certificate is a choice worth seeing every time it was made.
+.request__unverified {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  color: var(--warning-color, var(--error-color));
+}
+
 .request__toggle {
   margin-inline-start: auto;
   padding: 0.15rem 0.5rem;

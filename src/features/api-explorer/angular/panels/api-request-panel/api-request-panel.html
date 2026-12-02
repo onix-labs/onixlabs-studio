@@ -225,6 +225,27 @@
                     (valueChange)="setRedirectChoice($event)"
                   />
                 </app-setting-row>
+                <app-setting-row
+                  [label]="tlsText.maxRedirects"
+                  [description]="tlsText.maxRedirectsDescription"
+                >
+                  <app-dropdown
+                    [ariaLabel]="tlsText.maxRedirects"
+                    [options]="maxRedirectOptions"
+                    [value]="request.maxRedirects?.toString() ?? ''"
+                    (valueChange)="setMaxRedirectsChoice($event)"
+                  />
+                </app-setting-row>
+                <app-setting-row [label]="tlsText.verify" [description]="tlsText.verifyDescription">
+                  <app-dropdown
+                    [ariaLabel]="tlsText.verify"
+                    [options]="verifyOptions"
+                    [value]="
+                      request.verifyTls === undefined ? '' : request.verifyTls ? 'on' : 'off'
+                    "
+                    (valueChange)="setVerifyChoice($event)"
+                  />
+                </app-setting-row>
               </div>
             }
           }
@@ -267,6 +288,16 @@
               <span class="request__metric">{{ formatSize(response.sizeBytes) }}</span>
               @if (response.redirected) {
                 <span class="request__metric" [title]="response.finalUrl">redirected</span>
+              }
+              @if (response.unverified) {
+                <span
+                  class="request__metric request__unverified"
+                  data-testid="response-unverified"
+                  [title]="tlsText.unverifiedTitle"
+                >
+                  <app-icon [icon]="Icon.WARNING" />
+                  {{ tlsText.unverified }}
+                </span>
               }
               @if (response.truncated) {
                 <span

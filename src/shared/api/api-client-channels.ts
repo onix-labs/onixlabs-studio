@@ -23,4 +23,42 @@ export enum ApiClientChannel {
    * cancelled failure rather than rejecting.
    */
   Cancel = 'api-client:cancel',
+
+  /**
+   * Reports, for some key and PFX files, which have a passphrase kept, and whether one is kept
+   * across launches or only until Studio quits (invoke). Resolves an {@link ApiPassphraseStatus}.
+   */
+  PassphraseStatus = 'api-client:passphrase-status',
+
+  /**
+   * Keeps the passphrase of a key or PFX file (invoke). Resolves where it is kept: `stored`, in the
+   * system's secure storage, or `session`, in memory until Studio quits.
+   */
+  SetPassphrase = 'api-client:set-passphrase',
+
+  /**
+   * Forgets the passphrase of a key or PFX file (invoke).
+   */
+  ForgetPassphrase = 'api-client:forget-passphrase',
+}
+
+/**
+ * Where a passphrase is kept: in the system's secure storage, or in memory until Studio quits.
+ */
+export type ApiPassphraseKeeping = 'stored' | 'session';
+
+/**
+ * What the main process holds of some files' passphrases. Never the passphrases themselves.
+ */
+export interface ApiPassphraseStatus {
+  /**
+   * Gets whether a passphrase is kept across launches; false where the system has no secure storage,
+   * in which case one is asked for at send time and kept until Studio quits.
+   */
+  readonly persistent: boolean;
+
+  /**
+   * Gets the files, of those asked about, that have a passphrase kept.
+   */
+  readonly kept: readonly string[];
 }

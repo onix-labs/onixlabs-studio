@@ -7,6 +7,7 @@ import { encodingLabel, TEXT_ENCODINGS, type TextEncoding } from '@shared/api/te
 import type { RunPresentation } from '@shared/api/studio';
 import { DEFAULT_POLLING_INTERVAL } from '@shared/api/polling-folders';
 import { SYSTEM_BROWSER } from '@shared/api/browsers';
+import type { ApiClientCertificate, ApiFileUse } from '@shared/api/api-client-types';
 import type {
   AiConnection,
   AiPermissionPosture,
@@ -826,6 +827,7 @@ export interface SettingsValues {
 
   readonly 'apiExplorer.requestTimeoutSeconds': number;
   readonly 'apiExplorer.followRedirects': boolean;
+  readonly 'apiExplorer.maxRedirects': number;
   readonly 'apiExplorer.maxResponseMib': number;
   readonly 'apiExplorer.acceptSelfSigned': ApiAcceptSelfSigned;
   readonly 'apiExplorer.proxyMode': ApiProxyMode;
@@ -837,6 +839,9 @@ export interface SettingsValues {
   readonly 'apiExplorer.wrapResponseBody': boolean;
   readonly 'apiExplorer.confirmDelete': boolean;
   readonly 'apiExplorer.sampleContent': boolean;
+  readonly 'apiExplorer.clientCertificates': readonly ApiClientCertificate[];
+  readonly 'apiExplorer.caCertificates': readonly string[];
+  readonly 'apiExplorer.approvedCertificateFiles': readonly ApiFileUse[];
 
   readonly 'plugins.notifyUpdates': boolean;
   readonly 'plugins.showUnsupported': boolean;
@@ -5722,6 +5727,23 @@ export const SETTINGS_REGISTRY: readonly SectionDef[] = [
         default: true,
       },
       {
+        key: 'apiExplorer.maxRedirects',
+        title: $localize`:Setting title, the most redirects one API Explorer request follows:Maximum Redirects`,
+        description: $localize`:Setting description:The most redirects a request follows before it stops. A request's Settings tab can set its own.`,
+        control: {
+          kind: 'select',
+          valueType: 'number',
+          options: [
+            { value: '1', label: '1' },
+            { value: '5', label: '5' },
+            { value: '10', label: '10' },
+            { value: '20', label: '20' },
+            { value: '50', label: '50' },
+          ],
+        },
+        default: 20,
+      },
+      {
         key: 'apiExplorer.maxResponseMib',
         title: 'Maximum Response Size',
         description:
@@ -5836,6 +5858,34 @@ export const SETTINGS_REGISTRY: readonly SectionDef[] = [
           'Start a new workspace with a collection, a request and an environment to try.',
         control: { kind: 'toggle' },
         default: false,
+      },
+    ],
+  },
+  {
+    // Drawn by their own rows: lists of files, chosen in the file dialog.
+    id: 'api-explorer-certificates',
+    label: $localize`:Settings page title, under API Explorer:Certificates`,
+    settings: [
+      {
+        key: 'apiExplorer.clientCertificates',
+        title: $localize`:Setting title, client certificates the API Explorer presents to servers:Client Certificates`,
+        description: $localize`:Setting description:Certificates shown to the servers that ask for one (mutual TLS), by host. A collection's own come first. Passphrases are kept in the system's secure storage, never in Settings.`,
+        control: { kind: 'custom', component: 'api-client-certificates' },
+        default: [],
+      },
+      {
+        key: 'apiExplorer.caCertificates',
+        title: $localize`:Setting title, extra certificate authorities the API Explorer trusts:Certificate Authorities`,
+        description: $localize`:Setting description:PEM files of authorities to trust as well as the usual public ones, such as a company's own. A collection can add its own.`,
+        control: { kind: 'custom', component: 'api-certificate-files' },
+        default: [],
+      },
+      {
+        key: 'apiExplorer.approvedCertificateFiles',
+        title: $localize`:Setting title, certificate files collections have been allowed to use:Allowed Collection Files`,
+        description: $localize`:Setting description:Certificate files you've let a collection use on this computer, and the hosts each may be shown to. Remove one and Studio asks again before a collection uses it that way.`,
+        control: { kind: 'custom', component: 'api-certificate-files' },
+        default: [],
       },
     ],
   },

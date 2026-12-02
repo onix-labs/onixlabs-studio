@@ -1,0 +1,113 @@
+<!-- A collection's own client certificates and authorities, edited in place: every change is written
+     to the workspace at once, as a request's are. -->
+<app-modal
+  [open]="collection() !== null"
+  [width]="40"
+  [frameless]="true"
+  [ariaLabel]="text.collectionLabel"
+  (dismiss)="tls.closeEditor()"
+>
+  <ng-template appModalContent>
+    <div class="api-tls" data-testid="collection-tls">
+      <h2
+        class="api-explorer__dialog-title"
+        i18n="Title of a collection's TLS dialog, naming the collection"
+      >
+        TLS for {{ collection()?.name }}
+      </h2>
+      <p class="api-explorer__dialog-message" i18n="Explains a collection's TLS dialog">
+        Client certificates here are tried before the ones in Settings, and authorities here are
+        trusted as well as those. The collection file keeps only where the files are, never a key or
+        a passphrase.
+      </p>
+
+      <h3 class="api-tls__heading" i18n="Heading of a collection's client certificates">
+        Client Certificates
+      </h3>
+      <app-client-certificate-list
+        [certificates]="collectionTls().clientCertificates"
+        (certificatesChange)="setCertificates($event)"
+      />
+
+      <h3 class="api-tls__heading" i18n="Heading of a collection's certificate authorities">
+        Certificate Authorities
+      </h3>
+      <app-certificate-file-list
+        [paths]="collectionTls().caPaths"
+        [addLabel]="text.addAuthority"
+        [emptyText]="text.noAuthorities"
+        (pathsChange)="setAuthorities($event)"
+        (chosen)="allowAuthority($event)"
+      />
+
+      <app-button-row class="api-explorer__dialog-actions">
+        <app-button variant="solid" [label]="text.done" (click)="tls.closeEditor()" />
+      </app-button-row>
+    </div>
+  </ng-template>
+</app-modal>
+
+<!-- Asked when a send finds a key or PFX file locked and has no passphrase for it, or a wrong one. -->
+<app-modal
+  [open]="tls.question() !== null"
+  [width]="28"
+  [frameless]="true"
+  [ariaLabel]="text.passphraseLabel"
+  (dismiss)="tls.reply(null)"
+>
+  <ng-template appModalContent>
+    <div data-testid="passphrase-question">
+      <h2
+        class="api-explorer__dialog-title"
+        i18n="Title of the dialog asking for a key's passphrase"
+      >
+        Passphrase Needed
+      </h2>
+      @if (tls.question()?.wrong) {
+        <p
+          class="api-explorer__dialog-message"
+          i18n="Shown when the passphrase given for a key was wrong"
+        >
+          That passphrase didn't unlock {{ tls.question()?.path }}. Try again.
+        </p>
+      } @else {
+        <p
+          class="api-explorer__dialog-message"
+          i18n="Shown when a request needs a locked key's passphrase"
+        >
+          {{ tls.question()?.path }} is locked with a passphrase.
+        </p>
+      }
+      <app-password-field
+        class="api-explorer__dialog-field"
+        [label]="text.passphrase"
+        [value]="passphrase()"
+        (valueChange)="passphrase.set($event)"
+      />
+      @if (persistent()) {
+        <p
+          class="api-tls__note"
+          i18n="Says where a passphrase typed in the passphrase dialog is kept"
+        >
+          Studio keeps it in the system's secure storage.
+        </p>
+      } @else {
+        <p
+          class="api-tls__note"
+          i18n="Says where a passphrase is kept on a system without secure storage"
+        >
+          This computer has no secure storage, so Studio keeps it only until it quits.
+        </p>
+      }
+      <app-button-row class="api-explorer__dialog-actions">
+        <app-button
+          variant="solid"
+          [label]="text.use"
+          [disabled]="passphrase() === ''"
+          (click)="unlock()"
+        />
+        <app-button variant="none" [label]="text.cancel" (click)="tls.reply(null)" />
+      </app-button-row>
+    </div>
+  </ng-template>
+</app-modal>

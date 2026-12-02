@@ -9,14 +9,26 @@ import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import type { Socket } from 'node:net';
 import type { Readable } from 'node:stream';
+import type { ConnectionOptions } from 'node:tls';
 import { connect as tlsConnect } from 'node:tls';
 import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib';
-import type { ApiProxy, ApiSelfSignedPolicy } from '@shared/api/api-client-types';
+import type { ApiProxy, ApiSelfSignedPolicy, ResolvedTls } from '@shared/api/api-client-types';
+import {
+  CertificateSource,
+  readCertificateFile,
+  TlsConnectionOptions,
+  TlsMaterial,
+} from './api-client-tls';
 
 /**
- * The most redirects one send follows, the limit browsers and fetch use.
+ * The most redirects one send follows unless it says otherwise, the limit browsers and fetch use.
  */
-const MAX_REDIRECTS: number = 20;
+export const MAX_REDIRECTS: number = 20;
+
+/**
+ * The TLS of a send with no client certificates and no extra authorities.
+ */
+const NO_TLS: ResolvedTls = { clientCertificates: [], caPaths: [] };
 
 /**
  * The statuses that redirect and carry a `Location`.
@@ -79,6 +91,22 @@ export interface TransportRequest {
   readonly acceptSelfSigned: ApiSelfSignedPolicy;
 
   /**
+   * Gets whether every server's certificate is verified (true) or none is (false), whatever
+   * {@link acceptSelfSigned} says, or undefined to go by it.
+   */
+  readonly verifyTls?: boolean;
+
+  /**
+   * Gets the most redirects followed, or undefined for {@link MAX_REDIRECTS}.
+   */
+  readonly maxRedirects?: number;
+
+  /**
+   * Gets the client certificates and extra authorities, or undefined for none.
+   */
+  readonly tls?: ResolvedTls;
+
+  /**
    * Gets how the request reaches its server.
    */
   readonly proxy: ApiProxy;
@@ -137,6 +165,11 @@ export interface TransportResponse {
    * Gets when the headers arrived, as the time since the send began, in milliseconds.
    */
   readonly firstByteMs: number;
+
+  /**
+   * Gets whether any HTTPS hop went without checking the server's certificate.
+   */
+  readonly unverified: boolean;
 }
 
 /**
@@ -261,6 +294,34 @@ function withDefaults(headers: Readonly<Record<string, string>>): OutgoingHttpHe
 }
 
 /**
+ * Determines whether a hop's server must present a certificate that verifies: as the request says,
+ * else as Accept Self-Signed Certificates says of its host.
+ * @param request The request.
+ * @param url The hop's URL.
+ * @returns Returns true when the certificate must verify.
+ */
+export function shouldVerify(
+  request: Pick<TransportRequest, 'acceptSelfSigned' | 'verifyTls'>,
+  url: URL,
+): boolean {
+  if (request.verifyTls !== undefined) {
+    return request.verifyTls;
+  }
+  return (
+    request.acceptSelfSigned === 'never' ||
+    (request.acceptSelfSigned === 'localhost' && !isLocalHost(url.hostname))
+  );
+}
+
+/**
+ * The certificate files a send reads: from disk, by absolute path, with no passphrases kept.
+ */
+const DISK_ONLY: CertificateSource = {
+  read: readCertificateFile,
+  passphrase: (): Promise<string | undefined> => Promise.resolve(undefined),
+};
+
+/**
  * Opens a tunnel to a host through a proxy.
  * @param proxy The proxy, as `host:port`.
  * @param host The host to reach.
@@ -306,7 +367,7 @@ function openTunnel(
  * @param method The method.
  * @param headers The headers.
  * @param body The body.
- * @param verify Whether the server's certificate must verify.
+ * @param tls The TLS options, for an HTTPS hop.
  * @param proxy The proxy to go through, as `host:port`, or null.
  * @param signal Abandons the send.
  * @returns Returns a promise resolving the response.
@@ -316,23 +377,21 @@ async function sendHop(
   method: string,
   headers: OutgoingHttpHeaders,
   body: string | null,
-  verify: boolean,
+  tls: TlsConnectionOptions | null,
   proxy: string | null,
   signal: AbortSignal,
 ): Promise<IncomingMessage> {
-  const secure: boolean = url.protocol === 'https:';
+  const secure: boolean = tls !== null;
   const port: number = Number(url.port) || DEFAULT_PORTS[url.protocol];
   const hostname: string = url.hostname.replace(/^\[|\]$/g, '');
-  const options: RequestOptions & { rejectUnauthorized?: boolean } = {
+  const options: RequestOptions & ConnectionOptions = {
     method,
     headers,
     hostname,
     port,
     path: `${url.pathname}${url.search}`,
+    ...(tls as ConnectionOptions | null),
   };
-  if (secure) {
-    options.rejectUnauthorized = verify;
-  }
   // A listener added below hears nothing of an abort that has already happened, which is what one
   // landing between redirect hops, or before the send began, would be.
   signal.throwIfAborted();
@@ -341,9 +400,9 @@ async function sendHop(
     options.agent = false;
     options.createConnection = (): Socket =>
       tlsConnect({
+        ...(tls as ConnectionOptions),
         socket: tunnel,
         servername: hostname,
-        rejectUnauthorized: verify,
       });
   } else if (proxy !== null) {
     const [proxyHost, proxyPort]: string[] = proxy.split(':');
@@ -446,29 +505,37 @@ function flatHeaders(response: IncomingMessage): Record<string, string> {
 
 /**
  * Builds the transport the API Explorer sends through: Node's own client rather than fetch, because
- * only it can be told per request to accept a certificate or go through a proxy.
+ * only it can be told per request to accept a certificate, show one, or go through a proxy.
  * @param system Asks the system how a URL is reached.
+ * @param certificates Where certificate files and their passphrases come from.
  * @returns Returns the transport.
  */
-export function createApiTransport(system: SystemProxyResolver): ApiTransport {
+export function createApiTransport(
+  system: SystemProxyResolver,
+  certificates: CertificateSource = DISK_ONLY,
+): ApiTransport {
   return async (request: TransportRequest): Promise<TransportResponse> => {
     const started: number = performance.now();
+    const material: TlsMaterial = new TlsMaterial(request.tls ?? NO_TLS, certificates);
+    const maxRedirects: number = request.maxRedirects ?? MAX_REDIRECTS;
     let hop: Pick<TransportRequest, 'method' | 'url' | 'headers' | 'body'> = request;
     let wasRedirected: boolean = false;
+    let unverified: boolean = false;
     for (let hops: number = 0; ; hops += 1) {
       const url: URL = new URL(hop.url);
       if (!WEB_SCHEMES.has(url.protocol)) {
         throw new Error(`Refused to send a request to ${url.protocol}`);
       }
-      const verify: boolean =
-        request.acceptSelfSigned === 'never' ||
-        (request.acceptSelfSigned === 'localhost' && !isLocalHost(url.hostname));
+      const verify: boolean = shouldVerify(request, url);
+      const tls: TlsConnectionOptions | null =
+        url.protocol === 'https:' ? await material.optionsFor(url, verify) : null;
+      unverified ||= tls !== null && !verify;
       const response: IncomingMessage = await sendHop(
         url,
         hop.method,
         withDefaults(hop.headers),
         hop.body,
-        verify,
+        tls,
         await proxyFor(url, request.proxy, system),
         request.signal,
       );
@@ -476,8 +543,8 @@ export function createApiTransport(system: SystemProxyResolver): ApiTransport {
       const location: string | undefined = response.headers.location;
       if (REDIRECT_STATUSES.has(status) && location !== undefined && request.followRedirects) {
         response.resume();
-        if (hops >= MAX_REDIRECTS) {
-          throw new Error(`Stopped after ${MAX_REDIRECTS} redirects`);
+        if (hops >= maxRedirects) {
+          throw new Error(`Stopped after ${maxRedirects} redirects`);
         }
         hop = redirected(hop, status, new URL(location, url).href);
         wasRedirected = true;
@@ -500,6 +567,7 @@ export function createApiTransport(system: SystemProxyResolver): ApiTransport {
         finalUrl: hop.url,
         redirected: wasRedirected,
         firstByteMs,
+        unverified,
       };
     }
   };
