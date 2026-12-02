@@ -1,0 +1,26 @@
+<div class="files">
+  @if (paths().length) {
+    <ul class="files__list">
+      @for (path of paths(); track path) {
+        <li class="files__item">
+          <span class="files__path" [title]="path" data-testid="certificate-file">{{ path }}</span>
+          <app-button
+            variant="none"
+            size="small"
+            [icon]="Icon.CLOSE"
+            [ariaLabel]="removeLabel(path)"
+            (click)="remove(path)"
+          />
+        </li>
+      }
+    </ul>
+  } @else if (emptyText()) {
+    <p class="files__empty">{{ emptyText() }}</p>
+  }
+
+  @if (addLabel()) {
+    <div class="files__actions">
+      <app-button variant="ghost" [icon]="Icon.PLUS" [label]="addLabel()" (click)="add()" />
+    </div>
+  }
+</div>

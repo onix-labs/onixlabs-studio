@@ -1,8 +1,87 @@
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import type { IpcMainEvent, IpcMainInvokeEvent } from 'electron';
-import { ApiClientChannel } from '@shared/api/api-client-channels';
+import {
+  ApiClientChannel,
+  ApiPassphraseKeeping,
+  ApiPassphraseStatus,
+} from '@shared/api/api-client-channels';
 import { HttpFailure, HttpOutcome, ResolvedHttpRequest } from '@shared/api/api-client-types';
+import { isAbsoluteFilePath } from '@shared/api/api-tls';
 import { ContributionContext, MainContribution } from '../main-contribution';
+import { ApiPassphrases, SecretFile, SecretStorage } from './api-client-passphrases';
+import { PassphraseNeededError, readCertificateFile } from './api-client-tls';
 import { ApiTransport, createApiTransport, TransportResponse } from './api-client-transport';
+
+/**
+ * The file in the profile the encrypted passphrases are kept in.
+ */
+const PASSPHRASE_FILE: string = 'api-client-passphrases.bin';
+
+/**
+ * The longest passphrase accepted, bounding what the renderer can hand over.
+ */
+const MAX_PASSPHRASE_LENGTH: number = 1024;
+
+/**
+ * The longest path accepted.
+ */
+const MAX_PATH_LENGTH: number = 1024;
+
+/**
+ * The most files one status question may ask about.
+ */
+const MAX_STATUS_PATHS: number = 200;
+
+/**
+ * Determines whether a value names a key or PFX file: an absolute path of a sensible length.
+ * @param value The value.
+ * @returns Returns true when it is one.
+ */
+function isSecretPath(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= MAX_PATH_LENGTH && isAbsoluteFilePath(value);
+}
+
+/**
+ * Builds the passphrase store over Electron's secure storage and a file in the profile, both reached
+ * only when first needed so the contribution can be built before the application is ready.
+ * @returns Returns the store.
+ */
+function electronPassphrases(): ApiPassphrases {
+  const path: () => Promise<string> = async (): Promise<string> => {
+    const { app } = await import('electron');
+    return join(app.getPath('userData'), PASSPHRASE_FILE);
+  };
+  const file: SecretFile = {
+    read: async (): Promise<Buffer | null> => {
+      try {
+        return await readFile(await path());
+      } catch {
+        return null;
+      }
+    },
+    write: async (data: Buffer): Promise<void> => {
+      const target: string = await path();
+      await mkdir(dirname(target), { recursive: true });
+      await writeFile(target, data, { mode: 0o600 });
+    },
+    remove: async (): Promise<void> => {
+      await rm(await path(), { force: true });
+    },
+  };
+  return new ApiPassphrases(async (): Promise<SecretStorage> => {
+    const { safeStorage } = await import('electron');
+    return {
+      // A Linux desktop without a keyring encrypts with a password built into Chromium, which keeps
+      // nothing from anyone who can read the profile: that counts as no secure storage at all.
+      isEncryptionAvailable: (): boolean =>
+        safeStorage.isEncryptionAvailable() &&
+        !(process.platform === 'linux' && safeStorage.getSelectedStorageBackend() === 'basic_text'),
+      encryptString: (plaintext: string): Buffer => safeStorage.encryptString(plaintext),
+      decryptString: (encrypted: Buffer): string => safeStorage.decryptString(encrypted),
+    };
+  }, file);
+}
 
 /**
  * The largest response body read into memory unless a request says otherwise, in bytes. A request that
@@ -43,17 +122,36 @@ export class ApiClientContribution implements MainContribution {
   private readonly inFlight: Map<string, AbortController> = new Map<string, AbortController>();
 
   /**
-   * Initializes a new instance of the {@link ApiClientContribution} class.
-   * @param transport Sends a request and reads its response.
+   * Holds the passphrases of client certificates' keys and PFX files.
    */
-  public constructor(
-    private readonly transport: ApiTransport = createApiTransport(
-      async (url: string): Promise<string> => {
-        const { session } = await import('electron');
-        return session.defaultSession.resolveProxy(url);
-      },
-    ),
-  ) {}
+  private readonly passphrases: ApiPassphrases;
+
+  /**
+   * Holds what sends a request and reads its response.
+   */
+  private readonly transport: ApiTransport;
+
+  /**
+   * Initializes a new instance of the {@link ApiClientContribution} class.
+   * @param transport Sends a request and reads its response; by default Node's client, reading
+   * certificate files from disk and their passphrases from {@link passphrases}.
+   * @param passphrases Keeps the passphrases; by default in the system's secure storage.
+   */
+  public constructor(transport?: ApiTransport, passphrases?: ApiPassphrases) {
+    this.passphrases = passphrases ?? electronPassphrases();
+    this.transport =
+      transport ??
+      createApiTransport(
+        async (url: string): Promise<string> => {
+          const { session } = await import('electron');
+          return session.defaultSession.resolveProxy(url);
+        },
+        {
+          read: readCertificateFile,
+          passphrase: (path: string): Promise<string | undefined> => this.passphrases.get(path),
+        },
+      );
+  }
 
   /**
    * Wires the send and cancel channels.
@@ -71,6 +169,49 @@ export class ApiClientContribution implements MainContribution {
       this.inFlight.get(id)?.abort();
       context.log.info('Cancelled request', { id });
     });
+
+    context.handle(
+      ApiClientChannel.PassphraseStatus,
+      async (_event: IpcMainInvokeEvent, ...args: unknown[]): Promise<ApiPassphraseStatus> => {
+        const paths: readonly string[] = Array.isArray(args[0])
+          ? args[0].filter(isSecretPath).slice(0, MAX_STATUS_PATHS)
+          : [];
+        return {
+          persistent: await this.passphrases.persistent(),
+          kept: await this.passphrases.kept(paths),
+        };
+      },
+    );
+
+    context.handle(
+      ApiClientChannel.SetPassphrase,
+      async (_event: IpcMainInvokeEvent, ...args: unknown[]): Promise<ApiPassphraseKeeping> => {
+        const [path, passphrase]: unknown[] = args;
+        if (
+          !isSecretPath(path) ||
+          typeof passphrase !== 'string' ||
+          passphrase.length > MAX_PASSPHRASE_LENGTH
+        ) {
+          throw new Error('Not a passphrase for a file');
+        }
+        const keeping: ApiPassphraseKeeping = await this.passphrases.set(path, passphrase);
+        // The file it unlocks, and where it went; never the passphrase.
+        context.log.info('Kept a passphrase', { path, keeping });
+        return keeping;
+      },
+    );
+
+    context.handle(
+      ApiClientChannel.ForgetPassphrase,
+      async (_event: IpcMainInvokeEvent, ...args: unknown[]): Promise<void> => {
+        const path: unknown = args[0];
+        if (!isSecretPath(path)) {
+          throw new Error('Not a file');
+        }
+        await this.passphrases.forget(path);
+        context.log.info('Forgot a passphrase', { path });
+      },
+    );
 
     context.log.info('API client engine ready');
   }
@@ -121,6 +262,9 @@ export class ApiClientContribution implements MainContribution {
         followRedirects: request.followRedirects,
         maxBodyBytes: request.maxBodyBytes ?? MAX_BODY_BYTES,
         acceptSelfSigned: request.acceptSelfSigned ?? 'never',
+        ...(request.verifyTls === undefined ? {} : { verifyTls: request.verifyTls }),
+        ...(request.maxRedirects === undefined ? {} : { maxRedirects: request.maxRedirects }),
+        ...(request.tls === undefined ? {} : { tls: request.tls }),
         proxy: request.proxy ?? { mode: 'none', address: '', bypass: '' },
         signal: controller.signal,
       });
@@ -169,7 +313,14 @@ export class ApiClientContribution implements MainContribution {
     } else {
       context.log.warn('Request failed', { url: request.url, message });
     }
-    return { kind: 'failure', id: request.id, message, cancelled: aborted, durationMs };
+    return {
+      kind: 'failure',
+      id: request.id,
+      message,
+      cancelled: aborted,
+      durationMs,
+      ...(error instanceof PassphraseNeededError ? { passphraseFor: error.path } : {}),
+    };
   }
 
   /**

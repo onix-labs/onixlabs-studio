@@ -1,0 +1,32 @@
+<app-setting-row
+  [label]="clientDefinition?.title ?? ''"
+  [description]="clientDefinition?.description ?? ''"
+/>
+<app-client-certificate-list
+  class="api-certificates__list"
+  [certificates]="certificates()"
+  (certificatesChange)="setCertificates($event)"
+/>
+
+<app-setting-row
+  [label]="authorityDefinition?.title ?? ''"
+  [description]="authorityDefinition?.description ?? ''"
+/>
+<app-certificate-file-list
+  class="api-certificates__list"
+  [paths]="authorities()"
+  [addLabel]="addAuthorityLabel"
+  [emptyText]="noAuthorities"
+  (pathsChange)="setAuthorities($event)"
+/>
+
+<app-setting-row
+  [label]="approvedDefinition?.title ?? ''"
+  [description]="approvedDefinition?.description ?? ''"
+/>
+<app-certificate-file-list
+  class="api-certificates__list"
+  [paths]="approved()"
+  [emptyText]="noApproved"
+  (pathsChange)="setApproved($event)"
+/>

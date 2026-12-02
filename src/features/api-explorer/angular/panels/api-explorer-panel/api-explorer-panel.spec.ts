@@ -266,11 +266,11 @@ describe('ApiExplorerPanel', () => {
       expect(component.contextMenuFor(rowFor('Environments'))).toEqual([]);
     });
 
-    it('contextMenuFor_aCollection_offersNewRequestRenameAndDelete', () => {
+    it('contextMenuFor_aCollection_offersNewRequestRenameTlsAndDelete', () => {
       const collection: ApiFolder = workspace.addCollection('Orders');
       fixture.detectChanges();
 
-      expect(itemIds(rowFor(collection.name))).toEqual(['new-request', 'rename', 'delete']);
+      expect(itemIds(rowFor(collection.name))).toEqual(['new-request', 'rename', 'tls', 'delete']);
     });
 
     it('contextMenuFor_delete_hasItsChord_onlyWhileDeletingAsksFirst', () => {

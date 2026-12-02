@@ -31,6 +31,83 @@ export const HTTP_METHODS: readonly HttpMethod[] = [
 export type ApiSelfSignedPolicy = 'never' | 'localhost' | 'always';
 
 /**
+ * How a client certificate is stored: a PEM certificate with its key in a second file, or one PKCS#12
+ * (PFX) file holding both.
+ */
+export type ApiCertificateFormat = 'pem' | 'pfx';
+
+/**
+ * A client certificate presented to the servers it names, for mutual TLS. Only where the files are is
+ * kept: never their contents, and never a passphrase, which the main process keeps in the system's
+ * secure storage under the file that needs it.
+ */
+export interface ApiClientCertificate {
+  /**
+   * Gets the stable identifier of the entry, so an editor can track it across edits.
+   */
+  readonly id: string;
+
+  /**
+   * Gets the host it is presented to: a name, an address, `*.example.com` for the names under a
+   * domain, or `*` for every host.
+   */
+  readonly host: string;
+
+  /**
+   * Gets the port it is presented on, or undefined for any.
+   */
+  readonly port?: number;
+
+  /**
+   * Gets how the certificate is stored.
+   */
+  readonly format: ApiCertificateFormat;
+
+  /**
+   * Gets the absolute path of the PEM certificate, or of the PFX file.
+   */
+  readonly certPath: string;
+
+  /**
+   * Gets the absolute path of the PEM private key; empty for a PFX file, which holds its own.
+   */
+  readonly keyPath: string;
+}
+
+/**
+ * A collection's own TLS: client certificates tried before the ones in Settings, and certificate
+ * authorities trusted as well as the ones in Settings.
+ */
+export interface ApiCollectionTls {
+  /**
+   * Gets the collection's client certificates.
+   */
+  readonly clientCertificates: readonly ApiClientCertificate[];
+
+  /**
+   * Gets the absolute paths of the PEM files of the authorities the collection trusts.
+   */
+  readonly caPaths: readonly string[];
+}
+
+/**
+ * The TLS a send carries to the engine: every client certificate that might apply, in the order they
+ * are tried, and the extra authorities to trust. Which certificate is presented is decided per hop,
+ * since a redirect can lead to another host.
+ */
+export interface ResolvedTls {
+  /**
+   * Gets the client certificates, the first matching a hop's host and port being presented.
+   */
+  readonly clientCertificates: readonly ApiClientCertificate[];
+
+  /**
+   * Gets the absolute paths of the PEM files of the authorities trusted besides Node's own.
+   */
+  readonly caPaths: readonly string[];
+}
+
+/**
  * Describes how a request reaches its server: directly, as the system says, or through an address of
  * the user's with a list of hosts that go directly anyway.
  */
@@ -189,6 +266,17 @@ export interface ApiRequest {
    * Gets whether this request follows redirects, or undefined for the setting's answer.
    */
   readonly followRedirects?: boolean;
+
+  /**
+   * Gets the most redirects this request follows, or undefined for the setting's.
+   */
+  readonly maxRedirects?: number;
+
+  /**
+   * Gets whether this request verifies the server's certificate, or undefined for what Accept
+   * Self-Signed Certificates says.
+   */
+  readonly verifyTls?: boolean;
 }
 
 /**
@@ -210,6 +298,11 @@ export interface ApiFolder {
    * Gets the display name of the folder.
    */
   readonly name: string;
+
+  /**
+   * Gets a collection's own TLS, or undefined for only what Settings says. Folders have none.
+   */
+  readonly tls?: ApiCollectionTls;
 }
 
 /**
@@ -290,9 +383,10 @@ export interface ApiDocument {
 }
 
 /**
- * The schema version this application writes.
+ * The schema version this application writes. Version 2 added a collection's TLS and a request's
+ * certificate check and redirect limit, all optional, so a version 1 document reads as it is.
  */
-export const API_DOCUMENT_VERSION: number = 1;
+export const API_DOCUMENT_VERSION: number = 2;
 
 /**
  * Determines whether a file name is an API document by its suffix. Name-based, so routing an opened
@@ -361,6 +455,22 @@ export interface ResolvedHttpRequest {
    * Gets how the request reaches its server, or undefined to go directly.
    */
   readonly proxy?: ApiProxy;
+
+  /**
+   * Gets the most redirects followed, or undefined for the engine's own limit.
+   */
+  readonly maxRedirects?: number;
+
+  /**
+   * Gets whether the server's certificate is verified whoever it is, or undefined for what
+   * {@link acceptSelfSigned} says of its host.
+   */
+  readonly verifyTls?: boolean;
+
+  /**
+   * Gets the client certificates and extra authorities, or undefined for none.
+   */
+  readonly tls?: ResolvedTls;
 }
 
 /**
@@ -478,6 +588,12 @@ export interface HttpFailure {
    * Gets the milliseconds spent before the attempt ended.
    */
   readonly durationMs: number;
+
+  /**
+   * Gets the file whose passphrase was missing or wrong, when that is why, so the user can be asked
+   * for it and the request sent again.
+   */
+  readonly passphraseFor?: string;
 }
 
 /**

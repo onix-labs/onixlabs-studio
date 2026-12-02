@@ -1,0 +1,109 @@
+<div class="certs">
+  @for (certificate of certificates(); track certificate.id) {
+    <div class="certs__item" data-testid="client-certificate">
+      <div class="certs__line">
+        <app-text-field
+          class="certs__host"
+          [value]="certificate.host"
+          [placeholder]="text.hostPlaceholder"
+          [ariaLabel]="text.host"
+          (valueChange)="setHost(certificate, $event)"
+        />
+        <app-text-field
+          class="certs__port"
+          [value]="certificate.port?.toString() ?? ''"
+          [placeholder]="text.portPlaceholder"
+          [ariaLabel]="text.port"
+          (valueChange)="setPort(certificate, $event)"
+        />
+        <app-dropdown
+          class="certs__format"
+          [options]="formatOptions"
+          [value]="certificate.format"
+          [ariaLabel]="text.format"
+          (valueChange)="setFormat(certificate, $event)"
+        />
+        <app-button
+          variant="none"
+          size="small"
+          [icon]="Icon.CLOSE"
+          [ariaLabel]="text.remove"
+          (click)="remove(certificate)"
+        />
+      </div>
+
+      <div class="certs__line">
+        <app-button
+          variant="ghost"
+          size="small"
+          [icon]="Icon.FILE"
+          [label]="certificate.format === 'pfx' ? text.pfx : text.certificate"
+          (click)="choose(certificate, 'cert')"
+        />
+        <span class="certs__path" [title]="certificate.certPath">
+          {{ certificate.certPath || text.none }}
+        </span>
+      </div>
+
+      @if (certificate.format === 'pem') {
+        <div class="certs__line">
+          <app-button
+            variant="ghost"
+            size="small"
+            [icon]="Icon.FILE"
+            [label]="text.key"
+            (click)="choose(certificate, 'key')"
+          />
+          <span class="certs__path" [title]="certificate.keyPath">
+            {{ certificate.keyPath || text.none }}
+          </span>
+        </div>
+      }
+
+      <div class="certs__line">
+        @if (kept(certificate)) {
+          <span
+            class="certs__note"
+            i18n="Shown on a client certificate whose passphrase Studio keeps"
+          >
+            Passphrase saved.
+          </span>
+          <app-button
+            variant="ghost"
+            size="small"
+            [label]="text.forget"
+            (click)="forget(certificate)"
+          />
+        } @else {
+          <app-password-field
+            class="certs__passphrase"
+            [value]="draft(certificate)"
+            [placeholder]="text.passphrase"
+            (valueChange)="setDraft(certificate, $event)"
+          />
+          <app-button
+            variant="ghost"
+            size="small"
+            [label]="text.save"
+            [disabled]="draft(certificate) === ''"
+            (click)="save(certificate)"
+          />
+        }
+      </div>
+    </div>
+  }
+
+  <div class="certs__actions">
+    <app-button variant="ghost" [icon]="Icon.PLUS" [label]="text.add" (click)="add()" />
+  </div>
+
+  @if (!status().persistent) {
+    <p
+      class="certs__note"
+      i18n="Shown on a system without secure storage, such as Linux with no keyring"
+    >
+      This computer has no secure storage, so Studio keeps a passphrase only until it quits, and
+      asks for it when a request needs it.
+    </p>
+  }
+</div>

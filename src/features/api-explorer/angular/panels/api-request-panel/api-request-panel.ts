@@ -241,6 +241,47 @@ export class ApiRequestPanel {
   ];
 
   /**
+   * Gets the choices for whether this request verifies the server's certificate.
+   */
+  protected readonly verifyOptions: readonly DropdownOption[] = [
+    {
+      value: '',
+      label: $localize`:A request's certificate check follows Accept Self-Signed Certificates in Settings:As Settings Say`,
+    },
+    { value: 'on', label: $localize`:A request always verifies the server's certificate:Verify` },
+    {
+      value: 'off',
+      label: $localize`:A request accepts any server certificate without verifying it:Don't Verify`,
+    },
+  ];
+
+  /**
+   * Gets the choices for the most redirects this request follows.
+   */
+  protected readonly maxRedirectOptions: readonly DropdownOption[] = [
+    {
+      value: '',
+      label: $localize`:A request's redirect limit follows Maximum Redirects in Settings:As Settings Say`,
+    },
+    ...['1', '5', '10', '20', '50'].map((count: string): DropdownOption => ({
+      value: count,
+      label: count,
+    })),
+  ];
+
+  /**
+   * Gets the texts of the TLS and redirect-limit rows, marked here because a binding can't be.
+   */
+  protected readonly tlsText: Readonly<
+    Record<'verify' | 'verifyDescription' | 'maxRedirects' | 'maxRedirectsDescription', string>
+  > = {
+    verify: $localize`:Label of a request's setting that says whether the server's certificate is checked:Verify TLS Certificates`,
+    verifyDescription: $localize`:Description of a request's certificate check setting:Whether this request checks the server's certificate.`,
+    maxRedirects: $localize`:Label of a request's setting for the most redirects it follows:Maximum Redirects`,
+    maxRedirectsDescription: $localize`:Description of a request's redirect limit setting:The most redirects this request follows.`,
+  };
+
+  /**
    * Gets whether a long line of the response wraps.
    */
   protected readonly wrapResponse: Signal<boolean> = this.settings.value(
@@ -572,6 +613,22 @@ export class ApiRequestPanel {
    */
   protected setRedirectChoice(value: string): void {
     this.update({ followRedirects: value === '' ? undefined : value === 'follow' });
+  }
+
+  /**
+   * Sets whether this request verifies the server's certificate.
+   * @param value The choice: `on`, `off`, or the empty string for the setting's.
+   */
+  protected setVerifyChoice(value: string): void {
+    this.update({ verifyTls: value === '' ? undefined : value === 'on' });
+  }
+
+  /**
+   * Sets the most redirects this request follows.
+   * @param value The choice: a count, or the empty string for the setting's.
+   */
+  protected setMaxRedirectsChoice(value: string): void {
+    this.update({ maxRedirects: value === '' ? undefined : Number(value) });
   }
 
   /**

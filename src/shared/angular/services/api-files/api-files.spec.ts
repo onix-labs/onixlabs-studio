@@ -1,5 +1,10 @@
 import { TestBed } from '@angular/core/testing';
-import { API_DOCUMENT_KIND, ApiDocument, isApiDocumentName } from '@shared/api/api-client-types';
+import {
+  API_DOCUMENT_KIND,
+  API_DOCUMENT_VERSION,
+  ApiDocument,
+  isApiDocumentName,
+} from '@shared/api/api-client-types';
 import { FileInfo } from '@shared/api/file-channels';
 import { Tab } from '@shared/angular/services/tabs/tab';
 import { Tabs } from '@shared/angular/services/tabs/tabs';
@@ -69,6 +74,29 @@ describe('ApiFiles', () => {
 
   it('parse_whenTheVersionIsNewerThanThisBuild_declinesTheFile', () => {
     expect(apiFiles.parse(documentText({ version: 99 }))).toBeNull();
+    expect(apiFiles.parse(documentText({ version: API_DOCUMENT_VERSION + 1 }))).toBeNull();
+  });
+
+  it('parse_aVersionOneDocument_isReadAtTheCurrentVersion', () => {
+    expect(apiFiles.parse(documentText({ version: 1 }))?.version).toBe(API_DOCUMENT_VERSION);
+  });
+
+  it('parse_aCollectionsTls_keepsOnlyAbsolutePaths', () => {
+    const document: ApiDocument | null = apiFiles.parse(
+      documentText({
+        version: 2,
+        folders: [
+          {
+            id: 'c1',
+            parentId: null,
+            name: 'Orders',
+            tls: { clientCertificates: [], caPaths: ['/ca.pem', 'relative.pem'] },
+          },
+        ],
+      }),
+    );
+
+    expect(document?.folders[0].tls?.caPaths).toEqual(['/ca.pem']);
   });
 
   it('parse_whenACollectionListIsMissing_declinesTheFile', () => {

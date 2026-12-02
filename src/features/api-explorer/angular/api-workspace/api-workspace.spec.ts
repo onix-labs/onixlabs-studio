@@ -1,6 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, MockInstance, vi } from 'vitest';
 import { TestBed } from '@angular/core/testing';
 import {
+  API_DOCUMENT_VERSION,
   ApiDocument,
   ApiEnvironment,
   ApiFolder,
@@ -12,7 +13,9 @@ import {
 import { FileSystem } from '@shared/angular/services/file-system/file-system';
 import { Settings } from '@shared/angular/services/settings/settings';
 import { FileWriteResult } from '@shared/api/file-channels';
+import { ApiCertificates } from '@shared/angular/services/api-certificates/api-certificates';
 import { ApiHttp } from '../api-http/api-http';
+import { ApiTls } from '../api-tls/api-tls';
 import { ApiWorkspace, newField } from './api-workspace';
 
 /**
@@ -75,6 +78,8 @@ describe('ApiWorkspace', () => {
   let written: { path: string; content: string }[];
   let chosenPath: string | null;
   let writeSucceeds: boolean;
+  let allowFiles: boolean;
+  let asked: string[];
 
   beforeEach(() => {
     globalThis.localStorage?.clear();
@@ -82,7 +87,13 @@ describe('ApiWorkspace', () => {
     written = [];
     chosenPath = null;
     writeSucceeds = true;
+    allowFiles = true;
+    asked = [];
     const fileSystem: Partial<FileSystem> = {
+      confirmDestructive: (question: { readonly detail: string }): Promise<boolean> => {
+        asked.push(question.detail);
+        return Promise.resolve(allowFiles);
+      },
       write: (path: string, content: string): Promise<FileWriteResult> => {
         if (writeSucceeds) {
           written.push({ path, content });
@@ -458,7 +469,7 @@ describe('ApiWorkspace', () => {
         unknown
       >;
       expect(document['kind']).toBe('onixlabs.studio.api');
-      expect(document['version']).toBe(1);
+      expect(document['version']).toBe(API_DOCUMENT_VERSION);
       expect(document['folders']).toHaveLength(1);
     });
 
@@ -675,6 +686,158 @@ describe('ApiWorkspace', () => {
       const before: readonly ApiFolder[] = workspace.folders();
       workspace.renameFolder('nope', 'Whatever');
       expect(workspace.folders()).toEqual(before);
+    });
+  });
+
+  describe('TLS', () => {
+    /**
+     * Holds the TLS a collection is given in these tests.
+     */
+    const tls: NonNullable<ApiFolder['tls']> = {
+      clientCertificates: [
+        { id: 'own', host: 'api.test', format: 'pem', certPath: '/own.pem', keyPath: '/own.key' },
+      ],
+      caPaths: ['/own-ca.pem'],
+    };
+
+    /**
+     * A failure saying a key's passphrase is needed.
+     */
+    const locked: HttpOutcome = {
+      kind: 'failure',
+      id: '',
+      message: 'locked',
+      cancelled: false,
+      durationMs: 1,
+      passphraseFor: '/own.key',
+    };
+
+    /**
+     * Adds a request inside a folder of a collection with TLS of its own.
+     * @returns Returns the request.
+     */
+    function requestWithTls(): ApiRequest {
+      const collection: ApiFolder = workspace.addCollection('Secure');
+      workspace.setCollectionTls(collection.id, tls);
+      return workspace.addRequest(collection.id, { url: 'https://api.test/' });
+    }
+
+    it('resolve_triesTheCollectionsCertificatesFirst_andTrustsBothSetsOfAuthorities', () => {
+      const settings: Settings = TestBed.inject(Settings);
+      settings.set('apiExplorer.clientCertificates', [
+        { id: 'general', host: '*', format: 'pfx', certPath: '/all.pfx', keyPath: '' },
+      ]);
+      settings.set('apiExplorer.caCertificates', ['/company-ca.pem']);
+
+      const resolved: ResolvedHttpRequest = workspace.resolve(requestWithTls());
+
+      expect(resolved.tls?.clientCertificates.map((entry) => entry.id)).toEqual(['own', 'general']);
+      expect(resolved.tls?.caPaths).toEqual(['/company-ca.pem', '/own-ca.pem']);
+    });
+
+    it('resolve_aRequestsOwnCheckAndRedirectLimit_winOverTheSettings', () => {
+      TestBed.inject(Settings).set('apiExplorer.maxRedirects', 5);
+      const plain: ApiRequest = request({ url: 'https://api.test' });
+      const own: ApiRequest = request({ url: 'https://api.test' });
+      workspace.updateRequest(own.id, { verifyTls: false, maxRedirects: 1 });
+
+      expect(workspace.resolve(plain)).toMatchObject({ maxRedirects: 5 });
+      expect('verifyTls' in workspace.resolve(plain)).toBe(false);
+      expect(workspace.resolve(workspace.request(own.id)!)).toMatchObject({
+        maxRedirects: 1,
+        verifyTls: false,
+      });
+    });
+
+    it('collectionOf_findsTheCollection_fromAFolderInside', () => {
+      const collection: ApiFolder = workspace.addCollection('Outer');
+      const folders: readonly ApiFolder[] = [
+        ...workspace.folders(),
+        { id: 'inner', parentId: collection.id, name: 'Inner' },
+      ];
+      workspace.load({ ...workspace.toDocument(), folders }, '/x.api.json');
+
+      expect(workspace.collectionOf('inner')?.id).toBe(collection.id);
+      expect(workspace.collectionOf('missing')).toBeUndefined();
+    });
+
+    it('setCollectionTls_withNothingInIt_leavesTheCollectionWithout', () => {
+      const collection: ApiFolder = workspace.addCollection('Plain');
+      workspace.setCollectionTls(collection.id, tls);
+
+      workspace.setCollectionTls(collection.id, { clientCertificates: [], caPaths: [] });
+
+      expect(workspace.collectionOf(collection.id)).not.toHaveProperty('tls');
+    });
+
+    it('send_aCollectionsFiles_areAskedAboutOnce_thenRemembered', async () => {
+      const saved: ApiRequest = requestWithTls();
+
+      await workspace.send(saved.id);
+      await workspace.send(saved.id);
+
+      expect(asked).toHaveLength(1);
+      expect(asked[0]).toContain('/own.key');
+      expect(http.sent).toHaveLength(2);
+      expect(TestBed.inject(ApiCertificates).approved()).toEqual([
+        '/own.pem',
+        '/own.key',
+        '/own-ca.pem',
+      ]);
+    });
+
+    it('send_whenTheFilesAreNotAllowed_sendsNothing', async () => {
+      allowFiles = false;
+      const saved: ApiRequest = requestWithTls();
+
+      const outcome: HttpOutcome | null = await workspace.send(saved.id);
+
+      expect(outcome).toMatchObject({ kind: 'failure', cancelled: false });
+      expect(http.sent).toHaveLength(0);
+      expect(TestBed.inject(ApiCertificates).approved()).toEqual([]);
+    });
+
+    it('send_aLockedKey_asksForItsPassphrase_handsItToMain_andSendsAgain', async () => {
+      const saved: ApiRequest = requestWithTls();
+      vi.spyOn(http, 'send').mockResolvedValueOnce(locked);
+      const ask: MockInstance<ApiTls['ask']> = vi
+        .spyOn(TestBed.inject(ApiTls), 'ask')
+        .mockResolvedValue('hunter2');
+      const keep: MockInstance<ApiCertificates['setPassphrase']> = vi
+        .spyOn(TestBed.inject(ApiCertificates), 'setPassphrase')
+        .mockResolvedValue('stored');
+
+      const outcome: HttpOutcome | null = await workspace.send(saved.id);
+
+      expect(ask).toHaveBeenCalledWith('/own.key', false);
+      expect(keep).toHaveBeenCalledWith('/own.key', 'hunter2');
+      expect(outcome?.kind).toBe('response');
+      expect(JSON.stringify(workspace.history())).not.toContain('hunter2');
+    });
+
+    it('send_aPassphraseThatIsStillWrong_isAskedForAgain_butNotForEver', async () => {
+      const saved: ApiRequest = requestWithTls();
+      vi.spyOn(http, 'send').mockResolvedValue(locked);
+      const ask: MockInstance<ApiTls['ask']> = vi
+        .spyOn(TestBed.inject(ApiTls), 'ask')
+        .mockResolvedValue('wrong');
+      vi.spyOn(TestBed.inject(ApiCertificates), 'setPassphrase').mockResolvedValue('stored');
+
+      const outcome: HttpOutcome | null = await workspace.send(saved.id);
+
+      expect(ask.mock.calls.map((call) => call[1])).toEqual([false, true, true]);
+      expect(outcome).toMatchObject({ kind: 'failure', passphraseFor: '/own.key' });
+    });
+
+    it('send_whenThePassphraseQuestionIsCancelled_reportsWhyItFailed', async () => {
+      const saved: ApiRequest = requestWithTls();
+      const sends: MockInstance<FakeHttp['send']> = vi
+        .spyOn(http, 'send')
+        .mockResolvedValue(locked);
+      vi.spyOn(TestBed.inject(ApiTls), 'ask').mockResolvedValue(null);
+
+      expect(await workspace.send(saved.id)).toMatchObject({ passphraseFor: '/own.key' });
+      expect(sends).toHaveBeenCalledTimes(1);
     });
   });
 });
