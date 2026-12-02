@@ -1,0 +1,207 @@
+import type { ToolSet } from 'ai';
+import {
+  type AgentBoardEntry,
+  type AgentBoardSnapshot,
+  agentBoardKey,
+  type ReportedStage,
+} from '@shared/api/agent-board-channels';
+import { logger } from '@shared/electron/logger';
+import { agentBoards } from '../agent-board/agent-boards';
+import type { AgentBoardPatch, AgentBoardStore } from '../agent-board/agent-board-store';
+import type { AgentHosting, AgentRunContext } from './agent-provider';
+
+/**
+ * The name of the tool that reads the repository's board.
+ */
+export const BOARD_READ: string = 'board_read';
+
+/**
+ * The name of the tool that claims an issue on the board.
+ */
+export const BOARD_CLAIM: string = 'board_claim';
+
+/**
+ * The name of the tool that reports progress on an issue.
+ */
+export const BOARD_UPDATE: string = 'board_update';
+
+/**
+ * The name of the tool that lets an issue go.
+ */
+export const BOARD_RELEASE: string = 'board_release';
+
+/**
+ * Describes what a board tool is told to claim an issue.
+ */
+interface ClaimInput {
+  readonly issue: number;
+  readonly worker: string;
+  readonly branch?: string;
+  readonly note?: string;
+}
+
+/**
+ * Describes what a board tool is told to report progress on an issue.
+ */
+interface UpdateInput {
+  readonly issue: number;
+  readonly stage?: ReportedStage;
+  readonly branch?: string;
+  readonly note?: string;
+  readonly needs_you?: string;
+  readonly clear_needs_you?: boolean;
+}
+
+/**
+ * Builds the agent work board's tools (#1683), wherever a run works in a hosted repository: read the
+ * repository's board, claim an issue, report its progress, and let it go. They write only Studio's own
+ * board, which shows the user the work, so they need no permission; each write is still audited. A
+ * chat-mode run, which may not act, may only read it.
+ *
+ * An agent reports the stages Studio cannot see — In Progress, Testing, Review — and what it needs from
+ * the user. Studio reads the rest from the repository's host: a pull request for the issue's branch, and
+ * whether it merged or the issue closed.
+ * @param context The run context.
+ * @param boards Gets the store of boards.
+ * @returns Returns the tools, or none outside a hosted repository.
+ */
+export async function createBoardTools(
+  context: AgentRunContext,
+  boards: () => AgentBoardStore = agentBoards,
+): Promise<ToolSet> {
+  const hosting: AgentHosting | null = context.hosting ?? null;
+  if (hosting === null) {
+    return {};
+  }
+  const key: string = agentBoardKey(
+    hosting.repository.host,
+    hosting.repository.owner,
+    hosting.repository.name,
+  );
+  const store: AgentBoardStore = boards();
+  const { tool } = await import('ai');
+  const { z } = await import('zod');
+  const issue: ReturnType<typeof z.number> = z
+    .number()
+    .int()
+    .positive()
+    .describe('The issue number.');
+  const stages: [ReportedStage, ...ReportedStage[]] = ['in-progress', 'testing', 'review'];
+  const read: ToolSet = {
+    [BOARD_READ]: tool({
+      description:
+        "Read the repository's agent work board: which issues agents have claimed, who is working each, the stage each reported, and what each waits on the user for.",
+      inputSchema: z.object({}),
+      execute: async (): Promise<string> => describeBoard(await store.read(key)),
+    }),
+  };
+  // A chat-mode run may look, but not act.
+  if (context.mode === 'chat') {
+    return read;
+  }
+  return {
+    ...read,
+    [BOARD_CLAIM]: tool({
+      description:
+        "Claim an issue on the repository's agent work board as you start work on it, so the user sees who is working what. Name yourself as the user should see you (for example 'Agent 2'), and give the branch your work is on when you know it. Claiming puts the issue In Progress.",
+      inputSchema: z.object({
+        issue,
+        worker: z.string().min(1).max(60).describe('The name you go by on the board.'),
+        branch: z.string().min(1).optional().describe('The branch your work is on.'),
+        note: z.string().min(1).optional().describe('What you are about to do, in a sentence.'),
+      }),
+      execute: (args: ClaimInput): Promise<string> =>
+        write(context, store, key, BOARD_CLAIM, args.issue, {
+          stage: 'in-progress',
+          worker: args.worker,
+          ...(args.branch === undefined ? {} : { branch: args.branch }),
+          ...(args.note === undefined ? {} : { note: args.note }),
+        }),
+    }),
+    [BOARD_UPDATE]: tool({
+      description:
+        "Report progress on an issue you claimed on the repository's agent work board. Set stage to testing while you test and to review while the work is being reviewed (the board sees pull requests, merges and closed issues for itself). Give a short note of what you are doing as it changes. Set needs_you to what you need from the user whenever you are waiting on them, and clear it once you are not.",
+      inputSchema: z.object({
+        issue,
+        stage: z.enum(stages).optional().describe('The stage the work is at.'),
+        branch: z.string().min(1).optional().describe('The branch your work is on.'),
+        note: z.string().min(1).optional().describe('What you are doing now, in a sentence.'),
+        needs_you: z
+          .string()
+          .min(1)
+          .optional()
+          .describe('What you are waiting on the user for, in a sentence.'),
+        clear_needs_you: z
+          .boolean()
+          .optional()
+          .describe('True once you are no longer waiting on the user.'),
+      }),
+      execute: (args: UpdateInput): Promise<string> =>
+        write(context, store, key, BOARD_UPDATE, args.issue, {
+          ...(args.stage === undefined ? {} : { stage: args.stage }),
+          ...(args.branch === undefined ? {} : { branch: args.branch }),
+          ...(args.note === undefined ? {} : { note: args.note }),
+          ...(args.needs_you !== undefined
+            ? { needsYou: args.needs_you }
+            : args.clear_needs_you === true
+              ? { needsYou: null }
+              : {}),
+        }),
+    }),
+    [BOARD_RELEASE]: tool({
+      description:
+        "Let an issue go on the repository's agent work board, when you stop working it without finishing — nobody is on it any more. Work that reached a pull request needs no release: the board follows the pull request.",
+      inputSchema: z.object({ issue }),
+      execute: async (args: { issue: number }): Promise<string> => {
+        context.recordAudit(BOARD_RELEASE, `#${args.issue}`, 'policy');
+        const released: boolean = await store.release(key, args.issue);
+        return released ? `Let #${args.issue} go.` : `#${args.issue} was not claimed on the board.`;
+      },
+    }),
+  };
+}
+
+/**
+ * Changes an issue on the board, auditing the change.
+ * @param context The run context.
+ * @param store The store of boards.
+ * @param key The repository's key.
+ * @param name The tool making the change.
+ * @param issue The issue's number.
+ * @param patch The change.
+ * @returns Returns what the tool answers.
+ */
+async function write(
+  context: AgentRunContext,
+  store: AgentBoardStore,
+  key: string,
+  name: string,
+  issue: number,
+  patch: AgentBoardPatch,
+): Promise<string> {
+  context.recordAudit(name, `#${issue}`, 'policy');
+  logger.debug('board-tools', `${name} #${issue}`, patch);
+  const entry: AgentBoardEntry = await store.update(key, issue, patch);
+  return `#${entry.issue} is ${entry.stage} with ${entry.worker}${entry.needsYou === undefined ? '' : `, waiting on the user: ${entry.needsYou}`}.`;
+}
+
+/**
+ * Describes a board to the model.
+ * @param board The board.
+ * @returns Returns the description.
+ */
+function describeBoard(board: AgentBoardSnapshot): string {
+  if (board.entries.length === 0) {
+    return 'Nobody has claimed an issue on the board.';
+  }
+  return board.entries
+    .map((entry: AgentBoardEntry): string =>
+      [
+        `#${entry.issue}: ${entry.stage}, ${entry.worker}`,
+        entry.branch === undefined ? '' : `, on ${entry.branch}`,
+        entry.note === undefined ? '' : `. ${entry.note}`,
+        entry.needsYou === undefined ? '' : ` Waiting on the user: ${entry.needsYou}`,
+      ].join(''),
+    )
+    .join('\n');
+}
