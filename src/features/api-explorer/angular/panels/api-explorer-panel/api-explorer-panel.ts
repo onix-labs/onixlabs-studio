@@ -49,6 +49,7 @@ const ACTION_DUPLICATE: string = 'duplicate';
 const ACTION_DELETE: string = 'delete';
 const ACTION_ACTIVATE: string = 'activate';
 const ACTION_TLS: string = 'tls';
+const ACTION_PROXY: string = 'proxy';
 
 /**
  * A row awaiting a rename or a delete, remembered while its dialog is open.
@@ -412,6 +413,11 @@ export class ApiExplorerPanel {
             label: $localize`:Context menu command that opens a collection's client certificates and authorities:TLS Settings…`,
             icon: Icon.LOCK,
           },
+          {
+            id: ACTION_PROXY,
+            label: $localize`:Context menu command that opens how a collection's requests reach their servers:Proxy Settings…`,
+            icon: Icon.API_PROXY,
+          },
           { id: 'api-menu.sep', label: '', separator: true },
           this.deleteItem(),
         ];
@@ -465,6 +471,9 @@ export class ApiExplorerPanel {
         return;
       case ACTION_TLS:
         this.tls.edit(selection.row.id);
+        return;
+      case ACTION_PROXY:
+        this.tls.editProxy(selection.row.id);
         return;
       case ACTION_RENAME:
         this.renameName.set(data.label);

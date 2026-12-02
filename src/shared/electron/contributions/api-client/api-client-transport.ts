@@ -7,12 +7,29 @@ import type {
 } from 'node:http';
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
-import type { Socket } from 'node:net';
+import { isIP, type Socket } from 'node:net';
 import type { Readable } from 'node:stream';
 import type { ConnectionOptions } from 'node:tls';
 import { connect as tlsConnect } from 'node:tls';
 import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib';
 import type { ApiProxy, ApiSelfSignedPolicy, ResolvedTls } from '@shared/api/api-client-types';
+import { formatProxyAddress, proxyCredentialKey } from '@shared/api/api-proxy';
+import {
+  basicProxyAuthorization,
+  connectToProxy,
+  type HostLookup,
+  isLocalHost,
+  openTunnel,
+  proxyAuthenticationError,
+  type ProxyCredentials,
+  type ProxyRoute,
+  ProxyUnreachableError,
+  type Route,
+  routesFor,
+  socksConnect,
+  type SystemProxyResolver,
+  systemLookup,
+} from './api-client-proxy';
 import {
   CertificateSource,
   readCertificateFile,
@@ -41,15 +58,11 @@ const REDIRECT_STATUSES: ReadonlySet<number> = new Set<number>([301, 302, 303, 3
 const DEFAULT_PORTS: Readonly<Record<string, number>> = { 'http:': 80, 'https:': 443 };
 
 /**
- * Matches an IPv4 loopback address. Whole-address, because `127.example.com` is somebody else's server
- * and being taken for this machine would turn off its certificate check.
- */
-const LOOPBACK_ADDRESS: RegExp = /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/;
-
-/**
  * The schemes a request may go to, by redirect or otherwise.
  */
 const WEB_SCHEMES: ReadonlySet<string> = new Set<string>(['http:', 'https:']);
+
+export { isBypassed, isLocalHost, routesFor, type SystemProxyResolver } from './api-client-proxy';
 
 /**
  * Describes one request as the transport sends it.
@@ -178,70 +191,6 @@ export interface TransportResponse {
 export type ApiTransport = (request: TransportRequest) => Promise<TransportResponse>;
 
 /**
- * Asks the system how a URL is reached, in the PAC format: `DIRECT`, or `PROXY host:port`.
- */
-export type SystemProxyResolver = (url: string) => Promise<string>;
-
-/**
- * Determines whether a host is this machine.
- * @param hostname The URL's host name.
- * @returns Returns true for a loopback name or address.
- */
-export function isLocalHost(hostname: string): boolean {
-  const host: string = hostname.toLowerCase().replace(/^\[|\]$/g, '');
-  return (
-    host === 'localhost' ||
-    host.endsWith('.localhost') ||
-    host === '::1' ||
-    LOOPBACK_ADDRESS.test(host)
-  );
-}
-
-/**
- * Determines whether a host is on a Custom proxy's bypass list: whole names, or `*.` and `.` suffixes.
- * @param hostname The URL's host name.
- * @param bypass The list, separated by commas, semicolons or spaces.
- * @returns Returns true when the host goes direct.
- */
-export function isBypassed(hostname: string, bypass: string): boolean {
-  const host: string = hostname.toLowerCase();
-  return bypass
-    .split(/[\s,;]+/)
-    .map((entry: string): string => entry.trim().toLowerCase())
-    .some((entry: string): boolean => {
-      if (entry.length === 0) {
-        return false;
-      }
-      const suffix: string = entry.replace(/^\*/, '');
-      return suffix.startsWith('.') ? host.endsWith(suffix) : host === entry;
-    });
-}
-
-/**
- * Finds the proxy a URL goes through.
- * @param url The URL.
- * @param proxy The Proxy setting.
- * @param system Asks the system.
- * @returns Returns a promise resolving the proxy as `host:port`, or null to go direct.
- */
-export async function proxyFor(
-  url: URL,
-  proxy: ApiProxy,
-  system: SystemProxyResolver,
-): Promise<string | null> {
-  if (proxy.mode === 'none' || isLocalHost(url.hostname)) {
-    return null;
-  }
-  if (proxy.mode === 'custom') {
-    const address: string = proxy.address.trim().replace(/^https?:\/\//i, '');
-    return address.length === 0 || isBypassed(url.hostname, proxy.bypass) ? null : address;
-  }
-  // PAC answers list what to try in turn. Only a plain HTTP proxy can be spoken here.
-  const first: string = (await system(url.href)).split(';')[0].trim();
-  return first.toUpperCase().startsWith('PROXY ') ? first.slice('PROXY '.length).trim() : null;
-}
-
-/**
  * Finds the request a redirect leads to, following what fetch does: 303 becomes GET, as do 301 and 302
  * from a POST, and credentials stay with the origin they were meant for.
  * @param request The request that redirected.
@@ -322,99 +271,95 @@ const DISK_ONLY: CertificateSource = {
 };
 
 /**
- * Opens a tunnel to a host through a proxy.
- * @param proxy The proxy, as `host:port`.
- * @param host The host to reach.
- * @param port The port to reach.
- * @param signal Abandons the attempt.
- * @returns Returns a promise resolving the tunnelled socket.
+ * Where a send's proxy passwords come from, and how a name is looked up for a SOCKS5 proxy that is
+ * given addresses.
  */
-function openTunnel(
-  proxy: string,
-  host: string,
-  port: number,
-  signal: AbortSignal,
-): Promise<Socket> {
-  const [proxyHost, proxyPort]: string[] = proxy.split(':');
-  return new Promise<Socket>(
-    (resolve: (socket: Socket) => void, reject: (reason: unknown) => void): void => {
-      const connect: ClientRequest = httpRequest({
-        host: proxyHost,
-        port: Number(proxyPort) || DEFAULT_PORTS['http:'],
-        method: 'CONNECT',
-        path: `${host}:${port}`,
-      });
-      signal.addEventListener('abort', (): void => {
-        connect.destroy(signal.reason as Error);
-      });
-      connect.once('connect', (response: IncomingMessage, socket: Socket): void => {
-        if (response.statusCode === 200) {
-          resolve(socket);
-          return;
-        }
-        socket.destroy();
-        reject(new Error(`Proxy ${proxy} refused the tunnel: ${response.statusCode}`));
-      });
-      connect.once('error', reject);
-      connect.end();
-    },
-  );
+export interface ProxyServices {
+  /**
+   * Finds the password kept for a username on a proxy.
+   * @param key The key, from `proxyCredentialKey`.
+   * @returns Returns a promise resolving the password, or undefined for none.
+   */
+  password(key: string): Promise<string | undefined>;
+
+  /**
+   * Looks a host name up.
+   */
+  readonly lookup: HostLookup;
 }
 
 /**
- * Sends one hop of a request, resolving when its headers arrive.
- * @param url The URL.
- * @param method The method.
+ * The proxy services of a send with no passwords kept.
+ */
+const NO_PROXY_PASSWORDS: ProxyServices = {
+  password: (): Promise<string | undefined> => Promise.resolve(undefined),
+  lookup: systemLookup,
+};
+
+/**
+ * One hop of a request, as it goes on the wire.
+ */
+interface Hop {
+  /**
+   * Gets the URL.
+   */
+  readonly url: URL;
+
+  /**
+   * Gets the method.
+   */
+  readonly method: string;
+
+  /**
+   * Gets the headers.
+   */
+  readonly headers: OutgoingHttpHeaders;
+
+  /**
+   * Gets the body, or null for none.
+   */
+  readonly body: string | null;
+}
+
+/**
+ * Takes a `Proxy-Authorization` the user typed out of a request's headers: it is for a proxy, and is
+ * never sent to the server.
  * @param headers The headers.
+ * @returns Returns the headers without it, and its value, or null when there was none.
+ */
+export function withoutProxyAuthorization(headers: OutgoingHttpHeaders): {
+  readonly headers: OutgoingHttpHeaders;
+  readonly typed: string | null;
+} {
+  const kept: OutgoingHttpHeaders = {};
+  let typed: string | null = null;
+  for (const [name, value] of Object.entries(headers)) {
+    if (name.toLowerCase() === 'proxy-authorization') {
+      typed = typeof value === 'string' ? value : null;
+    } else {
+      kept[name] = value;
+    }
+  }
+  return { headers: kept, typed };
+}
+
+/**
+ * Sends a request over whatever connection its options say, resolving when its headers arrive.
+ * @param secure Whether Node's HTTPS client makes the connection, for a direct HTTPS hop.
+ * @param options The request's options.
  * @param body The body.
- * @param tls The TLS options, for an HTTPS hop.
- * @param proxy The proxy to go through, as `host:port`, or null.
  * @param signal Abandons the send.
  * @returns Returns a promise resolving the response.
  */
-async function sendHop(
-  url: URL,
-  method: string,
-  headers: OutgoingHttpHeaders,
+function exchange(
+  secure: boolean,
+  options: RequestOptions & ConnectionOptions,
   body: string | null,
-  tls: TlsConnectionOptions | null,
-  proxy: string | null,
   signal: AbortSignal,
 ): Promise<IncomingMessage> {
-  const secure: boolean = tls !== null;
-  const port: number = Number(url.port) || DEFAULT_PORTS[url.protocol];
-  const hostname: string = url.hostname.replace(/^\[|\]$/g, '');
-  const options: RequestOptions & ConnectionOptions = {
-    method,
-    headers,
-    hostname,
-    port,
-    path: `${url.pathname}${url.search}`,
-    ...(tls as ConnectionOptions | null),
-  };
-  // A listener added below hears nothing of an abort that has already happened, which is what one
-  // landing between redirect hops, or before the send began, would be.
-  signal.throwIfAborted();
-  if (proxy !== null && secure) {
-    const tunnel: Socket = await openTunnel(proxy, hostname, port, signal);
-    options.agent = false;
-    options.createConnection = (): Socket =>
-      tlsConnect({
-        ...(tls as ConnectionOptions),
-        socket: tunnel,
-        servername: hostname,
-      });
-  } else if (proxy !== null) {
-    const [proxyHost, proxyPort]: string[] = proxy.split(':');
-    options.hostname = proxyHost;
-    options.port = Number(proxyPort) || DEFAULT_PORTS['http:'];
-    options.path = url.href;
-    options.headers = { host: url.host, ...headers };
-  }
   return new Promise<IncomingMessage>(
     (resolve: (response: IncomingMessage) => void, reject: (reason: unknown) => void): void => {
-      // Over a tunnel the socket is TLS already, so the request itself is plain HTTP framing.
-      const send: ClientRequest = (secure && proxy === null ? httpsRequest : httpRequest)(options);
+      const send: ClientRequest = (secure ? httpsRequest : httpRequest)(options);
       signal.addEventListener('abort', (): void => {
         send.destroy(signal.reason as Error);
       });
@@ -423,6 +368,116 @@ async function sendHop(
       send.end(body ?? undefined);
     },
   );
+}
+
+/**
+ * Sends one hop of a request, resolving when its headers arrive: directly, through an HTTP or HTTPS
+ * proxy (a CONNECT tunnel for HTTPS, the full address for plain HTTP), or through a SOCKS5 proxy.
+ * TLS to the server is the same whichever way it goes, so a certificate is checked, and a client
+ * certificate shown, only to the server.
+ * @param hop The hop.
+ * @param tls The TLS options for an HTTPS hop, or null.
+ * @param route The proxy to go through, or null to go directly.
+ * @param credentials What the proxy is signed in to with, or null.
+ * @param proxyTls The TLS options for an HTTPS proxy, or null.
+ * @param lookup Looks a name up, for a SOCKS5 proxy given addresses.
+ * @param signal Abandons the send.
+ * @returns Returns a promise resolving the response.
+ */
+async function sendHop(
+  hop: Hop,
+  tls: TlsConnectionOptions | null,
+  route: ProxyRoute | null,
+  credentials: ProxyCredentials | null,
+  proxyTls: TlsConnectionOptions | null,
+  lookup: HostLookup,
+  signal: AbortSignal,
+): Promise<IncomingMessage> {
+  const { url } = hop;
+  const secure: boolean = tls !== null;
+  const port: number = Number(url.port) || DEFAULT_PORTS[url.protocol];
+  const hostname: string = url.hostname.replace(/^\[|\]$/g, '');
+  const stripped: { readonly headers: OutgoingHttpHeaders; readonly typed: string | null } =
+    withoutProxyAuthorization(hop.headers);
+  const options: RequestOptions & ConnectionOptions = {
+    method: hop.method,
+    headers: stripped.headers,
+    hostname,
+    port,
+    // So the Host header leaves out a port the scheme implies, as it does going directly.
+    defaultPort: DEFAULT_PORTS[url.protocol],
+    path: `${url.pathname}${url.search}`,
+    ...(tls as ConnectionOptions | null),
+  };
+  // A listener added below hears nothing of an abort that has already happened, which is what one
+  // landing between redirect hops, or before the send began, would be.
+  signal.throwIfAborted();
+  if (route === null) {
+    return exchange(secure, options, hop.body, signal);
+  }
+  const { endpoint } = route;
+  const label: string = formatProxyAddress(endpoint);
+  const servername: Pick<ConnectionOptions, 'servername'> =
+    isIP(hostname) === 0 ? { servername: hostname } : {};
+  const toServer: (socket: Socket) => Socket = (socket: Socket): Socket =>
+    secure ? tlsConnect({ ...(tls as ConnectionOptions), ...servername, socket }) : socket;
+  const socks: boolean = endpoint.scheme === 'socks5' || endpoint.scheme === 'socks5h';
+  // A password is the proxy's: one the user typed as a header is used only when none is kept.
+  const authorization: string | null = socks
+    ? null
+    : credentials === null
+      ? stripped.typed
+      : basicProxyAuthorization(credentials);
+  const proxySocket: Socket = await connectToProxy(
+    endpoint,
+    endpoint.scheme === 'https' ? (proxyTls ?? { rejectUnauthorized: true }) : null,
+    signal,
+  );
+  const onAbort: () => void = (): void => {
+    proxySocket.destroy(signal.reason as Error);
+  };
+  // An error between handshake reads is seen as the socket closing; it must not go unheard.
+  const onError: () => void = (): void => undefined;
+  signal.addEventListener('abort', onAbort, { once: true });
+  proxySocket.on('error', onError);
+  try {
+    if (socks) {
+      await socksConnect(proxySocket, endpoint, hostname, port, credentials, lookup);
+      const connection: Socket = toServer(proxySocket);
+      options.createConnection = (): Socket => connection;
+    } else if (secure) {
+      const tunnel: Socket = await openTunnel(
+        proxySocket,
+        endpoint,
+        hostname,
+        port,
+        authorization,
+        signal,
+      );
+      const connection: Socket = toServer(tunnel);
+      options.createConnection = (): Socket => connection;
+    } else {
+      options.path = url.href;
+      options.headers = {
+        host: url.host,
+        ...stripped.headers,
+        ...(authorization === null ? {} : { 'proxy-authorization': authorization }),
+      };
+      options.createConnection = (): Socket => proxySocket;
+    }
+  } catch (error: unknown) {
+    proxySocket.destroy();
+    throw signal.aborted ? signal.reason : error;
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+    proxySocket.off('error', onError);
+  }
+  const response: IncomingMessage = await exchange(false, options, hop.body, signal);
+  if (!socks && !secure && response.statusCode === 407) {
+    response.resume();
+    throw proxyAuthenticationError(label, authorization !== null);
+  }
+  return response;
 }
 
 /**
@@ -504,15 +559,90 @@ function flatHeaders(response: IncomingMessage): Record<string, string> {
 }
 
 /**
+ * Finds what a route's proxy is signed in to with: its username and the password kept for it. A
+ * username with no password kept signs in with nothing, so the proxy's answer says a password is
+ * needed rather than that an empty one was wrong.
+ * @param route The route.
+ * @param proxies Where proxy passwords come from.
+ * @returns Returns a promise resolving the credentials, or null for none.
+ */
+async function credentialsFor(
+  route: Route,
+  proxies: ProxyServices,
+): Promise<ProxyCredentials | null> {
+  if (route?.username === undefined) {
+    return null;
+  }
+  const password: string | undefined = await proxies.password(
+    proxyCredentialKey(route.endpoint, route.username),
+  );
+  return password === undefined ? null : { username: route.username, password };
+}
+
+/**
+ * Sends one hop through the first of its routes that can be reached. Only a proxy that can't be
+ * reached at all is passed over for the next: nothing of the request has gone anywhere then.
+ * @param hop The hop.
+ * @param tls The TLS options for an HTTPS hop, or null.
+ * @param routes The routes, in the order they are tried.
+ * @param request The request, for its certificate checks and signal.
+ * @param material The send's certificate files, for an HTTPS proxy's authorities.
+ * @param proxies Where proxy passwords come from.
+ * @returns Returns a promise resolving the response, and whether an HTTPS proxy went unverified.
+ */
+async function sendThrough(
+  hop: Hop,
+  tls: TlsConnectionOptions | null,
+  routes: readonly Route[],
+  request: TransportRequest,
+  material: TlsMaterial,
+  proxies: ProxyServices,
+): Promise<{ readonly response: IncomingMessage; readonly unverified: boolean }> {
+  for (const [index, route] of routes.entries()) {
+    const verifyProxy: boolean =
+      route !== null && route.endpoint.scheme === 'https'
+        ? shouldVerify(request, new URL(formatProxyAddress(route.endpoint)))
+        : true;
+    const proxyTls: TlsConnectionOptions | null =
+      route !== null && route.endpoint.scheme === 'https'
+        ? await material.proxyOptions(verifyProxy)
+        : null;
+    const credentials: ProxyCredentials | null = await credentialsFor(route, proxies);
+    try {
+      return {
+        response: await sendHop(
+          hop,
+          tls,
+          route,
+          credentials,
+          proxyTls,
+          proxies.lookup,
+          request.signal,
+        ),
+        unverified: !verifyProxy,
+      };
+    } catch (error: unknown) {
+      const last: boolean = index === routes.length - 1;
+      if (!(error instanceof ProxyUnreachableError) || last || request.signal.aborted) {
+        throw error;
+      }
+    }
+  }
+  throw new Error('No way to reach the server');
+}
+
+/**
  * Builds the transport the API Explorer sends through: Node's own client rather than fetch, because
  * only it can be told per request to accept a certificate, show one, or go through a proxy.
  * @param system Asks the system how a URL is reached.
  * @param certificates Where certificate files and their passphrases come from.
+ * @param proxies Where proxy passwords come from, and how SOCKS5 looks names up.
  * @returns Returns the transport.
  */
 export function createApiTransport(
   system: SystemProxyResolver,
   certificates: CertificateSource = DISK_ONLY,
+  proxies: ProxyServices = NO_PROXY_PASSWORDS,
 ): ApiTransport {
   return async (request: TransportRequest): Promise<TransportResponse> => {
     const started: number = performance.now();
@@ -530,15 +660,17 @@ export function createApiTransport(
       const tls: TlsConnectionOptions | null =
         url.protocol === 'https:' ? await material.optionsFor(url, verify) : null;
       unverified ||= tls !== null && !verify;
-      const response: IncomingMessage = await sendHop(
-        url,
-        hop.method,
-        withDefaults(hop.headers),
-        hop.body,
-        tls,
-        await proxyFor(url, request.proxy, system),
-        request.signal,
-      );
+      const sent: { readonly response: IncomingMessage; readonly unverified: boolean } =
+        await sendThrough(
+          { url, method: hop.method, headers: withDefaults(hop.headers), body: hop.body },
+          tls,
+          await routesFor(url, request.proxy, system),
+          request,
+          material,
+          proxies,
+        );
+      const response: IncomingMessage = sent.response;
+      unverified ||= sent.unverified;
       const status: number = response.statusCode ?? 0;
       const location: string | undefined = response.headers.location;
       if (REDIRECT_STATUSES.has(status) && location !== undefined && request.followRedirects) {

@@ -126,6 +126,8 @@ describe('ApiClientContribution', () => {
   let transport: (request: TransportRequest) => Promise<TransportResponse>;
   let sent: TransportRequest | undefined;
   let passphrases: ApiPassphrases;
+  let proxyPasswords: ApiPassphrases;
+  let proxyFile: Buffer | null;
 
   /**
    * Sends a request through the registered handler.
@@ -156,12 +158,40 @@ describe('ApiClientContribution', () => {
         remove: (): Promise<void> => Promise.resolve(),
       },
     );
+    // A fake secure storage that does encrypt, so what reaches the file can be checked.
+    proxyFile = null;
+    proxyPasswords = new ApiPassphrases(
+      (): Promise<SecretStorage> =>
+        Promise.resolve({
+          isEncryptionAvailable: (): boolean => true,
+          encryptString: (plaintext: string): Buffer =>
+            Buffer.from(
+              Buffer.from(plaintext, 'utf8').toString('base64').split('').reverse().join(''),
+            ),
+          decryptString: (encrypted: Buffer): string =>
+            Buffer.from(encrypted.toString().split('').reverse().join(''), 'base64').toString(
+              'utf8',
+            ),
+        }),
+      {
+        read: (): Promise<Buffer | null> => Promise.resolve(proxyFile),
+        write: (data: Buffer): Promise<void> => {
+          proxyFile = data;
+          return Promise.resolve();
+        },
+        remove: (): Promise<void> => {
+          proxyFile = null;
+          return Promise.resolve();
+        },
+      },
+    );
     const contribution: ApiClientContribution = new ApiClientContribution(
       (request: TransportRequest): Promise<TransportResponse> => {
         sent = request;
         return transport(request);
       },
       passphrases,
+      proxyPasswords,
     );
     context = new FakeContext();
     contribution.activate(context);
@@ -337,5 +367,59 @@ describe('ApiClientContribution', () => {
     await context.handlers.get(ApiClientChannel.ForgetPassphrase)!({} as never, '/c.key');
 
     expect(await passphrases.get('/c.key')).toBeUndefined();
+  });
+
+  it('setProxyPassword_keepsItEncrypted_withoutLoggingIt', async () => {
+    const set: InvokeHandler = context.handlers.get(ApiClientChannel.SetProxyPassword)!;
+    const status: InvokeHandler = context.handlers.get(ApiClientChannel.ProxyPasswordStatus)!;
+    const key: string = 'socks5://ann@proxy.test:1080';
+
+    expect(await set({} as never, key, 'hunter2')).toBe('stored');
+
+    expect(await proxyPasswords.get(key)).toBe('hunter2');
+    expect(proxyFile).not.toBeNull();
+    expect(proxyFile?.toString('utf8')).not.toContain('hunter2');
+    expect(
+      (await status({} as never, [
+        key,
+        'http://bob@proxy.test:80',
+        'not a key',
+      ])) as ApiPassphraseStatus,
+    ).toEqual({ persistent: true, kept: [key] });
+    expect(context.logged.join('\n')).not.toContain('hunter2');
+    // Apart from the certificate passphrases.
+    expect(await passphrases.get(key)).toBeUndefined();
+  });
+
+  it('setProxyPassword_forSomethingThatIsNotAProxyKey_isRefused', async () => {
+    const set: InvokeHandler = context.handlers.get(ApiClientChannel.SetProxyPassword)!;
+
+    await expect(Promise.resolve(set({} as never, '/c.key', 'x'))).rejects.toThrow();
+    await expect(Promise.resolve(set({} as never, 'ftp://ann@p:1', 'x'))).rejects.toThrow();
+    await expect(
+      Promise.resolve(set({} as never, 'http://ann@p:80', 'x'.repeat(256))),
+    ).rejects.toThrow();
+    await expect(Promise.resolve(set({} as never, 'http://ann@p:80', 7))).rejects.toThrow();
+  });
+
+  it('forgetProxyPassword_forgetsIt', async () => {
+    await proxyPasswords.set('http://ann@p:80', 'hunter2');
+
+    await context.handlers.get(ApiClientChannel.ForgetProxyPassword)!(
+      {} as never,
+      'http://ann@p:80',
+    );
+
+    expect(await proxyPasswords.get('http://ann@p:80')).toBeUndefined();
+    expect(proxyFile).toBeNull();
+  });
+
+  it('send_passesTheProxysUsernameThrough_andNoPassword', async () => {
+    await proxyPasswords.set('http://ann@p:1', 'hunter2');
+
+    await send(request({ proxy: { mode: 'custom', address: 'p:1', bypass: '', username: 'ann' } }));
+
+    expect(sent?.proxy).toEqual({ mode: 'custom', address: 'p:1', bypass: '', username: 'ann' });
+    expect(JSON.stringify(sent)).not.toContain('hunter2');
   });
 });

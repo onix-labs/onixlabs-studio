@@ -1,6 +1,8 @@
 import { TestBed } from '@angular/core/testing';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { ApiClientChannel } from '@shared/api/api-client-channels';
 import { AS_AUTHORITY, type ApiFileUse } from '@shared/api/api-client-types';
+import type { Bridge } from '@shared/api/bridge';
 import type { ConfirmDestructiveRequest } from '@shared/api/file-channels';
 import { FileSystem } from '@shared/angular/services/file-system/file-system';
 import { Settings } from '@shared/angular/services/settings/settings';
@@ -137,5 +139,59 @@ describe('ApiCertificates', () => {
   it('outsideElectron_keepsNoPassphrase_andSaysSo', async () => {
     expect(await certificates.setPassphrase('/a.key', 'secret')).toBeNull();
     expect(await certificates.status(['/a.key'])).toEqual({ persistent: false, kept: [] });
+  });
+
+  it('allow_aCollectionsOwnProxy_isAskedAbout_namingIt', async () => {
+    answer = false;
+
+    expect(await certificates.allow('Shared', [], 0, 'socks5h://ann@p.test:1080')).toBe(false);
+
+    expect(questions).toHaveLength(1);
+    expect(questions[0].message).toContain('connection settings');
+    expect(questions[0].detail).toContain('A proxy sees where every request goes');
+    expect(questions[0].detail).toContain(
+      'Sends its requests through the proxy socks5h://ann@p.test:1080',
+    );
+  });
+
+  it('proxyPasswords_goOneWayToMain_andOnlyTheirStatusComesBack', async () => {
+    const calls: { readonly channel: string; readonly args: readonly unknown[] }[] = [];
+    const bridge: Bridge = {
+      invoke: <T>(channel: string, ...args: unknown[]): Promise<T> => {
+        calls.push({ channel, args });
+        const results: Readonly<Record<string, unknown>> = {
+          [ApiClientChannel.ProxyPasswordStatus]: {
+            persistent: true,
+            kept: ['http://ann@p.test:80'],
+          },
+          [ApiClientChannel.SetProxyPassword]: 'stored',
+        };
+        const result: unknown = results[channel];
+        return Promise.resolve(result as T);
+      },
+      send: (): void => undefined,
+      on: (): (() => void) => (): void => undefined,
+    };
+    (window as unknown as { bridge: Bridge }).bridge = bridge;
+    try {
+      const withBridge: ApiCertificates = TestBed.runInInjectionContext(
+        (): ApiCertificates => new ApiCertificates(),
+      );
+
+      expect(await withBridge.setProxyPassword('http://ann@p.test:80', 'pw')).toBe('stored');
+      expect(await withBridge.proxyPasswordStatus(['http://ann@p.test:80'])).toEqual({
+        persistent: true,
+        kept: ['http://ann@p.test:80'],
+      });
+      await withBridge.forgetProxyPassword('http://ann@p.test:80');
+
+      expect(calls).toEqual([
+        { channel: ApiClientChannel.SetProxyPassword, args: ['http://ann@p.test:80', 'pw'] },
+        { channel: ApiClientChannel.ProxyPasswordStatus, args: [['http://ann@p.test:80']] },
+        { channel: ApiClientChannel.ForgetProxyPassword, args: ['http://ann@p.test:80'] },
+      ]);
+    } finally {
+      delete (window as unknown as { bridge?: unknown }).bridge;
+    }
   });
 });

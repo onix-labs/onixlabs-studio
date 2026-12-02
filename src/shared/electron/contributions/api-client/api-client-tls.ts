@@ -195,6 +195,17 @@ export class TlsMaterial {
   }
 
   /**
+   * Builds the TLS options an HTTPS proxy is reached with: verified against the same authorities as
+   * a server, and never shown a client certificate, which is meant for the server alone.
+   * @param verify Whether the proxy's certificate must verify.
+   * @returns Returns a promise resolving the options.
+   */
+  public async proxyOptions(verify: boolean): Promise<TlsConnectionOptions> {
+    const ca: readonly (string | Buffer)[] | undefined = await this.ca();
+    return { rejectUnauthorized: verify, ...(ca === undefined ? {} : { ca }) };
+  }
+
+  /**
    * Reads the extra authorities, once, adding them to Node's own: an authority of the user's is
    * trusted as well as the public ones, not instead of them.
    * @returns Returns a promise resolving the authorities, or undefined for Node's alone.

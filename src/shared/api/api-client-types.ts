@@ -156,7 +156,8 @@ export interface ApiProxy {
   readonly mode: 'none' | 'system' | 'custom';
 
   /**
-   * Gets the Custom proxy, as `host:port`.
+   * Gets the Custom proxy: `host:port` for an HTTP proxy, or a URL whose scheme says which kind it is
+   * (`http://`, `https://`, `socks5://`, `socks5h://`).
    */
   readonly address: string;
 
@@ -164,7 +165,26 @@ export interface ApiProxy {
    * Gets the hosts that bypass the Custom proxy.
    */
   readonly bypass: string;
+
+  /**
+   * Gets the username the Custom proxy is signed in to with, or undefined for none. Its password is
+   * kept by the main process in the system's secure storage, never here.
+   */
+  readonly username?: string;
 }
+
+/**
+ * How a collection's requests reach their servers, when the collection says: directly, or through a
+ * proxy of its own. A collection that says nothing goes the way Settings says.
+ */
+export type ApiCollectionProxy =
+  | { readonly mode: 'none' }
+  | {
+      readonly mode: 'custom';
+      readonly address: string;
+      readonly bypass: string;
+      readonly username?: string;
+    };
 
 /**
  * One editable name/value row — a query parameter, a header, or a form field. Rows carry their own
@@ -341,6 +361,12 @@ export interface ApiFolder {
    * Gets a collection's own TLS, or undefined for only what Settings says. Folders have none.
    */
   readonly tls?: ApiCollectionTls;
+
+  /**
+   * Gets how a collection's requests reach their servers, or undefined for what Settings says.
+   * Folders have none.
+   */
+  readonly proxy?: ApiCollectionProxy;
 }
 
 /**
@@ -422,7 +448,8 @@ export interface ApiDocument {
 
 /**
  * The schema version this application writes. Version 2 added a collection's TLS and a request's
- * certificate check and redirect limit, all optional, so a version 1 document reads as it is.
+ * certificate check and redirect limit, and a collection's proxy, all optional, so a version 1
+ * document reads as it is.
  */
 export const API_DOCUMENT_VERSION: number = 2;
 

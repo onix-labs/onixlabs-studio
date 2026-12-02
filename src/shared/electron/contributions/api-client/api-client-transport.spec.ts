@@ -13,7 +13,7 @@ import {
   createApiTransport,
   isBypassed,
   isLocalHost,
-  proxyFor,
+  routesFor,
   redirected,
   shouldVerify,
   type ApiTransport,
@@ -64,36 +64,63 @@ describe('isBypassed', () => {
   });
 });
 
-describe('proxyFor', () => {
+describe('routesFor', () => {
   const direct: () => Promise<string> = (): Promise<string> => Promise.resolve('DIRECT');
 
-  it('proxyFor_whenNone_goesDirect', async () => {
+  it('routesFor_whenNone_goesDirect', async () => {
     expect(
-      await proxyFor(
+      await routesFor(
         new URL('https://a.test'),
         { mode: 'none', address: 'p:1', bypass: '' },
         direct,
       ),
-    ).toBeNull();
+    ).toEqual([null]);
   });
 
-  it('proxyFor_whenCustom_usesItsAddressUnlessBypassed', async () => {
+  it('routesFor_whenCustom_usesItsAddressUnlessBypassed', async () => {
     const proxy: ApiProxy = { mode: 'custom', address: 'http://p:1', bypass: 'b.test' };
 
-    expect(await proxyFor(new URL('https://a.test'), proxy, direct)).toBe('p:1');
-    expect(await proxyFor(new URL('https://b.test'), proxy, direct)).toBeNull();
-    expect(await proxyFor(new URL('http://localhost:80'), proxy, direct)).toBeNull();
+    expect(await routesFor(new URL('https://a.test'), proxy, direct)).toEqual([
+      { endpoint: { scheme: 'http', host: 'p', port: 1 } },
+    ]);
+    expect(await routesFor(new URL('https://b.test'), proxy, direct)).toEqual([null]);
+    expect(await routesFor(new URL('http://localhost:80'), proxy, direct)).toEqual([null]);
   });
 
-  it('proxyFor_whenSystem_takesTheFirstAnswer', async () => {
-    const proxy: ApiProxy = { mode: 'system', address: '', bypass: '' };
+  it('routesFor_whenCustom_carriesItsUsername', async () => {
+    const proxy: ApiProxy = {
+      mode: 'custom',
+      address: 'socks5h://p:1080',
+      bypass: '',
+      username: 'ann',
+    };
+
+    expect(await routesFor(new URL('https://a.test'), proxy, direct)).toEqual([
+      { endpoint: { scheme: 'socks5h', host: 'p', port: 1080 }, username: 'ann' },
+    ]);
+  });
+
+  it('routesFor_whenCustomAddressIsNotOne_saysSo', async () => {
+    const proxy: ApiProxy = { mode: 'custom', address: 'http://ann:pw@p:1', bypass: '' };
+
+    await expect(routesFor(new URL('https://a.test'), proxy, direct)).rejects.toThrow(
+      "isn't one Studio can use",
+    );
+  });
+
+  it('routesFor_whenSystem_takesEveryAnswerInOrder_withoutTheCustomUsername', async () => {
+    const proxy: ApiProxy = { mode: 'system', address: '', bypass: '', username: 'ann' };
 
     expect(
-      await proxyFor(new URL('https://a.test'), proxy, (): Promise<string> =>
-        Promise.resolve('PROXY q:8080; DIRECT'),
+      await routesFor(new URL('https://a.test'), proxy, (): Promise<string> =>
+        Promise.resolve('PROXY q:8080; SOCKS5 s:1080; DIRECT'),
       ),
-    ).toBe('q:8080');
-    expect(await proxyFor(new URL('https://a.test'), proxy, direct)).toBeNull();
+    ).toEqual([
+      { endpoint: { scheme: 'http', host: 'q', port: 8080 } },
+      { endpoint: { scheme: 'socks5h', host: 's', port: 1080 } },
+      null,
+    ]);
+    expect(await routesFor(new URL('https://a.test'), proxy, direct)).toEqual([null]);
   });
 });
 

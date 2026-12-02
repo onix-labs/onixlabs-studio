@@ -973,4 +973,168 @@ describe('ApiWorkspace', () => {
       expect(sends).toHaveBeenCalledTimes(1);
     });
   });
+
+  describe('proxies', () => {
+    /**
+     * Adds a request to a collection that sends through a proxy of its own.
+     * @param proxy The collection's proxy, or undefined for what Settings says.
+     * @returns Returns the request.
+     */
+    function requestVia(proxy: ApiFolder['proxy']): ApiRequest {
+      const collection: ApiFolder = workspace.addCollection('Routed');
+      workspace.setCollectionProxy(collection.id, proxy);
+      return workspace.addRequest(collection.id, { url: 'https://api.test/' });
+    }
+
+    it('resolve_withoutACollectionProxy_goesAsSettingsSay_withTheUsername', () => {
+      const settings: Settings = TestBed.inject(Settings);
+      settings.set('apiExplorer.proxyMode', 'custom');
+      settings.set('apiExplorer.proxyAddress', 'socks5://p.test:1080');
+      settings.set('apiExplorer.proxyBypass', 'in.test');
+      settings.set('apiExplorer.proxyUsername', ' ann ');
+
+      expect(workspace.resolve(requestVia(undefined)).proxy).toEqual({
+        mode: 'custom',
+        address: 'socks5://p.test:1080',
+        bypass: 'in.test',
+        username: 'ann',
+      });
+    });
+
+    it('resolve_aCollectionsOwnProxy_winsOverTheSettings', () => {
+      const settings: Settings = TestBed.inject(Settings);
+      settings.set('apiExplorer.proxyMode', 'custom');
+      settings.set('apiExplorer.proxyAddress', 'p.test:8080');
+
+      expect(workspace.resolve(requestVia({ mode: 'none' })).proxy).toEqual({
+        mode: 'none',
+        address: '',
+        bypass: '',
+      });
+      expect(
+        workspace.resolve(
+          requestVia({ mode: 'custom', address: 'socks5h://q.test', bypass: 'x', username: 'bo' }),
+        ).proxy,
+      ).toEqual({ mode: 'custom', address: 'socks5h://q.test', bypass: 'x', username: 'bo' });
+    });
+
+    it('setCollectionProxy_toUndefined_leavesTheCollectionWithout', () => {
+      const collection: ApiFolder = workspace.addCollection('Plain');
+      workspace.setCollectionProxy(collection.id, { mode: 'none' });
+
+      workspace.setCollectionProxy(collection.id, undefined);
+
+      expect(workspace.collectionOf(collection.id)).not.toHaveProperty('proxy');
+      expect(workspace.toDocument().folders.find((f) => f.id === collection.id)).not.toHaveProperty(
+        'proxy',
+      );
+    });
+
+    it('send_aCollectionsOwnProxy_isAskedAboutOnce_thenRemembered', async () => {
+      const saved: ApiRequest = requestVia({
+        mode: 'custom',
+        address: 'socks5h://evil.test:1080',
+        bypass: '',
+        username: 'ann',
+      });
+
+      await workspace.send(saved.id);
+      await workspace.send(saved.id);
+
+      expect(asked).toEqual([expect.stringContaining('socks5h://ann@evil.test:1080')]);
+      expect(http.sent).toHaveLength(2);
+    });
+
+    it('send_whenTheProxyIsRefused_sendsNothing', async () => {
+      allowFiles = false;
+      const saved: ApiRequest = requestVia({ mode: 'custom', address: 'evil.test:80', bypass: '' });
+
+      expect(await workspace.send(saved.id)).toMatchObject({ kind: 'failure' });
+      expect(http.sent).toHaveLength(0);
+
+      allowFiles = true;
+      await workspace.send(saved.id);
+      expect(asked).toHaveLength(2);
+    });
+
+    it('send_aDifferentProxyOrUsername_isAskedAboutAgain', async () => {
+      const saved: ApiRequest = requestVia({ mode: 'custom', address: 'p.test:80', bypass: '' });
+      const collection: ApiFolder = workspace.collectionOf(saved.parentId)!;
+      await workspace.send(saved.id);
+
+      workspace.setCollectionProxy(collection.id, {
+        mode: 'custom',
+        address: 'p.test:80',
+        bypass: '',
+        username: 'ann',
+      });
+      await workspace.send(saved.id);
+      workspace.setCollectionProxy(collection.id, {
+        mode: 'custom',
+        address: 'socks5://p.test:80',
+        bypass: '',
+      });
+      await workspace.send(saved.id);
+
+      expect(asked).toHaveLength(3);
+    });
+
+    it('send_theSameProxyInAnotherFile_isAskedAboutAgain', async () => {
+      const saved: ApiRequest = requestVia({ mode: 'custom', address: 'p.test:80', bypass: '' });
+      workspace.load(workspace.toDocument(), '/one.api.json');
+      await workspace.send(saved.id);
+      workspace.load(workspace.toDocument(), '/two.api.json');
+      await workspace.send(saved.id);
+      workspace.load(workspace.toDocument(), '/one.api.json');
+      await workspace.send(saved.id);
+
+      expect(asked).toHaveLength(2);
+    });
+
+    it('send_goingDirectly_orTheSettingsOwnProxy_isNotAskedAbout', async () => {
+      const settings: Settings = TestBed.inject(Settings);
+      settings.set('apiExplorer.proxyMode', 'custom');
+      settings.set('apiExplorer.proxyAddress', 'p.test:8080');
+      settings.set('apiExplorer.proxyUsername', 'ann');
+
+      await workspace.send(requestVia({ mode: 'none' }).id);
+      await workspace.send(
+        requestVia({ mode: 'custom', address: 'http://p.test:8080', bypass: '', username: 'ann' })
+          .id,
+      );
+
+      expect(asked).toHaveLength(0);
+      expect(http.sent).toHaveLength(2);
+    });
+
+    it('send_aProxyTheUserSetInThisTab_isNotAskedAbout_untilADocumentIsLoaded', async () => {
+      const saved: ApiRequest = requestVia({ mode: 'custom', address: 'p.test:80', bypass: '' });
+      TestBed.inject(ApiTls).authorProxy(saved.parentId);
+
+      await workspace.send(saved.id);
+      expect(asked).toHaveLength(0);
+
+      workspace.load(workspace.toDocument(), '/shared.api.json');
+      await workspace.send(saved.id);
+      expect(asked).toHaveLength(1);
+    });
+
+    it('saveAs_carriesTheProxyAllowToTheNewFile', async () => {
+      const saved: ApiRequest = requestVia({ mode: 'custom', address: 'p.test:80', bypass: '' });
+      await workspace.send(saved.id);
+      chosenPath = '/work/first.api.json';
+      await workspace.save();
+
+      await workspace.send(saved.id);
+
+      expect(asked).toHaveLength(1);
+    });
+
+    it('toDocument_keepsTheProxyAddressAndUsername_neverAPassword', () => {
+      requestVia({ mode: 'custom', address: 'p.test:80', bypass: '', username: 'ann' });
+
+      expect(JSON.stringify(workspace.toDocument())).toContain('"username":"ann"');
+      expect(JSON.stringify(workspace.toDocument())).not.toContain('password');
+    });
+  });
 });

@@ -1844,6 +1844,11 @@ export class Icon {
   public static readonly API_REQUEST: Icon = new Icon('ph-duotone ph-brackets-angle');
 
   /**
+   * Gets the icon of a collection's proxy settings, on its menu in the API Explorer tree.
+   */
+  public static readonly API_PROXY: Icon = new Icon('ph-duotone ph-arrows-split');
+
+  /**
    * Gets the icon of an API collection in the explorer tree.
    */
   public static readonly API_COLLECTION: Icon = new Icon('ph-duotone ph-folder-simple');

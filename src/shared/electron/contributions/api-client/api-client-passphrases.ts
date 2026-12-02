@@ -57,6 +57,9 @@ export interface SecretFile {
  *
  * Where the system has no secure storage (a Linux desktop without a keyring) a passphrase is kept in
  * memory only, until Studio quits, and the renderer asks for it again at the next launch.
+ *
+ * Proxy passwords are kept by a second store of this kind, in a file of their own, named by the
+ * proxy and username they sign in with rather than by a file.
  */
 export class ApiPassphrases {
   /**
