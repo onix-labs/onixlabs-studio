@@ -19,45 +19,11 @@
   />
 </app-panel-toolbar>
 
-<ul class="board-list" role="list">
+<!-- The full board's cards, in one column: each names its stage, there being no columns to. -->
+<div class="board-list" role="list">
   @for (card of rows(); track card.issue) {
-    <li class="board-list__row" [class.board-list__row--needs-you]="card.needsYou !== undefined">
-      <div class="board-list__line">
-        <span class="board-list__number">#{{ card.issue }}</span>
-        <span class="board-list__title" [title]="card.title">{{ card.title }}</span>
-        <app-chip class="board-list__stage" [tone]="stageTones[card.stage]">{{
-          stageTitles[card.stage]
-        }}</app-chip>
-      </div>
-      @if (card.needsYou; as reason) {
-        <div class="board-list__needs-you" role="note">
-          <app-icon [icon]="Icon.BELL" />
-          <span>{{ reason }}</span>
-        </div>
-      }
-      @if (card.worker !== undefined || card.pullRequest !== undefined) {
-        <div class="board-list__line board-list__line--detail">
-          @if (card.worker; as worker) {
-            <app-pulse-dot
-              [tone]="worker.running ? 'accent' : 'neutral'"
-              [pulse]="worker.running"
-              [size]="0.45"
-            />
-            <span class="board-list__worker">{{ worker.name }}</span>
-            @if (card.note; as note) {
-              <span class="board-list__note" [title]="note">{{ note }}</span>
-            }
-          }
-          <span class="board-list__spacer"></span>
-          @if (card.pullRequest; as pullRequest) {
-            <app-chip [tone]="checkTones[pullRequest.checks]" [icon]="Icon.GIT_PULL_REQUEST"
-              >#{{ pullRequest.number }}</app-chip
-            >
-          }
-        </div>
-      }
-    </li>
+    <app-agent-board-card role="listitem" [card]="card" [showStage]="true" />
   } @empty {
-    <li class="board-list__empty">Nothing on the board.</li>
+    <p class="board-list__empty">Nothing on the board.</p>
   }
-</ul>
+</div>

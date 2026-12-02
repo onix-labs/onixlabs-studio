@@ -10,7 +10,7 @@ describe('AgentBoardList', () => {
    * @returns Returns the numbers.
    */
   function rows(): readonly string[] {
-    return [...(fixture.nativeElement as HTMLElement).querySelectorAll('.board-list__number')].map(
+    return [...(fixture.nativeElement as HTMLElement).querySelectorAll('.board-card__number')].map(
       (number: Element): string => number.textContent ?? '',
     );
   }
@@ -57,5 +57,13 @@ describe('AgentBoardList', () => {
     press(1);
 
     expect(rows().slice(-2)).toEqual(['#1688', '#1674']);
+  });
+
+  it('cards_nameTheirStage_thereBeingNoColumnsTo', () => {
+    const stages: readonly string[] = [
+      ...(fixture.nativeElement as HTMLElement).querySelectorAll('.board-card__stage'),
+    ].map((stage: Element): string => stage.textContent?.trim() ?? '');
+
+    expect(stages.slice(0, 3)).toEqual(['In Progress', 'Pull Request', 'Open']);
   });
 });

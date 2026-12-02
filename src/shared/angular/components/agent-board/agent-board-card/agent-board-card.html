@@ -15,6 +15,11 @@
   </button>
   <span class="board-card__number">#{{ item.issue }}</span>
   <span class="board-card__title" [title]="item.title">{{ item.title }}</span>
+  @if (showStage()) {
+    <app-chip class="board-card__stage" [tone]="stageTones[item.stage]">{{
+      stageTitles[item.stage]
+    }}</app-chip>
+  }
   <span class="board-card__updated" [title]="'Last moved ' + item.updated + ' ago'">{{
     item.updated
   }}</span>

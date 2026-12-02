@@ -12,7 +12,13 @@ import { AppIcon } from '@shared/angular/components/icon/app-icon';
 import { Chip, ChipTone } from '@shared/angular/components/chip/chip';
 import { PulseDot } from '@shared/angular/components/pulse-dot/pulse-dot';
 import { Icon } from '@shared/angular/icons/icon';
-import { BoardCard, BoardChecks } from '@shared/angular/services/agent-board/agent-board';
+import {
+  BOARD_STAGE_TITLES,
+  BOARD_STAGE_TONES,
+  BoardCard,
+  BoardChecks,
+  BoardStage,
+} from '@shared/angular/services/agent-board/agent-board';
 
 /**
  * The tone each state of a pull request's checks is shown in.
@@ -60,6 +66,22 @@ export class AgentBoardCard {
    * Gets the card.
    */
   public readonly card: InputSignal<BoardCard> = input.required<BoardCard>();
+
+  /**
+   * Gets whether the card names its stage, for a card in a single column rather than in its stage's
+   * (#1684).
+   */
+  public readonly showStage: InputSignal<boolean> = input<boolean>(false);
+
+  /**
+   * Gets the name each stage is shown by, exposed for the template.
+   */
+  protected readonly stageTitles: Readonly<Record<BoardStage, string>> = BOARD_STAGE_TITLES;
+
+  /**
+   * Gets the tone each stage is shown in, exposed for the template.
+   */
+  protected readonly stageTones: Readonly<Record<BoardStage, ChipTone>> = BOARD_STAGE_TONES;
 
   /**
    * Gets the tone the pull request's checks are shown in.

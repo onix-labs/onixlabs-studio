@@ -75,6 +75,10 @@
   text-overflow: ellipsis;
 }
 
+.board-card__stage {
+  flex: none;
+}
+
 .board-card__updated {
   flex: none;
   color: var(--gray-500);

@@ -93,4 +93,14 @@ describe('AgentBoardCard', () => {
     toggle(element);
     expect(element.querySelector('.board-card__details')).toBeNull();
   });
+
+  it('stage_isNamedOnlyWhenAsked', () => {
+    const element: HTMLElement = draw(WAITING);
+    expect(element.querySelector('.board-card__stage')).toBeNull();
+
+    fixture.componentRef.setInput('showStage', true);
+    fixture.detectChanges();
+
+    expect(element.querySelector('.board-card__stage')?.textContent?.trim()).toBe('In Progress');
+  });
 });

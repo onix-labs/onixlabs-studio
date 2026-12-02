@@ -8,29 +8,16 @@ import {
   signal,
   WritableSignal,
 } from '@angular/core';
-import { AppIcon } from '@shared/angular/components/icon/app-icon';
 import { Button } from '@shared/angular/components/forms/button/button';
-import { Chip, ChipTone } from '@shared/angular/components/chip/chip';
 import { PanelToolbar } from '@shared/angular/components/panel-toolbar/panel-toolbar';
-import { PulseDot } from '@shared/angular/components/pulse-dot/pulse-dot';
 import { Icon } from '@shared/angular/icons/icon';
 import {
   Board,
   BOARD_STAGE_TITLES,
-  BOARD_STAGE_TONES,
   BoardCard,
-  BoardChecks,
   BoardStage,
 } from '@shared/angular/services/agent-board/agent-board';
-
-/**
- * The tone each state of a pull request's checks is shown in.
- */
-const CHECK_TONES: Readonly<Record<BoardChecks, ChipTone>> = {
-  pending: 'warning',
-  passing: 'success',
-  failing: 'danger',
-};
+import { AgentBoardCard } from '../agent-board-card/agent-board-card';
 
 /**
  * The order of the stages, the work furthest along last.
@@ -38,13 +25,13 @@ const CHECK_TONES: Readonly<Record<BoardChecks, ChipTone>> = {
 const STAGE_ORDER: readonly BoardStage[] = Object.keys(BOARD_STAGE_TITLES) as BoardStage[];
 
 /**
- * The agent work board condensed to one list (#1684), for the Board tab beside an agent in Mission
- * Control: a row per card, its stage a field on the row rather than a column. The cards waiting on the
- * user come first unless the user sorts by stage alone, and the finished ones can be left out.
+ * The agent work board condensed to one column (#1684), for the Board tab beside an agent in Mission
+ * Control: the full board's cards, each naming its stage, there being no columns to. The cards waiting on
+ * the user come first unless the user sorts by stage alone, and the finished ones can be left out.
  */
 @Component({
   selector: 'app-agent-board-list',
-  imports: [AppIcon, Button, Chip, PanelToolbar, PulseDot],
+  imports: [AgentBoardCard, Button, PanelToolbar],
   templateUrl: './agent-board-list.html',
   styleUrl: './agent-board-list.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -54,21 +41,6 @@ export class AgentBoardList {
    * Gets the icon set, exposed for the template.
    */
   protected readonly Icon: typeof Icon = Icon;
-
-  /**
-   * Gets the name each stage is shown by, exposed for the template.
-   */
-  protected readonly stageTitles: Readonly<Record<BoardStage, string>> = BOARD_STAGE_TITLES;
-
-  /**
-   * Gets the tone each stage is shown in, exposed for the template.
-   */
-  protected readonly stageTones: Readonly<Record<BoardStage, ChipTone>> = BOARD_STAGE_TONES;
-
-  /**
-   * Gets the tone each state of a pull request's checks is shown in, exposed for the template.
-   */
-  protected readonly checkTones: Readonly<Record<BoardChecks, ChipTone>> = CHECK_TONES;
 
   /**
    * Gets the board.
