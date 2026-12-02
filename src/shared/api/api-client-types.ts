@@ -31,6 +31,128 @@ export const HTTP_METHODS: readonly HttpMethod[] = [
 export type ApiSelfSignedPolicy = 'never' | 'localhost' | 'always';
 
 /**
+ * How a client certificate is stored: a PEM certificate with its key in a second file, or one PKCS#12
+ * (PFX) file holding both.
+ */
+export type ApiCertificateFormat = 'pem' | 'pfx';
+
+/**
+ * A client certificate presented to the servers it names, for mutual TLS. Only where the files are is
+ * kept: never their contents, and never a passphrase, which the main process keeps in the system's
+ * secure storage under the file that needs it.
+ */
+export interface ApiClientCertificate {
+  /**
+   * Gets the stable identifier of the entry, so an editor can track it across edits.
+   */
+  readonly id: string;
+
+  /**
+   * Gets the host it is presented to: a name, an address, `*.example.com` for the names under a
+   * domain, or `*` for every host.
+   */
+  readonly host: string;
+
+  /**
+   * Gets the port it is presented on, or undefined for any.
+   */
+  readonly port?: number;
+
+  /**
+   * Gets how the certificate is stored.
+   */
+  readonly format: ApiCertificateFormat;
+
+  /**
+   * Gets the absolute path of the PEM certificate, or of the PFX file.
+   */
+  readonly certPath: string;
+
+  /**
+   * Gets the absolute path of the PEM private key; empty for a PFX file, which holds its own.
+   */
+  readonly keyPath: string;
+}
+
+/**
+ * The host pattern a file is allowed for when it is trusted as an authority rather than shown to a
+ * server as a client certificate.
+ */
+export const AS_AUTHORITY: string = '';
+
+/**
+ * One way a collection may use a file on this machine: a certificate or key shown to the hosts a
+ * pattern covers, or ({@link AS_AUTHORITY}) an authority trusted. An allow is remembered for the pair,
+ * so a collection that pairs an allowed key with another host pattern is asked about again.
+ */
+export interface ApiFileUse {
+  /**
+   * Gets the absolute path of the file.
+   */
+  readonly path: string;
+
+  /**
+   * Gets the host pattern it is shown to, normalised, or {@link AS_AUTHORITY}.
+   */
+  readonly host: string;
+
+  /**
+   * Gets the port it is shown on, or undefined for any.
+   */
+  readonly port?: number;
+}
+
+/**
+ * The fewest redirects a request can be told to follow; not following them is a switch of its own.
+ */
+export const MIN_REDIRECT_LIMIT: number = 1;
+
+/**
+ * The most redirects a request can be told to follow.
+ */
+export const MAX_REDIRECT_LIMIT: number = 50;
+
+/**
+ * A collection's own TLS: client certificates tried before the ones in Settings, and certificate
+ * authorities trusted as well as the ones in Settings.
+ */
+export interface ApiCollectionTls {
+  /**
+   * Gets the collection's client certificates.
+   */
+  readonly clientCertificates: readonly ApiClientCertificate[];
+
+  /**
+   * Gets the absolute paths of the PEM files of the authorities the collection trusts.
+   */
+  readonly caPaths: readonly string[];
+}
+
+/**
+ * The TLS a send carries to the engine: every client certificate that might apply, in the order they
+ * are tried, and the extra authorities to trust. Which certificate is presented is decided per hop,
+ * since a redirect can lead to another host.
+ */
+export interface ResolvedTls {
+  /**
+   * Gets the client certificates, the first matching a hop's host and port being presented.
+   */
+  readonly clientCertificates: readonly ApiClientCertificate[];
+
+  /**
+   * Gets the absolute paths of the PEM files of the authorities trusted besides Node's own.
+   */
+  readonly caPaths: readonly string[];
+
+  /**
+   * Gets the absolute paths of the authorities an HTTPS proxy's certificate is checked against
+   * besides Node's own: Settings' alone, never a collection's, or undefined for none. A collection
+   * file must not be able to vouch for a proxy the user's password is sent to.
+   */
+  readonly proxyCaPaths?: readonly string[];
+}
+
+/**
  * Describes how a request reaches its server: directly, as the system says, or through an address of
  * the user's with a list of hosts that go directly anyway.
  */
@@ -41,7 +163,8 @@ export interface ApiProxy {
   readonly mode: 'none' | 'system' | 'custom';
 
   /**
-   * Gets the Custom proxy, as `host:port`.
+   * Gets the Custom proxy: `host:port` for an HTTP proxy, or a URL whose scheme says which kind it is
+   * (`http://`, `https://`, `socks5://`, `socks5h://`).
    */
   readonly address: string;
 
@@ -49,7 +172,26 @@ export interface ApiProxy {
    * Gets the hosts that bypass the Custom proxy.
    */
   readonly bypass: string;
+
+  /**
+   * Gets the username the Custom proxy is signed in to with, or undefined for none. Its password is
+   * kept by the main process in the system's secure storage, never here.
+   */
+  readonly username?: string;
 }
+
+/**
+ * How a collection's requests reach their servers, when the collection says: directly, or through a
+ * proxy of its own. A collection that says nothing goes the way Settings says.
+ */
+export type ApiCollectionProxy =
+  | { readonly mode: 'none' }
+  | {
+      readonly mode: 'custom';
+      readonly address: string;
+      readonly bypass: string;
+      readonly username?: string;
+    };
 
 /**
  * One editable name/value row — a query parameter, a header, or a form field. Rows carry their own
@@ -189,6 +331,23 @@ export interface ApiRequest {
    * Gets whether this request follows redirects, or undefined for the setting's answer.
    */
   readonly followRedirects?: boolean;
+
+  /**
+   * Gets the most redirects this request follows, or undefined for the setting's.
+   */
+  readonly maxRedirects?: number;
+
+  /**
+   * Gets whether this request verifies the server's certificate, or undefined for what Accept
+   * Self-Signed Certificates says.
+   */
+  readonly verifyTls?: boolean;
+
+  /**
+   * Gets whether this request may use HTTP/2 when an HTTPS server offers it, or undefined for what
+   * Allow HTTP/2 says.
+   */
+  readonly allowHttp2?: boolean;
 }
 
 /**
@@ -210,6 +369,17 @@ export interface ApiFolder {
    * Gets the display name of the folder.
    */
   readonly name: string;
+
+  /**
+   * Gets a collection's own TLS, or undefined for only what Settings says. Folders have none.
+   */
+  readonly tls?: ApiCollectionTls;
+
+  /**
+   * Gets how a collection's requests reach their servers, or undefined for what Settings says.
+   * Folders have none.
+   */
+  readonly proxy?: ApiCollectionProxy;
 }
 
 /**
@@ -290,9 +460,11 @@ export interface ApiDocument {
 }
 
 /**
- * The schema version this application writes.
+ * The schema version this application writes. Version 2 added a collection's TLS and a request's
+ * certificate check and redirect limit, and a collection's proxy, all optional, so a version 1
+ * document reads as it is.
  */
-export const API_DOCUMENT_VERSION: number = 1;
+export const API_DOCUMENT_VERSION: number = 2;
 
 /**
  * Determines whether a file name is an API document by its suffix. Name-based, so routing an opened
@@ -361,6 +533,27 @@ export interface ResolvedHttpRequest {
    * Gets how the request reaches its server, or undefined to go directly.
    */
   readonly proxy?: ApiProxy;
+
+  /**
+   * Gets the most redirects followed, or undefined for the engine's own limit.
+   */
+  readonly maxRedirects?: number;
+
+  /**
+   * Gets whether the server's certificate is verified whoever it is, or undefined for what
+   * {@link acceptSelfSigned} says of its host.
+   */
+  readonly verifyTls?: boolean;
+
+  /**
+   * Gets the client certificates and extra authorities, or undefined for none.
+   */
+  readonly tls?: ResolvedTls;
+
+  /**
+   * Gets whether HTTP/2 is used when an HTTPS server offers it by ALPN, or undefined to allow it.
+   */
+  readonly allowHttp2?: boolean;
 }
 
 /**
@@ -447,6 +640,18 @@ export interface HttpResponse {
    * Gets where the time went.
    */
   readonly timings: HttpTimings;
+
+  /**
+   * Gets whether a server's certificate went unchecked on the way, by the request's own say or by
+   * Accept Self-Signed Certificates.
+   */
+  readonly unverified?: boolean;
+
+  /**
+   * Gets the protocol the response came by: `HTTP/2`, `HTTP/1.1` or `HTTP/1.0`. Undefined in history
+   * kept by builds that didn't record it.
+   */
+  readonly protocol?: string;
 }
 
 /**
@@ -478,6 +683,12 @@ export interface HttpFailure {
    * Gets the milliseconds spent before the attempt ended.
    */
   readonly durationMs: number;
+
+  /**
+   * Gets the file whose passphrase was missing or wrong, when that is why, so the user can be asked
+   * for it and the request sent again.
+   */
+  readonly passphraseFor?: string;
 }
 
 /**

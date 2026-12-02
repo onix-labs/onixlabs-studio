@@ -31,6 +31,9 @@
           <span class="history__result" [attr.data-tone]="tone(entry)">{{ result(entry) }}</span>
           <span class="history__method">{{ entry.method }}</span>
           <span class="history__name">{{ entry.name }}</span>
+          @if (protocol(entry); as protocol) {
+            <span class="history__meta" data-testid="history-protocol">{{ protocol }}</span>
+          }
           <span class="history__meta">{{ duration(entry) }} ms</span>
           <span class="history__meta">{{ entry.at | date: 'HH:mm:ss' }}</span>
         </button>

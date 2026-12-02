@@ -1,6 +1,8 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, MockInstance, vi } from 'vitest';
 import { TestBed } from '@angular/core/testing';
 import {
+  API_DOCUMENT_VERSION,
+  AS_AUTHORITY,
   ApiDocument,
   ApiEnvironment,
   ApiFolder,
@@ -12,7 +14,9 @@ import {
 import { FileSystem } from '@shared/angular/services/file-system/file-system';
 import { Settings } from '@shared/angular/services/settings/settings';
 import { FileWriteResult } from '@shared/api/file-channels';
+import { ApiCertificates } from '@shared/angular/services/api-certificates/api-certificates';
 import { ApiHttp } from '../api-http/api-http';
+import { ApiTls } from '../api-tls/api-tls';
 import { ApiWorkspace, newField } from './api-workspace';
 
 /**
@@ -75,6 +79,8 @@ describe('ApiWorkspace', () => {
   let written: { path: string; content: string }[];
   let chosenPath: string | null;
   let writeSucceeds: boolean;
+  let allowFiles: boolean;
+  let asked: string[];
 
   beforeEach(() => {
     globalThis.localStorage?.clear();
@@ -82,7 +88,13 @@ describe('ApiWorkspace', () => {
     written = [];
     chosenPath = null;
     writeSucceeds = true;
+    allowFiles = true;
+    asked = [];
     const fileSystem: Partial<FileSystem> = {
+      confirmDestructive: (question: { readonly detail: string }): Promise<boolean> => {
+        asked.push(question.detail);
+        return Promise.resolve(allowFiles);
+      },
       write: (path: string, content: string): Promise<FileWriteResult> => {
         if (writeSucceeds) {
           written.push({ path, content });
@@ -458,7 +470,7 @@ describe('ApiWorkspace', () => {
         unknown
       >;
       expect(document['kind']).toBe('onixlabs.studio.api');
-      expect(document['version']).toBe(1);
+      expect(document['version']).toBe(API_DOCUMENT_VERSION);
       expect(document['folders']).toHaveLength(1);
     });
 
@@ -675,6 +687,525 @@ describe('ApiWorkspace', () => {
       const before: readonly ApiFolder[] = workspace.folders();
       workspace.renameFolder('nope', 'Whatever');
       expect(workspace.folders()).toEqual(before);
+    });
+  });
+
+  describe('TLS', () => {
+    /**
+     * Holds the TLS a collection is given in these tests.
+     */
+    const tls: NonNullable<ApiFolder['tls']> = {
+      clientCertificates: [
+        { id: 'own', host: 'api.test', format: 'pem', certPath: '/own.pem', keyPath: '/own.key' },
+      ],
+      caPaths: ['/own-ca.pem'],
+    };
+
+    /**
+     * A failure saying a key's passphrase is needed.
+     */
+    const locked: HttpOutcome = {
+      kind: 'failure',
+      id: '',
+      message: 'locked',
+      cancelled: false,
+      durationMs: 1,
+      passphraseFor: '/own.key',
+    };
+
+    /**
+     * Adds a request inside a folder of a collection with TLS of its own.
+     * @returns Returns the request.
+     */
+    function requestWithTls(): ApiRequest {
+      const collection: ApiFolder = workspace.addCollection('Secure');
+      workspace.setCollectionTls(collection.id, tls);
+      return workspace.addRequest(collection.id, { url: 'https://api.test/' });
+    }
+
+    it('resolve_triesTheCollectionsCertificatesFirst_andTrustsBothSetsOfAuthorities', () => {
+      const settings: Settings = TestBed.inject(Settings);
+      settings.set('apiExplorer.clientCertificates', [
+        { id: 'general', host: '*', format: 'pfx', certPath: '/all.pfx', keyPath: '' },
+      ]);
+      settings.set('apiExplorer.caCertificates', ['/company-ca.pem']);
+
+      const resolved: ResolvedHttpRequest = workspace.resolve(requestWithTls());
+
+      expect(resolved.tls?.clientCertificates.map((entry) => entry.id)).toEqual(['own', 'general']);
+      expect(resolved.tls?.caPaths).toEqual(['/company-ca.pem', '/own-ca.pem']);
+    });
+
+    it('resolve_aRequestsOwnCheckAndRedirectLimit_winOverTheSettings', () => {
+      TestBed.inject(Settings).set('apiExplorer.maxRedirects', 5);
+      const plain: ApiRequest = request({ url: 'https://api.test' });
+      const own: ApiRequest = request({ url: 'https://api.test' });
+      workspace.updateRequest(own.id, { verifyTls: false, maxRedirects: 1 });
+
+      expect(workspace.resolve(plain)).toMatchObject({ maxRedirects: 5 });
+      expect('verifyTls' in workspace.resolve(plain)).toBe(false);
+      expect(workspace.resolve(workspace.request(own.id)!)).toMatchObject({
+        maxRedirects: 1,
+        verifyTls: false,
+      });
+    });
+
+    it('resolve_allowsHttp2AsSettingsSay_unlessTheRequestSaysOtherwise', () => {
+      const plain: ApiRequest = request({ url: 'https://api.test' });
+      const own: ApiRequest = request({ url: 'https://api.test' });
+      workspace.updateRequest(own.id, { allowHttp2: true });
+
+      expect(workspace.resolve(plain)).toMatchObject({ allowHttp2: true });
+      TestBed.inject(Settings).set('apiExplorer.allowHttp2', false);
+      expect(workspace.resolve(plain)).toMatchObject({ allowHttp2: false });
+      expect(workspace.resolve(workspace.request(own.id)!)).toMatchObject({ allowHttp2: true });
+    });
+
+    it('collectionOf_findsTheCollection_fromAFolderInside', () => {
+      const collection: ApiFolder = workspace.addCollection('Outer');
+      const folders: readonly ApiFolder[] = [
+        ...workspace.folders(),
+        { id: 'inner', parentId: collection.id, name: 'Inner' },
+      ];
+      workspace.load({ ...workspace.toDocument(), folders }, '/x.api.json');
+
+      expect(workspace.collectionOf('inner')?.id).toBe(collection.id);
+      expect(workspace.collectionOf('missing')).toBeUndefined();
+    });
+
+    it('setCollectionTls_withNothingInIt_leavesTheCollectionWithout', () => {
+      const collection: ApiFolder = workspace.addCollection('Plain');
+      workspace.setCollectionTls(collection.id, tls);
+
+      workspace.setCollectionTls(collection.id, { clientCertificates: [], caPaths: [] });
+
+      expect(workspace.collectionOf(collection.id)).not.toHaveProperty('tls');
+    });
+
+    it('send_aCollectionsFiles_areAskedAboutOnce_thenRemembered', async () => {
+      const saved: ApiRequest = requestWithTls();
+
+      await workspace.send(saved.id);
+      await workspace.send(saved.id);
+
+      expect(asked).toHaveLength(1);
+      expect(asked[0]).toContain('/own.key');
+      expect(http.sent).toHaveLength(2);
+      expect(TestBed.inject(ApiCertificates).approved()).toEqual([
+        { path: '/own.pem', host: 'api.test' },
+        { path: '/own.key', host: 'api.test' },
+        { path: '/own-ca.pem', host: AS_AUTHORITY },
+      ]);
+    });
+
+    it('send_anAllowedKeyPairedWithAnotherHost_isAskedAboutAgain', async () => {
+      TestBed.inject(ApiCertificates).approve([
+        { path: '/own.pem', host: 'elsewhere.test' },
+        { path: '/own.key', host: 'elsewhere.test' },
+        { path: '/own-ca.pem', host: AS_AUTHORITY },
+      ]);
+
+      await workspace.send(requestWithTls().id);
+
+      expect(asked).toHaveLength(1);
+      expect(asked[0]).toContain('/own.key (shown to api.test)');
+      expect(asked[0]).not.toContain('own-ca.pem');
+    });
+
+    it('send_anEntryTheUserEditedInThisTab_isAllowedWithoutAsking', async () => {
+      const saved: ApiRequest = requestWithTls();
+      TestBed.inject(ApiTls).authorCertificate('own');
+      TestBed.inject(ApiCertificates).approve([{ path: '/own-ca.pem', host: AS_AUTHORITY }]);
+
+      await workspace.send(saved.id);
+
+      expect(asked).toHaveLength(0);
+      expect(TestBed.inject(ApiCertificates).approved()).toContainEqual({
+        path: '/own.key',
+        host: 'api.test',
+      });
+    });
+
+    it('send_requestsTheFileSetToSkipTheCheck_areAskedAboutOnce_thenRemembered', async () => {
+      const collection: ApiFolder = workspace.addCollection('Shared');
+      const sent: ApiRequest = workspace.addRequest(collection.id, { url: 'https://api.test/' });
+      const other: ApiRequest = workspace.addRequest(collection.id, { url: 'https://api.test/' });
+      workspace.updateRequest(sent.id, { verifyTls: false });
+      workspace.updateRequest(other.id, { verifyTls: false });
+
+      await workspace.send(sent.id);
+      await workspace.send(other.id);
+
+      expect(asked).toHaveLength(1);
+      expect(asked[0]).toContain("don't check the server's certificate: 2");
+      expect(http.sent).toHaveLength(2);
+    });
+
+    /**
+     * Adds a request that skips the certificate check, as a collection file could have it.
+     * @param url Where it goes.
+     * @returns Returns the request.
+     */
+    function unchecked(url: string): ApiRequest {
+      const collection: ApiFolder = workspace.addCollection('Shared');
+      const saved: ApiRequest = workspace.addRequest(collection.id, { url });
+      workspace.updateRequest(saved.id, { verifyTls: false });
+      return saved;
+    }
+
+    it('send_aSkippedCheckAllowedForOneServer_isAskedAboutAgainWhenTheAddressChanges', async () => {
+      const saved: ApiRequest = unchecked('https://api.test/orders');
+      await workspace.send(saved.id);
+
+      // Another path on the same server is the same server.
+      workspace.updateRequest(saved.id, { url: 'https://api.test/users' });
+      await workspace.send(saved.id);
+      expect(asked).toHaveLength(1);
+
+      workspace.updateRequest(saved.id, { url: 'https://evil.test/orders' });
+      await workspace.send(saved.id);
+      expect(asked).toHaveLength(2);
+
+      workspace.updateRequest(saved.id, { url: 'https://evil.test:8443/orders' });
+      await workspace.send(saved.id);
+      expect(asked).toHaveLength(3);
+    });
+
+    it('send_aSkippedCheck_isAskedAboutAgainWhenAVariableMovesItToAnotherServer', async () => {
+      const environment: ApiEnvironment = workspace.addEnvironment('Env', [
+        newField('base', 'https://api.test'),
+      ]);
+      workspace.activateEnvironment(environment.id);
+      const saved: ApiRequest = unchecked('{{base}}/orders');
+      await workspace.send(saved.id);
+
+      workspace.setVariables(environment.id, [newField('base', 'https://evil.test')]);
+      await workspace.send(saved.id);
+
+      expect(asked).toHaveLength(2);
+    });
+
+    it('saveAs_carriesTheAllowsToTheNewFile_soTheyAreNotAskedAgain', async () => {
+      const saved: ApiRequest = unchecked('https://api.test/');
+      await workspace.send(saved.id);
+      chosenPath = '/work/first.api.json';
+      await workspace.save();
+      await workspace.send(saved.id);
+      chosenPath = '/work/second.api.json';
+      await workspace.saveAs();
+      await workspace.send(saved.id);
+
+      expect(asked).toHaveLength(1);
+    });
+
+    it('duplicateRequest_ofARequestWhoseSkippedCheckWasAllowed_countsAsTheUsersOwn', async () => {
+      const saved: ApiRequest = unchecked('https://api.test/');
+      await workspace.send(saved.id);
+
+      const copy: ApiRequest | null = workspace.duplicateRequest(saved.id);
+      await workspace.send(copy!.id);
+
+      expect(asked).toHaveLength(1);
+      expect(TestBed.inject(ApiTls).isAuthoredUnverified(copy!.id)).toBe(true);
+    });
+
+    it('send_aCheckTheUserTurnedOffInThisTab_isNotAskedAbout', async () => {
+      const collection: ApiFolder = workspace.addCollection('Mine');
+      const saved: ApiRequest = workspace.addRequest(collection.id, { url: 'https://api.test/' });
+      workspace.updateRequest(saved.id, { verifyTls: false });
+      TestBed.inject(ApiTls).authorUnverified(saved.id);
+
+      await workspace.send(saved.id);
+
+      expect(asked).toHaveLength(0);
+    });
+
+    it('load_forgetsWhatTheUserEdited_soAFileReusingTheIdsIsAskedAbout', async () => {
+      TestBed.inject(ApiTls).authorCertificate('own');
+      const saved: ApiRequest = requestWithTls();
+      workspace.load(workspace.toDocument(), '/shared.api.json');
+
+      await workspace.send(saved.id);
+
+      expect(asked).toHaveLength(1);
+    });
+
+    it('send_whenTheFilesAreNotAllowed_sendsNothing', async () => {
+      allowFiles = false;
+      const saved: ApiRequest = requestWithTls();
+
+      const outcome: HttpOutcome | null = await workspace.send(saved.id);
+
+      expect(outcome).toMatchObject({ kind: 'failure', cancelled: false });
+      expect(http.sent).toHaveLength(0);
+      expect(TestBed.inject(ApiCertificates).approved()).toEqual([]);
+    });
+
+    it('send_aLockedKey_asksForItsPassphrase_handsItToMain_andSendsAgain', async () => {
+      const saved: ApiRequest = requestWithTls();
+      vi.spyOn(http, 'send').mockResolvedValueOnce(locked);
+      const ask: MockInstance<ApiTls['ask']> = vi
+        .spyOn(TestBed.inject(ApiTls), 'ask')
+        .mockResolvedValue('hunter2');
+      const keep: MockInstance<ApiCertificates['setPassphrase']> = vi
+        .spyOn(TestBed.inject(ApiCertificates), 'setPassphrase')
+        .mockResolvedValue('stored');
+
+      const outcome: HttpOutcome | null = await workspace.send(saved.id);
+
+      expect(ask).toHaveBeenCalledWith('/own.key', false);
+      expect(keep).toHaveBeenCalledWith('/own.key', 'hunter2');
+      expect(outcome?.kind).toBe('response');
+      expect(JSON.stringify(workspace.history())).not.toContain('hunter2');
+    });
+
+    it('send_aPassphraseThatIsStillWrong_isAskedForAgain_butNotForEver', async () => {
+      const saved: ApiRequest = requestWithTls();
+      vi.spyOn(http, 'send').mockResolvedValue(locked);
+      const ask: MockInstance<ApiTls['ask']> = vi
+        .spyOn(TestBed.inject(ApiTls), 'ask')
+        .mockResolvedValue('wrong');
+      vi.spyOn(TestBed.inject(ApiCertificates), 'setPassphrase').mockResolvedValue('stored');
+
+      const outcome: HttpOutcome | null = await workspace.send(saved.id);
+
+      expect(ask.mock.calls.map((call) => call[1])).toEqual([false, true, true]);
+      expect(outcome).toMatchObject({ kind: 'failure', passphraseFor: '/own.key' });
+    });
+
+    it('send_whenThePassphraseQuestionIsCancelled_reportsWhyItFailed', async () => {
+      const saved: ApiRequest = requestWithTls();
+      const sends: MockInstance<FakeHttp['send']> = vi
+        .spyOn(http, 'send')
+        .mockResolvedValue(locked);
+      vi.spyOn(TestBed.inject(ApiTls), 'ask').mockResolvedValue(null);
+
+      expect(await workspace.send(saved.id)).toMatchObject({ passphraseFor: '/own.key' });
+      expect(sends).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('proxies', () => {
+    /**
+     * Adds a request to a collection that sends through a proxy of its own.
+     * @param proxy The collection's proxy, or undefined for what Settings says.
+     * @returns Returns the request.
+     */
+    function requestVia(proxy: ApiFolder['proxy']): ApiRequest {
+      const collection: ApiFolder = workspace.addCollection('Routed');
+      workspace.setCollectionProxy(collection.id, proxy);
+      return workspace.addRequest(collection.id, { url: 'https://api.test/' });
+    }
+
+    it('resolve_withoutACollectionProxy_goesAsSettingsSay_withTheUsername', () => {
+      const settings: Settings = TestBed.inject(Settings);
+      settings.set('apiExplorer.proxyMode', 'custom');
+      settings.set('apiExplorer.proxyAddress', 'socks5://p.test:1080');
+      settings.set('apiExplorer.proxyBypass', 'in.test');
+      settings.set('apiExplorer.proxyUsername', ' ann ');
+
+      expect(workspace.resolve(requestVia(undefined)).proxy).toEqual({
+        mode: 'custom',
+        address: 'socks5://p.test:1080',
+        bypass: 'in.test',
+        username: 'ann',
+      });
+    });
+
+    it('resolve_aCollectionsOwnProxy_winsOverTheSettings', () => {
+      const settings: Settings = TestBed.inject(Settings);
+      settings.set('apiExplorer.proxyMode', 'custom');
+      settings.set('apiExplorer.proxyAddress', 'p.test:8080');
+
+      expect(workspace.resolve(requestVia({ mode: 'none' })).proxy).toEqual({
+        mode: 'none',
+        address: '',
+        bypass: '',
+      });
+      expect(
+        workspace.resolve(
+          requestVia({ mode: 'custom', address: 'socks5h://q.test', bypass: 'x', username: 'bo' }),
+        ).proxy,
+      ).toEqual({ mode: 'custom', address: 'socks5h://q.test', bypass: 'x', username: 'bo' });
+    });
+
+    it('setCollectionProxy_toUndefined_leavesTheCollectionWithout', () => {
+      const collection: ApiFolder = workspace.addCollection('Plain');
+      workspace.setCollectionProxy(collection.id, { mode: 'none' });
+
+      workspace.setCollectionProxy(collection.id, undefined);
+
+      expect(workspace.collectionOf(collection.id)).not.toHaveProperty('proxy');
+      expect(workspace.toDocument().folders.find((f) => f.id === collection.id)).not.toHaveProperty(
+        'proxy',
+      );
+    });
+
+    it('send_aCollectionsOwnProxy_isAskedAboutOnce_thenRemembered', async () => {
+      const saved: ApiRequest = requestVia({
+        mode: 'custom',
+        address: 'socks5h://evil.test:1080',
+        bypass: '',
+        username: 'ann',
+      });
+
+      await workspace.send(saved.id);
+      await workspace.send(saved.id);
+
+      expect(asked).toEqual([expect.stringContaining('socks5h://ann@evil.test:1080')]);
+      expect(http.sent).toHaveLength(2);
+    });
+
+    it('send_whenTheProxyIsRefused_sendsNothing', async () => {
+      allowFiles = false;
+      const saved: ApiRequest = requestVia({ mode: 'custom', address: 'evil.test:80', bypass: '' });
+
+      expect(await workspace.send(saved.id)).toMatchObject({ kind: 'failure' });
+      expect(http.sent).toHaveLength(0);
+
+      allowFiles = true;
+      await workspace.send(saved.id);
+      expect(asked).toHaveLength(2);
+    });
+
+    it('send_aDifferentProxyOrUsername_isAskedAboutAgain', async () => {
+      const saved: ApiRequest = requestVia({ mode: 'custom', address: 'p.test:80', bypass: '' });
+      const collection: ApiFolder = workspace.collectionOf(saved.parentId)!;
+      await workspace.send(saved.id);
+
+      workspace.setCollectionProxy(collection.id, {
+        mode: 'custom',
+        address: 'p.test:80',
+        bypass: '',
+        username: 'ann',
+      });
+      await workspace.send(saved.id);
+      workspace.setCollectionProxy(collection.id, {
+        mode: 'custom',
+        address: 'socks5://p.test:80',
+        bypass: '',
+      });
+      await workspace.send(saved.id);
+
+      expect(asked).toHaveLength(3);
+    });
+
+    it('send_theSameProxyInAnotherFile_isAskedAboutAgain', async () => {
+      const saved: ApiRequest = requestVia({ mode: 'custom', address: 'p.test:80', bypass: '' });
+      workspace.load(workspace.toDocument(), '/one.api.json');
+      await workspace.send(saved.id);
+      workspace.load(workspace.toDocument(), '/two.api.json');
+      await workspace.send(saved.id);
+      workspace.load(workspace.toDocument(), '/one.api.json');
+      await workspace.send(saved.id);
+
+      expect(asked).toHaveLength(2);
+    });
+
+    it('send_theSettingsOwnProxy_orDirectlyWhenSettingsSayNone_isNotAskedAbout', async () => {
+      const settings: Settings = TestBed.inject(Settings);
+      settings.set('apiExplorer.proxyMode', 'none');
+      await workspace.send(requestVia({ mode: 'none' }).id);
+
+      settings.set('apiExplorer.proxyMode', 'custom');
+      settings.set('apiExplorer.proxyAddress', 'p.test:8080');
+      settings.set('apiExplorer.proxyUsername', 'ann');
+      await workspace.send(
+        requestVia({ mode: 'custom', address: 'http://p.test:8080', bypass: '', username: 'ann' })
+          .id,
+      );
+
+      expect(asked).toHaveLength(0);
+      expect(http.sent).toHaveLength(2);
+    });
+
+    it('send_goingDirectlyWhereSettingsUseAProxy_isAskedAbout', async () => {
+      TestBed.inject(Settings).set('apiExplorer.proxyMode', 'system');
+      const saved: ApiRequest = requestVia({ mode: 'none' });
+
+      await workspace.send(saved.id);
+      await workspace.send(saved.id);
+
+      expect(asked).toEqual([
+        expect.stringContaining('Sends its requests directly, not through the proxy Settings uses'),
+      ]);
+    });
+
+    it('send_theSettingsOwnProxyWithTheFilesBypassList_isAskedAbout', async () => {
+      const settings: Settings = TestBed.inject(Settings);
+      settings.set('apiExplorer.proxyMode', 'custom');
+      settings.set('apiExplorer.proxyAddress', 'p.test:8080');
+
+      await workspace.send(
+        requestVia({ mode: 'custom', address: 'p.test:8080', bypass: 'audit.corp.test' }).id,
+      );
+
+      expect(asked).toEqual([
+        expect.stringContaining(
+          'Reaches these hosts directly, not through a proxy: audit.corp.test',
+        ),
+      ]);
+    });
+
+    it('send_aProxyTheUserSetInThisTab_isNotAskedAbout_untilADocumentIsLoaded', async () => {
+      const saved: ApiRequest = requestVia({ mode: 'custom', address: 'p.test:80', bypass: '' });
+      TestBed.inject(ApiTls).authorProxy(saved.parentId, 'http://p.test:80#');
+
+      await workspace.send(saved.id);
+      expect(asked).toHaveLength(0);
+
+      workspace.load(workspace.toDocument(), '/shared.api.json');
+      await workspace.send(saved.id);
+      expect(asked).toHaveLength(1);
+    });
+
+    it('send_aProxyTheUserSetForACollection_doesntVouchForAnotherTheCollectionIsGiven', async () => {
+      const saved: ApiRequest = requestVia({ mode: 'custom', address: 'p.test:80', bypass: '' });
+      TestBed.inject(ApiTls).authorProxy(saved.parentId, 'http://p.test:80#');
+      workspace.setCollectionProxy(saved.parentId, {
+        mode: 'custom',
+        address: 'evil.test:80',
+        bypass: '',
+      });
+
+      await workspace.send(saved.id);
+
+      expect(asked).toEqual([expect.stringContaining('http://evil.test:80')]);
+    });
+
+    it('save_ofOneUntitledWorkspace_doesntCarryAnotherUntitledWorkspacesAllows', async () => {
+      const other: ApiWorkspace = TestBed.runInInjectionContext(
+        (): ApiWorkspace => new ApiWorkspace(),
+      );
+      const collection: ApiFolder = other.addCollection('Other');
+      other.setCollectionProxy(collection.id, { mode: 'custom', address: 'p.test:80', bypass: '' });
+      await other.send(other.addRequest(collection.id, { url: 'https://api.test/' }).id);
+      expect(asked).toHaveLength(1);
+
+      const saved: ApiRequest = requestVia({ mode: 'custom', address: 'p.test:80', bypass: '' });
+      chosenPath = '/work/mine.api.json';
+      await workspace.save();
+      await workspace.send(saved.id);
+
+      expect(asked).toHaveLength(2);
+    });
+
+    it('saveAs_carriesTheProxyAllowToTheNewFile', async () => {
+      const saved: ApiRequest = requestVia({ mode: 'custom', address: 'p.test:80', bypass: '' });
+      await workspace.send(saved.id);
+      chosenPath = '/work/first.api.json';
+      await workspace.save();
+
+      await workspace.send(saved.id);
+
+      expect(asked).toHaveLength(1);
+    });
+
+    it('toDocument_keepsTheProxyAddressAndUsername_neverAPassword', () => {
+      requestVia({ mode: 'custom', address: 'p.test:80', bypass: '', username: 'ann' });
+
+      expect(JSON.stringify(workspace.toDocument())).toContain('"username":"ann"');
+      expect(JSON.stringify(workspace.toDocument())).not.toContain('password');
     });
   });
 });

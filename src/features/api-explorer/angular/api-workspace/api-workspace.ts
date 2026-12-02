@@ -2,17 +2,30 @@ import { EditorConfigs } from '@shared/angular/services/editor-config/editor-con
 import { RememberedState } from '@shared/angular/services/remembered-state/remembered-state';
 import type { TextEditorSettings } from '@shared/angular/services/settings/settings';
 import type { EditorConfigProperties } from '@shared/api/editor-config-channels';
-import { computed, inject, Service, Signal, signal, WritableSignal } from '@angular/core';
+import {
+  computed,
+  DestroyRef,
+  inject,
+  Service,
+  Signal,
+  signal,
+  WritableSignal,
+} from '@angular/core';
 import { Log } from '@shared/angular/services/log/log';
 import { SettingsStore } from '@shared/angular/services/settings-store/settings-store';
 import {
   API_DOCUMENT_KIND,
   API_DOCUMENT_SUFFIX,
   API_DOCUMENT_VERSION,
+  ApiClientCertificate,
+  ApiCollectionProxy,
+  ApiCollectionTls,
   ApiDocument,
+  ApiFileUse,
   ApiEnvironment,
   ApiFolder,
   ApiHistoryEntry,
+  ApiProxy,
   ApiRequest,
   HttpAuth,
   HttpBody,
@@ -20,7 +33,22 @@ import {
   HttpMethod,
   HttpOutcome,
   ResolvedHttpRequest,
+  ResolvedTls,
 } from '@shared/api/api-client-types';
+import {
+  collectionUses,
+  effectivePort,
+  sanitizeCertificatePaths,
+  sanitizeClientCertificates,
+  secretPathOf,
+  usesOf,
+} from '@shared/api/api-tls';
+import {
+  type ApiCollectionRoute,
+  collectionRoute,
+  collectionRouteKey,
+} from '@shared/api/api-proxy';
+import { ApiCertificates } from '@shared/angular/services/api-certificates/api-certificates';
 import { FileSystem } from '@shared/angular/services/file-system/file-system';
 import { Settings } from '@shared/angular/services/settings/settings';
 import {
@@ -30,6 +58,23 @@ import {
 } from '@shared/api/network-locations';
 import { FileWriteResult } from '@shared/api/file-channels';
 import { ApiHttp } from '../api-http/api-http';
+import { ApiTls } from '../api-tls/api-tls';
+
+/**
+ * How many times one send asks for a passphrase before reporting the failure: a wrong passphrase is
+ * asked for again, but not for ever.
+ */
+const PASSPHRASE_ATTEMPTS: number = 3;
+
+/**
+ * The most requests remembered as allowed to skip certificate checks; the oldest are dropped first.
+ */
+const MAX_ALLOWED_UNVERIFIED: number = 1000;
+
+/**
+ * The most collection proxies remembered as allowed; the oldest are dropped first.
+ */
+const MAX_ALLOWED_PROXIES: number = 500;
 
 /**
  * The store key untitled workspaces used to share, kept only to hand its contents to the first tab
@@ -171,9 +216,24 @@ export class ApiWorkspace {
   private readonly editorConfigs: EditorConfigs = inject(EditorConfigs);
 
   /**
+   * Holds the certificate files the user has allowed, and the passphrases the main process keeps.
+   */
+  private readonly certificates: ApiCertificates = inject(ApiCertificates);
+
+  /**
+   * Holds the TLS dialogs, which ask for a passphrase a send finds missing.
+   */
+  private readonly tls: ApiTls = inject(ApiTls);
+
+  /**
    * Holds the structured logger.
    */
   private readonly log: Log = inject(Log);
+
+  /**
+   * Holds the name this workspace's allows are remembered by while it is untitled.
+   */
+  private readonly untitledKey: string = `untitled:${newId()}`;
 
   /**
    * Holds the collections and folders.
@@ -314,6 +374,14 @@ export class ApiWorkspace {
       this.seed();
     }
     this.dirtySignal.set(false);
+    // So a passphrase is not forgotten while one of this tab's collections still names its file.
+    inject(DestroyRef).onDestroy(
+      this.certificates.registerSecretPaths((): readonly string[] =>
+        this.foldersSignal().flatMap((folder: ApiFolder): readonly string[] =>
+          (folder.tls?.clientCertificates ?? []).map(secretPathOf),
+        ),
+      ),
+    );
   }
 
   /**
@@ -354,6 +422,7 @@ export class ApiWorkspace {
    * @param path The absolute path it was read from.
    */
   public load(document: ApiDocument, path: string): void {
+    this.tls.forgetAuthored();
     this.foldersSignal.set(document.folders);
     this.requestsSignal.set(document.requests);
     this.environmentsSignal.set(document.environments);
@@ -450,6 +519,7 @@ export class ApiWorkspace {
       this.log.warn('api-explorer.workspace', 'Save failed', { path });
       return false;
     }
+    this.carryAllowedToFile(this.filePathSignal(), path);
     this.filePathSignal.set(path);
     this.dirtySignal.set(false);
     this.log.info('api-explorer.workspace', 'Saved API document', { path });
@@ -566,6 +636,14 @@ export class ApiWorkspace {
       return [...requests.slice(0, at + 1), copy, ...requests.slice(at + 1)];
     });
     this.persist();
+    // A copy of a request whose skipped check the user made or allowed is the user's too.
+    if (
+      original.verifyTls === false &&
+      (this.tls.isAuthoredUnverified(original.id) ||
+        this.allowedUnverified()().includes(this.unverifiedKey(original)))
+    ) {
+      this.tls.authorUnverified(copy.id);
+    }
     this.log.info('api-explorer.workspace', 'Duplicated request', { id, copy: copy.id });
     return copy;
   }
@@ -582,6 +660,75 @@ export class ApiWorkspace {
       ),
     );
     this.persist();
+  }
+
+  /**
+   * Sets a collection's own TLS.
+   * @param id The collection identifier.
+   * @param tls Its client certificates and authorities; with neither, the collection has none.
+   */
+  public setCollectionTls(id: string, tls: ApiCollectionTls): void {
+    const empty: boolean = tls.clientCertificates.length === 0 && tls.caPaths.length === 0;
+    this.foldersSignal.update((folders: readonly ApiFolder[]): readonly ApiFolder[] =>
+      folders.map((folder: ApiFolder): ApiFolder => {
+        if (folder.id !== id) {
+          return folder;
+        }
+        if (!empty) {
+          return { ...folder, tls };
+        }
+        const { tls: previous, ...rest } = folder;
+        return previous === undefined ? folder : rest;
+      }),
+    );
+    this.persist();
+  }
+
+  /**
+   * Sets how a collection's requests reach their servers.
+   * @param id The collection identifier.
+   * @param proxy Its own proxy, or undefined for what Settings says.
+   */
+  public setCollectionProxy(id: string, proxy: ApiCollectionProxy | undefined): void {
+    this.foldersSignal.update((folders: readonly ApiFolder[]): readonly ApiFolder[] =>
+      folders.map((folder: ApiFolder): ApiFolder => {
+        if (folder.id !== id) {
+          return folder;
+        }
+        if (proxy !== undefined) {
+          return { ...folder, proxy };
+        }
+        const { proxy: previous, ...rest } = folder;
+        return previous === undefined ? folder : rest;
+      }),
+    );
+    this.persist();
+  }
+
+  /**
+   * Finds the collection a request or folder is in, walking up from its parent.
+   * @param parentId The identifier of the request's or folder's parent.
+   * @returns Returns the collection, or undefined when the chain is broken.
+   */
+  public collectionOf(parentId: string): ApiFolder | undefined {
+    const folders: readonly ApiFolder[] = this.foldersSignal();
+    const seen: Set<string> = new Set<string>();
+    let current: ApiFolder | undefined = folders.find(
+      (folder: ApiFolder): boolean => folder.id === parentId,
+    );
+    while (current !== undefined) {
+      if (current.parentId === null) {
+        return current;
+      }
+      // A file that names a folder its own ancestor has no collection, rather than no end.
+      if (seen.has(current.id)) {
+        return undefined;
+      }
+      seen.add(current.id);
+      const parent: string = current.parentId;
+      current = folders.find((folder: ApiFolder): boolean => folder.id === parent);
+    }
+    return undefined;
   }
 
   /**
@@ -809,13 +956,69 @@ export class ApiWorkspace {
         (request.timeoutSeconds ?? this.settings.get('apiExplorer.requestTimeoutSeconds')) *
         MS_PER_SECOND,
       followRedirects: request.followRedirects ?? this.settings.get('apiExplorer.followRedirects'),
+      maxRedirects: request.maxRedirects ?? this.settings.get('apiExplorer.maxRedirects'),
       maxBodyBytes: this.settings.get('apiExplorer.maxResponseMib') * BYTES_PER_MIB,
       acceptSelfSigned: this.settings.get('apiExplorer.acceptSelfSigned'),
-      proxy: {
-        mode: this.settings.get('apiExplorer.proxyMode'),
-        address: this.settings.get('apiExplorer.proxyAddress'),
-        bypass: this.settings.get('apiExplorer.proxyBypass'),
-      },
+      ...(request.verifyTls === undefined ? {} : { verifyTls: request.verifyTls }),
+      allowHttp2: request.allowHttp2 ?? this.settings.get('apiExplorer.allowHttp2'),
+      tls: this.resolveTls(request),
+      proxy: this.resolveProxy(request),
+    };
+  }
+
+  /**
+   * Gets the proxy Settings says requests go through.
+   * @returns Returns the proxy.
+   */
+  private settingsProxy(): ApiProxy {
+    const username: string = this.settings.get('apiExplorer.proxyUsername').trim();
+    return {
+      mode: this.settings.get('apiExplorer.proxyMode'),
+      address: this.settings.get('apiExplorer.proxyAddress'),
+      bypass: this.settings.get('apiExplorer.proxyBypass'),
+      ...(username === '' ? {} : { username }),
+    };
+  }
+
+  /**
+   * Works out how a request reaches its server: as its collection says, else as Settings says.
+   * @param request The request.
+   * @returns Returns the proxy.
+   */
+  private resolveProxy(request: ApiRequest): ApiProxy {
+    const own: ApiCollectionProxy | undefined = this.collectionOf(request.parentId)?.proxy;
+    if (own === undefined) {
+      return this.settingsProxy();
+    }
+    if (own.mode === 'none') {
+      return { mode: 'none', address: '', bypass: '' };
+    }
+    return {
+      mode: 'custom',
+      address: own.address,
+      bypass: own.bypass,
+      ...(own.username === undefined || own.username === '' ? {} : { username: own.username }),
+    };
+  }
+
+  /**
+   * Works out the client certificates and extra authorities a request is sent with: its collection's
+   * certificates tried before the ones in Settings, and the authorities of both trusted.
+   * @param request The request.
+   * @returns Returns the TLS.
+   */
+  private resolveTls(request: ApiRequest): ResolvedTls {
+    const own: ApiCollectionTls | undefined = this.collectionOf(request.parentId)?.tls;
+    const certificates: readonly ApiClientCertificate[] = sanitizeClientCertificates(
+      this.settings.get('apiExplorer.clientCertificates'),
+    );
+    const authorities: readonly string[] = sanitizeCertificatePaths(
+      this.settings.get('apiExplorer.caCertificates'),
+    );
+    return {
+      clientCertificates: [...(own?.clientCertificates ?? []), ...certificates],
+      caPaths: [...new Set<string>([...authorities, ...(own?.caPaths ?? [])])],
+      proxyCaPaths: authorities,
     };
   }
 
@@ -862,7 +1065,15 @@ export class ApiWorkspace {
       (ids: ReadonlySet<string>): ReadonlySet<string> => new Set<string>([...ids, id]),
     );
     try {
-      const outcome: HttpOutcome = await this.attempt(resolved, at);
+      const outcome: HttpOutcome = (await this.allowCollection(request))
+        ? await this.attemptUnlocking(resolved, at)
+        : {
+            kind: 'failure',
+            id: request.id,
+            message: $localize`:Shown when a request is not sent because its collection's certificate files were not allowed:Not sent: the collection's certificate files weren't allowed.`,
+            cancelled: false,
+            durationMs: 0,
+          };
       this.outcomesSignal.update(
         (outcomes: ReadonlyMap<string, HttpOutcome>): ReadonlyMap<string, HttpOutcome> =>
           new Map<string, HttpOutcome>([...outcomes, [id, outcome]]),
@@ -884,6 +1095,213 @@ export class ApiWorkspace {
         return next;
       });
     }
+  }
+
+  /**
+   * Makes sure the user allows what a request's collection asks of this machine, asking once about all
+   * of it: files shown to hosts they were not allowed for, and requests that skip the server's
+   * certificate check. What the user set up in this tab themselves is allowed without asking.
+   * @param request The request.
+   * @returns Returns a promise resolving true when the send may go ahead.
+   */
+  private async allowCollection(request: ApiRequest): Promise<boolean> {
+    const collection: ApiFolder | undefined = this.collectionOf(request.parentId);
+    if (collection === undefined) {
+      return true;
+    }
+    const certificates: readonly ApiClientCertificate[] = collection.tls?.clientCertificates ?? [];
+    const authored: readonly ApiClientCertificate[] = certificates.filter(
+      (entry: ApiClientCertificate): boolean => this.tls.isAuthoredCertificate(entry.id),
+    );
+    this.certificates.approve(authored.flatMap(usesOf));
+    const uses: readonly ApiFileUse[] = collectionUses(
+      collection.tls === undefined
+        ? undefined
+        : {
+            ...collection.tls,
+            clientCertificates: certificates.filter(
+              (entry: ApiClientCertificate): boolean => !authored.includes(entry),
+            ),
+          },
+    );
+    const remembered: WritableSignal<readonly string[]> = this.allowedUnverified();
+    const unverified: readonly ApiRequest[] = this.requestsSignal().filter(
+      (candidate: ApiRequest): boolean =>
+        candidate.verifyTls === false && this.collectionOf(candidate.parentId) === collection,
+    );
+    const asked: readonly ApiRequest[] = unverified.filter(
+      (candidate: ApiRequest): boolean =>
+        !this.tls.isAuthoredUnverified(candidate.id) &&
+        !remembered().includes(this.unverifiedKey(candidate)),
+    );
+    const route: ApiCollectionRoute | null = this.unallowedRoute(collection);
+    if (!(await this.certificates.allow(collection.name, uses, asked.length, route))) {
+      return false;
+    }
+    if (route !== null) {
+      const proxies: WritableSignal<readonly string[]> = this.allowedProxies();
+      proxies.set([...proxies(), this.proxyKey(route)].slice(-MAX_ALLOWED_PROXIES));
+    }
+    const keys: readonly string[] = unverified.map((candidate: ApiRequest): string =>
+      this.unverifiedKey(candidate),
+    );
+    const added: readonly string[] = keys.filter(
+      (key: string): boolean => !remembered().includes(key),
+    );
+    if (added.length > 0) {
+      remembered.set([...remembered(), ...added].slice(-MAX_ALLOWED_UNVERIFIED));
+    }
+    return true;
+  }
+
+  /**
+   * Finds how a collection's own proxy would change the way its requests go that the user has yet to
+   * allow: a proxy of the file's choosing, going directly where Settings sends through a proxy, or a
+   * bypass list of the file's. What the user set in this tab is theirs and isn't asked about; what a
+   * file brought is asked about once for that file.
+   * @param collection The collection.
+   * @returns Returns the change, or null when there is nothing to ask.
+   */
+  private unallowedRoute(collection: ApiFolder): ApiCollectionRoute | null {
+    const proxy: ApiCollectionProxy | undefined = collection.proxy;
+    const route: ApiCollectionRoute | null =
+      proxy === undefined ? null : collectionRoute(proxy, this.settingsProxy());
+    if (
+      route === null ||
+      this.tls.isAuthoredProxy(collection.id, collectionRouteKey(route)) ||
+      this.allowedProxies()().includes(this.proxyKey(route))
+    ) {
+      return null;
+    }
+    return route;
+  }
+
+  /**
+   * Gets the collection proxies allowed, remembered across launches.
+   * @returns Returns their keys, from {@link proxyKey}.
+   */
+  private allowedProxies(): WritableSignal<readonly string[]> {
+    return this.remembered.acrossLaunches<readonly string[]>('apiExplorer.allowedProxies', []);
+  }
+
+  /**
+   * Names a collection route for remembering that it is allowed: by the document the collection is
+   * in, and the proxy's address, username and bypass list.
+   * @param route The route.
+   * @returns Returns the key.
+   */
+  private proxyKey(route: ApiCollectionRoute): string {
+    return `${this.documentKey()}#${collectionRouteKey(route)}`;
+  }
+
+  /**
+   * Names this document for remembering what was allowed in it: its path, or while it is untitled a
+   * name of its own, so one untitled workspace's allows are never another's, nor carried into the file
+   * another is first saved as.
+   * @returns Returns the name.
+   */
+  private documentKey(): string {
+    return this.filePathSignal() ?? this.untitledKey;
+  }
+
+  /**
+   * Gets the requests allowed to skip certificate checks, remembered across launches.
+   * @returns Returns their keys, from {@link unverifiedKey}.
+   */
+  private allowedUnverified(): WritableSignal<readonly string[]> {
+    return this.remembered.acrossLaunches<readonly string[]>('apiExplorer.allowedUnverified', []);
+  }
+
+  /**
+   * Names a request for remembering that it may skip certificate checks: by the file it is saved in
+   * as well as its id, because the id is the file's to choose and another file could reuse it, and by
+   * the server it reaches — scheme, host and port, after variables — so a request whose address is
+   * changed, by a file saved over this one, the agent, or a variable, is asked about again.
+   * @param request The request.
+   * @returns Returns the key.
+   */
+  private unverifiedKey(request: ApiRequest): string {
+    return `${this.documentKey()}#${request.id}#${this.serverOf(request)}`;
+  }
+
+  /**
+   * Finds the server a request reaches, after variables.
+   * @param request The request.
+   * @returns Returns its scheme, host and port, or the whole address when it doesn't parse.
+   */
+  private serverOf(request: ApiRequest): string {
+    const address: string = this.substitute(request.url).trim();
+    try {
+      const url: URL = new URL(address);
+      return `${url.protocol}//${url.hostname}:${effectivePort(url)}`;
+    } catch {
+      return address;
+    }
+  }
+
+  /**
+   * Carries what was allowed for the document's requests and collection proxies to the file it is now
+   * saved as, so a first save or a Save As doesn't ask again about the user's own.
+   * @param from The path it was saved at, or null while untitled.
+   * @param to The path it is saved at now.
+   */
+  private carryAllowedToFile(from: string | null, to: string): void {
+    if (from === to) {
+      return;
+    }
+    this.carryAllowed(this.allowedUnverified(), from, to, MAX_ALLOWED_UNVERIFIED);
+    this.carryAllowed(this.allowedProxies(), from, to, MAX_ALLOWED_PROXIES);
+  }
+
+  /**
+   * Carries one list of what was allowed for the document to the file it is now saved as.
+   * @param remembered The list, of keys that start with the file's path and `#`.
+   * @param from The path it was saved at, or null while untitled.
+   * @param to The path it is saved at now.
+   * @param limit The most kept.
+   */
+  private carryAllowed(
+    remembered: WritableSignal<readonly string[]>,
+    from: string | null,
+    to: string,
+    limit: number,
+  ): void {
+    const before: string = `${from ?? this.untitledKey}#`;
+    const carried: readonly string[] = remembered()
+      .filter((key: string): boolean => key.startsWith(before))
+      .map((key: string): string => `${to}#${key.slice(before.length)}`)
+      .filter((key: string): boolean => !remembered().includes(key));
+    if (carried.length > 0) {
+      remembered.set([...remembered(), ...carried].slice(-limit));
+    }
+  }
+
+  /**
+   * Sends a resolved request, and when a key or PFX file turns out to be locked, asks for its
+   * passphrase, hands it to the main process to keep, and sends again.
+   * @param resolved The request.
+   * @param at When the send began, in epoch milliseconds.
+   * @returns Returns a promise resolving to the outcome.
+   */
+  private async attemptUnlocking(resolved: ResolvedHttpRequest, at: number): Promise<HttpOutcome> {
+    let outcome: HttpOutcome = await this.attempt(resolved, at);
+    const tried: Set<string> = new Set<string>();
+    for (let asked: number = 0; asked < PASSPHRASE_ATTEMPTS; asked += 1) {
+      if (outcome.kind !== 'failure' || outcome.passphraseFor === undefined) {
+        return outcome;
+      }
+      const path: string = outcome.passphraseFor;
+      const passphrase: string | null = await this.tls.ask(path, tried.has(path));
+      if (
+        passphrase === null ||
+        (await this.certificates.setPassphrase(path, passphrase)) === null
+      ) {
+        return outcome;
+      }
+      tried.add(path);
+      outcome = await this.attempt(resolved, at);
+    }
+    return outcome;
   }
 
   /**

@@ -121,6 +121,17 @@ interface SendResult {
    * Gets whether the body was truncated.
    */
   readonly truncated?: boolean;
+
+  /**
+   * Gets true when the server's certificate was not verified on the way, so the agent knows the
+   * response may not be from who it claims; absent when it was verified or the send was plain HTTP.
+   */
+  readonly unverified?: boolean;
+
+  /**
+   * Gets the protocol the response came by: `HTTP/2` or `HTTP/1.1` (`HTTP/1.0` from an old server).
+   */
+  readonly protocol?: string;
 }
 
 /**
@@ -323,6 +334,8 @@ export class ApiAgentCapabilities {
       headers: outcome.headers,
       body,
       truncated: body.length < outcome.body.length,
+      ...(outcome.unverified === true ? { unverified: true } : {}),
+      ...(outcome.protocol === undefined ? {} : { protocol: outcome.protocol }),
     };
   }
 

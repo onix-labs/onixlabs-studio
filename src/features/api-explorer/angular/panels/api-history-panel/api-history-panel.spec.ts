@@ -28,6 +28,7 @@ class FakeHttp {
       finalUrl: '',
       redirected: false,
       timings: { firstByteMs: 0, totalMs: 0 },
+      protocol: 'HTTP/2',
     } as HttpOutcome);
   }
 
@@ -142,6 +143,16 @@ describe('ApiHistoryPanel (#882)', () => {
 
     panel().query.set('  ');
     expect(panel().entries()).toHaveLength(2);
+  });
+
+  it('showsTheProtocolEachResponseCameBy', async () => {
+    await send('List users', 'https://api.test/users');
+    fixture.detectChanges();
+
+    const host: HTMLElement = fixture.nativeElement as HTMLElement;
+    expect(host.querySelector('[data-testid="history-protocol"]')?.textContent?.trim()).toBe(
+      'HTTP/2',
+    );
   });
 
   it('clear_emptiesTheHistory', async () => {

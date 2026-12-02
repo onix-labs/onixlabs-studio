@@ -31,6 +31,7 @@ import { ApiEnvironment, ApiFolder, ApiRequest } from '@shared/api/api-client-ty
 import { ApiPrompts } from '../../api-prompts/api-prompts';
 import { ApiRequestOpener } from '../../api-request-opener/api-request-opener';
 import { ApiWorkspace } from '../../api-workspace/api-workspace';
+import { ApiTls } from '../../api-tls/api-tls';
 import { DELETE_CHORD, RENAME_CHORD } from '@shared/angular/services/keybindings/row-chords';
 
 /**
@@ -47,6 +48,8 @@ const ACTION_RENAME: string = 'rename';
 const ACTION_DUPLICATE: string = 'duplicate';
 const ACTION_DELETE: string = 'delete';
 const ACTION_ACTIVATE: string = 'activate';
+const ACTION_TLS: string = 'tls';
+const ACTION_PROXY: string = 'proxy';
 
 /**
  * A row awaiting a rename or a delete, remembered while its dialog is open.
@@ -166,6 +169,11 @@ export class ApiExplorerPanel {
    * the ribbon's New group raises exactly the same ones.
    */
   private readonly prompts: ApiPrompts = inject(ApiPrompts);
+
+  /**
+   * Holds the TLS dialogs, so a collection's menu can raise its own.
+   */
+  private readonly tls: ApiTls = inject(ApiTls);
 
   /**
    * Holds the icon tokens used by the template.
@@ -400,6 +408,16 @@ export class ApiExplorerPanel {
         return [
           { id: ACTION_NEW_REQUEST, label: 'New Request', icon: Icon.API_REQUEST },
           { id: ACTION_RENAME, label: 'Rename', icon: Icon.PENCIL, chord: RENAME_CHORD },
+          {
+            id: ACTION_TLS,
+            label: $localize`:Context menu command that opens a collection's client certificates and authorities:TLS Settings…`,
+            icon: Icon.LOCK,
+          },
+          {
+            id: ACTION_PROXY,
+            label: $localize`:Context menu command that opens how a collection's requests reach their servers:Proxy Settings…`,
+            icon: Icon.API_PROXY,
+          },
           { id: 'api-menu.sep', label: '', separator: true },
           this.deleteItem(),
         ];
@@ -450,6 +468,12 @@ export class ApiExplorerPanel {
         return;
       case ACTION_ACTIVATE:
         this.workspace.activateEnvironment(selection.row.id);
+        return;
+      case ACTION_TLS:
+        this.tls.edit(selection.row.id);
+        return;
+      case ACTION_PROXY:
+        this.tls.editProxy(selection.row.id);
         return;
       case ACTION_RENAME:
         this.renameName.set(data.label);

@@ -71,6 +71,8 @@ import { ApiPrompts } from '../api-prompts/api-prompts';
 import { ApiHttp } from '../api-http/api-http';
 import { ApiRequestOpener } from '../api-request-opener/api-request-opener';
 import { ApiWorkspace } from '../api-workspace/api-workspace';
+import { ApiTls } from '../api-tls/api-tls';
+import { ApiTlsDialogs } from '../api-tls-dialogs/api-tls-dialogs';
 
 /**
  * An API Explorer tab's services, its agent and its dock, which a move to another window keeps. (#1587)
@@ -81,6 +83,8 @@ export const API_EXPLORER_TAB_SCOPE: TabScopedProviders = tabScopedProviders(():
   ApiHttp,
   ApiWorkspace,
   ApiPrompts,
+  // The TLS dialogs: a collection's certificates, and the passphrase a send finds missing.
+  ApiTls,
   ApiRequestOpener,
   // The explorer's one Find & Replace, which answers ⌘F in any request's bodies.
   ApiFind,
@@ -125,7 +129,7 @@ export const API_EXPLORER_TAB_SCOPE: TabScopedProviders = tabScopedProviders(():
  */
 @Component({
   selector: 'app-api-explorer-view',
-  imports: [DockContainer, Modal, ModalContent, Button, ButtonRow, TextField],
+  imports: [DockContainer, Modal, ModalContent, Button, ButtonRow, TextField, ApiTlsDialogs],
   templateUrl: './api-explorer-view.html',
   styleUrl: './api-explorer-view.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,

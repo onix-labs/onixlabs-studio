@@ -7,6 +7,7 @@ import { encodingLabel, TEXT_ENCODINGS, type TextEncoding } from '@shared/api/te
 import type { RunPresentation } from '@shared/api/studio';
 import { DEFAULT_POLLING_INTERVAL } from '@shared/api/polling-folders';
 import { SYSTEM_BROWSER } from '@shared/api/browsers';
+import type { ApiClientCertificate, ApiFileUse } from '@shared/api/api-client-types';
 import type {
   AiConnection,
   AiPermissionPosture,
@@ -826,17 +827,23 @@ export interface SettingsValues {
 
   readonly 'apiExplorer.requestTimeoutSeconds': number;
   readonly 'apiExplorer.followRedirects': boolean;
+  readonly 'apiExplorer.maxRedirects': number;
+  readonly 'apiExplorer.allowHttp2': boolean;
   readonly 'apiExplorer.maxResponseMib': number;
   readonly 'apiExplorer.acceptSelfSigned': ApiAcceptSelfSigned;
   readonly 'apiExplorer.proxyMode': ApiProxyMode;
   readonly 'apiExplorer.proxyAddress': string;
   readonly 'apiExplorer.proxyBypass': string;
+  readonly 'apiExplorer.proxyUsername': string;
   readonly 'apiExplorer.historySize': number;
   readonly 'apiExplorer.keepHistory': boolean;
   readonly 'apiExplorer.prettyPrintJson': boolean;
   readonly 'apiExplorer.wrapResponseBody': boolean;
   readonly 'apiExplorer.confirmDelete': boolean;
   readonly 'apiExplorer.sampleContent': boolean;
+  readonly 'apiExplorer.clientCertificates': readonly ApiClientCertificate[];
+  readonly 'apiExplorer.caCertificates': readonly string[];
+  readonly 'apiExplorer.approvedCertificateFiles': readonly ApiFileUse[];
 
   readonly 'plugins.notifyUpdates': boolean;
   readonly 'plugins.showUnsupported': boolean;
@@ -5722,6 +5729,30 @@ export const SETTINGS_REGISTRY: readonly SectionDef[] = [
         default: true,
       },
       {
+        key: 'apiExplorer.maxRedirects',
+        title: $localize`:Setting title, the most redirects one API Explorer request follows:Maximum Redirects`,
+        description: $localize`:Setting description:The most redirects a request follows before it stops. A request's Settings tab can set its own.`,
+        control: {
+          kind: 'select',
+          valueType: 'number',
+          options: [
+            { value: '1', label: '1' },
+            { value: '5', label: '5' },
+            { value: '10', label: '10' },
+            { value: '20', label: '20' },
+            { value: '50', label: '50' },
+          ],
+        },
+        default: 20,
+      },
+      {
+        key: 'apiExplorer.allowHttp2',
+        title: $localize`:Setting title, whether API Explorer requests may use HTTP/2:Allow HTTP/2`,
+        description: $localize`:Setting description:Use HTTP/2 when an HTTPS server offers it. Turn it off to send everything as HTTP/1.1. A request's Settings tab can say otherwise.`,
+        control: { kind: 'toggle' },
+        default: true,
+      },
+      {
         key: 'apiExplorer.maxResponseMib',
         title: 'Maximum Response Size',
         description:
@@ -5751,38 +5782,6 @@ export const SETTINGS_REGISTRY: readonly SectionDef[] = [
           ],
         },
         default: 'localhost',
-      },
-      {
-        key: 'apiExplorer.proxyMode',
-        title: 'Proxy',
-        description:
-          "How requests reach their servers: directly, through the system's proxy, or through your own. This machine is always reached directly.",
-        control: {
-          kind: 'select',
-          options: [
-            { value: 'none', label: 'None' },
-            { value: 'system', label: 'System' },
-            { value: 'custom', label: 'Custom' },
-          ],
-        },
-        default: 'system',
-      },
-      {
-        key: 'apiExplorer.proxyAddress',
-        title: 'Proxy Address',
-        description: 'The proxy to use, as host and port.',
-        control: { kind: 'text', placeholder: 'proxy.example.com:8080' },
-        visibleWhen: { key: 'apiExplorer.proxyMode', equals: ['custom'] },
-        default: '',
-      },
-      {
-        key: 'apiExplorer.proxyBypass',
-        title: 'Proxy Bypass List',
-        description:
-          'The hosts to reach directly, separated by commas. *.example.com covers a domain.',
-        control: { kind: 'text', placeholder: 'internal.example.com, *.corp.example.com' },
-        visibleWhen: { key: 'apiExplorer.proxyMode', equals: ['custom'] },
-        default: '',
       },
       {
         key: 'apiExplorer.historySize',
@@ -5836,6 +5835,80 @@ export const SETTINGS_REGISTRY: readonly SectionDef[] = [
           'Start a new workspace with a collection, a request and an environment to try.',
         control: { kind: 'toggle' },
         default: false,
+      },
+    ],
+  },
+  {
+    id: 'api-explorer-proxy',
+    label: $localize`:Settings page title, under API Explorer:Proxy`,
+    settings: [
+      {
+        key: 'apiExplorer.proxyMode',
+        title: 'Proxy',
+        description:
+          "How requests reach their servers: directly, through the system's proxy, or through your own. This machine is always reached directly.",
+        control: {
+          kind: 'select',
+          options: [
+            { value: 'none', label: 'None' },
+            { value: 'system', label: 'System' },
+            { value: 'custom', label: 'Custom' },
+          ],
+        },
+        default: 'system',
+      },
+      {
+        key: 'apiExplorer.proxyAddress',
+        title: 'Proxy Address',
+        description: $localize`:Setting description:The proxy to use: host and port for an HTTP proxy, or with https://, socks5:// or socks5h:// in front for those kinds. socks5h:// has the proxy look names up.`,
+        control: { kind: 'text', placeholder: 'proxy.example.com:8080' },
+        visibleWhen: { key: 'apiExplorer.proxyMode', equals: ['custom'] },
+        default: '',
+      },
+      {
+        key: 'apiExplorer.proxyBypass',
+        title: 'Proxy Bypass List',
+        description:
+          'The hosts to reach directly, separated by commas. *.example.com covers a domain.',
+        control: { kind: 'text', placeholder: 'internal.example.com, *.corp.example.com' },
+        visibleWhen: { key: 'apiExplorer.proxyMode', equals: ['custom'] },
+        default: '',
+      },
+      {
+        key: 'apiExplorer.proxyUsername',
+        title: $localize`:Setting title, the username the API Explorer's proxy is signed in to with:Proxy Username`,
+        description: $localize`:Setting description:The username the proxy asks for, if it asks for one. Its password is kept in the system's secure storage, never in Settings.`,
+        control: { kind: 'text', placeholder: '' },
+        visibleWhen: { key: 'apiExplorer.proxyMode', equals: ['custom'] },
+        default: '',
+      },
+    ],
+  },
+  {
+    // Drawn by their own rows: lists of files, chosen in the file dialog.
+    id: 'api-explorer-certificates',
+    label: $localize`:Settings page title, under API Explorer:Certificates`,
+    settings: [
+      {
+        key: 'apiExplorer.clientCertificates',
+        title: $localize`:Setting title, client certificates the API Explorer presents to servers:Client Certificates`,
+        description: $localize`:Setting description:Certificates shown to the servers that ask for one (mutual TLS), by host. A collection's own come first. Passphrases are kept in the system's secure storage, never in Settings.`,
+        control: { kind: 'custom', component: 'api-client-certificates' },
+        default: [],
+      },
+      {
+        key: 'apiExplorer.caCertificates',
+        title: $localize`:Setting title, extra certificate authorities the API Explorer trusts:Certificate Authorities`,
+        description: $localize`:Setting description:PEM files of authorities to trust as well as the usual public ones, such as a company's own. A collection can add its own.`,
+        control: { kind: 'custom', component: 'api-certificate-files' },
+        default: [],
+      },
+      {
+        key: 'apiExplorer.approvedCertificateFiles',
+        title: $localize`:Setting title, certificate files collections have been allowed to use:Allowed Collection Files`,
+        description: $localize`:Setting description:Certificate files you've let a collection use on this computer, and the hosts each may be shown to. Remove one and Studio asks again before a collection uses it that way.`,
+        control: { kind: 'custom', component: 'api-certificate-files' },
+        default: [],
       },
     ],
   },

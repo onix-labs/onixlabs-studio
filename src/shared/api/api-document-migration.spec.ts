@@ -1,0 +1,160 @@
+import { describe, expect, it } from 'vitest';
+import {
+  API_DOCUMENT_KIND,
+  API_DOCUMENT_VERSION,
+  ApiDocument,
+  ApiRequest,
+} from './api-client-types';
+import { migrateApiDocument } from './api-document-migration';
+
+/**
+ * Builds a request as a version 1 document holds it.
+ * @param values The fields to set.
+ * @returns Returns the request.
+ */
+function request(values: Partial<ApiRequest> = {}): ApiRequest {
+  return {
+    id: 'r1',
+    parentId: 'c1',
+    name: 'Orders',
+    method: 'GET',
+    url: 'https://api.test/orders',
+    params: [],
+    headers: [],
+    body: { kind: 'none', text: '', fields: [] },
+    auth: { kind: 'none' },
+    description: '',
+    timeoutSeconds: 10,
+    followRedirects: false,
+    ...values,
+  };
+}
+
+/**
+ * Builds a version 1 document.
+ * @param values The fields to set.
+ * @returns Returns the document.
+ */
+function versionOne(values: Partial<ApiDocument> = {}): ApiDocument {
+  return {
+    kind: API_DOCUMENT_KIND,
+    version: 1,
+    folders: [{ id: 'c1', parentId: null, name: 'Shop' }],
+    requests: [request()],
+    environments: [{ id: 'e1', name: 'Local', variables: [] }],
+    activeEnvironmentId: 'e1',
+    ...values,
+  };
+}
+
+describe('migrateApiDocument', () => {
+  it('migrateApiDocument_readsVersionOneUnchanged_atTheVersionThisBuildWrites', () => {
+    const before: ApiDocument = versionOne();
+
+    const after: ApiDocument = migrateApiDocument(before);
+
+    expect(API_DOCUMENT_VERSION).toBe(2);
+    expect(after).toEqual({ ...before, version: 2 });
+  });
+
+  it('migrateApiDocument_keepsACollectionsTls_andARequestsNewSettings', () => {
+    const tls: NonNullable<ApiDocument['folders'][number]['tls']> = {
+      clientCertificates: [
+        { id: 'k', host: 'api.test', format: 'pem', certPath: '/c.pem', keyPath: '/c.key' },
+      ],
+      caPaths: ['/ca.pem'],
+    };
+
+    const after: ApiDocument = migrateApiDocument(
+      versionOne({
+        version: 2,
+        folders: [{ id: 'c1', parentId: null, name: 'Shop', tls }],
+        requests: [request({ verifyTls: false, maxRedirects: 5, allowHttp2: false })],
+      }),
+    );
+
+    expect(after.folders[0].tls).toEqual(tls);
+    expect(after.requests[0]).toMatchObject({
+      verifyTls: false,
+      maxRedirects: 5,
+      allowHttp2: false,
+    });
+  });
+
+  it('migrateApiDocument_dropsWhatIsNotTls_andTlsOnAFolder', () => {
+    const after: ApiDocument = migrateApiDocument(
+      versionOne({
+        folders: [
+          {
+            id: 'c1',
+            parentId: null,
+            name: 'Shop',
+            tls: { clientCertificates: [], caPaths: ['relative.pem'] },
+          },
+          {
+            id: 'f1',
+            parentId: 'c1',
+            name: 'Nested',
+            tls: { clientCertificates: [], caPaths: ['/ca.pem'] },
+          },
+        ],
+        requests: [
+          request({
+            verifyTls: 'yes' as unknown as boolean,
+            maxRedirects: -1,
+            allowHttp2: 'no' as unknown as boolean,
+          }),
+          request({ id: 'r2', maxRedirects: 2.5 }),
+          request({ id: 'r3', maxRedirects: 0 }),
+          request({ id: 'r4', maxRedirects: 51 }),
+        ],
+      }),
+    );
+
+    expect(after.folders.map((folder: ApiDocument['folders'][number]) => folder.tls)).toEqual([
+      undefined,
+      undefined,
+    ]);
+    expect('tls' in after.folders[0]).toBe(false);
+    expect('verifyTls' in after.requests[0]).toBe(false);
+    expect('allowHttp2' in after.requests[0]).toBe(false);
+    expect('maxRedirects' in after.requests[0]).toBe(false);
+    expect('maxRedirects' in after.requests[1]).toBe(false);
+    expect('maxRedirects' in after.requests[2]).toBe(false);
+    expect('maxRedirects' in after.requests[3]).toBe(false);
+  });
+
+  it('migrateApiDocument_keepsACollectionsProxy_cleaned_andNoFoldersProxy', () => {
+    const after: ApiDocument = migrateApiDocument(
+      versionOne({
+        folders: [
+          {
+            id: 'c1',
+            parentId: null,
+            name: 'Shop',
+            proxy: {
+              mode: 'custom',
+              address: 'socks5h://p.test:1080',
+              bypass: '',
+              username: 'ann',
+              password: 'leaked',
+            } as never,
+          },
+          { id: 'f1', parentId: 'c1', name: 'Inner', proxy: { mode: 'none' } },
+          { id: 'c2', parentId: null, name: 'Odd', proxy: { mode: 'sideways' } as never },
+        ],
+      }),
+    );
+
+    expect(after.folders).toEqual([
+      {
+        id: 'c1',
+        parentId: null,
+        name: 'Shop',
+        proxy: { mode: 'custom', address: 'socks5h://p.test:1080', bypass: '', username: 'ann' },
+      },
+      { id: 'f1', parentId: 'c1', name: 'Inner' },
+      { id: 'c2', parentId: null, name: 'Odd' },
+    ]);
+  });
+});

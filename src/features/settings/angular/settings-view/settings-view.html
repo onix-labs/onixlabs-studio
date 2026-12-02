@@ -177,6 +177,13 @@
         @case ('api-explorer') {
           <app-settings-section sectionId="api-explorer" />
         }
+        @case ('api-explorer-proxy') {
+          <app-settings-section sectionId="api-explorer-proxy" />
+          <app-api-proxy-password />
+        }
+        @case ('api-explorer-certificates') {
+          <app-api-certificates />
+        }
         @case ('ai-manager') {
           <app-settings-section sectionId="ai-manager" />
         }
