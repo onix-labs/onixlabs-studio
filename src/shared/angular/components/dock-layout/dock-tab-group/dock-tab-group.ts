@@ -343,11 +343,15 @@ export class DockTabGroup {
 
   /**
    * Gets a value indicating whether the group shows its tabs. In the simple look a tool group showing a
-   * single panel doesn't: its title bar already names it.
+   * single panel doesn't: its title bar already names it. A locked group always does (#1689), so lanes
+   * side by side line up whether or not each has company.
    */
   protected readonly showsTabs: Signal<boolean> = computed(
     (): boolean =>
-      this.isDocuments() || this.blueprint?.appearance !== 'simple' || this.panels().length > 1,
+      this.isDocuments() ||
+      this.blueprint?.appearance !== 'simple' ||
+      this.stack().locked === true ||
+      this.panels().length > 1,
   );
 
   /**
