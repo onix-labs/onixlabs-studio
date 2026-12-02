@@ -168,11 +168,7 @@ export class ApiCertificates {
       return true;
     }
     const lines: readonly string[] = [
-      ...asked.map((use: ApiFileUse): string =>
-        use.host === AS_AUTHORITY
-          ? $localize`:A file in the question about a collection's files, trusted as a certificate authority:${use.path}:path: (as an authority)`
-          : $localize`:A file in the question about a collection's files, and the hosts it is shown to:${use.path}:path: (shown to ${use.host}:host:)`,
-      ),
+      ...asked.map((use: ApiFileUse): string => this.describe(use)),
       ...(unverified > 0
         ? [
             $localize`:Line in the question about a collection, saying how many requests skip the server certificate check:Requests in this collection that don't check the server's certificate: ${unverified}:count:`,
@@ -195,6 +191,29 @@ export class ApiCertificates {
       this.approve(asked);
     }
     return allowed;
+  }
+
+  /**
+   * Describes a use of a file for the user: the file, and the hosts and port it is shown to, or that
+   * it is trusted as an authority.
+   * @param use The use.
+   * @returns Returns the description.
+   */
+  public describe(use: ApiFileUse): string {
+    const path: string = use.path;
+    const port: number | undefined = use.port;
+    if (use.host === AS_AUTHORITY) {
+      return $localize`:A file in the question about a collection's files, trusted as a certificate authority:${path}:path: (as an authority)`;
+    }
+    if (use.host === '*') {
+      return port === undefined
+        ? $localize`:A file in the question about a collection's files, shown to every server:${path}:path: (shown to every host)`
+        : $localize`:A file in the question about a collection's files, shown to every server on one port:${path}:path: (shown to every host, port ${port}:port:)`;
+    }
+    const host: string = use.host;
+    return port === undefined
+      ? $localize`:A file in the question about a collection's files, and the hosts it is shown to:${path}:path: (shown to ${host}:host:)`
+      : $localize`:A file in the question about a collection's files, and the hosts and port it is shown to:${path}:path: (shown to ${host}:host:, port ${port}:port:)`;
   }
 
   /**

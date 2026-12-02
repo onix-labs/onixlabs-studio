@@ -35,6 +35,12 @@ const MAX_ENTRIES: number = 50;
 const MAX_APPROVALS: number = 500;
 
 /**
+ * Matches the control characters no host or path written in a file may hold.
+ */
+// eslint-disable-next-line no-control-regex -- Matching control characters is the point.
+const CONTROL_CHARACTERS: RegExp = /[\u0000-\u001f\u007f]/;
+
+/**
  * Holds the highest TCP port.
  */
 const MAX_PORT: number = 65535;
@@ -146,7 +152,7 @@ export function normaliseHostPattern(host: string): string {
  * @returns Returns its key.
  */
 function useKey(use: ApiFileUse): string {
-  return `${use.host}\u0000${use.path}`;
+  return `${use.host}\u0000${use.port ?? ''}\u0000${use.path}`;
 }
 
 /**
@@ -156,9 +162,12 @@ function useKey(use: ApiFileUse): string {
  */
 export function usesOf(certificate: ApiClientCertificate): readonly ApiFileUse[] {
   const host: string = normaliseHostPattern(certificate.host);
+  const port: number | undefined = certificate.port;
   return filesOf(certificate)
     .filter((path: string): boolean => path !== '')
-    .map((path: string): ApiFileUse => ({ path, host }));
+    .map((path: string): ApiFileUse =>
+      port === undefined ? { path, host } : { path, host, port },
+    );
 }
 
 /**
@@ -226,12 +235,19 @@ export function sanitizeFileUses(value: unknown): readonly ApiFileUse[] {
     }
     const use: Partial<Record<keyof ApiFileUse, unknown>> = entry;
     const path: string = pathField(use.path);
-    if (path === '' || typeof use.host !== 'string' || use.host.length > MAX_HOST_LENGTH) {
+    const host: string | null = hostField(use.host);
+    if (path === '' || host === null) {
       continue;
     }
-    uses.push({ path, host: normaliseHostPattern(use.host) });
+    const port: number | undefined = portField(use.port);
+    uses.push(
+      port === undefined
+        ? { path, host: normaliseHostPattern(host) }
+        : { path, host: normaliseHostPattern(host), port },
+    );
   }
-  return uniqueUses(uses).slice(0, MAX_APPROVALS);
+  // The newest kept: an allow just given must not be the one that falls off the end.
+  return uniqueUses(uses).slice(-MAX_APPROVALS);
 }
 
 /**
@@ -259,11 +275,36 @@ export function sanitizeCertificatePaths(value: unknown): readonly string[] {
  * @returns Returns the path, or an empty string when it is not an absolute path.
  */
 function pathField(value: unknown): string {
-  if (typeof value !== 'string') {
+  if (typeof value !== 'string' || CONTROL_CHARACTERS.test(value)) {
     return '';
   }
   const path: string = value.trim();
   return path.length <= MAX_PATH_LENGTH && isAbsoluteFilePath(path) ? path : '';
+}
+
+/**
+ * Reads a host pattern field.
+ * @param value The field as read.
+ * @returns Returns the pattern, trimmed, or null when it is not one: too long, or holding a control
+ * character, which could make the question about it read as something else.
+ */
+function hostField(value: unknown): string | null {
+  if (typeof value !== 'string' || CONTROL_CHARACTERS.test(value)) {
+    return null;
+  }
+  const host: string = value.trim();
+  return host.length <= MAX_HOST_LENGTH ? host : null;
+}
+
+/**
+ * Reads a port field.
+ * @param value The field as read.
+ * @returns Returns the port, or undefined when it is not one.
+ */
+function portField(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isInteger(value) && value > 0 && value <= MAX_PORT
+    ? value
+    : undefined;
 }
 
 /**
@@ -276,20 +317,15 @@ function sanitizeCertificate(value: unknown): ApiClientCertificate | null {
     return null;
   }
   const entry: Partial<Record<keyof ApiClientCertificate, unknown>> = value;
-  if (typeof entry.id !== 'string' || entry.id === '' || typeof entry.host !== 'string') {
+  const host: string | null = hostField(entry.host);
+  if (typeof entry.id !== 'string' || entry.id === '' || host === null) {
     return null;
   }
   const format: ApiCertificateFormat = entry.format === 'pfx' ? 'pfx' : 'pem';
-  const port: number | undefined =
-    typeof entry.port === 'number' &&
-    Number.isInteger(entry.port) &&
-    entry.port > 0 &&
-    entry.port <= MAX_PORT
-      ? entry.port
-      : undefined;
+  const port: number | undefined = portField(entry.port);
   return {
     id: entry.id,
-    host: entry.host.trim().slice(0, MAX_HOST_LENGTH),
+    host,
     ...(port === undefined ? {} : { port }),
     format,
     certPath: pathField(entry.certPath),

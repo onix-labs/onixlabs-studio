@@ -35,6 +35,7 @@ import {
 } from '@shared/api/api-client-types';
 import {
   collectionUses,
+  effectivePort,
   sanitizeCertificatePaths,
   sanitizeClientCertificates,
   secretPathOf,
@@ -501,6 +502,7 @@ export class ApiWorkspace {
       this.log.warn('api-explorer.workspace', 'Save failed', { path });
       return false;
     }
+    this.carryAllowedUnverified(this.filePathSignal(), path);
     this.filePathSignal.set(path);
     this.dirtySignal.set(false);
     this.log.info('api-explorer.workspace', 'Saved API document', { path });
@@ -617,6 +619,14 @@ export class ApiWorkspace {
       return [...requests.slice(0, at + 1), copy, ...requests.slice(at + 1)];
     });
     this.persist();
+    // A copy of a request whose skipped check the user made or allowed is the user's too.
+    if (
+      original.verifyTls === false &&
+      (this.tls.isAuthoredUnverified(original.id) ||
+        this.allowedUnverified()().includes(this.unverifiedKey(original)))
+    ) {
+      this.tls.authorUnverified(copy.id);
+    }
     this.log.info('api-explorer.workspace', 'Duplicated request', { id, copy: copy.id });
     return copy;
   }
@@ -1051,13 +1061,13 @@ export class ApiWorkspace {
     const asked: readonly ApiRequest[] = unverified.filter(
       (candidate: ApiRequest): boolean =>
         !this.tls.isAuthoredUnverified(candidate.id) &&
-        !remembered().includes(this.unverifiedKey(candidate.id)),
+        !remembered().includes(this.unverifiedKey(candidate)),
     );
     if (!(await this.certificates.allow(collection.name, uses, asked.length))) {
       return false;
     }
     const keys: readonly string[] = unverified.map((candidate: ApiRequest): string =>
-      this.unverifiedKey(candidate.id),
+      this.unverifiedKey(candidate),
     );
     const added: readonly string[] = keys.filter(
       (key: string): boolean => !remembered().includes(key),
@@ -1078,12 +1088,50 @@ export class ApiWorkspace {
 
   /**
    * Names a request for remembering that it may skip certificate checks: by the file it is saved in
-   * as well as its id, because the id is the file's to choose and another file could reuse it.
-   * @param id The request's identifier.
+   * as well as its id, because the id is the file's to choose and another file could reuse it, and by
+   * the server it reaches — scheme, host and port, after variables — so a request whose address is
+   * changed, by a file saved over this one, the agent, or a variable, is asked about again.
+   * @param request The request.
    * @returns Returns the key.
    */
-  private unverifiedKey(id: string): string {
-    return `${this.filePathSignal() ?? ''}#${id}`;
+  private unverifiedKey(request: ApiRequest): string {
+    return `${this.filePathSignal() ?? ''}#${request.id}#${this.serverOf(request)}`;
+  }
+
+  /**
+   * Finds the server a request reaches, after variables.
+   * @param request The request.
+   * @returns Returns its scheme, host and port, or the whole address when it doesn't parse.
+   */
+  private serverOf(request: ApiRequest): string {
+    const address: string = this.substitute(request.url).trim();
+    try {
+      const url: URL = new URL(address);
+      return `${url.protocol}//${url.hostname}:${effectivePort(url)}`;
+    } catch {
+      return address;
+    }
+  }
+
+  /**
+   * Carries what was allowed for the document's requests to the file it is now saved as, so a first
+   * save or a Save As doesn't ask again about the user's own requests.
+   * @param from The path it was saved at, or null while untitled.
+   * @param to The path it is saved at now.
+   */
+  private carryAllowedUnverified(from: string | null, to: string): void {
+    const before: string = `${from ?? ''}#`;
+    if (from === to) {
+      return;
+    }
+    const remembered: WritableSignal<readonly string[]> = this.allowedUnverified();
+    const carried: readonly string[] = remembered()
+      .filter((key: string): boolean => key.startsWith(before))
+      .map((key: string): string => `${to}#${key.slice(before.length)}`)
+      .filter((key: string): boolean => !remembered().includes(key));
+    if (carried.length > 0) {
+      remembered.set([...remembered(), ...carried].slice(-MAX_ALLOWED_UNVERIFIED));
+    }
   }
 
   /**

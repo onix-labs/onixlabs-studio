@@ -95,6 +95,11 @@ export interface ApiFileUse {
    * Gets the host pattern it is shown to, normalised, or {@link AS_AUTHORITY}.
    */
   readonly host: string;
+
+  /**
+   * Gets the port it is shown on, or undefined for any.
+   */
+  readonly port?: number;
 }
 
 /**

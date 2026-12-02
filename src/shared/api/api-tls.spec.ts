@@ -133,6 +133,56 @@ describe('unapprovedUses', () => {
     ).toHaveLength(1);
   });
 
+  it('unapprovedUses_aKeyAllowedOnOnePort_isAskedAboutForAnother', () => {
+    expect(
+      unapprovedUses(
+        [{ path: '/k', host: 'a.test', port: 9443 }],
+        [{ path: '/k', host: 'a.test' }],
+      ),
+    ).toHaveLength(1);
+    expect(
+      unapprovedUses(
+        [{ path: '/k', host: 'a.test', port: 9443 }],
+        [{ path: '/k', host: 'a.test', port: 9443 }],
+      ),
+    ).toHaveLength(0);
+  });
+
+  it('collectionUses_carriesACertificatesPort', () => {
+    expect(collectionUses({ clientCertificates: [pem({ port: 8443 })], caPaths: [] })[0]).toEqual({
+      path: '/certs/client.pem',
+      host: 'api.test',
+      port: 8443,
+    });
+  });
+
+  it('sanitizeFileUses_keepsTheNewest_whenThereAreTooMany', () => {
+    const many: ApiFileUse[] = Array.from(
+      { length: 501 },
+      (_unused: unknown, index: number): ApiFileUse => ({ path: `/k${index}`, host: 'a.test' }),
+    );
+
+    const kept: readonly ApiFileUse[] = sanitizeFileUses(many);
+
+    expect(kept).toHaveLength(500);
+    expect(kept[0].path).toBe('/k1');
+    expect(kept.at(-1)?.path).toBe('/k500');
+  });
+
+  it('sanitizeFileUses_refusesControlCharacters_andKeepsAValidPort', () => {
+    expect(
+      sanitizeFileUses([
+        { path: '/k', host: 'a.test\nevil.test' },
+        { path: '/k\u0000x', host: 'a.test' },
+        { path: '/k', host: 'a.test', port: 70000 },
+        { path: '/k', host: 'b.test', port: 443 },
+      ]),
+    ).toEqual([
+      { path: '/k', host: 'a.test' },
+      { path: '/k', host: 'b.test', port: 443 },
+    ]);
+  });
+
   it('sanitizeFileUses_keepsWellFormedUsesOnce_normalisingHosts', () => {
     expect(
       sanitizeFileUses([
@@ -185,6 +235,15 @@ describe('sanitizing what a file says', () => {
         (entry: ApiClientCertificate): string => entry.host,
       ),
     ).toEqual(['api.test']);
+  });
+
+  it('sanitizeClientCertificates_refusesControlCharactersInHostsAndPaths', () => {
+    expect(
+      sanitizeClientCertificates([
+        pem({ id: 'a', host: 'api.test\r\nevil.test' }),
+        pem({ id: 'b', certPath: '/certs/c\u001b[2Jlient.pem' }),
+      ]),
+    ).toEqual([pem({ id: 'b', certPath: '' })]);
   });
 
   it('sanitizeClientCertificates_neverKeepsAPassphrase', () => {

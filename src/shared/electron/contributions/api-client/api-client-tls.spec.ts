@@ -1,4 +1,5 @@
 import { Buffer } from 'node:buffer';
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -303,6 +304,16 @@ describe('readCertificateFile', () => {
   it('readCertificateFile_readsARegularFile', async () => {
     expect((await readCertificateFile(join(folder, 'ok.pem'))).toString()).toBe('PEM');
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'readCertificateFile_aFifo_isRefusedWithoutWaitingForAWriter',
+    async () => {
+      const fifo: string = join(folder, 'fifo.pem');
+      execFileSync('mkfifo', [fifo]);
+
+      await expect(readCertificateFile(fifo)).rejects.toThrow('not a file');
+    },
+  );
 
   it('readCertificateFile_refusesARelativePath_aFolder_andSomethingTooBig', async () => {
     await expect(readCertificateFile('ok.pem')).rejects.toThrow('absolute path');

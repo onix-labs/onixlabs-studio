@@ -1,9 +1,6 @@
 import { ChangeDetectionStrategy, Component, computed, inject, Signal } from '@angular/core';
-import {
-  AS_AUTHORITY,
-  type ApiClientCertificate,
-  type ApiFileUse,
-} from '@shared/api/api-client-types';
+import type { ApiClientCertificate, ApiFileUse } from '@shared/api/api-client-types';
+import { ApiCertificates } from '@shared/angular/services/api-certificates/api-certificates';
 import {
   sanitizeCertificatePaths,
   sanitizeClientCertificates,
@@ -35,6 +32,11 @@ export class ApiCertificatesSettings {
    * Holds the settings the lists are kept in.
    */
   private readonly settings: Settings = inject(Settings);
+
+  /**
+   * Holds the certificate files, which describe an allowed use.
+   */
+  private readonly files: ApiCertificates = inject(ApiCertificates);
 
   /**
    * Holds the structured logger.
@@ -143,8 +145,6 @@ export class ApiCertificatesSettings {
    * @returns Returns the file and the hosts it may be shown to, or that it is an authority.
    */
   private describe(use: ApiFileUse): string {
-    return use.host === AS_AUTHORITY
-      ? $localize`:A file in the question about a collection's files, trusted as a certificate authority:${use.path}:path: (as an authority)`
-      : $localize`:A file in the question about a collection's files, and the hosts it is shown to:${use.path}:path: (shown to ${use.host}:host:)`;
+    return this.files.describe(use);
   }
 }

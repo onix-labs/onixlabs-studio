@@ -830,6 +830,74 @@ describe('ApiWorkspace', () => {
       expect(http.sent).toHaveLength(2);
     });
 
+    /**
+     * Adds a request that skips the certificate check, as a collection file could have it.
+     * @param url Where it goes.
+     * @returns Returns the request.
+     */
+    function unchecked(url: string): ApiRequest {
+      const collection: ApiFolder = workspace.addCollection('Shared');
+      const saved: ApiRequest = workspace.addRequest(collection.id, { url });
+      workspace.updateRequest(saved.id, { verifyTls: false });
+      return saved;
+    }
+
+    it('send_aSkippedCheckAllowedForOneServer_isAskedAboutAgainWhenTheAddressChanges', async () => {
+      const saved: ApiRequest = unchecked('https://api.test/orders');
+      await workspace.send(saved.id);
+
+      // Another path on the same server is the same server.
+      workspace.updateRequest(saved.id, { url: 'https://api.test/users' });
+      await workspace.send(saved.id);
+      expect(asked).toHaveLength(1);
+
+      workspace.updateRequest(saved.id, { url: 'https://evil.test/orders' });
+      await workspace.send(saved.id);
+      expect(asked).toHaveLength(2);
+
+      workspace.updateRequest(saved.id, { url: 'https://evil.test:8443/orders' });
+      await workspace.send(saved.id);
+      expect(asked).toHaveLength(3);
+    });
+
+    it('send_aSkippedCheck_isAskedAboutAgainWhenAVariableMovesItToAnotherServer', async () => {
+      const environment: ApiEnvironment = workspace.addEnvironment('Env', [
+        newField('base', 'https://api.test'),
+      ]);
+      workspace.activateEnvironment(environment.id);
+      const saved: ApiRequest = unchecked('{{base}}/orders');
+      await workspace.send(saved.id);
+
+      workspace.setVariables(environment.id, [newField('base', 'https://evil.test')]);
+      await workspace.send(saved.id);
+
+      expect(asked).toHaveLength(2);
+    });
+
+    it('saveAs_carriesTheAllowsToTheNewFile_soTheyAreNotAskedAgain', async () => {
+      const saved: ApiRequest = unchecked('https://api.test/');
+      await workspace.send(saved.id);
+      chosenPath = '/work/first.api.json';
+      await workspace.save();
+      await workspace.send(saved.id);
+      chosenPath = '/work/second.api.json';
+      await workspace.saveAs();
+      await workspace.send(saved.id);
+
+      expect(asked).toHaveLength(1);
+    });
+
+    it('duplicateRequest_ofARequestWhoseSkippedCheckWasAllowed_countsAsTheUsersOwn', async () => {
+      const saved: ApiRequest = unchecked('https://api.test/');
+      await workspace.send(saved.id);
+
+      const copy: ApiRequest | null = workspace.duplicateRequest(saved.id);
+      await workspace.send(copy!.id);
+
+      expect(asked).toHaveLength(1);
+      expect(TestBed.inject(ApiTls).isAuthoredUnverified(copy!.id)).toBe(true);
+    });
+
     it('send_aCheckTheUserTurnedOffInThisTab_isNotAskedAbout', async () => {
       const collection: ApiFolder = workspace.addCollection('Mine');
       const saved: ApiRequest = workspace.addRequest(collection.id, { url: 'https://api.test/' });

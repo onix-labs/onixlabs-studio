@@ -1,6 +1,6 @@
 import { Buffer } from 'node:buffer';
 import { open, type FileHandle } from 'node:fs/promises';
-import type { Stats } from 'node:fs';
+import { constants, type Stats } from 'node:fs';
 import { createSecureContext, rootCertificates } from 'node:tls';
 import type { ApiClientCertificate, ResolvedTls } from '@shared/api/api-client-types';
 import {
@@ -122,7 +122,9 @@ export async function readCertificateFile(path: string): Promise<Buffer> {
   }
   // Checked and read through one handle, so what is read is what was checked: the path can't be
   // swapped for something else in between.
-  const handle: FileHandle = await open(path, 'r');
+  // Without blocking, so a FIFO named as a certificate can't hold a worker waiting for a writer; the
+  // checks below then refuse it as not a file.
+  const handle: FileHandle = await open(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
   try {
     const info: Stats = await handle.stat();
     if (!info.isFile()) {

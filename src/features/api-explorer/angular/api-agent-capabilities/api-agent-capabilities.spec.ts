@@ -9,7 +9,12 @@ import {
   SET_API_VARIABLE,
   UPDATE_API_REQUEST,
 } from '@shared/api/ai-types';
-import { ApiEnvironment, ApiRequest, HttpOutcome } from '@shared/api/api-client-types';
+import {
+  ApiEnvironment,
+  ApiRequest,
+  HttpOutcome,
+  HttpResponse,
+} from '@shared/api/api-client-types';
 import { ApiHttp } from '../api-http/api-http';
 import { ApiRequestOpener } from '../api-request-opener/api-request-opener';
 import { ApiWorkspace } from '../api-workspace/api-workspace';
@@ -251,6 +256,36 @@ describe('ApiAgentCapabilities', () => {
     expect(String(result['body'])).toContain('ok');
     // The agent's send is the user's send: it lands in the history like any other.
     expect(workspace.history().length).toBe(1);
+  });
+
+  it('send_whenTheCertificateWentUnchecked_tellsTheAgent', async () => {
+    const http: FakeHttp = TestBed.inject(ApiHttp) as unknown as FakeHttp;
+    http.outcome = { ...(http.outcome as HttpResponse), unverified: true };
+    const created: Record<string, unknown> = await invoke(CREATE_API_REQUEST, {
+      name: 'Ping',
+      method: 'GET',
+      url: 'https://api.test/ping',
+    });
+
+    const result: Record<string, unknown> = await invoke(SEND_API_REQUEST, {
+      id: String(created['id']),
+    });
+
+    expect(result['unverified']).toBe(true);
+  });
+
+  it('send_whenTheCertificateWasChecked_saysNothingOfIt', async () => {
+    const created: Record<string, unknown> = await invoke(CREATE_API_REQUEST, {
+      name: 'Ping',
+      method: 'GET',
+      url: 'https://api.test/ping',
+    });
+
+    const result: Record<string, unknown> = await invoke(SEND_API_REQUEST, {
+      id: String(created['id']),
+    });
+
+    expect('unverified' in result).toBe(false);
   });
 
   it('send_whenTheRequestIsUnknown_isRefusedWithoutSending', async () => {

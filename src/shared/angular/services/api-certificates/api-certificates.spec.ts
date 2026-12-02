@@ -64,7 +64,18 @@ describe('ApiCertificates', () => {
     expect(await certificates.allow('Shared', [{ path: '/b.key', host: '*' }], 0)).toBe(true);
 
     expect(questions).toHaveLength(1);
-    expect(questions[0].detail).toContain('/b.key (shown to *)');
+    expect(questions[0].detail).toContain('/b.key (shown to every host)');
+  });
+
+  it('describe_namesEveryHost_andThePort', () => {
+    expect(certificates.describe({ path: '/k', host: '*' })).toBe('/k (shown to every host)');
+    expect(certificates.describe({ path: '/k', host: '*', port: 8443 })).toBe(
+      '/k (shown to every host, port 8443)',
+    );
+    expect(certificates.describe({ path: '/k', host: 'a.test', port: 8443 })).toBe(
+      '/k (shown to a.test, port 8443)',
+    );
+    expect(certificates.describe(ca)).toBe('/ca.pem (as an authority)');
   });
 
   it('allow_requestsThatSkipTheCheck_areAskedAbout_evenWithNoFiles', async () => {
