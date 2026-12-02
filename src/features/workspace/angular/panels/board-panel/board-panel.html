@@ -1,0 +1,8 @@
+@if (board(); as current) {
+  <app-agent-board [board]="current" />
+} @else {
+  <p class="board-panel__none">
+    The board shows the issues of a repository on GitHub, and the agents working them. This
+    workspace is in none yet.
+  </p>
+}

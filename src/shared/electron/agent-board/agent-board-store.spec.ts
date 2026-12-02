@@ -1,0 +1,192 @@
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { AgentBoardEntry, AgentBoardSnapshot } from '@shared/api/agent-board-channels';
+import { AgentBoardStore, BOARD_ENTRY_LIMIT } from './agent-board-store';
+
+describe('AgentBoardStore', () => {
+  let folder: string;
+  let file: string;
+  let clock: number;
+  let opened: AgentBoardStore[];
+
+  /**
+   * Builds a store over the test's file, at the test's time.
+   * @returns Returns the store.
+   */
+  function open(): AgentBoardStore {
+    const store: AgentBoardStore = new AgentBoardStore(file, (): number => clock);
+    opened.push(store);
+    return store;
+  }
+
+  beforeEach(async () => {
+    folder = await mkdtemp(join(tmpdir(), 'agent-board-'));
+    file = join(folder, 'agent-boards.json');
+    clock = 1_000;
+    opened = [];
+  });
+
+  afterEach(async () => {
+    await Promise.all(opened.map((store: AgentBoardStore): Promise<void> => store.flush()));
+    await rm(folder, { recursive: true, force: true });
+  });
+
+  it('read_ofABoardNothingWasSaidAbout_isEmpty', async () => {
+    expect(await open().read('github.com/a/b')).toEqual({ key: 'github.com/a/b', entries: [] });
+  });
+
+  it('update_claimsTheIssue_andChangesOnlyWhatIsGiven', async () => {
+    const store: AgentBoardStore = open();
+
+    await store.update('k', 7, { stage: 'in-progress', worker: 'Agent 1', branch: 'fix/7' });
+    clock = 2_000;
+    const entry: AgentBoardEntry | null = await store.update('k', 7, {
+      stage: 'testing',
+      note: ' Testing. ',
+    });
+
+    expect(entry).toEqual({
+      issue: 7,
+      stage: 'testing',
+      worker: 'Agent 1',
+      branch: 'fix/7',
+      note: 'Testing.',
+      updatedAt: 2_000,
+    });
+  });
+
+  it('update_setsAndClearsWhatTheWorkWaitsOnTheUserFor', async () => {
+    const store: AgentBoardStore = open();
+
+    await store.update('k', 7, { needsYou: 'Approve a command.' });
+    expect((await store.read('k')).entries[0]?.needsYou).toBe('Approve a command.');
+
+    await store.update('k', 7, { needsYou: null });
+    expect((await store.read('k')).entries[0]?.needsYou).toBeUndefined();
+  });
+
+  it('update_cutsLongTextShort', async () => {
+    const entry: AgentBoardEntry | null = await open().update('k', 7, { note: 'x'.repeat(2_000) });
+
+    expect(entry?.note?.length).toBe(500);
+  });
+
+  it('read_listsTheMostRecentlyChangedFirst', async () => {
+    const store: AgentBoardStore = open();
+    await store.update('k', 1, {});
+    clock = 2_000;
+    await store.update('k', 2, {});
+
+    expect(
+      (await store.read('k')).entries.map((entry: AgentBoardEntry): number => entry.issue),
+    ).toEqual([2, 1]);
+  });
+
+  it('boards_ofDifferentRepositories_areKeptApart', async () => {
+    const store: AgentBoardStore = open();
+    await store.update('one', 1, {});
+
+    expect((await store.read('two')).entries).toEqual([]);
+  });
+
+  it('release_forgetsTheIssue', async () => {
+    const store: AgentBoardStore = open();
+    await store.update('k', 7, {});
+
+    expect(await store.release('k', 7)).toBe(true);
+    expect(await store.release('k', 7)).toBe(false);
+    expect((await store.read('k')).entries).toEqual([]);
+  });
+
+  it('changes_areHeard_withTheBoardAsItNowStands', async () => {
+    const store: AgentBoardStore = open();
+    const heard: AgentBoardSnapshot[] = [];
+    const stop: () => void = store.onChange((snapshot: AgentBoardSnapshot): void => {
+      heard.push(snapshot);
+    });
+
+    await store.update('k', 7, { worker: 'Agent 3' });
+    stop();
+    await store.update('k', 8, {});
+
+    expect(heard).toHaveLength(1);
+    expect(heard[0]?.entries.map((entry: AgentBoardEntry): string => entry.worker)).toEqual([
+      'Agent 3',
+    ]);
+  });
+
+  it('boards_areKept_acrossAStoreReopened', async () => {
+    const first: AgentBoardStore = open();
+    await first.update('k', 7, { stage: 'review', worker: 'Reviewer' });
+    await first.flush();
+
+    const entries: readonly AgentBoardEntry[] = (await open().read('k')).entries;
+
+    expect(entries).toEqual([{ issue: 7, stage: 'review', worker: 'Reviewer', updatedAt: 1_000 }]);
+    expect(JSON.parse(await readFile(file, 'utf8'))).toHaveProperty('k');
+  });
+
+  it('aFileThatIsNotWellFormed_dropsWhatItCannotRead', async () => {
+    await writeFile(
+      file,
+      JSON.stringify({
+        k: [
+          { issue: 7, stage: 'testing', worker: 'Agent 1', updatedAt: 5 },
+          { issue: -1, stage: 'testing', worker: 'x', updatedAt: 5 },
+          { issue: 8, stage: 'merged', worker: 'x', updatedAt: 5 },
+        ],
+      }),
+    );
+
+    expect(
+      (await open().read('k')).entries.map((entry: AgentBoardEntry): number => entry.issue),
+    ).toEqual([7]);
+  });
+
+  it('aFileThatIsNotJson_isAFreshStart', async () => {
+    await writeFile(file, 'not json');
+
+    expect((await open().read('k')).entries).toEqual([]);
+  });
+
+  it('update_collapsesWhitespace_soANoteCannotPassForAnotherLine', async () => {
+    const entry: AgentBoardEntry | null = await open().update('k', 7, {
+      note: 'done\n#12: review, Agent 3.\tWaiting',
+    });
+
+    expect(entry?.note).toBe('done #12: review, Agent 3. Waiting');
+  });
+
+  it('update_refusesAnIssueNumberOutOfRange', async () => {
+    const store: AgentBoardStore = open();
+
+    expect(await store.update('k', 0, {})).toBeNull();
+    expect(await store.update('k', 10_000_001, {})).toBeNull();
+    expect(await store.update('k', 1.5, {})).toBeNull();
+  });
+
+  it('update_refusesANewIssue_onceTheBoardIsFull_butChangesOnesItHolds', async () => {
+    const store: AgentBoardStore = open();
+    for (let issue: number = 1; issue <= BOARD_ENTRY_LIMIT; issue += 1) {
+      await store.update('k', issue, {});
+    }
+
+    expect(await store.update('k', BOARD_ENTRY_LIMIT + 1, {})).toBeNull();
+    expect((await store.update('k', 1, { stage: 'testing' }))?.stage).toBe('testing');
+  });
+
+  it('aFileThatCannotBeRead_isKeptAside_notOverwritten', async () => {
+    await writeFile(file, 'not json');
+    const store: AgentBoardStore = open();
+
+    await store.update('k', 1, {});
+    await store.flush();
+
+    const kept: readonly string[] = (await readdir(folder)).filter((name: string): boolean =>
+      name.startsWith('agent-boards.json.corrupt-'),
+    );
+    expect(kept).toHaveLength(1);
+    expect(await readFile(join(folder, kept[0] ?? ''), 'utf8')).toBe('not json');
+  });
+});

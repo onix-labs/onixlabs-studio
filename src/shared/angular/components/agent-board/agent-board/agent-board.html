@@ -1,0 +1,41 @@
+@let current = board();
+<app-panel-toolbar class="board__toolbar">
+  <span class="board__repository">{{ current.repository }}</span>
+  <!-- Where the board is kept: Studio's own, or a GitHub project it is linked to. -->
+  @if (current.project; as project) {
+    <app-chip tone="info" [icon]="Icon.GITHUB">{{ project }}</app-chip>
+  } @else {
+    <app-chip>Studio board</app-chip>
+  }
+  <span class="board__agents"
+    >{{ working() }} {{ working() === 1 ? 'agent' : 'agents' }} working</span
+  >
+  <span class="panel-toolbar__spacer"></span>
+  <app-button
+    variant="none"
+    [icon]="Icon.BELL"
+    [label]="'Needs you (' + needsYouCount() + ')'"
+    [tone]="needsYouCount() > 0 ? 'warning' : 'neutral'"
+    [pressed]="needsYouOnly()"
+    tooltip="Show only the cards waiting on you"
+    (click)="toggleNeedsYou()"
+  />
+</app-panel-toolbar>
+
+<div class="board__columns">
+  @for (column of columns(); track column.title) {
+    <section class="board__column" [attr.aria-label]="column.title">
+      <header class="board__column-header">
+        <span class="board__column-title">{{ column.title }}</span>
+        <span class="board__column-count">{{ column.cards.length }}</span>
+      </header>
+      <div class="board__cards">
+        @for (card of column.cards; track card.issue) {
+          <app-agent-board-card [card]="card" />
+        } @empty {
+          <p class="board__column-empty">Nothing here</p>
+        }
+      </div>
+    </section>
+  }
+</div>

@@ -53,7 +53,10 @@ import {
   MISSION_CONTROL_DOCK_BLUEPRINT,
   MISSION_CONTROL_EMPTY_PANEL_ID,
   missionControlAgentPanelId,
+  missionControlBoardPanelId,
 } from '../mission-control-dock-blueprint';
+import { MissionControlBoardTab } from './mission-control-board-tab/mission-control-board-tab';
+import { Board } from '@shared/angular/services/agent-board/agent-board';
 import { MissionControlTiles } from './mission-control-tiles';
 
 /**
@@ -76,7 +79,13 @@ const LANE_MINIMUM_REM: number = 25;
  */
 @Component({
   selector: 'app-mission-control-view',
-  imports: [DockContainer, DockTemplatePanel, MissionControlPanel, NgComponentOutlet],
+  imports: [
+    MissionControlBoardTab,
+    DockContainer,
+    DockTemplatePanel,
+    MissionControlPanel,
+    NgComponentOutlet,
+  ],
   templateUrl: './mission-control-view.html',
   styleUrl: './mission-control-view.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -202,7 +211,10 @@ export class MissionControlView implements OnInit {
     return shown.map((host: AgentHost): DockLane => {
       const width: number | undefined = this.missionControl.widthOf(keyOf(host));
       return {
-        panels: [missionControlAgentPanelId(host.id)],
+        panels: [
+          missionControlAgentPanelId(host.id),
+          ...(this.boardOf(host) === null ? [] : [missionControlBoardPanelId(host.id)]),
+        ],
         ...(width === undefined ? {} : { size: width }),
       };
     });
@@ -262,6 +274,25 @@ export class MissionControlView implements OnInit {
    */
   protected panelIdOf(host: AgentHost): string {
     return missionControlAgentPanelId(host.id);
+  }
+
+  /**
+   * Gets the identifier of the panel holding the board of a host's repository.
+   * @param host The host.
+   * @returns Returns the panel identifier.
+   */
+  protected boardIdOf(host: AgentHost): string {
+    return missionControlBoardPanelId(host.id);
+  }
+
+  /**
+   * Gets the board an agent's Board tab shows: its repository's, whenever the repository is on a host
+   * (#1684).
+   * @param host The host.
+   * @returns Returns the board, or null when the agent has no Board tab.
+   */
+  protected boardOf(host: AgentHost): Board | null {
+    return host.board?.() ?? null;
   }
 
   /**

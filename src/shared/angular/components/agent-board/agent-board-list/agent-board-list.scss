@@ -1,0 +1,24 @@
+// The board in one column fills its tab: the toolbar, then the cards, which scroll.
+:host {
+  display: flex;
+  flex-direction: column;
+  block-size: 100%;
+  min-block-size: 0;
+}
+
+.board-list {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 0.4rem;
+  min-block-size: 0;
+  padding: 0.5rem;
+  overflow-y: auto;
+}
+
+.board-list__empty {
+  margin: 0.5rem 0.25rem;
+  color: var(--gray-500);
+  font-size: 0.8rem;
+  font-style: italic;
+}

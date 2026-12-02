@@ -1,3 +1,4 @@
+import { Board } from '@shared/angular/services/agent-board/agent-board';
 import {
   computed,
   inject,
@@ -98,6 +99,19 @@ export interface AgentHost {
    * exactly where it makes sense.
    */
   readonly run?: HostRunLauncher;
+
+  /**
+   * Gets the agent work board of the repository the host's project is in (#1684), or undefined for a host
+   * with no project behind it. Null while the project is in no repository on a host. Shown as the Board
+   * tab beside the agent in Mission Control whenever it has issues.
+   */
+  readonly board?: Signal<Board | null>;
+
+  /**
+   * Keeps the host's {@link board} current while a surface shows it (#1683), or undefined for a host with
+   * no board. Returns a function the surface calls when it no longer shows it.
+   */
+  readonly attachBoard?: () => () => void;
 
   /**
    * Gets the tool surface the host's runs act on.

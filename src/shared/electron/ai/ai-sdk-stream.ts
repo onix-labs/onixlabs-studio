@@ -149,6 +149,7 @@ import {
 } from './studio-tools';
 import { personaAppendix, skillsAppendix, withSystemPromptExtra } from './prompt-layers';
 import { createPersonaTools } from './persona-tools';
+import { createBoardTools } from './board-tools';
 import { createHostingTools, hostingPromptAppendix } from './hosting-tools';
 import { createSkillTools } from './skill-tools';
 import {
@@ -1984,6 +1985,9 @@ export async function toolsForSurface(context: AgentRunContext): Promise<ToolSet
   // The hosting tools ride wherever the run works in a hosted repository, and decide for themselves
   // which operations the repository allows (#852).
   const hostingTools: ToolSet = await createHostingTools(context);
+  // The agent work board's tools ride wherever the hosting tools do: a run in a hosted repository can
+  // report its work on that repository's board (#1683).
+  const boardTools: ToolSet = await createBoardTools(context);
   const surfaceTools: ToolSet = await ((): Promise<ToolSet> => {
     switch (context.surface) {
       case 'terminal':
@@ -2016,6 +2020,7 @@ export async function toolsForSurface(context: AgentRunContext): Promise<ToolSet
     ...skillTools,
     ...personaTools,
     ...hostingTools,
+    ...boardTools,
     ...surfaceTools,
   };
 }

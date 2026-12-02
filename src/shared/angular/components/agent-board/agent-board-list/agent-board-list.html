@@ -1,0 +1,31 @@
+<app-panel-toolbar>
+  <app-button
+    variant="none"
+    [icon]="Icon.BELL"
+    [label]="'Needs you first (' + needsYouCount() + ')'"
+    [tone]="needsYouCount() > 0 ? 'warning' : 'neutral'"
+    [pressed]="needsYouFirst()"
+    tooltip="Put the cards waiting on you first"
+    (click)="toggleNeedsYouFirst()"
+  />
+  <span class="panel-toolbar__spacer"></span>
+  <app-button
+    variant="none"
+    [icon]="Icon.ISSUE_CLOSE"
+    label="Done"
+    [pressed]="showDone()"
+    tooltip="Show merged and closed work"
+    (click)="toggleDone()"
+  />
+</app-panel-toolbar>
+
+<!-- The full board's cards, in one column: each names its stage, there being no columns to. -->
+<div class="board-list" role="list">
+  @for (card of rows(); track card.issue) {
+    <app-agent-board-card role="listitem" [card]="card" [showStage]="true" />
+  } @empty {
+    <p class="board-list__empty">
+      The repository has no open issues, and no agent has claimed one.
+    </p>
+  }
+</div>

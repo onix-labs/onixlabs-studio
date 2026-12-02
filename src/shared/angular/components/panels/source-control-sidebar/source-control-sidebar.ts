@@ -458,6 +458,12 @@ const ACTION_RERUN: string = 'run.rerun';
 const ACTION_CANCEL_RUN: string = 'run.cancel';
 
 /**
+ * The name the Repository panel watches its hosting sections under, so letting them go leaves other
+ * surfaces' watches alone (#1683).
+ */
+const FORGE_WATCH_OWNER: string = 'repository-panel';
+
+/**
  * Identifies the Open Worktree command on a worktree's context menu (#1677).
  */
 const ACTION_OPEN_WORKTREE: string = 'worktree.open';
@@ -1160,7 +1166,7 @@ export class SourceControlSidebar implements OnDestroy {
     this.expandedSections.set(new Set<string>(keys));
     for (const key of keys) {
       this.loadSection(key);
-      this.forge.watch(key);
+      this.forge.watch(key, FORGE_WATCH_OWNER);
     }
   }
 
@@ -1169,7 +1175,7 @@ export class SourceControlSidebar implements OnDestroy {
    */
   protected collapseAll(): void {
     this.expandedSections.set(new Set<string>());
-    this.forge.unwatchAll();
+    this.forge.unwatchAll(FORGE_WATCH_OWNER);
   }
 
   /**
@@ -1177,7 +1183,7 @@ export class SourceControlSidebar implements OnDestroy {
    * whenever another in its stack activates, so this is the common case rather than the rare one.
    */
   public ngOnDestroy(): void {
-    this.forge.unwatchAll();
+    this.forge.unwatchAll(FORGE_WATCH_OWNER);
   }
 
   /**
@@ -2240,12 +2246,12 @@ export class SourceControlSidebar implements OnDestroy {
     if (next.has(key)) {
       next.delete(key);
       // Out of sight, so it stops being kept current: an idle workspace must not talk to the forge.
-      this.forge.unwatch(key);
+      this.forge.unwatch(key, FORGE_WATCH_OWNER);
     } else {
       next.add(key);
       // Read on first expand rather than eagerly: a section the user never opens should cost nothing.
       this.loadSection(key);
-      this.forge.watch(key);
+      this.forge.watch(key, FORGE_WATCH_OWNER);
     }
     this.expandedSections.set(next);
   }
