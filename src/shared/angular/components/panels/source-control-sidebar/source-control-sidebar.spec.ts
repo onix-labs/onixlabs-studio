@@ -1,3 +1,4 @@
+import type { VcsWorktree } from '@shared/api/version-control-protocol';
 import { vi } from 'vitest';
 import {
   ForgeRepository,
@@ -47,7 +48,6 @@ import {
   REPOSITORY_WORKTREES,
   RepositoryWorktree,
   RepositoryWorktrees,
-  WorktreeBranchDeletion,
 } from '@shared/angular/services/repository-worktrees/repository-worktrees';
 
 import { browsableRemoteUrl, SourceControlSidebar } from './source-control-sidebar';
@@ -203,6 +203,23 @@ class FakeProvider implements SourceControlProvider {
 
   public getStashes(): Promise<GitStash[]> {
     return Promise.resolve([...this.stashEntries]);
+  }
+
+  /**
+   * Holds the worktrees reported by {@link getWorktrees}.
+   */
+  public worktreeEntries: readonly VcsWorktree[] = [];
+
+  public getWorktrees(): Promise<VcsWorktree[]> {
+    return Promise.resolve([...this.worktreeEntries]);
+  }
+
+  public addWorktree(): Promise<MutationResult> {
+    return Promise.resolve({ success: true });
+  }
+
+  public removeWorktree(): Promise<MutationResult> {
+    return Promise.resolve({ success: true });
   }
 
   public getCommitFiles(): Promise<GitFileChange[]> {
@@ -716,51 +733,26 @@ class FakeWorktrees implements RepositoryWorktrees {
     readonly RepositoryWorktree[] | null
   >(null);
 
+  public readonly canAdd: WritableSignal<boolean> = signal<boolean>(false);
+
   public readonly busy: WritableSignal<boolean> = signal<boolean>(false);
-
-  public readonly canConvert: WritableSignal<boolean> = signal<boolean>(false);
-
-  public readonly convertBlocker: WritableSignal<string | null> = signal<string | null>(null);
 
   public readonly calls: string[] = [];
 
-  public activate(id: string): void {
-    this.calls.push(`activate:${id}`);
+  public open(id: string): void {
+    this.calls.push(`open:${id}`);
   }
 
   public requestAdd(): void {
     this.calls.push('add');
   }
 
-  public rename(id: string, name: string): void {
-    this.calls.push(`rename:${id}:${name}`);
-  }
-
   public requestRemove(id: string): void {
     this.calls.push(`remove:${id}`);
   }
 
-  public requestConvert(): void {
-    this.calls.push('convert');
-  }
-
   public refresh(): void {
     this.calls.push('refresh');
-  }
-
-  /**
-   * Holds how a branch delete answers, so a refusal for unmerged commits can be staged.
-   */
-  public deletion: WorktreeBranchDeletion = 'deleted';
-
-  public deleteBranch(id: string, name: string, force: boolean): Promise<WorktreeBranchDeletion> {
-    this.calls.push(`deleteBranch:${id}:${name}:${force}`);
-    return Promise.resolve(this.deletion);
-  }
-
-  public createBranch(id: string, name: string, checkout: boolean): Promise<boolean> {
-    this.calls.push(`createBranch:${id}:${name}:${checkout}`);
-    return Promise.resolve(true);
   }
 }
 
@@ -3375,33 +3367,39 @@ describe('SourceControlSidebar', () => {
     });
   });
 
-  describe('worktrees in Local', () => {
+  describe('worktrees in Local (#1677)', () => {
     /**
-     * The current worktree (this view's repository: main and develop, on main) and another, a clone
-     * of its own, on feat/x.
+     * The current worktree (this view's repository, on main), the main one, and another, made by an
+     * agent, on develop. Git worktrees share their branches.
      */
-    const other: RepositoryWorktree = {
-      id: 'w2',
-      label: 'review',
-      path: '/container/w2',
-      branch: 'feat/x',
-      changes: 3,
-      branches: [
-        { name: 'feat/x', ahead: 2, behind: 0 },
-        { name: 'old', ahead: 0, behind: 0 },
-      ],
-      current: false,
-      duplicateBranch: false,
-    };
     const current: RepositoryWorktree = {
-      ...other,
-      id: 'w1',
-      label: 'main',
-      path: '/container/w1',
+      id: '/repo/.studio/worktrees/fix',
+      label: 'fix',
+      path: '/repo/.studio/worktrees/fix',
       branch: 'main',
       changes: 2,
-      branches: [],
       current: true,
+      main: false,
+      missing: false,
+    };
+    const main: RepositoryWorktree = {
+      ...current,
+      id: '/repo',
+      label: 'repo',
+      path: '/repo',
+      branch: 'feat/x',
+      changes: 0,
+      current: false,
+      main: true,
+    };
+    const other: RepositoryWorktree = {
+      ...current,
+      id: '/repo/.claude/worktrees/agent',
+      label: 'agent',
+      path: '/repo/.claude/worktrees/agent',
+      branch: 'develop',
+      changes: 3,
+      current: false,
     };
 
     function mount(): ComponentFixture<SourceControlSidebar> {
@@ -3428,6 +3426,12 @@ describe('SourceControlSidebar', () => {
         .map((item: MenuItem): string => item.label);
     }
 
+    function moreLabels(mounted: ComponentFixture<SourceControlSidebar>): readonly string[] {
+      return (mounted.componentInstance as unknown as { moreItems(): readonly MenuItem[] })
+        .moreItems()
+        .map((item: MenuItem): string => item.label);
+    }
+
     function row(mounted: ComponentFixture<SourceControlSidebar>, id: string): TreeRow {
       const found: TreeRow | undefined = (
         mounted.componentInstance as unknown as { rows(): readonly TreeRow[] }
@@ -3440,266 +3444,125 @@ describe('SourceControlSidebar', () => {
       return found;
     }
 
-    it('flat_listsBranches_andSaysItIsASingleCheckout', () => {
-      worktrees.canConvert.set(true);
+    it('aRepositoryWithOneWorktree_listsBranches_andOffersTheFirstNewWorktree', () => {
+      worktrees.canAdd.set(true);
       const mounted: ComponentFixture<SourceControlSidebar> = mount();
-      const text: string = (mounted.nativeElement as HTMLElement).textContent ?? '';
-      const more: readonly string[] = (
-        mounted.componentInstance as unknown as { moreItems(): readonly MenuItem[] }
-      )
-        .moreItems()
-        .map((item: MenuItem): string => item.label);
 
-      expect(text).toContain('Single checkout');
+      expect((mounted.nativeElement as HTMLElement).textContent).toContain('Single checkout');
       expect(
         (mounted.nativeElement as HTMLElement).querySelector('[data-tree-id^="worktree:"]'),
       ).toBeNull();
-      expect(more).toContain('Convert to Worktrees');
-      expect(more).not.toContain('New Worktree');
-    });
-
-    it('flat_whileTheAgentWorks_offersConvertDisabled_withTheReason', () => {
-      // Converting moves every file in the folder: not while the agent is writing to it. Shown
-      // disabled rather than hidden, so it is plain the command is there and will be back.
-      worktrees.canConvert.set(true);
-      worktrees.convertBlocker.set('The agent is working in this folder.');
-      const mounted: ComponentFixture<SourceControlSidebar> = mount();
-      const convert: MenuItem | undefined = (
-        mounted.componentInstance as unknown as { moreItems(): readonly MenuItem[] }
-      )
-        .moreItems()
-        .find((item: MenuItem): boolean => item.label === 'Convert to Worktrees');
-
-      expect(convert?.disabled).toBe(true);
-      expect(convert?.status).toBe('agent is working');
-    });
-
-    it('worktrees_nestEachWorktreesOwnBranches_andHighlightEveryCheckedOutBranch', () => {
-      // Several branches are in work at once, so every worktree's checked-out branch is highlighted.
-      worktrees.worktrees.set([current, other]);
-      const mounted: ComponentFixture<SourceControlSidebar> = mount();
-      mounted.componentInstance.onRowClick(row(mounted, 'worktree:w1'));
-      mounted.componentInstance.onRowClick(row(mounted, 'worktree:w2'));
-      mounted.detectChanges();
-      const ids: readonly string[] = Array.from(
-        (mounted.nativeElement as HTMLElement).querySelectorAll('[data-tree-id]'),
-      ).map((element: Element): string => element.getAttribute('data-tree-id') ?? '');
-
-      expect(ids.slice(1, 7)).toEqual([
-        'worktree:w1',
-        'branch:main',
-        'branch:develop',
-        'worktree:w2',
-        'worktree:w2:branch:feat/x',
-        'worktree:w2:branch:old',
-      ]);
-      expect(selectedRows(mounted)).toEqual(['branch:main', 'worktree:w2:branch:feat/x']);
-      expect((mounted.nativeElement as HTMLElement).textContent).toContain('Worktrees · 2');
-    });
-
-    it('aWorktree_startsCollapsedNamingItsBranch_andOpensOnClick', () => {
-      // Collapsed, the worktrees read as a list of what is in work: each names its checked-out
-      // branch. Expanded, that branch is the highlighted row beneath, so the name is not repeated.
-      worktrees.worktrees.set([current, other]);
-      const mounted: ComponentFixture<SourceControlSidebar> = mount();
-      const host: HTMLElement = mounted.nativeElement as HTMLElement;
-      const nameOf: (id: string) => string = (id: string): string =>
-        (host.querySelector(`[data-tree-id="${id}"] .tree-name`)?.textContent ?? '')
-          .replace(/\s+/g, ' ')
-          .trim();
-
-      expect(host.querySelector('[data-tree-id="worktree:w2:branch:old"]')).toBeNull();
-      expect(nameOf('worktree:w1')).toBe('main (main)');
-      expect(nameOf('worktree:w2')).toBe('review (feat/x)');
-
-      mounted.componentInstance.onRowClick(row(mounted, 'worktree:w2'));
-      mounted.detectChanges();
-
-      expect(host.querySelector('[data-tree-id="worktree:w2:branch:old"]')).not.toBeNull();
-      expect(nameOf('worktree:w2')).toBe('review');
-    });
-
-    it('aWorktree_isSwitchedToOnDoubleClick', () => {
-      worktrees.worktrees.set([current, other]);
-      const mounted: ComponentFixture<SourceControlSidebar> = mount();
-
-      mounted.componentInstance.onRowDoubleClick(row(mounted, 'worktree:w2'));
-      // The current worktree is where the view already is: nothing to switch to.
-      mounted.componentInstance.onRowDoubleClick(row(mounted, 'worktree:w1'));
-      expect(worktrees.calls).toEqual(['activate:w2']);
-    });
-
-    it('aWorktreesMenu_switchesFindsAndRemoves_butNeverRemovesTheLastOne', () => {
-      worktrees.worktrees.set([current, other]);
-      const mounted: ComponentFixture<SourceControlSidebar> = mount();
-      mounted.componentInstance.onRowClick(row(mounted, 'worktree:w2'));
-      mounted.detectChanges();
-
-      expect(menuLabels(mounted, 'worktree:w2')).toEqual([
-        'Switch to Worktree',
-        'New Branch',
-        'Rename',
-        'Open in File System',
-        'Copy Path',
-        'Remove Worktree',
-      ]);
-      expect(menuLabels(mounted, 'worktree:w1')).toEqual([
-        'New Branch',
-        'Rename',
-        'Open in File System',
-        'Copy Path',
-        'Remove Worktree',
-      ]);
-      expect(menuLabels(mounted, 'worktree:w2:branch:old')).toEqual([
-        'Switch to Worktree',
-        'Delete',
-      ]);
-
-      (
-        mounted.componentInstance as unknown as { onContextAction(c: TreeMenuSelection): void }
-      ).onContextAction({ itemId: 'worktree.remove', row: row(mounted, 'worktree:w2') });
-      expect(worktrees.calls).toEqual(['remove:w2']);
-
-      worktrees.worktrees.set([current]);
-      mounted.detectChanges();
-      expect(menuLabels(mounted, 'worktree:w1')).not.toContain('Remove Worktree');
-    });
-
-    it('rename_opensTheNameFieldOnTheWorktree_andRenamesItOnCommit', () => {
-      // Renamed in place, as a file is in the explorers: its name becomes the field, starting from
-      // the name it goes by now.
-      worktrees.worktrees.set([current, other]);
-      const mounted: ComponentFixture<SourceControlSidebar> = mount();
-      const internals: {
-        onContextAction(c: TreeMenuSelection): void;
-        onRenameCommit(edit: { row: TreeRow; value: string }): void;
-      } = mounted.componentInstance as unknown as {
-        onContextAction(c: TreeMenuSelection): void;
-        onRenameCommit(edit: { row: TreeRow; value: string }): void;
-      };
-
-      internals.onContextAction({ itemId: 'worktree.rename', row: row(mounted, 'worktree:w2') });
-      mounted.detectChanges();
-      const field: HTMLInputElement | null = (mounted.nativeElement as HTMLElement).querySelector(
-        '[data-tree-id="worktree:w2"] input',
-      );
-
-      expect(field?.value).toBe('review');
-
-      internals.onRenameCommit({ row: row(mounted, 'worktree:w2'), value: 'settings work' });
-      mounted.detectChanges();
-
-      expect(worktrees.calls).toEqual(['rename:w2:settings work']);
-      expect(
-        (mounted.nativeElement as HTMLElement).querySelector('[data-tree-id="worktree:w2"] input'),
-      ).toBeNull();
-    });
-
-    it('local_offersANewWorktreeOnItsMenu_onlyWhenTheRepositoryHasWorktrees', () => {
-      worktrees.worktrees.set([current, other]);
-      const mounted: ComponentFixture<SourceControlSidebar> = mount();
-
-      // A branch is made in a worktree, from its own menu: Local makes worktrees (#939).
+      expect(moreLabels(mounted)).toContain('New Worktree');
       expect(menuLabels(mounted, 'section:local')).toEqual([
+        'New Branch',
         'New Worktree',
         'Delete Merged Branches',
       ]);
-      (
-        mounted.componentInstance as unknown as { onContextAction(c: TreeMenuSelection): void }
-      ).onContextAction({ itemId: 'repo.newWorktree', row: row(mounted, 'section:local') });
-      expect(worktrees.calls).toEqual(['add']);
+    });
 
-      // A flat repository's Local is only branches: a new branch is all it makes.
-      worktrees.worktrees.set(null);
-      mounted.detectChanges();
+    it('aVersionControlSystemWithoutWorktrees_offersNone', () => {
+      const mounted: ComponentFixture<SourceControlSidebar> = mount();
+
+      expect(moreLabels(mounted)).not.toContain('New Worktree');
       expect(menuLabels(mounted, 'section:local')).toEqual([
         'New Branch',
         'Delete Merged Branches',
       ]);
     });
 
-    it('newBranch_onAnotherWorktree_isMadeInThatWorktree_checkedAgainstItsOwnBranches', () => {
-      worktrees.worktrees.set([current, other]);
+    it('worktrees_listEachWithItsBranch_theSharedBranchesBeneathTheCurrentOne', () => {
+      // Several branches are in work at once, so every worktree's checked-out branch is highlighted
+      // among the branches they share.
+      worktrees.worktrees.set([main, current, other]);
       const mounted: ComponentFixture<SourceControlSidebar> = mount();
-      const internals: {
-        onContextAction(c: TreeMenuSelection): void;
-        branchTarget(): RepositoryWorktree | null;
-        branchName: WritableSignal<string>;
-        branchNameError(): string | null;
-        confirmBranch(): void;
-      } = mounted.componentInstance as unknown as typeof internals;
+      mounted.componentInstance.onRowClick(row(mounted, `worktree:${current.id}`));
+      mounted.detectChanges();
+      const host: HTMLElement = mounted.nativeElement as HTMLElement;
+      const ids: readonly string[] = Array.from(host.querySelectorAll('[data-tree-id]')).map(
+        (element: Element): string => element.getAttribute('data-tree-id') ?? '',
+      );
 
-      internals.onContextAction({ itemId: 'repo.newBranch', row: row(mounted, 'worktree:w2') });
-      expect(internals.branchTarget()?.id).toBe('w2');
-
-      // "old" is one of that worktree's branches, not this repository's.
-      internals.branchName.set('old');
-      expect(internals.branchNameError()).toBe('A branch with this name already exists.');
-
-      internals.branchName.set('fresh');
-      internals.confirmBranch();
-      expect(worktrees.calls).toEqual(['createBranch:w2:fresh:true']);
-      expect(provider.calls.some((call: string): boolean => call.startsWith('createBranch'))).toBe(
-        false,
+      expect(ids.slice(1, 6)).toEqual([
+        `worktree:${main.id}`,
+        `worktree:${current.id}`,
+        'branch:main',
+        'branch:develop',
+        `worktree:${other.id}`,
+      ]);
+      expect(selectedRows(mounted)).toEqual(['branch:main', 'branch:develop']);
+      expect(host.textContent).toContain('Worktrees · 3');
+      expect(
+        host.querySelector(`[data-tree-id="worktree:${other.id}"] .tree-name`)?.textContent,
+      ).toContain('agent (develop)');
+      expect(host.querySelector(`[data-tree-id="worktree:${other.id}"]`)?.textContent).toContain(
+        '3',
       );
     });
 
-    it('anotherWorktreesBranch_isDeletedInThatWorktree_askingAgainWhenItHoldsUnmergedWork', async () => {
-      // Each worktree is a clone of its own, so the delete goes to that one, not this repository.
-      worktrees.worktrees.set([current, other]);
-      worktrees.deletion = 'not-merged';
+    it('anotherWorktree_doesNotExpand_butOpensOnDoubleClick', () => {
+      worktrees.worktrees.set([main, current, other]);
       const mounted: ComponentFixture<SourceControlSidebar> = mount();
-      mounted.componentInstance.onRowClick(row(mounted, 'worktree:w2'));
-      mounted.detectChanges();
-      const internals: {
-        onContextAction(c: TreeMenuSelection): void;
-        pendingDeleteBranch(): { name: string } | null;
-        pendingForceDeleteBranch(): { name: string } | null;
-        confirmDeleteBranch(): Promise<void>;
-        confirmForceDeleteBranch(): void;
-        deletionPlace(deletion: unknown): { before: string; name: string; after: string };
-      } = mounted.componentInstance as unknown as typeof internals;
 
+      mounted.componentInstance.onRowClick(row(mounted, `worktree:${other.id}`));
+      expect(row(mounted, `worktree:${other.id}`).expanded).toBe(false);
+      mounted.componentInstance.onRowDoubleClick(row(mounted, `worktree:${other.id}`));
+      // The current worktree is where the view already is: nothing to open.
+      mounted.componentInstance.onRowDoubleClick(row(mounted, `worktree:${current.id}`));
+
+      expect(worktrees.calls).toEqual([`open:${other.id}`]);
+    });
+
+    it('aWorktreesMenu_opensFindsAndRemoves_butNeverTheMainOneNorTheCurrentOne', () => {
+      worktrees.worktrees.set([main, current, other]);
+      const mounted: ComponentFixture<SourceControlSidebar> = mount();
+
+      expect(menuLabels(mounted, `worktree:${other.id}`)).toEqual([
+        'Open Worktree',
+        'Open in File System',
+        'Copy Path',
+        'Remove Worktree',
+      ]);
+      expect(menuLabels(mounted, `worktree:${main.id}`)).toEqual([
+        'Open Worktree',
+        'Open in File System',
+        'Copy Path',
+      ]);
+      expect(menuLabels(mounted, `worktree:${current.id}`)).toEqual([
+        'Open in File System',
+        'Copy Path',
+      ]);
+
+      const internals: { onContextAction(c: TreeMenuSelection): void } =
+        mounted.componentInstance as unknown as { onContextAction(c: TreeMenuSelection): void };
       internals.onContextAction({
-        itemId: 'worktree.deleteBranch',
-        row: row(mounted, 'worktree:w2:branch:old'),
+        itemId: 'worktree.remove',
+        row: row(mounted, `worktree:${other.id}`),
       });
-      expect(internals.pendingDeleteBranch()?.name).toBe('old');
-      expect(internals.deletionPlace(internals.pendingDeleteBranch())).toEqual({
-        before: 'the ',
-        name: 'review',
-        after: ' worktree',
+      internals.onContextAction({
+        itemId: 'worktree.open',
+        row: row(mounted, `worktree:${main.id}`),
       });
-
-      await internals.confirmDeleteBranch();
-      expect(internals.pendingForceDeleteBranch()?.name).toBe('old');
-
-      internals.confirmForceDeleteBranch();
-      expect(worktrees.calls).toEqual(['deleteBranch:w2:old:false', 'deleteBranch:w2:old:true']);
-      expect(provider.calls.some((call: string): boolean => call.startsWith('deleteBranch'))).toBe(
-        false,
-      );
+      expect(worktrees.calls).toEqual([`remove:${other.id}`, `open:${main.id}`]);
     });
 
-    it('anotherWorktreesCheckedOutBranch_cannotBeDeleted_andTheMenuSaysWhy', () => {
-      worktrees.worktrees.set([current, other]);
+    it('aWorktreeWhoseFolderIsGone_isMarkedMissing_andCannotBeOpened', () => {
+      worktrees.worktrees.set([main, current, { ...other, missing: true, changes: null }]);
       const mounted: ComponentFixture<SourceControlSidebar> = mount();
-      mounted.componentInstance.onRowClick(row(mounted, 'worktree:w2'));
-      mounted.detectChanges();
+      const open: MenuItem | undefined = mounted.componentInstance
+        .contextMenuFor(row(mounted, `worktree:${other.id}`))
+        .find((item: MenuItem): boolean => item.label === 'Open Worktree');
 
-      const items: readonly MenuItem[] = mounted.componentInstance.contextMenuFor(
-        row(mounted, 'worktree:w2:branch:feat/x'),
-      );
-      const remove: MenuItem | undefined = items.find(
-        (item: MenuItem): boolean => item.label === 'Delete',
-      );
-
-      expect(remove?.disabled).toBe(true);
-      expect(remove?.status).toBe('checked out there');
+      expect(
+        (mounted.nativeElement as HTMLElement).querySelector(
+          `[data-tree-id="worktree:${other.id}"]`,
+        )?.textContent,
+      ).toContain('Missing');
+      expect(open?.disabled).toBe(true);
     });
 
     it('theMoreMenu_offersANewWorktree_andRefreshReadsTheWorktreesToo', () => {
-      worktrees.worktrees.set([current, other]);
+      worktrees.worktrees.set([main, current]);
+      worktrees.canAdd.set(true);
       const mounted: ComponentFixture<SourceControlSidebar> = mount();
       const internals: { onMoreAction(id: string): void; refresh(): void } =
         mounted.componentInstance as unknown as {

@@ -1,70 +1,117 @@
-import { computed, inject, Service, Signal, signal, WritableSignal } from '@angular/core';
-import type {
-  WorktreeCheckoutInfo,
-  WorktreeCheckoutStatus,
-  WorktreeOutcome,
-} from '@shared/api/worktree';
-import { SourceControlCode } from '@shared/api/source-control-channels';
+import { computed, effect, inject, Service, Signal, signal, WritableSignal } from '@angular/core';
+import type { SourceControlClient } from '@shared/api/source-control-channels';
+import type { VcsWorktree, VersionControlResponse } from '@shared/api/version-control-protocol';
+import { FileOpener } from '@shared/angular/services/file-opener/file-opener';
+import { Log } from '@shared/angular/services/log/log';
 import { Notifications } from '@shared/angular/services/notifications/notifications';
+import { Repository } from '@shared/angular/services/repository/repository';
 import type {
   RepositoryWorktree,
   RepositoryWorktrees,
-  WorktreeBranchDeletion,
 } from '@shared/angular/services/repository-worktrees/repository-worktrees';
-import { WorktreeSession } from './worktree-session';
+import type { MutationResult } from '@shared/angular/services/source-control/source-control-provider';
+import { SourceControl } from '@shared/angular/services/source-control/source-control';
 
 /**
- * What the view this service serves tells it about itself: which checkout it is, and whether — as a
- * flat repository — it can be converted to worktrees.
+ * The folder, relative to a repository's root, Studio keeps the worktrees it makes in (#1677): inside the
+ * repository, as Claude Code keeps its own in `.claude/worktrees`, and kept out of the repository's own
+ * version control in this clone only.
  */
-export interface WorktreeRepositoryView {
+export const STUDIO_WORKTREES_FOLDER: string = '.studio/worktrees';
+
+/**
+ * Describes how many changes another worktree holds.
+ */
+interface WorktreeChanges {
   /**
-   * Gets the checkout the view is scoped to, or null for a flat repository's view.
+   * Gets the worktree's directory.
    */
-  readonly checkoutId: Signal<string | null>;
+  readonly path: string;
 
   /**
-   * Gets a value indicating whether the view's flat repository can be converted to worktrees.
+   * Gets its changed entries: staged, unstaged and conflicted.
    */
-  readonly canConvert: Signal<boolean>;
-
-  /**
-   * Gets why the view's flat repository cannot be converted right now, or null.
-   */
-  readonly convertBlocker: Signal<string | null>;
-
-  /**
-   * Converts the view's flat repository to worktrees. Unconfirmed: the caller has already asked.
-   */
-  convert(): void;
+  readonly changes: number;
 }
 
 /**
- * Serves the Repository panel's worktrees for one directory view: the tab's {@link WorktreeSession}
- * read as worktrees, each with its own branches, and the dialogs that create, remove and convert
- * them (rendered by `WorktreeDialogs`, which reads the requests held here).
+ * Describes a new worktree, as the New Worktree dialog asks for it.
+ */
+export interface NewWorktree {
+  /**
+   * Gets its branch.
+   */
+  readonly branch: string;
+
+  /**
+   * Gets whether the branch is made for it, rather than one that exists.
+   */
+  readonly create: boolean;
+
+  /**
+   * Gets the branch a new one is made from, or undefined for the current head.
+   */
+  readonly base?: string;
+
+  /**
+   * Gets the name of its folder in {@link STUDIO_WORKTREES_FOLDER}.
+   */
+  readonly folder: string;
+}
+
+/**
+ * Serves the Repository panel's git worktrees for one workspace view (#1677): every worktree git knows of
+ * — made by Studio, by git itself, or by an agent — the one this view shows among them, and the New
+ * Worktree and Remove Worktree dialogs (rendered by `WorktreeDialogs`, which reads the requests held
+ * here).
  *
- * Provided per view, beside the view's own repository, because "the current worktree" is the
- * checkout THIS view shows. Every checkout of a container keeps a view of its own alive, so the
- * tab's active checkout is not the same fact.
+ * Provided per view, beside the view's own repository, because "the current worktree" is the one THIS
+ * view shows. Another opens as a workspace of its own.
  */
 @Service()
 export class WorktreeRepository implements RepositoryWorktrees {
   /**
-   * Holds the tab's worktree session.
+   * Holds the view's repository.
    */
-  private readonly session: WorktreeSession = inject(WorktreeSession);
+  private readonly repository: Repository = inject(Repository);
 
   /**
-   * Holds the notifications a failed rename is reported through.
+   * Holds the version-control client another worktree's changes are read through.
+   */
+  private readonly sourceControl: SourceControl = inject(SourceControl);
+
+  /**
+   * Holds the opener a worktree is opened as a workspace through.
+   */
+  private readonly fileOpener: FileOpener = inject(FileOpener);
+
+  /**
+   * Holds the notifications a failure is reported through.
    */
   private readonly notifications: Notifications = inject(Notifications);
 
   /**
-   * Holds what the view has told this service about itself, or null until it binds.
+   * Holds the structured logger.
    */
-  private readonly view: WritableSignal<WorktreeRepositoryView | null> =
-    signal<WorktreeRepositoryView | null>(null);
+  private readonly log: Log = inject(Log);
+
+  /**
+   * Holds the changes counted in each worktree other than this view's, by directory.
+   */
+  private readonly otherChanges: WritableSignal<ReadonlyMap<string, number>> = signal<
+    ReadonlyMap<string, number>
+  >(new Map<string, number>());
+
+  /**
+   * Holds the number of the newest count of the other worktrees' changes, so an older one landing late
+   * is dropped.
+   */
+  private counting: number = 0;
+
+  /**
+   * Holds whether a worktree is being added or removed.
+   */
+  private readonly busySignal: WritableSignal<boolean> = signal<boolean>(false);
 
   /**
    * Holds whether the New Worktree dialog is open.
@@ -72,204 +119,277 @@ export class WorktreeRepository implements RepositoryWorktrees {
   public readonly addOpen: WritableSignal<boolean> = signal<boolean>(false);
 
   /**
-   * Holds the checkout awaiting removal confirmation, or null while that dialog is closed.
+   * Holds the worktree awaiting removal confirmation, or null while that dialog is closed.
    */
-  public readonly removeTarget: WritableSignal<string | null> = signal<string | null>(null);
+  public readonly removeTarget: WritableSignal<RepositoryWorktree | null> =
+    signal<RepositoryWorktree | null>(null);
 
   /**
-   * Holds whether the Convert to Worktrees confirmation is open.
+   * Holds the worktree git would not remove for the changes it holds, awaiting "Remove Anyway", or null.
    */
-  public readonly convertOpen: WritableSignal<boolean> = signal<boolean>(false);
+  public readonly forceTarget: WritableSignal<RepositoryWorktree | null> =
+    signal<RepositoryWorktree | null>(null);
 
   /**
-   * Gets the worktrees, or null for a flat repository.
+   * Gets the repository's root, which the current worktree is.
+   */
+  private readonly root: Signal<string | null> = computed(
+    (): string | null => this.repository.info()?.root ?? null,
+  );
+
+  /**
+   * Gets the worktrees, or null while the repository has only its main one.
    */
   public readonly worktrees: Signal<readonly RepositoryWorktree[] | null> = computed(
     (): readonly RepositoryWorktree[] | null => {
-      if (!this.session.isContainer()) {
+      const listed: readonly VcsWorktree[] = this.repository.worktrees();
+      if (listed.length < 2) {
         return null;
       }
-      const current: string | null = this.view()?.checkoutId() ?? this.session.activeId() ?? null;
-      const statuses: ReadonlyMap<string, WorktreeCheckoutStatus> = this.session.statuses();
-      const duplicates: ReadonlySet<string> = this.session.duplicateBranches();
-      return (this.session.descriptor()?.checkouts ?? []).map(
-        (checkout: WorktreeCheckoutInfo): RepositoryWorktree => {
-          const status: WorktreeCheckoutStatus | undefined = statuses.get(checkout.id);
-          const branch: string | null = status?.branch ?? checkout.branch;
-          return {
-            id: checkout.id,
-            label: this.session.labelFor(checkout.id),
-            path: checkout.path,
-            branch,
-            changes: status?.changes ?? null,
-            branches: status?.branches ?? [],
-            current: checkout.id === current,
-            duplicateBranch: branch !== null && duplicates.has(branch),
-          };
-        },
-      );
+      const root: string | null = this.root();
+      const others: ReadonlyMap<string, number> = this.otherChanges();
+      return listed.map((worktree: VcsWorktree): RepositoryWorktree => {
+        const current: boolean = root !== null && samePath(worktree.path, root);
+        return {
+          id: worktree.path,
+          label: folderName(worktree.path),
+          path: worktree.path,
+          branch: worktree.branch,
+          changes: current ? this.repository.changeCount() : (others.get(worktree.path) ?? null),
+          current,
+          main: worktree.main,
+          missing: worktree.prunable,
+        };
+      });
     },
   );
 
   /**
-   * Gets a value indicating whether a worktree is being created or removed.
+   * Gets a value indicating whether a worktree can be added: the repository's version-control system
+   * has them.
    */
-  public readonly busy: Signal<boolean> = computed((): boolean => this.session.busy() !== null);
-
-  /**
-   * Gets a value indicating whether the view's flat repository can be converted to worktrees.
-   */
-  public readonly canConvert: Signal<boolean> = computed(
-    (): boolean => !this.session.isContainer() && (this.view()?.canConvert() ?? false),
+  public readonly canAdd: Signal<boolean> = computed(
+    (): boolean => this.root() !== null && this.repository.supports('worktrees'),
   );
 
   /**
-   * Gets why the view's flat repository cannot be converted right now, or null.
+   * Gets a value indicating whether a worktree is being added or removed.
    */
-  public readonly convertBlocker: Signal<string | null> = computed(
-    (): string | null => this.view()?.convertBlocker() ?? null,
-  );
+  public readonly busy: Signal<boolean> = this.busySignal.asReadonly();
 
-  /**
-   * Tells the service which view it serves.
-   * @param view The view's description of itself.
-   */
-  public bind(view: WorktreeRepositoryView): void {
-    this.view.set(view);
+  public constructor() {
+    // Each time the worktrees are read, the others' changes are counted again.
+    effect((): void => {
+      const listed: readonly VcsWorktree[] = this.repository.worktrees();
+      const root: string | null = this.root();
+      void this.countOthers(listed, root);
+    });
   }
 
   /**
-   * Scopes the tab to a worktree.
-   * @param id The checkout id.
+   * Opens a worktree as a workspace of its own. One outside every open folder cannot be opened from
+   * here, which the user is told, with the way to open it.
+   * @param id The worktree's identifier: its directory.
    */
-  public activate(id: string): void {
-    this.session.activate(id);
+  public open(id: string): void {
+    void this.openFolder(id);
   }
 
   /**
    * Opens the New Worktree dialog.
    */
   public requestAdd(): void {
-    this.addOpen.set(true);
-  }
-
-  /**
-   * Renames a worktree, reporting a failure as a notification.
-   * @param id The checkout id.
-   * @param name The new name.
-   */
-  public rename(id: string, name: string): void {
-    // A refusal comes back as an outcome; a call that never reached the main process (a build whose
-    // main predates the channel) comes back as a rejection. Either way the user is told — a rename
-    // that silently does nothing is indistinguishable from one that was never asked for.
-    void this.session
-      .rename(id, name)
-      .then(
-        (outcome: WorktreeOutcome<null>): string | null => (outcome.ok ? null : outcome.error),
-        (error: unknown): string => (error instanceof Error ? error.message : String(error)),
-      )
-      .then((failure: string | null): void => {
-        if (failure !== null) {
-          this.notifications.notify({
-            severity: 'error',
-            title: 'Could not rename the worktree',
-            detail: failure,
-          });
-        }
-      });
-  }
-
-  /**
-   * Creates a local branch in a worktree, reporting a failure as a notification.
-   * @param id The checkout id.
-   * @param name The branch to create.
-   * @param checkout Whether to check it out in that worktree.
-   * @returns Returns true once the branch exists.
-   */
-  public async createBranch(id: string, name: string, checkout: boolean): Promise<boolean> {
-    let failure: string;
-    try {
-      const outcome: WorktreeOutcome<null> = await this.session.createBranch(id, name, checkout);
-      if (outcome.ok) {
-        return true;
-      }
-      failure = outcome.error;
-    } catch (error: unknown) {
-      failure = error instanceof Error ? error.message : String(error);
+    if (this.canAdd()) {
+      this.addOpen.set(true);
     }
-    this.notifications.notify({
-      severity: 'error',
-      title: `Could not create ${name}`,
-      detail: failure,
-    });
-    return false;
   }
 
   /**
-   * Deletes a local branch in a worktree. Unmerged commits come back as a question for the panel to
-   * ask; any other failure is reported here, as a rename's is.
-   * @param id The checkout id.
-   * @param name The branch to delete.
-   * @param force Whether to delete it even with unmerged commits.
-   * @returns Returns how it went.
-   */
-  public async deleteBranch(
-    id: string,
-    name: string,
-    force: boolean,
-  ): Promise<WorktreeBranchDeletion> {
-    let failure: string;
-    try {
-      const outcome: WorktreeOutcome<null> = await this.session.deleteBranch(id, name, force);
-      if (outcome.ok) {
-        return 'deleted';
-      }
-      if (outcome.code === (SourceControlCode.BranchNotMerged as string)) {
-        return 'not-merged';
-      }
-      failure = outcome.error;
-    } catch (error: unknown) {
-      failure = error instanceof Error ? error.message : String(error);
-    }
-    this.notifications.notify({
-      severity: 'error',
-      title: `Could not delete ${name}`,
-      detail: failure,
-    });
-    return 'failed';
-  }
-
-  /**
-   * Opens the removal confirmation for a worktree — never for the last one.
-   * @param id The checkout id.
+   * Opens the removal confirmation for a worktree: never the main one, nor the one this view shows.
+   * @param id The worktree's identifier.
    */
   public requestRemove(id: string): void {
-    if ((this.worktrees()?.length ?? 0) > 1) {
-      this.removeTarget.set(id);
+    const worktree: RepositoryWorktree | undefined = this.worktrees()?.find(
+      (candidate: RepositoryWorktree): boolean => candidate.id === id,
+    );
+    if (worktree !== undefined && !worktree.main && !worktree.current) {
+      this.removeTarget.set(worktree);
     }
   }
 
   /**
-   * Opens the Convert to Worktrees confirmation.
-   */
-  public requestConvert(): void {
-    if (this.canConvert()) {
-      this.convertOpen.set(true);
-    }
-  }
-
-  /**
-   * Converts the flat repository to worktrees, once the user has confirmed.
-   */
-  public convert(): void {
-    this.convertOpen.set(false);
-    this.view()?.convert();
-  }
-
-  /**
-   * Re-reads every worktree's status and branches.
+   * Re-reads the worktrees and their changes.
    */
   public refresh(): void {
-    void this.session.refresh();
+    void this.repository.refresh();
   }
+
+  /**
+   * Adds a worktree in {@link STUDIO_WORKTREES_FOLDER}, kept out of the repository's own version control,
+   * and opens it as a workspace.
+   * @param worktree The worktree to add.
+   * @returns Returns the failure to show, or null once it is added.
+   */
+  public async add(worktree: NewWorktree): Promise<string | null> {
+    const root: string | null = this.root();
+    if (root === null) {
+      return 'No repository is open.';
+    }
+    const path: string = `${root.replace(/[\\/]+$/, '')}/${STUDIO_WORKTREES_FOLDER}/${worktree.folder}`;
+    this.busySignal.set(true);
+    try {
+      const result: MutationResult = await this.repository.addWorktree({
+        path,
+        branch: worktree.branch,
+        ...(worktree.create ? { create: true } : {}),
+        ...(worktree.create && worktree.base !== undefined ? { base: worktree.base } : {}),
+        exclude: STUDIO_WORKTREES_FOLDER,
+      });
+      if (!result.success) {
+        return result.error ?? 'Git did not add the worktree.';
+      }
+    } finally {
+      this.busySignal.set(false);
+    }
+    this.addOpen.set(false);
+    this.log.info('WorktreeRepository', `Added worktree '${worktree.folder}'`, worktree.branch);
+    await this.openFolder(path);
+    return null;
+  }
+
+  /**
+   * Removes the worktree awaiting confirmation. Git refuses one holding changes unless forced, and that
+   * refusal becomes the "Remove Anyway" question rather than a failure.
+   * @param force Whether to remove it whatever changes it holds.
+   */
+  public async remove(force: boolean): Promise<void> {
+    const worktree: RepositoryWorktree | null = force ? this.forceTarget() : this.removeTarget();
+    this.removeTarget.set(null);
+    this.forceTarget.set(null);
+    if (worktree === null) {
+      return;
+    }
+    this.busySignal.set(true);
+    let result: MutationResult;
+    try {
+      result = await this.repository.removeWorktree(worktree.path, force);
+    } finally {
+      this.busySignal.set(false);
+    }
+    if (result.success) {
+      this.log.info('WorktreeRepository', `Removed worktree '${worktree.label}'`);
+      return;
+    }
+    if (!force && holdsChanges(result.error)) {
+      this.forceTarget.set(worktree);
+      return;
+    }
+    this.notifications.notify({
+      severity: 'error',
+      title: `Could not remove ${worktree.label}`,
+      detail: result.error ?? 'Git did not remove the worktree.',
+    });
+  }
+
+  /**
+   * Opens a folder as a workspace, telling the user when it cannot be opened from here.
+   * @param path The folder.
+   */
+  private async openFolder(path: string): Promise<void> {
+    if (await this.fileOpener.openDirectoryPath(path)) {
+      return;
+    }
+    this.notifications.notify({
+      severity: 'info',
+      title: `Open ${folderName(path)} with Open Directory`,
+      detail: `It is outside the folders Studio has open, so open ${path} from Open Directory or File.`,
+    });
+  }
+
+  /**
+   * Counts the changes in every worktree but this view's. One outside every open folder, or not trusted,
+   * cannot be read, and shows no count.
+   * @param listed The worktrees.
+   * @param root This view's worktree.
+   */
+  private async countOthers(listed: readonly VcsWorktree[], root: string | null): Promise<void> {
+    const count: number = ++this.counting;
+    const others: readonly VcsWorktree[] = listed.filter(
+      (worktree: VcsWorktree): boolean =>
+        !worktree.prunable && (root === null || !samePath(worktree.path, root)),
+    );
+    const client: SourceControlClient | undefined = this.sourceControl.client;
+    const counted: readonly (WorktreeChanges | null)[] = await Promise.all(
+      others.map(async (worktree: VcsWorktree): Promise<WorktreeChanges | null> => {
+        if (client === undefined) {
+          return null;
+        }
+        try {
+          const response: VersionControlResponse<'status'> = await client.request(
+            worktree.path,
+            'status',
+            {},
+          );
+          return response.ok
+            ? {
+                path: worktree.path,
+                changes:
+                  response.result.staged.length +
+                  response.result.unstaged.length +
+                  response.result.conflicted.length,
+              }
+            : null;
+        } catch {
+          return null;
+        }
+      }),
+    );
+    if (count !== this.counting) {
+      return;
+    }
+    this.otherChanges.set(
+      new Map<string, number>(
+        counted
+          .filter((entry: WorktreeChanges | null): entry is WorktreeChanges => entry !== null)
+          .map((entry: WorktreeChanges): [string, number] => [entry.path, entry.changes]),
+      ),
+    );
+  }
+}
+
+/**
+ * Gets the name of a folder: the last part of its path.
+ * @param path The folder.
+ * @returns Returns its name.
+ */
+function folderName(path: string): string {
+  return (
+    path
+      .split(/[\\/]/)
+      .filter((part: string): boolean => part.length > 0)
+      .pop() ?? path
+  );
+}
+
+/**
+ * Determines whether two paths name the same folder, whichever separators they use.
+ * @param left One path.
+ * @param right The other.
+ * @returns Returns true when they do.
+ */
+function samePath(left: string, right: string): boolean {
+  const normal: (path: string) => string = (path: string): string =>
+    path.replace(/\\/g, '/').replace(/\/+$/, '');
+  return normal(left) === normal(right);
+}
+
+/**
+ * Determines whether git refused to remove a worktree for what it holds: changes, or untracked files.
+ * @param error Git's reason.
+ * @returns Returns true when it did.
+ */
+function holdsChanges(error: string | undefined): boolean {
+  return (
+    error !== undefined && /modified or untracked files|contains modified|--force/i.test(error)
+  );
 }

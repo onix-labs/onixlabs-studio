@@ -1796,15 +1796,6 @@ export class DirectoryView implements OnInit, OnDestroy {
     effect((): void => {
       this.forgeRepository.setActive(this.isActive());
     });
-
-    // The Repository panel reads its worktrees through this view: which checkout it is, and whether
-    // its flat repository can become worktrees (the ribbon's Promote, through the same handler).
-    this.worktreeRepository.bind({
-      checkoutId: this.checkoutId,
-      canConvert: this.repositoryCommandHandler.canPromoteToWorktree,
-      convertBlocker: this.repositoryCommandHandler.promoteBlocker,
-      convert: (): void => this.repositoryCommandHandler.promoteToWorktree(),
-    });
   }
 
   /**

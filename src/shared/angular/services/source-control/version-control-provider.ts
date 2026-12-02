@@ -10,6 +10,7 @@ import {
   VcsConflictResolution,
   VcsIgnoreRule,
   VcsStash,
+  VcsWorktree,
   VcsStatus,
   VersionControlOp,
   VersionControlResponse,
@@ -199,6 +200,35 @@ export class VersionControlProvider implements SourceControlProvider {
         toFileChange(change, { kind: 'working', staged: false }),
       ),
     }));
+  }
+
+  /**
+   * Reads the repository's worktrees, the main one first (#1677). Empty where the plugin has none, or
+   * cannot read them.
+   * @returns Returns the worktrees.
+   */
+  public async getWorktrees(): Promise<VcsWorktree[]> {
+    return [...((await this.read('listWorktrees', {})) ?? [])];
+  }
+
+  /**
+   * Adds a worktree (#1677).
+   * @param worktree Its directory, its branch, whether to make the branch and from what, and the folder
+   * to keep out of version control first.
+   * @returns Returns the outcome.
+   */
+  public addWorktree(worktree: VcsParams<'addWorktree'>): Promise<MutationResult> {
+    return this.mutate('addWorktree', worktree);
+  }
+
+  /**
+   * Removes a worktree and its directory (#1677).
+   * @param path Its directory.
+   * @param force Whether to remove it whatever changes it holds.
+   * @returns Returns the outcome.
+   */
+  public removeWorktree(path: string, force: boolean): Promise<MutationResult> {
+    return this.mutate('removeWorktree', { path, ...(force ? { force } : {}) });
   }
 
   /**

@@ -66,7 +66,6 @@ import { Modal } from '@shared/angular/components/modal/modal';
 import { ModalContent } from '@shared/angular/components/modal/modal-content';
 import { ExplorerToolbar } from '@shared/angular/components/explorer-toolbar/explorer-toolbar';
 import {
-  TreeEdit,
   TreeMenuSelection,
   TreeRow,
   TreeView,
@@ -82,10 +81,8 @@ import {
   REPOSITORY_WORKTREES,
   RepositoryWorktree,
   RepositoryWorktrees,
-  WorktreeBranchDeletion,
 } from '@shared/angular/services/repository-worktrees/repository-worktrees';
 import { OPEN_IN_FILE_SYSTEM_LABEL } from '@shared/angular/services/shell/shell-labels';
-import type { WorktreeBranch } from '@shared/api/worktree';
 import { DELETE_CHORD, RENAME_CHORD } from '@shared/angular/services/keybindings/row-chords';
 
 /**
@@ -95,19 +92,13 @@ import { DELETE_CHORD, RENAME_CHORD } from '@shared/angular/services/keybindings
 export type CheckStatus = ForgeCheckStatus;
 
 /**
- * Describes a branch being deleted: one of this repository's, or, with its worktree, another
- * worktree's (#939).
+ * Describes a branch being deleted.
  */
 interface BranchDeletion {
   /**
    * Gets the branch's name.
    */
   readonly name: string;
-
-  /**
-   * Gets the worktree the branch lives in, when it is not this repository's.
-   */
-  readonly worktree?: RepositoryWorktree;
 
   /**
    * Gets the number of the pull request the branch was merged through, when Studio knows of one
@@ -133,7 +124,6 @@ interface RepoNode {
     | 'section'
     | 'branch'
     | 'worktree'
-    | 'worktree-branch'
     | 'remote'
     | 'remote-branch'
     | 'tag'
@@ -181,22 +171,9 @@ interface RepoNode {
   readonly upstreamGone?: boolean;
 
   /**
-   * Gets the worktree, for a worktree row and for the branch rows of a worktree other than the
-   * current one (drives switching, revealing and removal).
+   * Gets the worktree, for a worktree row (drives opening, revealing and removal, #1677).
    */
   readonly worktree?: RepositoryWorktree;
-
-  /**
-   * Gets the branch, for a branch row of a worktree other than the current one. The current
-   * worktree's branches are ordinary {@link branch} rows, with every branch action behind them.
-   */
-  readonly worktreeBranch?: WorktreeBranch;
-
-  /**
-   * Gets the changed-entry count to show on a branch row of another worktree: set only on the branch
-   * that worktree has checked out, where its uncommitted changes sit.
-   */
-  readonly changes?: number;
 
   /**
    * Gets the stash, for a stash row (drives the apply, pop, and drop actions).
@@ -481,14 +458,9 @@ const ACTION_RERUN: string = 'run.rerun';
 const ACTION_CANCEL_RUN: string = 'run.cancel';
 
 /**
- * Identifies the Switch to Worktree command on a worktree's context menu.
+ * Identifies the Open Worktree command on a worktree's context menu (#1677).
  */
-const ACTION_SWITCH_WORKTREE: string = 'worktree.switch';
-
-/**
- * Identifies the Delete command on another worktree's branch (#939).
- */
-const ACTION_DELETE_WORKTREE_BRANCH: string = 'worktree.deleteBranch';
+const ACTION_OPEN_WORKTREE: string = 'worktree.open';
 
 /**
  * Identifies the Refresh command on a forge-backed section's context menu (#939).
@@ -504,11 +476,6 @@ const ACTION_SHOW_OPEN: string = 'section.show-open';
  * Names the section command that shows pull requests and issues in every state, for this session.
  */
 const ACTION_SHOW_ALL: string = 'section.show-all';
-
-/**
- * Identifies the Rename command on a worktree's context menu.
- */
-const ACTION_RENAME_WORKTREE: string = 'worktree.rename';
 
 /**
  * Identifies the Open in File System command on a worktree's context menu.
@@ -529,11 +496,6 @@ const ACTION_REMOVE_WORKTREE: string = 'worktree.remove';
  * Identifies the New Worktree command on the tool strip's more-actions menu.
  */
 const ACTION_NEW_WORKTREE: string = 'repo.newWorktree';
-
-/**
- * Identifies the Convert to Worktrees command on the tool strip's more-actions menu.
- */
-const ACTION_CONVERT_TO_WORKTREES: string = 'repo.convertToWorktrees';
 
 /**
  * What an unhappy forge section says when the read itself supplied no message. `no-forge`, `error` and
@@ -582,26 +544,6 @@ interface SectionDef {
    * section is shown only when a plugin serves the repository's host and the repository allows it.
    */
   readonly hostingCapability?: HostingCapability;
-}
-
-/**
- * Describes where a branch being deleted lives, split around the name a dialog shows in bold.
- */
-interface DeletionPlace {
-  /**
-   * Gets the words before the name.
-   */
-  readonly before: string;
-
-  /**
-   * Gets the worktree's name, or an empty string when the place has none.
-   */
-  readonly name: string;
-
-  /**
-   * Gets the words after the name.
-   */
-  readonly after: string;
 }
 
 /**
@@ -738,26 +680,13 @@ export class SourceControlSidebar implements OnDestroy {
   });
 
   /**
-   * Gets the repository's worktrees, or null for a flat repository. In a flat repository Local is a
-   * list of branches; with worktrees it is the worktrees, each over its own branches.
+   * Gets the repository's git worktrees, or null while it has only its main one (#1677). Then Local is
+   * a list of branches; with worktrees it is the worktrees, the current one over the branches they
+   * share.
    */
   protected readonly worktrees: Signal<readonly RepositoryWorktree[] | null> = computed(
     (): readonly RepositoryWorktree[] | null => this.worktreeSource?.worktrees() ?? null,
   );
-
-  /**
-   * Holds the worktree being renamed in place, or null while none is.
-   */
-  protected readonly renaming: WritableSignal<RepositoryWorktree | null> =
-    signal<RepositoryWorktree | null>(null);
-
-  /**
-   * Gets the row id of the worktree being renamed, which the tree opens its name field on.
-   */
-  protected readonly renamingRowId: Signal<string | null> = computed((): string | null => {
-    const worktree: RepositoryWorktree | null = this.renaming();
-    return worktree === null ? null : `worktree:${worktree.id}`;
-  });
 
   /**
    * Holds the ids of the worktrees the user has expanded. Every worktree starts collapsed, naming its
@@ -940,12 +869,12 @@ export class SourceControlSidebar implements OnDestroy {
     if (node.kind === 'empty' || node.kind === 'load-more') {
       return false;
     }
-    // A worktree stays while any branch beneath it matches, so a match is never shown without the
-    // worktree it belongs to.
+    // The current worktree stays while any branch beneath it matches, so a match is never shown
+    // without the worktree it belongs to; another matches by its name or its branch.
     if (node.kind === 'worktree' && node.worktree !== undefined) {
       const names: readonly string[] = node.worktree.current
         ? this.repository.branches().map((branch: GitBranch): string => branch.name)
-        : node.worktree.branches.map((branch: WorktreeBranch): string => branch.name);
+        : [node.worktree.branch ?? ''];
       return [node.label, ...names].some((name: string): boolean =>
         name.toLowerCase().includes(needle),
       );
@@ -1103,22 +1032,12 @@ export class SourceControlSidebar implements OnDestroy {
   private sectionItems(key: string): readonly MenuItem[] {
     switch (key) {
       case 'local':
-        // Local holds the worktrees when there are any, so it makes a worktree; a branch is made in a
-        // worktree, from that worktree's own menu. A flat repository's Local is only branches. Either
-        // way, Delete Merged Branches cleans up this view's own branches (#887).
-        return this.worktrees() === null
-          ? this.grouped('local', [[this.newBranchItem()], [this.deleteMergedBranchesItem()]])
-          : this.grouped('local', [
-              [
-                {
-                  id: ACTION_NEW_WORKTREE,
-                  label: 'New Worktree',
-                  icon: Icon.WORKTREE,
-                  disabled: this.worktreeSource?.busy() ?? false,
-                },
-              ],
-              [this.deleteMergedBranchesItem()],
-            ]);
+        // Local makes a branch, and — where the version-control system has them — a worktree (#1677),
+        // which all share the repository's branches. Delete Merged Branches cleans them up (#887).
+        return this.grouped('local', [
+          [this.newBranchItem(), ...this.worktreeMoreItems()],
+          [this.deleteMergedBranchesItem()],
+        ]);
       case 'remote':
         return this.grouped('remote', [[this.addRemoteItem()], [this.fetchItem('Fetch All')]]);
       case 'tags':
@@ -1150,34 +1069,20 @@ export class SourceControlSidebar implements OnDestroy {
   }
 
   /**
-   * Builds the more-actions menu's worktree command: a new worktree beside the others, or — for a
-   * flat repository that can have them — converting it to worktrees. Nothing when it can be neither.
-   * @returns Returns the menu items.
+   * Builds the New Worktree command (#1677), wherever the repository's version-control system has
+   * worktrees — also while it has only its main one, which is how the first is made.
+   * @returns Returns the menu items: the command, or none.
    */
   private worktreeMoreItems(): readonly MenuItem[] {
-    if (this.worktrees() !== null) {
-      return [
-        {
-          id: ACTION_NEW_WORKTREE,
-          label: 'New Worktree',
-          icon: Icon.WORKTREE,
-          disabled: this.worktreeSource?.busy() ?? false,
-        },
-      ];
-    }
-    if (!(this.worktreeSource?.canConvert() ?? false)) {
+    if (!(this.worktreeSource?.canAdd() ?? false)) {
       return [];
     }
-    // Shown but disabled while the agent works in the folder, with the reason beside it: the command
-    // exists and will be back, which a missing item would not say.
-    const blocked: boolean = (this.worktreeSource?.convertBlocker() ?? null) !== null;
     return [
       {
-        id: ACTION_CONVERT_TO_WORKTREES,
-        label: 'Convert to Worktrees',
+        id: ACTION_NEW_WORKTREE,
+        label: 'New Worktree',
         icon: Icon.WORKTREE,
-        disabled: blocked,
-        ...(blocked ? { status: 'agent is working' } : {}),
+        disabled: this.worktreeSource?.busy() ?? false,
       },
     ];
   }
@@ -1194,9 +1099,6 @@ export class SourceControlSidebar implements OnDestroy {
     switch (id) {
       case ACTION_NEW_WORKTREE:
         this.worktreeSource?.requestAdd();
-        break;
-      case ACTION_CONVERT_TO_WORKTREES:
-        this.worktreeSource?.requestConvert();
         break;
       case ACTION_NEW_BRANCH:
         this.openBranchDialog();
@@ -1289,18 +1191,16 @@ export class SourceControlSidebar implements OnDestroy {
   });
 
   /**
-   * Gets the ids of the other rows drawn as checked out: in a worktree container, every other
-   * worktree's checked-out branch. The point of worktrees is several branches in work at once, so
-   * every one of them is highlighted, as the current branch always was.
+   * Gets the ids of the other rows drawn as checked out: the branches other worktrees have checked out
+   * (#1677). The point of worktrees is several branches in work at once, so every one of them is
+   * highlighted among the branches they share, as the current branch always was.
    */
   protected readonly selectedIds: Signal<readonly string[]> = computed((): readonly string[] =>
     (this.worktrees() ?? [])
       .filter(
         (worktree: RepositoryWorktree): boolean => !worktree.current && worktree.branch !== null,
       )
-      .map((worktree: RepositoryWorktree): string =>
-        this.worktreeBranchId(worktree.id, worktree.branch ?? ''),
-      ),
+      .map((worktree: RepositoryWorktree): string => `branch:${worktree.branch ?? ''}`),
   );
 
   /**
@@ -1332,10 +1232,10 @@ export class SourceControlSidebar implements OnDestroy {
           this.toggleSection(node.sectionKey);
         }
         break;
-      // A worktree opens and closes like a section; switching to it is a double click or its menu,
-      // since a single click that also moved the whole view would make looking inside one a jump.
+      // The current worktree opens and closes over the branches like a section; another opens as a
+      // workspace of its own on a double click or from its menu (#1677).
       case 'worktree':
-        if (node.worktree !== undefined) {
+        if (node.worktree?.current === true) {
           this.toggleWorktree(node.worktree.id);
         }
         break;
@@ -1372,15 +1272,15 @@ export class SourceControlSidebar implements OnDestroy {
       this.issueOpener.open(node.issue);
       return;
     }
-    // Another worktree, or one of its branches: go and work in it.
+    // Another worktree: go and work in it.
     if (node.worktree !== undefined && !node.worktree.current) {
-      this.switchToWorktree(node.worktree);
+      this.openWorktree(node.worktree);
     }
   }
 
   /**
-   * Opens or closes a worktree's branches.
-   * @param id The worktree's checkout id.
+   * Opens or closes the branches beneath the current worktree.
+   * @param id The worktree's identifier.
    */
   private toggleWorktree(id: string): void {
     const next: Set<string> = new Set<string>(this.expandedWorktrees());
@@ -1391,33 +1291,12 @@ export class SourceControlSidebar implements OnDestroy {
   }
 
   /**
-   * Renames the worktree whose name field was committed. The tree commits only a trimmed name that
-   * is not empty and differs from the one it started with.
-   * @param edit The committed edit.
-   */
-  protected onRenameCommit(edit: TreeEdit): void {
-    const worktree: RepositoryWorktree | null = this.renaming();
-    this.renaming.set(null);
-    if (worktree !== null) {
-      this.log.info('SourceControlSidebar', 'Renaming worktree', worktree.label, edit.value);
-      this.worktreeSource?.rename(worktree.id, edit.value);
-    }
-  }
-
-  /**
-   * Closes the name field without renaming.
-   */
-  protected onRenameCancel(): void {
-    this.renaming.set(null);
-  }
-
-  /**
-   * Scopes the view to a worktree.
+   * Opens a worktree as a workspace of its own (#1677).
    * @param worktree The worktree.
    */
-  private switchToWorktree(worktree: RepositoryWorktree): void {
-    this.log.info('SourceControlSidebar', 'Switching to worktree', worktree.label);
-    this.worktreeSource?.activate(worktree.id);
+  private openWorktree(worktree: RepositoryWorktree): void {
+    this.log.info('SourceControlSidebar', 'Opening worktree', worktree.label);
+    this.worktreeSource?.open(worktree.id);
   }
 
   /**
@@ -1592,20 +1471,11 @@ export class SourceControlSidebar implements OnDestroy {
     if (name.length === 0) {
       return null;
     }
-    const target: RepositoryWorktree | null = this.branchTarget();
-    const taken: readonly string[] =
-      target === null || target.current
-        ? this.repository.branches().map((branch: GitBranch): string => branch.name)
-        : target.branches.map((branch: WorktreeBranch): string => branch.name);
+    const taken: readonly string[] = this.repository
+      .branches()
+      .map((branch: GitBranch): string => branch.name);
     return taken.includes(name) ? 'A branch with this name already exists.' : null;
   });
-
-  /**
-   * Holds the worktree the new branch is made in, or null for this repository (#939). Each worktree
-   * is a clone of its own, so a branch made from a worktree's menu is made in that one.
-   */
-  protected readonly branchTarget: WritableSignal<RepositoryWorktree | null> =
-    signal<RepositoryWorktree | null>(null);
 
   /**
    * Gets a value indicating whether the new-branch dialog can be submitted.
@@ -1616,10 +1486,8 @@ export class SourceControlSidebar implements OnDestroy {
 
   /**
    * Opens the new-branch dialog.
-   * @param target The worktree to make the branch in, or null for this repository.
    */
-  protected openBranchDialog(target: RepositoryWorktree | null = null): void {
-    this.branchTarget.set(target);
+  protected openBranchDialog(): void {
     this.branchName.set('');
     this.branchCheckout.set(this.settings.get('versionControl.checkOutNewBranch'));
     this.branchDialogOpen.set(true);
@@ -1639,11 +1507,6 @@ export class SourceControlSidebar implements OnDestroy {
       `Creating branch '${name}'`,
       `checkout=${this.branchCheckout()}`,
     );
-    const target: RepositoryWorktree | null = this.branchTarget();
-    if (target !== null && !target.current) {
-      void this.worktreeSource?.createBranch(target.id, name, this.branchCheckout());
-      return;
-    }
     void this.repository.createBranch(name, this.branchCheckout());
   }
 
@@ -1703,18 +1566,6 @@ export class SourceControlSidebar implements OnDestroy {
   }
 
   /**
-   * Says where a branch being deleted lives, for the delete questions: this repository, or another
-   * worktree, named.
-   * @param deletion The branch being deleted.
-   * @returns Returns the phrase, split around the name a dialog shows in bold.
-   */
-  protected deletionPlace(deletion: BranchDeletion | null): DeletionPlace {
-    return deletion?.worktree === undefined
-      ? { before: 'this repository', name: '', after: '' }
-      : { before: 'the ', name: deletion.worktree.label, after: ' worktree' };
-  }
-
-  /**
    * Asks before deleting one of this repository's branches, noting the pull request it was merged
    * through when it was merged by squash or rebase (#887), so the question says the work is safe
    * rather than leaving git to warn that it is not.
@@ -1753,22 +1604,13 @@ export class SourceControlSidebar implements OnDestroy {
   }
 
   /**
-   * Deletes a branch where it lives: through this repository, or, for another worktree's, through
-   * that worktree (#939).
+   * Deletes a branch.
    * @param branch The branch being deleted.
    * @param force Whether to delete it even with unmerged commits.
    * @returns Returns true when git refused for unmerged commits, which is a question rather than a
    * failure.
    */
   private async deleteBranch(branch: BranchDeletion, force: boolean): Promise<boolean> {
-    if (branch.worktree !== undefined) {
-      const outcome: WorktreeBranchDeletion | undefined = await this.worktreeSource?.deleteBranch(
-        branch.worktree.id,
-        branch.name,
-        force,
-      );
-      return outcome === 'not-merged';
-    }
     const result: MutationResult = await this.repository.deleteBranch(branch.name, force);
     return !result.success && result.code === BRANCH_NOT_MERGED;
   }
@@ -2448,77 +2290,36 @@ export class SourceControlSidebar implements OnDestroy {
   }
 
   /**
-   * Builds Local for a worktree container: each worktree, and beneath it its own local branches with
-   * its checked-out branch among them. Several branches are worked on at once, so each worktree's
-   * checked-out branch is highlighted, not only the current one's (see {@link selectedIds}).
-   *
-   * The current worktree's branches are this view's live ones. Another worktree's are read from its
-   * status: it is a clone of its own, so it has branches this view's repository does not.
-   * @param worktrees The worktrees, in registration order.
+   * Builds Local for a repository with worktrees (#1677): each git worktree, its branch beside it, and
+   * beneath the current one — the one this view shows — the branches they all share. Several branches
+   * are worked on at once, so each worktree's checked-out branch is highlighted among them, not only
+   * the current one's (see {@link selectedIds}). Another worktree is opened, not expanded.
+   * @param worktrees The worktrees, the main one first.
    * @returns Returns the rows.
    */
   private worktreeRows(worktrees: readonly RepositoryWorktree[]): readonly TreeRow[] {
     const expanded: ReadonlySet<string> = this.expandedWorktrees();
     const out: TreeRow[] = [];
     for (const worktree of worktrees) {
-      const open: boolean = expanded.has(worktree.id);
+      const open: boolean = worktree.current && expanded.has(worktree.id);
       out.push({
         id: `worktree:${worktree.id}`,
         depth: 1,
-        expandable: true,
+        expandable: worktree.current,
         expanded: open,
         data: {
           kind: 'worktree',
           icon: Icon.WORKTREE,
           label: worktree.label,
           worktree,
+          ...(worktree.missing ? { muted: true } : {}),
         },
       });
-      if (!open) {
-        continue;
+      if (open) {
+        out.push(...this.branchRows(2));
       }
-      out.push(...(worktree.current ? this.branchRows(2) : this.otherWorktreeBranchRows(worktree)));
     }
     return out;
-  }
-
-  /**
-   * Builds the branch rows beneath a worktree other than the current one.
-   * @param worktree The worktree.
-   * @returns Returns the rows.
-   */
-  private otherWorktreeBranchRows(worktree: RepositoryWorktree): readonly TreeRow[] {
-    if (worktree.branches.length === 0) {
-      return [
-        this.emptyRow(`worktree:${worktree.id}`, Icon.SOURCE_CONTROL, 'No local branches', 2),
-      ];
-    }
-    return worktree.branches.map((branch: WorktreeBranch): TreeRow => ({
-      id: this.worktreeBranchId(worktree.id, branch.name),
-      depth: 2,
-      expandable: false,
-      expanded: false,
-      data: {
-        kind: 'worktree-branch',
-        icon: Icon.SOURCE_CONTROL,
-        label: branch.name,
-        worktree,
-        worktreeBranch: branch,
-        ...(branch.name === worktree.branch && worktree.changes !== null
-          ? { changes: worktree.changes }
-          : {}),
-      },
-    }));
-  }
-
-  /**
-   * Builds the row id of a branch beneath a worktree other than the current one.
-   * @param worktreeId The worktree's checkout id.
-   * @param branch The branch name.
-   * @returns Returns the row id.
-   */
-  private worktreeBranchId(worktreeId: string, branch: string): string {
-    return `worktree:${worktreeId}:branch:${branch}`;
   }
 
   /**
@@ -2959,28 +2760,6 @@ export class SourceControlSidebar implements OnDestroy {
     if (node.kind === 'worktree' && node.worktree !== undefined) {
       return this.worktreeItems(node.worktree);
     }
-    // Another worktree's branch is mostly acted on from inside that worktree, but it can be deleted
-    // from here (#939): each worktree is a clone of its own, so the delete runs in that one. The
-    // branch it has checked out cannot go, as git would refuse, and the menu says why.
-    if (
-      node.kind === 'worktree-branch' &&
-      node.worktree !== undefined &&
-      node.worktreeBranch !== undefined
-    ) {
-      const checkedOut: boolean = node.worktreeBranch.name === node.worktree.branch;
-      return [
-        { id: ACTION_SWITCH_WORKTREE, label: 'Switch to Worktree', icon: Icon.WORKTREE },
-        { separator: true, id: 'worktree-branch.sep', label: '' },
-        {
-          id: ACTION_DELETE_WORKTREE_BRANCH,
-          label: 'Delete',
-          icon: Icon.TRASH,
-          chord: DELETE_CHORD,
-          disabled: checkedOut,
-          ...(checkedOut ? { status: 'checked out there' } : {}),
-        },
-      ];
-    }
     if (node.stash !== undefined) {
       // Apply and pop differ only in what becomes of the stash afterwards, which is exactly what the
       // buttons' tooltips used to say; the muted trailing note carries it into the menu.
@@ -3071,11 +2850,8 @@ export class SourceControlSidebar implements OnDestroy {
   };
 
   /**
-   * Builds a worktree row's menu: switching to it (from another), finding it on disk, and removing it.
-   *
-   * Removal is omitted rather than disabled on the last worktree and while one is being created or
-   * removed: the first is a rule about the container, the second momentary, and a greyed item would
-   * only invite the user to keep trying.
+   * Builds a worktree row's menu (#1677): opening another as a workspace of its own, finding it on disk,
+   * and removing it — never the main worktree, nor the one this view shows.
    * @param worktree The worktree.
    * @returns Returns the menu items.
    */
@@ -3083,22 +2859,23 @@ export class SourceControlSidebar implements OnDestroy {
     const items: MenuItem[] = [];
     if (!worktree.current) {
       items.push(
-        { id: ACTION_SWITCH_WORKTREE, label: 'Switch to Worktree', icon: Icon.WORKTREE },
-        { separator: true, id: 'worktree.sep.switch', label: '' },
+        {
+          id: ACTION_OPEN_WORKTREE,
+          label: 'Open Worktree',
+          icon: Icon.WORKTREE,
+          disabled: worktree.missing,
+          ...(worktree.missing ? { status: 'folder is gone' } : {}),
+        },
+        { separator: true, id: 'worktree.sep.open', label: '' },
       );
     }
     items.push(
-      // A branch is made in a worktree, since each is a clone of its own (#939).
-      { ...this.newBranchItem(), disabled: false },
-      { separator: true, id: 'worktree.sep.branch', label: '' },
-      { id: ACTION_RENAME_WORKTREE, label: 'Rename', icon: Icon.PENCIL, chord: RENAME_CHORD },
-      { separator: true, id: 'worktree.sep.rename', label: '' },
       { id: ACTION_REVEAL_WORKTREE, label: OPEN_IN_FILE_SYSTEM_LABEL, icon: Icon.DIRECTORY },
       { id: ACTION_COPY_WORKTREE_PATH, label: 'Copy Path', icon: Icon.COPY },
     );
-    const removable: boolean =
-      (this.worktrees()?.length ?? 0) > 1 && !(this.worktreeSource?.busy() ?? false);
-    if (removable) {
+    // The main worktree is the repository itself, and the one this view shows is in use: neither is
+    // removed from here.
+    if (!worktree.main && !worktree.current) {
       items.push(
         { separator: true, id: 'worktree.sep.remove', label: '' },
         {
@@ -3106,6 +2883,7 @@ export class SourceControlSidebar implements OnDestroy {
           label: 'Remove Worktree',
           icon: Icon.TRASH,
           chord: DELETE_CHORD,
+          disabled: this.worktreeSource?.busy() ?? false,
         },
       );
     }
@@ -3113,21 +2891,15 @@ export class SourceControlSidebar implements OnDestroy {
   }
 
   /**
-   * Runs a worktree command from a worktree row, or from a branch row of another worktree.
+   * Runs a worktree command from a worktree row.
    * @param itemId The chosen item's identifier.
-   * @param worktree The worktree the row belongs to.
+   * @param worktree The worktree the row stands for.
    * @returns Returns true when the command was a worktree command.
    */
   private onWorktreeAction(itemId: string, worktree: RepositoryWorktree): boolean {
     switch (itemId) {
-      case ACTION_NEW_BRANCH:
-        this.openBranchDialog(worktree);
-        return true;
-      case ACTION_SWITCH_WORKTREE:
-        this.switchToWorktree(worktree);
-        return true;
-      case ACTION_RENAME_WORKTREE:
-        this.renaming.set(worktree);
+      case ACTION_OPEN_WORKTREE:
+        this.openWorktree(worktree);
         return true;
       case ACTION_REVEAL_WORKTREE:
         void this.shell.revealPath(worktree.path);
@@ -3162,14 +2934,6 @@ export class SourceControlSidebar implements OnDestroy {
       } else {
         this.onMoreAction(choice.itemId);
       }
-      return;
-    }
-    if (
-      choice.itemId === ACTION_DELETE_WORKTREE_BRANCH &&
-      node.worktree !== undefined &&
-      node.worktreeBranch !== undefined
-    ) {
-      this.pendingDeleteBranch.set({ name: node.worktreeBranch.name, worktree: node.worktree });
       return;
     }
     if (node.worktree !== undefined && this.onWorktreeAction(choice.itemId, node.worktree)) {

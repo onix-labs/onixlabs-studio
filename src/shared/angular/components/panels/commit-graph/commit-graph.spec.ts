@@ -1,3 +1,4 @@
+import type { VcsWorktree } from '@shared/api/version-control-protocol';
 import { Settings } from '@shared/angular/services/settings/settings';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Icon } from '@shared/angular/icons/icon';
@@ -115,6 +116,18 @@ class FakeProvider implements SourceControlProvider {
 
   public getStashes(): Promise<GitStash[]> {
     return Promise.resolve([]);
+  }
+
+  public getWorktrees(): Promise<VcsWorktree[]> {
+    return Promise.resolve([]);
+  }
+
+  public addWorktree(): Promise<MutationResult> {
+    return Promise.resolve({ success: true });
+  }
+
+  public removeWorktree(): Promise<MutationResult> {
+    return Promise.resolve({ success: true });
   }
 
   public getCommitFiles(commit: GitCommit): Promise<GitFileChange[]> {
