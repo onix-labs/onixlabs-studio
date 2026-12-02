@@ -4,7 +4,6 @@ import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { CloneOutcome, CloneRequest } from '@shared/api/clone-channels';
 import type { VcsParams, VersionControlResponse } from '@shared/api/version-control-protocol';
-import { parseWorktreeConfig } from '@shared/api/worktree';
 import type { RepositoryTrustChoice } from '../repository-trust';
 import type { CloneTrustAnswer } from '../trust/trust-manager';
 import type { TrustedPaths } from '../trusted-paths';
@@ -63,7 +62,6 @@ describe('parseRequest', () => {
   const valid: Record<string, unknown> = {
     url: 'https://github.com/onix-labs/onixlabs-studio.git',
     name: 'onixlabs-studio',
-    layout: 'flat',
   };
 
   it('acceptsARemoteUrlInEitherForm', () => {
@@ -86,9 +84,8 @@ describe('parseRequest', () => {
     }
   });
 
-  it('refusesABranchThatReadsAsAnOption_andAnUnknownLayout', () => {
+  it('refusesABranchThatReadsAsAnOption', () => {
     expect(typeof parseRequest({ ...valid, branch: '-x' })).toBe('string');
-    expect(typeof parseRequest({ ...valid, layout: 'bare' })).toBe('string');
     expect(parseRequest({ ...valid, branch: 'main' })).toEqual({ ...valid, branch: 'main' });
   });
 
@@ -157,7 +154,6 @@ describe('CloneManager', () => {
     const request: CloneRequest = {
       url: 'https://user:secret@github.com/a/b.git',
       name: 'b',
-      layout: 'flat',
     };
 
     it('asksBeforeAnythingIsDownloaded_showingTheAddressWithoutItsCredentials', async () => {
@@ -233,7 +229,6 @@ describe('CloneManager', () => {
     const outcome: CloneOutcome = await manager(false).clone({
       url: 'https://github.com/a/b.git',
       name: 'b',
-      layout: 'flat',
     });
 
     expect(outcome).toEqual({ ok: false, error: 'Choose a folder to clone into first.' });
@@ -244,7 +239,6 @@ describe('CloneManager', () => {
     const outcome: CloneOutcome = await manager().clone({
       url: 'https://github.com/a/b.git',
       name: 'b',
-      layout: 'flat',
       branch: 'develop',
     });
 
@@ -256,7 +250,7 @@ describe('CloneManager', () => {
     expect(trusted).toEqual([destination]);
   });
 
-  it('passesSubmodulesAndAShallowDepth_toThePlugin_inEitherLayout', async () => {
+  it('passesSubmodulesAndAShallowDepth_toThePlugin', async () => {
     const cloner: CloneManager = manager();
     const options: Pick<CloneRequest, 'submodules' | 'shallow'> = {
       submodules: true,
@@ -266,13 +260,6 @@ describe('CloneManager', () => {
     await cloner.clone({
       url: 'https://github.com/a/b.git',
       name: 'b',
-      layout: 'flat',
-      ...options,
-    });
-    await cloner.clone({
-      url: 'https://github.com/a/c.git',
-      name: 'c',
-      layout: 'worktree',
       ...options,
     });
 
@@ -282,7 +269,6 @@ describe('CloneManager', () => {
         recurseSubmodules: true,
         depth: 1,
       }),
-      expect.objectContaining({ recurseSubmodules: true, depth: 1 }),
     ]);
   });
 
@@ -292,54 +278,23 @@ describe('CloneManager', () => {
     const outcome: CloneOutcome = await manager().clone({
       url: 'https://github.com/a/b.git',
       name: 'b',
-      layout: 'flat',
     });
 
     expect(outcome.ok).toBe(false);
     expect(host.clones).toEqual([]);
   });
 
-  it('makesAWorktreeContainer_withTheCloneAsItsFirstCheckout', async () => {
-    const outcome: CloneOutcome = await manager().clone({
-      url: 'https://github.com/a/b.git',
-      name: 'b',
-      layout: 'worktree',
-    });
-
-    const container: string = path.join(parent, 'b');
-    expect(outcome).toEqual({ ok: true, path: container });
-    const config: ReturnType<typeof parseWorktreeConfig> = parseWorktreeConfig(
-      JSON.parse(fs.readFileSync(path.join(container, '.studio', 'worktree.json'), 'utf8')),
-    );
-    expect(config.origin).toBe('https://github.com/a/b.git');
-    expect(config.checkouts.length).toBe(1);
-    expect(host.clones[0].directory).toBe(path.join(container, config.checkouts[0].id));
-    expect(fs.existsSync(path.join(host.clones[0].directory, 'README.md'))).toBe(true);
-    expect(trusted).toEqual([container]);
-  });
-
   it('neverWritesDownATokenCarriedInTheUrl', async () => {
     // Audit S7: the URL is used as given — that is how the user chose to authenticate — but a failed
-    // clone's error echoes the command line, and a worktree container keeps its origin on disk.
+    // clone's error echoes the command line.
     const url: string = 'https://me:ghp_abcdefghijklmnopqrstuvwxyz0123@github.com/a/b.git';
     host.failWith = `Command failed: git clone -- ${url} /dest`;
-    const failed: CloneOutcome = await manager().clone({ url, name: 'b', layout: 'flat' });
+    const failed: CloneOutcome = await manager().clone({ url, name: 'b' });
     expect(failed).toEqual({
       ok: false,
       error: 'Command failed: git clone -- https://[redacted]@github.com/a/b.git /dest',
     });
     expect(host.clones[0].url).toBe(url);
-
-    host.failWith = null;
-    const container: string = path.join(parent, 'c');
-    const made: CloneOutcome = await manager().clone({ url, name: 'c', layout: 'worktree' });
-    expect(made).toEqual({ ok: true, path: container });
-    const written: string = fs.readFileSync(
-      path.join(container, '.studio', 'worktree.json'),
-      'utf8',
-    );
-    expect(written).not.toContain('ghp_');
-    expect(parseWorktreeConfig(JSON.parse(written)).origin).toBe('https://github.com/a/b.git');
   });
 
   it('carriesAnSshFailuresCodeServerAndOutput_redactingTheOutput (#1255)', async () => {
@@ -351,31 +306,15 @@ describe('CloneManager', () => {
       output: `Cloning from ${url}\nHost key verification failed.`,
     };
 
-    for (const layout of ['flat', 'worktree'] as const) {
-      const failed: CloneOutcome = await manager().clone({ url, name: `b-${layout}`, layout });
+    const failed: CloneOutcome = await manager().clone({ url, name: 'b' });
 
-      expect(failed).toEqual({
-        ok: false,
-        error: "SSH doesn't know git.example.com's host key yet.",
-        code: 'ssh-host-unknown',
-        sshHost: { host: 'git.example.com' },
-        output:
-          'Cloning from ssh://[redacted]@git.example.com/a/b.git\nHost key verification failed.',
-      });
-    }
-  });
-
-  it('removesTheContainer_whenItsCloneFails', async () => {
-    host.failWith = 'Authentication failed';
-
-    const outcome: CloneOutcome = await manager().clone({
-      url: 'https://github.com/a/b.git',
-      name: 'b',
-      layout: 'worktree',
+    expect(failed).toEqual({
+      ok: false,
+      error: "SSH doesn't know git.example.com's host key yet.",
+      code: 'ssh-host-unknown',
+      sshHost: { host: 'git.example.com' },
+      output:
+        'Cloning from ssh://[redacted]@git.example.com/a/b.git\nHost key verification failed.',
     });
-
-    expect(outcome).toEqual({ ok: false, error: 'Authentication failed' });
-    expect(fs.existsSync(path.join(parent, 'b'))).toBe(false);
-    expect(trusted).toEqual([]);
   });
 });

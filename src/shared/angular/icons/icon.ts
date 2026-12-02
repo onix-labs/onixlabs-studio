@@ -1216,8 +1216,7 @@ export class Icon {
   public static readonly STASH: Icon = new Icon('ph-duotone ph-archive');
 
   /**
-   * Gets the worktree icon shown on the Repository panel's worktrees, the ribbon's Promote action, and the
-   * status strip's active-checkout indicator.
+   * Gets the worktree icon shown on the Repository panel's worktrees.
    */
   public static readonly WORKTREE: Icon = new Icon('ph-duotone ph-tree-structure');
 

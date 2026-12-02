@@ -18,7 +18,6 @@ import {
   describeRepository,
   ProjectAccount,
   ProjectDestination,
-  ProjectLayout,
   ProjectRepository,
 } from '@shared/angular/services/new-project/project-destination';
 import { MadeProject, projectBrief, projectMessage, ProjectMessageInput } from './project-message';
@@ -54,7 +53,6 @@ export const CREATE_STEPS: readonly CreateStep[] = [
 
 export type {
   ProjectAccount,
-  ProjectLayout,
   ProjectRepository,
 } from '@shared/angular/services/new-project/project-destination';
 export { describeRepository } from '@shared/angular/services/new-project/project-destination';
@@ -168,11 +166,6 @@ export class ProjectDraft {
    */
   public readonly repository: WritableSignal<ProjectRepository | null> =
     this.destination.repository;
-
-  /**
-   * Holds how the repository is laid out, or null until the user picks.
-   */
-  public readonly layout: WritableSignal<ProjectLayout | null> = this.destination.layout;
 
   /**
    * Holds the account picked for a hosted repository — its id — or null.

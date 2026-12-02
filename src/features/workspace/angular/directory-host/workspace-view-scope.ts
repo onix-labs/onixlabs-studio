@@ -18,8 +18,8 @@ import { WORKSPACE_TAB_SCOPE } from './directory-host-state';
 /**
  * Renders one workspace view of a directory tab inside a scope of its own, kept in the tab's scope, so
  * the view's workspace, documents, terminals and dock outlive the view when its tab moves to another
- * window (#1587). A worktree container's checkouts each have one, under the checkout's id; the scope
- * ends when the view goes for any reason other than a move, and with the tab.
+ * window (#1587). The scope ends when the view goes for any reason other than a move, and with the
+ * tab.
  *
  * Used as `<app-directory-view *appWorkspaceViewScope="key; tab: tabId()" … />`.
  */
@@ -28,8 +28,7 @@ import { WORKSPACE_TAB_SCOPE } from './directory-host-state';
 })
 export class WorkspaceViewScope implements OnInit, OnDestroy {
   /**
-   * Gets the key of the view's scope within its tab: a checkout's id, or a fixed key for a tab's
-   * single view.
+   * Gets the key of the view's scope within its tab.
    */
   public readonly key: InputSignal<string> = input.required<string>({
     alias: 'appWorkspaceViewScope',
@@ -95,8 +94,8 @@ export class WorkspaceViewScope implements OnInit, OnDestroy {
   }
 
   /**
-   * Ends the view's scope when the view goes for good: a removed checkout, or the single view the
-   * tab became a container in place of. A move keeps it for the view made in the other window.
+   * Ends the view's scope when the view goes for good. A move keeps it for the view made in the other
+   * window.
    */
   public ngOnDestroy(): void {
     if (!this.kept || this.studioWindows.moving().has(this.appWorkspaceViewScopeTab())) {

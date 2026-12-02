@@ -28,12 +28,6 @@ export enum CloneChannel {
 }
 
 /**
- * Names how a clone is laid out on disk: a plain repository, or a worktree container ready for several
- * branches at once, holding the clone as its first checkout.
- */
-export type CloneLayout = 'flat' | 'worktree';
-
-/**
  * Describes a clone to make.
  */
 export interface CloneRequest {
@@ -46,11 +40,6 @@ export interface CloneRequest {
    * Gets the name of the folder to create in the chosen parent folder.
    */
   readonly name: string;
-
-  /**
-   * Gets how the clone is laid out.
-   */
-  readonly layout: CloneLayout;
 
   /**
    * Gets the branch to check out, or undefined for the repository's default.
@@ -79,7 +68,7 @@ export type CloneOutcome =
       readonly ok: true;
 
       /**
-       * Gets the absolute path of the folder to open: the repository, or the worktree container.
+       * Gets the absolute path of the repository to open.
        */
       readonly path: string;
     }

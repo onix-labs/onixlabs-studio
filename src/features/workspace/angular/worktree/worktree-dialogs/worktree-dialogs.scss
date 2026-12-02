@@ -26,3 +26,10 @@
 .worktree-dialog__dropdown {
   margin-block-end: 0.75rem;
 }
+
+// Why the worktree cannot be made: the dialog's own check, or git's reason.
+.worktree-dialog__error {
+  margin: 0 0 0.75rem;
+  line-height: 1.5;
+  color: var(--danger-color);
+}

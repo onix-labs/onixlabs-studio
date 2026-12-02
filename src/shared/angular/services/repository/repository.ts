@@ -9,6 +9,8 @@ import {
 } from '@shared/api/source-control-channels';
 import {
   VcsConflictResolution,
+  VcsParams,
+  VcsWorktree,
   VersionControlCapability,
 } from '@shared/api/version-control-protocol';
 import {
@@ -277,6 +279,17 @@ export class Repository {
   private watchDisposer: (() => void) | null = null;
 
   /**
+   * Holds the git directory of the linked worktree the bound root is, which is watched beside the root
+   * because it lies outside it (#1677), or null when the root is no linked worktree.
+   */
+  private watchedGitDir: string | null = null;
+
+  /**
+   * Holds the disposer of that git directory's watch, or null when none is watched.
+   */
+  private gitDirWatchDisposer: (() => void) | null = null;
+
+  /**
    * Holds the pending debounced external-refresh timer, or null when none is scheduled.
    */
   private externalRefreshTimer: ReturnType<typeof setTimeout> | null = null;
@@ -496,6 +509,19 @@ export class Repository {
    * Gets the stashes, newest first.
    */
   public readonly stashes: Signal<readonly GitStash[]> = this.stashesSignal.asReadonly();
+
+  /**
+   * Holds the repository's worktrees, the main one first (#1677).
+   */
+  private readonly worktreesSignal: WritableSignal<readonly VcsWorktree[]> = signal<
+    readonly VcsWorktree[]
+  >([]);
+
+  /**
+   * Gets the repository's worktrees, the main one first (#1677): every one git knows of, whoever made
+   * it. Empty where the plugin has none.
+   */
+  public readonly worktrees: Signal<readonly VcsWorktree[]> = this.worktreesSignal.asReadonly();
 
   /**
    * Gets the commit history, newest first.
@@ -861,6 +887,37 @@ export class Repository {
   }
 
   /**
+   * Watches the git directory of the linked worktree the bound root is (#1677): its head, index and
+   * state live there, outside the root, so a commit made from the command line would otherwise change
+   * nothing the root's watch sees. Any change there reads everything again.
+   * @param worktrees The repository's worktrees, as just read.
+   */
+  private watchOwnGitDir(worktrees: readonly VcsWorktree[]): void {
+    const root: string | undefined = this.infoSignal()?.root;
+    const normal: (path: string) => string = (path: string): string =>
+      path.replaceAll('\\', '/').replace(/\/+$/, '');
+    const own: string | null =
+      root === undefined
+        ? null
+        : (worktrees.find(
+            (worktree: VcsWorktree): boolean =>
+              !worktree.main && normal(worktree.path) === normal(root),
+          )?.gitDir ?? null);
+    if (own === this.watchedGitDir) {
+      return;
+    }
+    this.gitDirWatchDisposer?.();
+    this.gitDirWatchDisposer = null;
+    this.watchedGitDir = own;
+    if (own !== null) {
+      this.log.debug('Repository', "Watching the linked worktree's git directory", own);
+      this.gitDirWatchDisposer = this.directoryWatch.watch(own, (): void =>
+        this.scheduleExternalRefresh('full'),
+      );
+    }
+  }
+
+  /**
    * Sets whether the hosting view is visible. While hidden, external refreshes defer (strongest
    * kind remembered) instead of running: this model is the expensive crawl — status plus refs, the
    * commit log, stashes and the graph rebuild — and it feeds panels nobody can see while the tab is
@@ -973,6 +1030,9 @@ export class Repository {
     this.stopAutoFetch();
     this.watchDisposer?.();
     this.watchDisposer = null;
+    this.gitDirWatchDisposer?.();
+    this.gitDirWatchDisposer = null;
+    this.watchedGitDir = null;
     if (this.externalRefreshTimer !== null) {
       clearTimeout(this.externalRefreshTimer);
       this.externalRefreshTimer = null;
@@ -987,6 +1047,7 @@ export class Repository {
     this.defaultBranchSignal.set(undefined);
     this.tagsSignal.set([]);
     this.stashesSignal.set([]);
+    this.worktreesSignal.set([]);
     this.commitsSignal.set([]);
     this.stagedSignal.set([]);
     this.unstagedSignal.set([]);
@@ -1009,12 +1070,13 @@ export class Repository {
     this.loadingSignal.set(true);
     this.log.trace('Repository', 'Refreshing repository data', this.infoSignal()?.root);
     try {
-      const [status, commits, refs, stashes, operation]: [
+      const [status, commits, refs, stashes, operation, worktrees]: [
         ParsedStatus,
         readonly GitCommit[],
         ParsedRefs,
         readonly GitStash[],
         GitOperationState,
+        readonly VcsWorktree[],
       ] = await Promise.all([
         provider.getStatus(),
         provider.getCommits(
@@ -1025,6 +1087,7 @@ export class Repository {
         provider.getRefs(),
         provider.getStashes(),
         provider.getOperationState(),
+        this.supports('worktrees') ? provider.getWorktrees() : Promise.resolve([]),
       ]);
       // Ignore a response that arrived after the repository was closed or rebound.
       if (this.provider !== provider) {
@@ -1039,6 +1102,8 @@ export class Repository {
       this.defaultBranchSignal.set(refs.defaultBranch);
       this.tagsSignal.set(refs.tags);
       this.stashesSignal.set(stashes);
+      this.worktreesSignal.set(worktrees);
+      this.watchOwnGitDir(worktrees);
       this.commitFilesSignal.set(new Map<string, readonly GitFileChange[]>());
       this.log.info(
         'Repository',
@@ -1543,6 +1608,43 @@ export class Repository {
       this.selectNode(WORKING_NODE_ID);
     }
     return result;
+  }
+
+  /**
+   * Adds a worktree (#1677), then reloads.
+   * @param worktree Its directory, its branch, whether to make the branch and from what, and the folder
+   * to keep out of version control first.
+   * @returns Returns the outcome.
+   */
+  public addWorktree(worktree: VcsParams<'addWorktree'>): Promise<MutationResult> {
+    this.log.info('Repository', `Adding worktree at '${worktree.path}' on '${worktree.branch}'`);
+    return this.mutate((provider: SourceControlProvider): Promise<MutationResult> =>
+      provider.addWorktree(worktree),
+    );
+  }
+
+  /**
+   * Removes a worktree and its directory (#1677), then reloads.
+   * @param path Its directory.
+   * @param force Whether to remove it whatever changes it holds.
+   * @returns Returns the outcome.
+   */
+  public removeWorktree(path: string, force: boolean = false): Promise<MutationResult> {
+    this.log.info('Repository', `Removing worktree at '${path}' (force: ${force})`);
+    return this.mutate((provider: SourceControlProvider): Promise<MutationResult> =>
+      provider.removeWorktree(path, force),
+    );
+  }
+
+  /**
+   * Forgets the worktrees whose directories are gone (#1677), then reloads.
+   * @returns Returns the outcome.
+   */
+  public pruneWorktrees(): Promise<MutationResult> {
+    this.log.info('Repository', 'Pruning missing worktrees');
+    return this.mutate((provider: SourceControlProvider): Promise<MutationResult> =>
+      provider.pruneWorktrees(),
+    );
   }
 
   /**

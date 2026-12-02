@@ -1,3 +1,5 @@
+import { isWorktreeFolder } from './worktree-folders';
+
 /**
  * Decides which native tree-watch events are worth telling the renderer about. Build outputs and
  * dependency caches (`bin`, `obj`, `.vs`, `node_modules`) produce thousands of events during a build
@@ -57,7 +59,10 @@ export function shouldForwardTreeEvent(
         signals.some((pattern: string): boolean => matchesPattern(inside, pattern.split('/')))
       );
     }
-    if (IGNORED_DIRECTORIES.has(segment.toLowerCase())) {
+    if (
+      IGNORED_DIRECTORIES.has(segment.toLowerCase()) ||
+      (index < segments.length - 2 && isWorktreeFolder(segment, segments[index + 1]))
+    ) {
       return false;
     }
   }
@@ -93,7 +98,10 @@ export function shouldPollInside(
         signals.some((pattern: string): boolean => couldMatchBeneath(inside, pattern.split('/')))
       );
     }
-    if (IGNORED_DIRECTORIES.has(segment.toLowerCase())) {
+    if (
+      IGNORED_DIRECTORIES.has(segment.toLowerCase()) ||
+      isWorktreeFolder(segments[index - 1], segment)
+    ) {
       return false;
     }
   }

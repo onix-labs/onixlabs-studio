@@ -61,16 +61,6 @@
               (valueChange)="setAccount($event)"
             />
           }
-          @if (destination.repository() !== null && destination.repository() !== 'none') {
-            <app-dropdown
-              ariaLabel="Repository layout"
-              placeholder="Layout…"
-              [fullWidth]="true"
-              [options]="layoutOptions"
-              [value]="destination.layout() ?? ''"
-              (valueChange)="setLayout($event)"
-            />
-          }
         </div>
       </div>
 

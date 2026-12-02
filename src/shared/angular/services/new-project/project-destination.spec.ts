@@ -46,7 +46,6 @@ describe('ProjectDestination', () => {
     destination.name.set('todo-app');
 
     destination.setRepository('private');
-    destination.layout.set('flat');
 
     expect(destination.problem()).toBeNull();
     expect(destination.repositoryRequest()).toEqual({
@@ -54,19 +53,7 @@ describe('ProjectDestination', () => {
       host: 'github.com',
       account: 'matthew',
       private: true,
-      layout: 'flat',
     });
-  });
-
-  it('followsDefaultCloneLayout_untilItSaysAsk', async () => {
-    const before: ProjectDestination = await made();
-    expect(before.layout()).toBeNull();
-
-    TestBed.inject(Settings).set('versionControl.cloneLayout', 'worktree');
-    const after: ProjectDestination = TestBed.runInInjectionContext(
-      (): ProjectDestination => new ProjectDestination(),
-    );
-    expect(after.layout()).toBe('worktree');
   });
 
   it('remembersTheAccountLastUsed', async () => {
@@ -109,8 +96,7 @@ describe('ProjectDestination', () => {
 
     destination.name.set('todo');
     destination.setRepository('local');
-    expect(destination.problem()).toBe('Choose how the repository is laid out.');
-    expect(destination.repositoryRequest()).toBeNull();
+    expect(destination.problem()).toBeNull();
   });
 
   it('offersNoRepositoryAlone_withNothingToMakeOne', async () => {

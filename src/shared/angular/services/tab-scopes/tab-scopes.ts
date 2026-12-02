@@ -138,7 +138,7 @@ export class TabScopes implements OnDestroy {
 
   /**
    * Holds each tab's scopes, by tab id: its own, under the empty key, and any made for a part of it
-   * (a worktree checkout of a workspace tab, say), under that part's key.
+   * (a workspace tab's view, say), under that part's key.
    */
   private readonly scopes: Map<string, Map<string, EnvironmentInjector>> = new Map<
     string,
@@ -211,8 +211,8 @@ export class TabScopes implements OnDestroy {
   }
 
   /**
-   * Ends the scope of a part of a tab that has gone while the tab stays open, such as a worktree
-   * checkout that was removed. A no-op when there is none.
+   * Ends the scope of a part of a tab that has gone while the tab stays open. A no-op when there is
+   * none.
    * @param tabId The tab's identifier.
    * @param key The part's key.
    */

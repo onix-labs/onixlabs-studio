@@ -215,6 +215,32 @@ describe('VersionControlHost', () => {
     expect(fake.starts).toEqual([]);
   });
 
+  it('addWorktree_onlyMakesOneInAStudioWorktreesFolderWithinAnOpenRoot (#1677)', async () => {
+    const fake: FakeClient = fakeClient(['worktrees']);
+    const vcs: VersionControlHost = host(
+      [plugin('git', '.git', 100, ['worktrees'])],
+      ['.git'],
+      fake,
+    );
+    const add: (target: string) => Promise<VersionControlResponse<'addWorktree'>> = (
+      target: string,
+    ): Promise<VersionControlResponse<'addWorktree'>> =>
+      vcs.request(ROOT, 'addWorktree', { path: target, branch: 'x', create: true });
+
+    for (const target of [
+      path.join(ELSEWHERE, '.studio', 'worktrees', 'x'),
+      path.join(ROOT, 'anywhere', 'x'),
+      `${ROOT}/.studio/worktrees/../../../outside`,
+      'relative/.studio/worktrees/x',
+    ]) {
+      expect(await add(target)).toMatchObject({ ok: false, code: 'refused' });
+    }
+    expect(fake.requests).toEqual([]);
+
+    expect((await add(path.join(ROOT, '.studio', 'worktrees', 'x'))).ok).toBe(true);
+    expect(fake.requests.map((request) => request.op)).toEqual(['addWorktree']);
+  });
+
   it('request_untilTheRepositoryIsTrusted_refusesWithoutStartingThePlugin', async () => {
     // A repository's own settings can name commands the tool runs on its first look, so nothing
     // reaches the plugin until the user has said they trust it — and never, once they said they don't.
