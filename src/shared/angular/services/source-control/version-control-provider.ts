@@ -232,6 +232,14 @@ export class VersionControlProvider implements SourceControlProvider {
   }
 
   /**
+   * Forgets the worktrees whose directories are gone (#1677).
+   * @returns Returns the outcome.
+   */
+  public pruneWorktrees(): Promise<MutationResult> {
+    return this.mutate('pruneWorktrees', {});
+  }
+
+  /**
    * Reads the files changed by a commit, attaching each file's commit diff target.
    * @param commit The commit to inspect.
    * @returns Returns the changed files.

@@ -279,6 +279,17 @@ export class Repository {
   private watchDisposer: (() => void) | null = null;
 
   /**
+   * Holds the git directory of the linked worktree the bound root is, which is watched beside the root
+   * because it lies outside it (#1677), or null when the root is no linked worktree.
+   */
+  private watchedGitDir: string | null = null;
+
+  /**
+   * Holds the disposer of that git directory's watch, or null when none is watched.
+   */
+  private gitDirWatchDisposer: (() => void) | null = null;
+
+  /**
    * Holds the pending debounced external-refresh timer, or null when none is scheduled.
    */
   private externalRefreshTimer: ReturnType<typeof setTimeout> | null = null;
@@ -876,6 +887,37 @@ export class Repository {
   }
 
   /**
+   * Watches the git directory of the linked worktree the bound root is (#1677): its head, index and
+   * state live there, outside the root, so a commit made from the command line would otherwise change
+   * nothing the root's watch sees. Any change there reads everything again.
+   * @param worktrees The repository's worktrees, as just read.
+   */
+  private watchOwnGitDir(worktrees: readonly VcsWorktree[]): void {
+    const root: string | undefined = this.infoSignal()?.root;
+    const normal: (path: string) => string = (path: string): string =>
+      path.replaceAll('\\', '/').replace(/\/+$/, '');
+    const own: string | null =
+      root === undefined
+        ? null
+        : (worktrees.find(
+            (worktree: VcsWorktree): boolean =>
+              !worktree.main && normal(worktree.path) === normal(root),
+          )?.gitDir ?? null);
+    if (own === this.watchedGitDir) {
+      return;
+    }
+    this.gitDirWatchDisposer?.();
+    this.gitDirWatchDisposer = null;
+    this.watchedGitDir = own;
+    if (own !== null) {
+      this.log.debug('Repository', "Watching the linked worktree's git directory", own);
+      this.gitDirWatchDisposer = this.directoryWatch.watch(own, (): void =>
+        this.scheduleExternalRefresh('full'),
+      );
+    }
+  }
+
+  /**
    * Sets whether the hosting view is visible. While hidden, external refreshes defer (strongest
    * kind remembered) instead of running: this model is the expensive crawl — status plus refs, the
    * commit log, stashes and the graph rebuild — and it feeds panels nobody can see while the tab is
@@ -988,6 +1030,9 @@ export class Repository {
     this.stopAutoFetch();
     this.watchDisposer?.();
     this.watchDisposer = null;
+    this.gitDirWatchDisposer?.();
+    this.gitDirWatchDisposer = null;
+    this.watchedGitDir = null;
     if (this.externalRefreshTimer !== null) {
       clearTimeout(this.externalRefreshTimer);
       this.externalRefreshTimer = null;
@@ -1058,6 +1103,7 @@ export class Repository {
       this.tagsSignal.set(refs.tags);
       this.stashesSignal.set(stashes);
       this.worktreesSignal.set(worktrees);
+      this.watchOwnGitDir(worktrees);
       this.commitFilesSignal.set(new Map<string, readonly GitFileChange[]>());
       this.log.info(
         'Repository',
@@ -1587,6 +1633,17 @@ export class Repository {
     this.log.info('Repository', `Removing worktree at '${path}' (force: ${force})`);
     return this.mutate((provider: SourceControlProvider): Promise<MutationResult> =>
       provider.removeWorktree(path, force),
+    );
+  }
+
+  /**
+   * Forgets the worktrees whose directories are gone (#1677), then reloads.
+   * @returns Returns the outcome.
+   */
+  public pruneWorktrees(): Promise<MutationResult> {
+    this.log.info('Repository', 'Pruning missing worktrees');
+    return this.mutate((provider: SourceControlProvider): Promise<MutationResult> =>
+      provider.pruneWorktrees(),
     );
   }
 

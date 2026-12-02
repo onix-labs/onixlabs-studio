@@ -69,6 +69,13 @@ class FakeRepository {
     return Promise.resolve(this.removeResults.shift() ?? { success: true });
   }
 
+  public pruned: number = 0;
+
+  public pruneWorktrees(): Promise<MutationResult> {
+    this.pruned += 1;
+    return Promise.resolve({ success: true });
+  }
+
   public refresh(): Promise<void> {
     return Promise.resolve();
   }
@@ -272,5 +279,76 @@ describe('WorktreeRepository (#1677)', () => {
     service.requestRemove('/repo/.studio/worktrees/fix');
 
     expect(service.removeTarget()).toBeNull();
+  });
+
+  it('add_fromALinkedWorktree_makesItInTheMainWorktree_notInsideTheOneShown', async () => {
+    repository.info.set({ root: '/repo/.studio/worktrees/fix', name: 'fix' } as RepositoryInfo);
+    repository.worktrees.set([
+      worktreeOf('/repo', 'main', { main: true }),
+      worktreeOf('/repo/.studio/worktrees/fix', 'fix'),
+    ]);
+
+    await service.add({ branch: 'feat/y', create: true, folder: 'feat-y' });
+
+    expect(repository.added[0]?.path).toBe('/repo/.studio/worktrees/feat-y');
+    expect(repository.added[0]?.exclude).toBe('.studio/worktrees');
+  });
+
+  it('remove_ofAWorktreeAnotherSitsInside_isRefused_forcedOrNot', async () => {
+    repository.worktrees.set([
+      worktreeOf('/repo', 'main', { main: true }),
+      worktreeOf('/work/a', 'a'),
+      worktreeOf('/work/a/.studio/worktrees/b', 'b'),
+    ]);
+
+    service.requestRemove('/work/a');
+    expect(service.removeTarget()).toBeNull();
+    service.forceTarget.set((service.worktrees() ?? [])[1] ?? null);
+    await service.remove(true);
+
+    expect(repository.removed).toEqual([]);
+    expect(notified.map((note: NotificationRequest): string => note.title)).toEqual([
+      'Could not remove a',
+      'Could not remove a',
+    ]);
+    expect(notified[0]?.detail).toContain('/work/a/.studio/worktrees/b');
+  });
+
+  it('remove_ofALockedWorktree_showsGitsReason_ratherThanRemoveAnyway', async () => {
+    repository.worktrees.set([
+      worktreeOf('/repo', 'main', { main: true }),
+      worktreeOf('/repo/.studio/worktrees/fix', 'fix', { locked: true }),
+    ]);
+    repository.removeResults = [
+      {
+        success: false,
+        error:
+          "fatal: cannot remove a locked working tree, lock reason: agent\nuse 'remove -f -f' to override or unlock first",
+      },
+    ];
+
+    service.requestRemove('/repo/.studio/worktrees/fix');
+    await service.remove(false);
+
+    expect(service.forceTarget()).toBeNull();
+    expect(notified[0]?.detail).toContain('locked');
+  });
+
+  it('prune_forgetsMissingWorktrees_onlyWhileOneIsMissing', () => {
+    repository.worktrees.set([
+      worktreeOf('/repo', 'main', { main: true }),
+      worktreeOf('/repo/.studio/worktrees/fix', 'fix'),
+    ]);
+    service.prune();
+    expect(service.canPrune()).toBe(false);
+
+    repository.worktrees.set([
+      worktreeOf('/repo', 'main', { main: true }),
+      worktreeOf('/repo/.studio/worktrees/fix', 'fix', { prunable: true }),
+    ]);
+    service.prune();
+
+    expect(service.canPrune()).toBe(true);
+    expect(repository.pruned).toBe(1);
   });
 });

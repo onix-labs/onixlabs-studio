@@ -498,6 +498,11 @@ const ACTION_REMOVE_WORKTREE: string = 'worktree.remove';
 const ACTION_NEW_WORKTREE: string = 'repo.newWorktree';
 
 /**
+ * Identifies the Prune Missing Worktrees command, on the more-actions menu and a missing worktree's.
+ */
+const ACTION_PRUNE_WORKTREES: string = 'repo.pruneWorktrees';
+
+/**
  * What an unhappy forge section says when the read itself supplied no message. `no-forge`, `error` and
  * `unauthorized` always carry one, so only the two quiet states need an entry here.
  */
@@ -1084,7 +1089,26 @@ export class SourceControlSidebar implements OnDestroy {
         icon: Icon.WORKTREE,
         disabled: this.worktreeSource?.busy() ?? false,
       },
+      ...this.pruneItems(),
     ];
+  }
+
+  /**
+   * Builds the Prune Missing Worktrees command, while any worktree's folder is gone: git keeps its
+   * branch checked out until it is forgotten.
+   * @returns Returns the menu items: the command, or none.
+   */
+  private pruneItems(): readonly MenuItem[] {
+    return this.worktreeSource?.canPrune() === true
+      ? [
+          {
+            id: ACTION_PRUNE_WORKTREES,
+            label: 'Prune Missing Worktrees',
+            icon: Icon.TRASH,
+            disabled: this.worktreeSource.busy(),
+          },
+        ]
+      : [];
   }
 
   /**
@@ -1099,6 +1123,9 @@ export class SourceControlSidebar implements OnDestroy {
     switch (id) {
       case ACTION_NEW_WORKTREE:
         this.worktreeSource?.requestAdd();
+        break;
+      case ACTION_PRUNE_WORKTREES:
+        this.worktreeSource?.prune();
         break;
       case ACTION_NEW_BRANCH:
         this.openBranchDialog();
@@ -2887,6 +2914,9 @@ export class SourceControlSidebar implements OnDestroy {
         },
       );
     }
+    if (worktree.missing) {
+      items.push(...this.pruneItems());
+    }
     return items;
   }
 
@@ -2909,6 +2939,9 @@ export class SourceControlSidebar implements OnDestroy {
         return true;
       case ACTION_REMOVE_WORKTREE:
         this.worktreeSource?.requestRemove(worktree.id);
+        return true;
+      case ACTION_PRUNE_WORKTREES:
+        this.worktreeSource?.prune();
         return true;
       default:
         return false;

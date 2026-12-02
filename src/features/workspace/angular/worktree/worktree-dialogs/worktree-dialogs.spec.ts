@@ -2,6 +2,7 @@ import { signal, Signal, WritableSignal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Repository } from '@shared/angular/services/repository/repository';
 import type { GitBranch } from '@shared/angular/services/repository/repository-data';
+import type { VcsWorktree } from '@shared/api/version-control-protocol';
 import type { RepositoryWorktree } from '@shared/angular/services/repository-worktrees/repository-worktrees';
 import { NewWorktree, WorktreeRepository } from '../worktree-repository';
 import { folderFor, WorktreeDialogs } from './worktree-dialogs';
@@ -67,6 +68,24 @@ describe('WorktreeDialogs (#1677)', () => {
           useValue: {
             branches: signal<readonly GitBranch[]>(branches),
             currentBranch: signal<GitBranch | undefined>(branches[0]),
+            worktrees: signal<readonly VcsWorktree[]>([
+              {
+                path: '/repo',
+                branch: 'main',
+                head: 'a',
+                main: true,
+                locked: false,
+                prunable: false,
+              },
+              {
+                path: '/repo/.studio/worktrees/used',
+                branch: 'used',
+                head: 'b',
+                main: false,
+                locked: false,
+                prunable: false,
+              },
+            ]),
           },
         },
       ],
@@ -130,6 +149,22 @@ describe('WorktreeDialogs (#1677)', () => {
     await dialog.confirmAdd();
 
     expect(dialog.failure()).toBe(answer);
+  });
+  it('aFolderNamedDotOrDotDot_isRefused', () => {
+    dialog.newBranch.set('feat/x');
+    for (const folder of ['.', '..']) {
+      dialog.onFolder(folder);
+      expect(dialog.problem()).toContain('folder name');
+    }
+    dialog.onFolder('.hidden-ok');
+    expect(dialog.problem()).toBeNull();
+  });
+
+  it('aFolderAnotherWorktreeUses_isRefused', () => {
+    dialog.newBranch.set('feat/x');
+    dialog.onFolder('used');
+
+    expect(dialog.problem()).toBe('A worktree already uses this folder.');
   });
 });
 

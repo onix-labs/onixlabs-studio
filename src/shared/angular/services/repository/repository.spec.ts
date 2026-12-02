@@ -177,6 +177,10 @@ class FakeProvider implements SourceControlProvider {
     return Promise.resolve({ success: true });
   }
 
+  public pruneWorktrees(): Promise<MutationResult> {
+    return Promise.resolve({ success: true });
+  }
+
   public getCommitFiles(commit: GitCommit): Promise<GitFileChange[]> {
     return Promise.resolve([
       {
@@ -1754,6 +1758,81 @@ describe('Repository visibility gating', () => {
       setTimeout(resolve, 600);
     });
     expect(commitReads).toBe(readsAfterBind + 1);
+  });
+});
+
+describe('Repository linked worktrees (#1677)', () => {
+  it('aLinkedWorktreesOwnGitDirectory_isWatchedToo_andAChangeThereReadsEverything', async () => {
+    const watched: Map<string, (event: DirectoryChangeEvent) => void> = new Map<
+      string,
+      (event: DirectoryChangeEvent) => void
+    >();
+    const released: string[] = [];
+    let commitReads: number = 0;
+    class LinkedProvider extends FakeProvider {
+      public override getWorktrees(): Promise<VcsWorktree[]> {
+        return Promise.resolve([
+          { path: '/repo', branch: 'main', head: 'a', main: true, locked: false, prunable: false },
+          {
+            path: '/repo/.studio/worktrees/fix',
+            branch: 'fix',
+            head: 'b',
+            main: false,
+            locked: false,
+            prunable: false,
+            gitDir: '/repo/.git/worktrees/fix',
+          },
+        ]);
+      }
+
+      public override getCommits(): Promise<GitCommit[]> {
+        commitReads += 1;
+        return super.getCommits();
+      }
+    }
+    TestBed.configureTestingModule({
+      providers: [
+        Repository,
+        {
+          provide: SourceControlProviders,
+          useValue: { create: (root: string): SourceControlProvider => new LinkedProvider(root) },
+        },
+        {
+          provide: DirectoryWatch,
+          useValue: {
+            watch: (
+              root: string,
+              onChange: (event: DirectoryChangeEvent) => void,
+            ): (() => void) => {
+              watched.set(root, onChange);
+              return (): void => void released.push(root);
+            },
+          },
+        },
+      ],
+    });
+    const repository: Repository = TestBed.inject(Repository);
+    repository.bind({ root: '/repo/.studio/worktrees/fix', name: 'fix', trust: 'trusted' });
+    await repository.refresh();
+    const reads: number = commitReads;
+
+    expect([...watched.keys()]).toEqual([
+      '/repo/.studio/worktrees/fix',
+      '/repo/.git/worktrees/fix',
+    ]);
+
+    watched.get('/repo/.git/worktrees/fix')?.({
+      root: '/repo/.git/worktrees/fix',
+      directories: ['/repo/.git/worktrees/fix'],
+      overflow: false,
+    });
+    await new Promise((resolve: (value: void) => void): void => {
+      setTimeout(resolve, 600);
+    });
+    expect(commitReads).toBe(reads + 1);
+
+    await repository.close();
+    expect(released).toContain('/repo/.git/worktrees/fix');
   });
 });
 

@@ -18,8 +18,14 @@ import { ModalContent } from '@shared/angular/components/modal/modal-content';
 import { Log } from '@shared/angular/services/log/log';
 import { Repository } from '@shared/angular/services/repository/repository';
 import type { GitBranch } from '@shared/angular/services/repository/repository-data';
+import type { VcsWorktree } from '@shared/api/version-control-protocol';
 import { STUDIO_WORKTREES_FOLDER, WorktreeRepository } from '../worktree-repository';
 
+/**
+ * The names a worktree's folder may have: letters, digits, dots, dashes and underscores, but never `.`
+ * or `..`, which would name {@link STUDIO_WORKTREES_FOLDER} itself or the folder above it.
+ */
+const WORKTREE_FOLDER_NAME: RegExp = /^(?!\.{1,2}$)[A-Za-z0-9._-]+$/;
 /**
  * Names whether a new worktree gets a branch of its own, or one that exists.
  */
@@ -149,8 +155,20 @@ export class WorktreeDialogs {
     ) {
       return 'A branch with this name already exists.';
     }
-    if (!/^[A-Za-z0-9._-]+$/.test(this.folder())) {
+    const folder: string = this.folder();
+    if (!WORKTREE_FOLDER_NAME.test(folder)) {
       return 'The folder name may use letters, digits, dots, dashes and underscores.';
+    }
+    if (
+      this.repository
+        .worktrees()
+        .some(
+          (worktree: VcsWorktree): boolean =>
+            worktree.path.replace(/\\/g, '/').replace(/\/+$/, '').split('/').slice(-3).join('/') ===
+            `${STUDIO_WORKTREES_FOLDER}/${folder}`,
+        )
+    ) {
+      return 'A worktree already uses this folder.';
     }
     return null;
   });

@@ -222,6 +222,10 @@ class FakeProvider implements SourceControlProvider {
     return Promise.resolve({ success: true });
   }
 
+  public pruneWorktrees(): Promise<MutationResult> {
+    return Promise.resolve({ success: true });
+  }
+
   public getCommitFiles(): Promise<GitFileChange[]> {
     return Promise.resolve([]);
   }
@@ -737,7 +741,13 @@ class FakeWorktrees implements RepositoryWorktrees {
 
   public readonly busy: WritableSignal<boolean> = signal<boolean>(false);
 
+  public readonly canPrune: WritableSignal<boolean> = signal<boolean>(false);
+
   public readonly calls: string[] = [];
+
+  public prune(): void {
+    this.calls.push('prune');
+  }
 
   public open(id: string): void {
     this.calls.push(`open:${id}`);
@@ -3558,6 +3568,30 @@ describe('SourceControlSidebar', () => {
         )?.textContent,
       ).toContain('Missing');
       expect(open?.disabled).toBe(true);
+    });
+
+    it('aWorktreeWhoseFolderIsGone_canBePruned_fromItsMenuAndTheMoreMenu', () => {
+      worktrees.worktrees.set([main, current, { ...other, missing: true, changes: null }]);
+      worktrees.canAdd.set(true);
+      worktrees.canPrune.set(true);
+      const mounted: ComponentFixture<SourceControlSidebar> = mount();
+
+      expect(menuLabels(mounted, `worktree:${other.id}`)).toContain('Prune Missing Worktrees');
+      expect(menuLabels(mounted, `worktree:${main.id}`)).not.toContain('Prune Missing Worktrees');
+      expect(moreLabels(mounted)).toContain('Prune Missing Worktrees');
+
+      (mounted.componentInstance as unknown as { onMoreAction(id: string): void }).onMoreAction(
+        'repo.pruneWorktrees',
+      );
+      expect(worktrees.calls).toEqual(['prune']);
+    });
+
+    it('nothingMissing_offersNoPrune', () => {
+      worktrees.worktrees.set([main, current]);
+      worktrees.canAdd.set(true);
+      const mounted: ComponentFixture<SourceControlSidebar> = mount();
+
+      expect(moreLabels(mounted)).not.toContain('Prune Missing Worktrees');
     });
 
     it('theMoreMenu_offersANewWorktree_andRefreshReadsTheWorktreesToo', () => {

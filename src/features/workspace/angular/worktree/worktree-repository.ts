@@ -177,6 +177,13 @@ export class WorktreeRepository implements RepositoryWorktrees {
    */
   public readonly busy: Signal<boolean> = this.busySignal.asReadonly();
 
+  /**
+   * Gets a value indicating whether any worktree's directory is gone, so pruning would forget it.
+   */
+  public readonly canPrune: Signal<boolean> = computed((): boolean =>
+    this.repository.worktrees().some((worktree: VcsWorktree): boolean => worktree.prunable),
+  );
+
   public constructor() {
     // Each time the worktrees are read, the others' changes are counted again.
     effect((): void => {
@@ -212,9 +219,31 @@ export class WorktreeRepository implements RepositoryWorktrees {
     const worktree: RepositoryWorktree | undefined = this.worktrees()?.find(
       (candidate: RepositoryWorktree): boolean => candidate.id === id,
     );
-    if (worktree !== undefined && !worktree.main && !worktree.current) {
-      this.removeTarget.set(worktree);
+    if (worktree === undefined || worktree.main || worktree.current) {
+      return;
     }
+    if (this.refuseNested(worktree)) {
+      return;
+    }
+    this.removeTarget.set(worktree);
+  }
+
+  /**
+   * Forgets the worktrees whose directories are gone, so their branches can be checked out again.
+   */
+  public prune(): void {
+    if (!this.canPrune()) {
+      return;
+    }
+    void this.repository.pruneWorktrees().then((result: MutationResult): void => {
+      if (!result.success) {
+        this.notifications.notify({
+          severity: 'error',
+          title: 'Could not prune the missing worktrees',
+          detail: result.error ?? 'Git did not prune them.',
+        });
+      }
+    });
   }
 
   /**
@@ -231,7 +260,7 @@ export class WorktreeRepository implements RepositoryWorktrees {
    * @returns Returns the failure to show, or null once it is added.
    */
   public async add(worktree: NewWorktree): Promise<string | null> {
-    const root: string | null = this.root();
+    const root: string | null = this.mainRoot();
     if (root === null) {
       return 'No repository is open.';
     }
@@ -266,7 +295,7 @@ export class WorktreeRepository implements RepositoryWorktrees {
     const worktree: RepositoryWorktree | null = force ? this.forceTarget() : this.removeTarget();
     this.removeTarget.set(null);
     this.forceTarget.set(null);
-    if (worktree === null) {
+    if (worktree === null || this.refuseNested(worktree)) {
       return;
     }
     this.busySignal.set(true);
@@ -289,6 +318,42 @@ export class WorktreeRepository implements RepositoryWorktrees {
       title: `Could not remove ${worktree.label}`,
       detail: result.error ?? 'Git did not remove the worktree.',
     });
+  }
+
+  /**
+   * Gets the repository's main worktree, which new worktrees are made inside: one made inside a linked
+   * worktree would be lost with it when that one is removed.
+   * @returns Returns its directory, or the view's own root before the worktrees are read.
+   */
+  private mainRoot(): string | null {
+    return (
+      this.repository.worktrees().find((worktree: VcsWorktree): boolean => worktree.main)?.path ??
+      this.root()
+    );
+  }
+
+  /**
+   * Refuses to remove a worktree another one sits inside, which git would delete with it — the other's
+   * files ignored in it, so not counted as changes — telling the user why.
+   * @param worktree The worktree to remove.
+   * @returns Returns true when it is refused.
+   */
+  private refuseNested(worktree: RepositoryWorktree): boolean {
+    const inside: VcsWorktree | undefined = this.repository
+      .worktrees()
+      .find(
+        (other: VcsWorktree): boolean =>
+          !samePath(other.path, worktree.path) && isWithin(other.path, worktree.path),
+      );
+    if (inside === undefined) {
+      return false;
+    }
+    this.notifications.notify({
+      severity: 'error',
+      title: `Could not remove ${worktree.label}`,
+      detail: `The worktree ${folderName(inside.path)} is inside it, at ${inside.path}, and would be deleted with it. Remove that one first.`,
+    });
+    return true;
   }
 
   /**
@@ -389,7 +454,22 @@ function samePath(left: string, right: string): boolean {
  * @returns Returns true when it did.
  */
 function holdsChanges(error: string | undefined): boolean {
+  // A locked worktree is refused too, but forcing once does not move git: its own message is shown.
   return (
-    error !== undefined && /modified or untracked files|contains modified|--force/i.test(error)
+    error !== undefined &&
+    !/locked/i.test(error) &&
+    /modified or untracked files|contains modified|--force/i.test(error)
   );
+}
+
+/**
+ * Determines whether one folder lies inside another, whichever separators they use.
+ * @param inner The folder that may be inside.
+ * @param outer The folder it may be inside.
+ * @returns Returns true when it does.
+ */
+function isWithin(inner: string, outer: string): boolean {
+  const normal: (path: string) => string = (path: string): string =>
+    path.replace(/\\/g, '/').replace(/\/+$/, '');
+  return normal(inner).startsWith(`${normal(outer)}/`);
 }

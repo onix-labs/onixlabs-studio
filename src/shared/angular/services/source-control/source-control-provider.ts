@@ -224,6 +224,12 @@ export interface SourceControlProvider {
   removeWorktree(path: string, force: boolean): Promise<MutationResult>;
 
   /**
+   * Forgets the worktrees whose directories are gone (#1677).
+   * @returns Returns the outcome.
+   */
+  pruneWorktrees(): Promise<MutationResult>;
+
+  /**
    * Reads the files changed by a commit.
    * @param commit The commit to inspect.
    * @returns Returns the changed files.

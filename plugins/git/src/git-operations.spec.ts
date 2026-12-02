@@ -959,6 +959,19 @@ describe('GitVersionControl operations', () => {
       expect(await git(repo, 'worktree', 'list')).toContain(path.join(base, 'two'));
     });
 
+    it('namesALinkedWorktreesOwnGitDirectory_whereACommitThereIsRecorded', SLOW, async () => {
+      await ask('addWorktree', { path: path.join(base, 'one'), branch: 'one', create: true });
+
+      const listed: readonly { path: string; gitDir?: string; main: boolean }[] = (
+        await ask('listWorktrees')
+      ).result as readonly { path: string; gitDir?: string; main: boolean }[];
+
+      expect(listed[0]?.gitDir).toBeUndefined();
+      expect(listed[1]?.gitDir).toBe(
+        await fs.realpath(path.join(repo, '.git', 'worktrees', 'one')),
+      );
+    });
+
     it('addsOneOnABranchThatExists', SLOW, async () => {
       await git(repo, 'branch', 'feature');
 
@@ -1025,7 +1038,7 @@ describe('GitVersionControl operations', () => {
     });
 
     it('refusesAFolderToExcludeThatLeavesTheRepository', SLOW, async () => {
-      for (const exclude of ['../outside', '/absolute', '-x', 'a//b']) {
+      for (const exclude of ['../outside', '/absolute', '-x', 'a//b', 'a\n*', 'a/*', 'a b']) {
         expect(
           (
             await ask('addWorktree', {
@@ -1037,6 +1050,10 @@ describe('GitVersionControl operations', () => {
           ).ok,
         ).toBe(false);
       }
+      const written: string = await fs
+        .readFile(path.join(repo, '.git', 'info', 'exclude'), 'utf8')
+        .catch((): string => '');
+      expect(written.split('\n')).not.toContain('*/');
     });
 
     it('prunesOneWhoseDirectoryIsGone', SLOW, async () => {

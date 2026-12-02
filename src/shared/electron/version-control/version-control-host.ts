@@ -514,7 +514,8 @@ export class VersionControlHost {
     if (VCS_GLOBAL_OPS.includes(op)) {
       return refused(`${op} does not act on a repository.`);
     }
-    const refusal: string | null = this.refuseRoot(root);
+    const refusal: string | null =
+      this.refuseRoot(root) ?? (op === 'addWorktree' ? this.refuseWorktree(params) : null);
     if (refusal !== null) {
       return refused(refusal);
     }
@@ -577,8 +578,8 @@ export class VersionControlHost {
    *
    * ⛔ The one request not confined to an open root, because a clone's destination cannot be one yet.
    * The caller vouches for the directory instead: it must lie in a folder the user chose in the main
-   * process's own dialog (see `CloneManager`), never one a renderer named. Every other clone — a
-   * worktree checkout inside an open container — goes through {@link requestGlobal}.
+   * process's own dialog (see `CloneManager`), never one a renderer named. Every other clone, into a
+   * folder already open, goes through {@link requestGlobal}.
    * @param pluginId The plugin to ask.
    * @param params The clone's parameters; `directory` must be absolute.
    * @returns Returns the plugin's answer, or the host's refusal.
@@ -878,6 +879,34 @@ export class VersionControlHost {
     return inRepository || this.options.roots.isWithin(resolved)
       ? null
       : 'That folder is not an open repository or workspace.';
+  }
+
+  /**
+   * Checks where a new worktree would be made (#1677): only in a `.studio/worktrees` folder within an open
+   * repository or workspace, so a request cannot have a checkout written anywhere else on the machine.
+   * @param params The request's parameters.
+   * @returns Returns the reason it is refused, or null when it is acceptable.
+   */
+  private refuseWorktree(params: unknown): string | null {
+    const target: unknown =
+      typeof params === 'object' && params !== null
+        ? (params as Readonly<Record<string, unknown>>)['path']
+        : undefined;
+    if (typeof target !== 'string' || !path.isAbsolute(target)) {
+      return 'The worktree needs an absolute directory.';
+    }
+    if (target.split(/[\\/]/).some((part: string): boolean => part === '..' || part === '.')) {
+      return 'The worktree directory may not step out of its folder.';
+    }
+    const resolved: string = path.resolve(target);
+    const folder: string = path.dirname(resolved);
+    if (
+      path.basename(folder) !== 'worktrees' ||
+      path.basename(path.dirname(folder)) !== '.studio'
+    ) {
+      return 'A worktree is made in a .studio/worktrees folder.';
+    }
+    return this.refuseRoot(resolved);
   }
 
   /**

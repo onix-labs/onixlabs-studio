@@ -19,6 +19,7 @@ import {
   VersionControlResponse,
   VcsParams,
   VcsSshHost,
+  VcsWorktree,
 } from './protocol';
 import {
   classifySshFailure,
@@ -605,7 +606,7 @@ export class GitVersionControl {
       case 'stashDrop':
         return this.stashCommand(root, 'drop', params['index']);
       case 'listWorktrees':
-        return this.read(root, ['worktree', 'list', '--porcelain'], parseWorktrees);
+        return this.listWorktrees(root);
       case 'addWorktree':
         return this.addWorktree(root, params);
       case 'removeWorktree':
@@ -1202,6 +1203,36 @@ export class GitVersionControl {
   }
 
   /**
+   * Lists the repository's worktrees (#1677), each linked one with the directory git keeps its own state
+   * in, read from the `gitdir:` line of its `.git` file.
+   * @param root The repository root.
+   * @returns Returns the outcome.
+   */
+  private async listWorktrees(root: string): Promise<Outcome> {
+    const run: GitRun = await this.git(root, ['worktree', 'list', '--porcelain']);
+    if (!run.success) {
+      return fail(run.error ?? 'git worktree list failed');
+    }
+    const worktrees: readonly VcsWorktree[] = await Promise.all(
+      parseWorktrees(run.stdout).map(async (worktree: VcsWorktree): Promise<VcsWorktree> => {
+        if (worktree.main || worktree.prunable) {
+          return worktree;
+        }
+        try {
+          const pointer: string = await readFile(path.join(worktree.path, '.git'), 'utf8');
+          const named: RegExpExecArray | null = /^gitdir:\s*(.+?)\s*$/m.exec(pointer);
+          return named === null
+            ? worktree
+            : { ...worktree, gitDir: path.resolve(worktree.path, named[1]) };
+        } catch {
+          return worktree;
+        }
+      }),
+    );
+    return ok(worktrees);
+  }
+
+  /**
    * Adds a worktree at a new directory (#1677), on a branch made for it when `create` is set — from
    * `base`, or the current head — else on one that exists. Git allows a branch in one worktree at a
    * time, and its refusal is coded so Studio can say so plainly.
@@ -1256,12 +1287,19 @@ export class GitVersionControl {
    * @returns Returns the outcome.
    */
   private async excludeLocally(root: string, folder: unknown): Promise<Outcome> {
+    // Each part a plain name, so nothing can add a second rule (a line break) or a pattern (a glob), or
+    // leave the repository.
     if (
       typeof folder !== 'string' ||
-      !/^[^/\\-][^\\]*$/.test(folder) ||
       folder
         .split('/')
-        .some((part: string): boolean => part === '..' || part === '.' || part === '')
+        .some(
+          (part: string): boolean =>
+            part === '.' ||
+            part === '..' ||
+            part.startsWith('-') ||
+            !/^[A-Za-z0-9._-]+$/.test(part),
+        )
     ) {
       return fail('Invalid folder to exclude');
     }

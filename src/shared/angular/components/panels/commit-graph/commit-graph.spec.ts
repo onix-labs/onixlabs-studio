@@ -130,6 +130,10 @@ class FakeProvider implements SourceControlProvider {
     return Promise.resolve({ success: true });
   }
 
+  public pruneWorktrees(): Promise<MutationResult> {
+    return Promise.resolve({ success: true });
+  }
+
   public getCommitFiles(commit: GitCommit): Promise<GitFileChange[]> {
     return Promise.resolve([
       {

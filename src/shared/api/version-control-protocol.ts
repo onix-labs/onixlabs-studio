@@ -606,6 +606,13 @@ export interface VcsWorktree {
    * Gets whether its directory is gone, so pruning would forget it.
    */
   readonly prunable: boolean;
+
+  /**
+   * Gets the directory a linked worktree keeps its own head, index and state in, absolute — outside
+   * its working tree, so a watch on the working tree alone misses a commit made there. Absent for the
+   * main worktree, and where it cannot be read.
+   */
+  readonly gitDir?: string;
 }
 
 /**

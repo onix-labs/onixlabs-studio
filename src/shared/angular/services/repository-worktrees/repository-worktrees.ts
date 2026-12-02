@@ -71,6 +71,11 @@ export interface RepositoryWorktrees {
   readonly busy: Signal<boolean>;
 
   /**
+   * Gets a value indicating whether any worktree's directory is gone, so pruning would forget it.
+   */
+  readonly canPrune: Signal<boolean>;
+
+  /**
    * Opens a worktree as a workspace of its own.
    * @param id The worktree's identifier.
    */
@@ -86,6 +91,12 @@ export interface RepositoryWorktrees {
    * @param id The worktree's identifier.
    */
   requestRemove(id: string): void;
+
+  /**
+   * Forgets the worktrees whose directories are gone, so their branches can be checked out again. A
+   * failure is reported by the feature.
+   */
+  prune(): void;
 
   /**
    * Re-reads the worktrees and their changes.
