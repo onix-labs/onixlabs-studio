@@ -14,7 +14,7 @@
     "node_modules/@onixlabs/github": {
       "version": "0.8.0",
       "resolved": "https://github.com/onix-labs/onixlabs-studio/releases/download/plugin-github-v0.8.0/onixlabs-github-0.8.0.tgz",
-      "integrity": "sha512-LqiTnO0mq6TTMV5Hz4Duq1QYfsULKiNiU5TBUX7Zr/A024SaCVS8KPyNhQjiMKviC+xkt9ztmVMDyzznkqU83w=="
+      "integrity": "sha512-M0INnonSfzgfDiPcI27KZlUZhCvHtLqhx5s78dYr3xUHTg++pVLfIXxpiRnNatHNkP6atrq9uRy3ZPvD5EvCcw=="
     }
   }
 }
