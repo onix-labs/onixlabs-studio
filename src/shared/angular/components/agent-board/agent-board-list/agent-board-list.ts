@@ -27,7 +27,8 @@ const STAGE_ORDER: readonly BoardStage[] = Object.keys(BOARD_STAGE_TITLES) as Bo
 /**
  * The agent work board condensed to one column (#1684), for the Board tab beside an agent in Mission
  * Control: the full board's cards, each naming its stage, there being no columns to. The cards waiting on
- * the user come first unless the user sorts by stage alone, and the finished ones can be left out.
+ * the user come first, then the ones ready to work, then the ones waiting on other issues (#1693), unless
+ * the user sorts by stage alone; the finished ones can be left out.
  */
 @Component({
   selector: 'app-agent-board-list',
@@ -58,8 +59,9 @@ export class AgentBoardList {
   protected readonly showDone: WritableSignal<boolean> = signal<boolean>(false);
 
   /**
-   * Gets the rows, in order: by stage, the work furthest along last, with the cards waiting on the user
-   * first while {@link needsYouFirst} is on.
+   * Gets the rows, in order. While {@link needsYouFirst} is on: the cards waiting on the user, then the
+   * ones ready to work, then the ones waiting on other issues, each by stage. While it is off: by stage
+   * alone. By stage puts the work furthest along last.
    */
   protected readonly rows: Signal<readonly BoardCard[]> = computed((): readonly BoardCard[] =>
     this.board()
@@ -73,6 +75,11 @@ export class AgentBoardList {
             Number(right.needsYou !== undefined) - Number(left.needsYou !== undefined);
           if (waiting !== 0) {
             return waiting;
+          }
+          const blocked: number =
+            Number(left.blockedBy !== undefined) - Number(right.blockedBy !== undefined);
+          if (blocked !== 0) {
+            return blocked;
           }
         }
         return STAGE_ORDER.indexOf(left.stage) - STAGE_ORDER.indexOf(right.stage);
@@ -88,7 +95,7 @@ export class AgentBoardList {
   );
 
   /**
-   * Puts the cards waiting on the user first, or sorts by stage alone.
+   * Puts the cards waiting on the user first and the blocked ones last, or sorts by stage alone.
    */
   protected toggleNeedsYouFirst(): void {
     this.needsYouFirst.update((first: boolean): boolean => !first);

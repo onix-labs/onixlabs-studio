@@ -12,6 +12,14 @@
   font-size: 0.8rem;
 }
 
+// A card waiting on other issues looks inactive: sunk into its column, its edge dashed, its words quiet.
+// Waiting on the user as well, it is still yellow.
+:host(.board-card--blocked) {
+  color: var(--gray-500);
+  background: transparent;
+  border-style: dashed;
+}
+
 // A card waiting on the user is yellow all over.
 :host(.board-card--needs-you) {
   background: color-mix(in srgb, var(--panel-surface-color), rgb(var(--accent-yellow-rgb)) 22%);
@@ -136,7 +144,13 @@
   gap: 0.3rem;
 }
 
-.board-card__needs-you {
+.board-card__hourglass {
+  flex: none;
+  color: var(--gray-500);
+}
+
+.board-card__needs-you,
+.board-card__blocked {
   display: flex;
   align-items: flex-start;
   gap: 0.35rem;

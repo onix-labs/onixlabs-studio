@@ -63,6 +63,10 @@ export interface BoardSources {
  * merged pull request puts the work Merged, an open one Pull Request (or Review, when its worker says it
  * is being reviewed), and an issue known to be closed is Closed. Before there is a pull request the
  * worker's own report stands: In Progress, Testing or Review. An issue nobody has claimed is Open.
+ *
+ * A card is blocked (#1693) while any issue it waits on — by the host's "blocked by" links or its
+ * worker's report, combined — is neither merged nor closed. Each card names only what it waits on
+ * directly, so a chain reads link by link.
  * @param sources What the board is built from.
  * @returns Returns the board.
  */
@@ -77,20 +81,71 @@ export function buildBoard(sources: BoardSources): Board {
     sources.issues.map((issue: HostedIssue): [number, HostedIssue] => [issue.number, issue]),
   );
   const numbers: readonly number[] = [...new Set<number>([...open.keys(), ...entries.keys()])];
+  const pullRequests: ReadonlyMap<number, HostedPullRequest | undefined> = new Map<
+    number,
+    HostedPullRequest | undefined
+  >(
+    numbers.map((issue: number): [number, HostedPullRequest | undefined] => [
+      issue,
+      pullRequestOf(entries.get(issue), sources.pullRequests),
+    ]),
+  );
+  const stages: ReadonlyMap<number, BoardStage> = new Map<number, BoardStage>(
+    numbers.map((issue: number): [number, BoardStage] => [
+      issue,
+      stageOf(open.get(issue), entries.get(issue), pullRequests.get(issue)),
+    ]),
+  );
   return {
     repository: sources.repository,
     columns: DEFAULT_BOARD_COLUMNS,
-    cards: numbers.map((issue: number): BoardCard => {
-      const entry: AgentBoardEntry | undefined = entries.get(issue);
-      return cardOf(
+    cards: numbers.map((issue: number): BoardCard =>
+      cardOf(
         issue,
         open.get(issue),
-        entry,
-        pullRequestOf(entry, sources.pullRequests),
+        entries.get(issue),
+        pullRequests.get(issue),
+        blockersOf(issue, open.get(issue), entries.get(issue), stages, open),
         sources.now,
-      );
-    }),
+      ),
+    ),
   };
+}
+
+/**
+ * Works out which of the issues a card waits on still hold it up. One the host links counts unless the
+ * board knows it finished: the host lists only open blockers, which may lie beyond the issues read. One a
+ * worker reported counts only while it is among the open issues read and unfinished: an issue that
+ * closed leaves the open ones, and must not hold the card up for good. The trade-off: an open blocker a
+ * worker named that lies beyond the issues read reads as done.
+ * @param number The card's issue.
+ * @param issue The issue, or undefined when it is no longer open.
+ * @param entry What the agents said about it, or undefined when nobody claimed it.
+ * @param stages The stage of every issue on the board.
+ * @param open The issues read, by number.
+ * @returns Returns the blockers, in the order named, or an empty list when none holds it up.
+ */
+function blockersOf(
+  number: number,
+  issue: HostedIssue | undefined,
+  entry: AgentBoardEntry | undefined,
+  stages: ReadonlyMap<number, BoardStage>,
+  open: ReadonlyMap<number, HostedIssue>,
+): readonly number[] {
+  const linked: ReadonlySet<number> = new Set<number>(issue?.blockedBy ?? []);
+  return [...new Set<number>([...linked, ...(entry?.blockedBy ?? [])])].filter(
+    (blocker: number): boolean => {
+      if (blocker === number) {
+        return false;
+      }
+      const stage: BoardStage | undefined = stages.get(blocker);
+      const unfinished: boolean = stage !== 'merged' && stage !== 'closed';
+      if (linked.has(blocker)) {
+        return stage === undefined || unfinished;
+      }
+      return open.get(blocker)?.state === 'open' && unfinished;
+    },
+  );
 }
 
 /**
@@ -99,6 +154,7 @@ export function buildBoard(sources: BoardSources): Board {
  * @param issue The issue, or undefined when it is no longer open.
  * @param entry What the agents said about it, or undefined when nobody claimed it.
  * @param pullRequest The pull request its work is in, or undefined when there is none.
+ * @param blockers The issues that still hold it up.
  * @param now The time now, in milliseconds since the epoch.
  * @returns Returns the card.
  */
@@ -107,6 +163,7 @@ function cardOf(
   issue: HostedIssue | undefined,
   entry: AgentBoardEntry | undefined,
   pullRequest: HostedPullRequest | undefined,
+  blockers: readonly number[],
   now: number,
 ): BoardCard {
   const stage: BoardStage = stageOf(issue, entry, pullRequest);
@@ -125,12 +182,14 @@ function cardOf(
     labels: (issue?.labels ?? []).map(labelOf),
     stage,
     updated: ageOf(moved, now),
+    ...(moved > 0 ? { movedAt: moved } : {}),
     ...(entry === undefined || finished
       ? {}
       : {
           worker: { name: entry.worker, parent: false, running: entry.needsYou === undefined },
         }),
     ...(entry?.needsYou === undefined || finished ? {} : { needsYou: entry.needsYou }),
+    ...(blockers.length === 0 || finished ? {} : { blockedBy: blockers }),
     ...(entry?.branch === undefined ? {} : { branch: entry.branch }),
     ...(entry?.note === undefined || finished ? {} : { note: entry.note }),
     ...(shownPullRequest === undefined ? {} : { pullRequest: shownPullRequest }),

@@ -1,7 +1,7 @@
 @let item = card();
 <!-- Collapsed, every card is the same height: the issue on one line, and on the next what is going on —
-     what it waits on the user for, else who is working it and what they last said — and its pull
-     request. Expanded, it shows the rest. -->
+     what it waits on the user for, else the issues it waits on, else who is working it and what they
+     last said — and its pull request. Expanded, it shows the rest. -->
 <div class="board-card__heading">
   <button
     type="button"
@@ -30,6 +30,11 @@
     @if (item.needsYou; as reason) {
       <app-icon class="board-card__bell" [icon]="Icon.BELL" />
       <span class="board-card__summary-text" [title]="reason">{{ reason }}</span>
+    } @else if (item.blockedBy !== undefined) {
+      <app-icon class="board-card__hourglass" [icon]="Icon.BOARD_BLOCKED" />
+      <span class="board-card__summary-text board-card__summary-text--quiet"
+        >Blocked: waiting on {{ blockers() }}</span
+      >
     } @else if (item.worker; as worker) {
       <app-pulse-dot
         [tone]="worker.running ? 'accent' : 'neutral'"
@@ -71,6 +76,13 @@
       <div class="board-card__needs-you" role="note">
         <app-icon class="board-card__bell" [icon]="Icon.BELL" />
         <span><strong>Needs you:</strong> {{ reason }}</span>
+      </div>
+    }
+
+    @if (item.blockedBy !== undefined) {
+      <div class="board-card__blocked" role="note">
+        <app-icon class="board-card__hourglass" [icon]="Icon.BOARD_BLOCKED" />
+        <span><strong>Blocked:</strong> waiting on {{ blockers() }}</span>
       </div>
     }
 

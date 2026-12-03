@@ -541,6 +541,16 @@ export class Icon {
   public static readonly BELL: Icon = new Icon('ph-duotone ph-bell-ringing');
 
   /**
+   * The hourglass on an agent work board's card waiting on other issues (#1693).
+   */
+  public static readonly BOARD_BLOCKED: Icon = new Icon('ph-duotone ph-hourglass-medium');
+
+  /**
+   * The people on an agent work board's standup summary toggle (#1693).
+   */
+  public static readonly BOARD_STANDUP: Icon = new Icon('ph-duotone ph-users-three');
+
+  /**
    * The bell shown on the notification tray's trigger while notifications are muted.
    */
   public static readonly BELL_SLASH: Icon = new Icon('ph-duotone ph-bell-slash');

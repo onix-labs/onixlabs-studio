@@ -33,7 +33,9 @@
 // type through `createIssue` and `updateIssue`, all behind the `issueTypes` capability. Studio sends a
 // `type` only to a plugin that declares it, so a 1.5 plugin is still understood, and is never handed a
 // field it would drop without a word.
-export const HOSTING_PROTOCOL_VERSION: string = '1.6';
+// 1.7 (#1693) adds an issue's optional `blockedBy`, the open issues blocking it, so a board can show
+// work waiting on other work. An addition: a 1.6 plugin sends none, and nothing reads as blocked.
+export const HOSTING_PROTOCOL_VERSION: string = '1.7';
 
 /**
  * Names one optional capability a hosting plugin can advertise.
@@ -526,6 +528,12 @@ export interface HostedIssue {
    * Gets its type's name, such as `Epic` or `Bug`, when it has one (since protocol 1.6).
    */
   readonly type?: string;
+
+  /**
+   * Gets the numbers of the open issues blocking it, when the host links issues that way and any do
+   * (since protocol 1.7, #1693). Absent when nothing blocks it, or the links could not be read.
+   */
+  readonly blockedBy?: readonly number[];
 }
 
 /**

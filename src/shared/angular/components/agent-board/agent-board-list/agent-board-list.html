@@ -5,7 +5,7 @@
     [label]="'Needs you first (' + needsYouCount() + ')'"
     [tone]="needsYouCount() > 0 ? 'warning' : 'neutral'"
     [pressed]="needsYouFirst()"
-    tooltip="Put the cards waiting on you first"
+    tooltip="Put the cards waiting on you first and the blocked ones last; off, sort by stage alone"
     (click)="toggleNeedsYouFirst()"
   />
   <span class="panel-toolbar__spacer"></span>

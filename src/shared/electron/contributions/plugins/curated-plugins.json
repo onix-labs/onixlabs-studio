@@ -1,5 +1,5 @@
 {
-  "revision": 82,
+  "revision": 83,
   "plugins": [
     {
       "id": "pyright",
@@ -2201,7 +2201,7 @@
       "id": "onixlabs.github",
       "name": "GitHub",
       "description": "GitHub hosting: pull requests with their checks, issues and comments, Actions runs (re-run and cancel), and your accounts and repositories — and, for you and your agents, opening, editing, labelling and closing issues, setting their types, linking sub-issues, and opening and editing pull requests.",
-      "version": "0.7.0",
+      "version": "0.8.0",
       "apiVersion": "1.34.0",
       "detail": "Signs in with the GitHub CLI's login (gh auth login), or a token you add in Settings. Serves github.com.",
       "licence": "MIT",
@@ -2209,8 +2209,8 @@
       "homepage": "https://github.com/onix-labs/onixlabs-studio/tree/main/plugins/github",
       "provision": {
         "kind": "npm",
-        "lockfileUrl": "https://raw.githubusercontent.com/onix-labs/onixlabs-studio/plugin-github-v0.7.0/src/shared/electron/contributions/plugins/lockfiles/onixlabs.github.lock.json",
-        "sha256": "fcd268b3840227eccbdc91f8dc5ec5a03f535f7299b18d32268e776e4f18a1a3",
+        "lockfileUrl": "https://raw.githubusercontent.com/onix-labs/onixlabs-studio/plugin-github-v0.8.0/src/shared/electron/contributions/plugins/lockfiles/onixlabs.github.lock.json",
+        "sha256": "b174045aab61118c364704c7dbb550b38c80c1434a444b4a12fca3109c8bba4b",
         "executablePath": "node_modules/@onixlabs/github/main.js"
       },
       "contributes": {

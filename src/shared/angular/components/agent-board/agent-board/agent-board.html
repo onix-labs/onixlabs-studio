@@ -17,25 +17,92 @@
     [label]="'Needs you (' + needsYouCount() + ')'"
     [tone]="needsYouCount() > 0 ? 'warning' : 'neutral'"
     [pressed]="needsYouOnly()"
-    tooltip="Show only the cards waiting on you"
+    [disabled]="standupShown()"
+    tooltip="Show only the cards waiting on you (not while the standup is shown)"
     (click)="toggleNeedsYou()"
+  />
+  <app-button
+    variant="none"
+    [icon]="Icon.BOARD_STANDUP"
+    label="Standup"
+    [pressed]="standupShown()"
+    tooltip="Show what moved since yesterday, what is being worked today, and what is blocked"
+    (click)="toggleStandup()"
   />
 </app-panel-toolbar>
 
-<div class="board__columns">
-  @for (column of columns(); track column.title) {
-    <section class="board__column" [attr.aria-label]="column.title">
-      <header class="board__column-header">
-        <span class="board__column-title">{{ column.title }}</span>
-        <span class="board__column-count">{{ column.cards.length }}</span>
-      </header>
-      <div class="board__cards">
-        @for (card of column.cards; track card.issue) {
-          <app-agent-board-card [card]="card" />
-        } @empty {
-          <p class="board__column-empty">Nothing here</p>
-        }
-      </div>
+@if (standupShown()) {
+  @let summary = standup();
+  <!-- The standup's three questions: what moved since this time yesterday, what is being worked now
+       and by whom, and what is held up — by another issue, then by the user. -->
+  <div class="board__standup">
+    <section class="board__standup-section" aria-label="Yesterday">
+      <h3 class="board__standup-title">Yesterday</h3>
+      @for (card of summary.yesterday; track card.issue) {
+        <p class="board__standup-item">
+          <span class="board__standup-number">#{{ card.issue }}</span>
+          <span class="board__standup-text"
+            >{{ card.title }} — {{ stageTitles[card.stage]
+            }}{{ card.note === undefined ? '' : '. ' + card.note }}</span
+          >
+        </p>
+      } @empty {
+        <p class="board__standup-empty">Nothing moved since this time yesterday.</p>
+      }
     </section>
-  }
-</div>
+
+    <section class="board__standup-section" aria-label="Today">
+      <h3 class="board__standup-title">Today</h3>
+      @for (card of summary.today; track card.issue) {
+        <p class="board__standup-item">
+          <span class="board__standup-number">#{{ card.issue }}</span>
+          <span class="board__standup-text"
+            >{{ card.title }} — {{ stageTitles[card.stage]
+            }}{{ card.worker === undefined ? '' : ', ' + card.worker.name }}</span
+          >
+        </p>
+      } @empty {
+        <p class="board__standup-empty">Nothing is being worked.</p>
+      }
+    </section>
+
+    <section class="board__standup-section" aria-label="Blocked">
+      <h3 class="board__standup-title">Blocked</h3>
+      @for (card of summary.blocked; track card.issue) {
+        <p class="board__standup-item">
+          <span class="board__standup-number">#{{ card.issue }}</span>
+          <span class="board__standup-text"
+            >{{ card.title }} — waiting on {{ blockersOf(card) }}</span
+          >
+        </p>
+      }
+      @for (card of summary.needsYou; track card.issue) {
+        <p class="board__standup-item">
+          <span class="board__standup-number">#{{ card.issue }}</span>
+          <span class="board__standup-text">{{ card.title }} — needs you: {{ card.needsYou }}</span>
+        </p>
+      }
+      @if (summary.blocked.length === 0 && summary.needsYou.length === 0) {
+        <p class="board__standup-empty">Nothing is blocked.</p>
+      }
+    </section>
+  </div>
+} @else {
+  <div class="board__columns">
+    @for (column of columns(); track column.title) {
+      <section class="board__column" [attr.aria-label]="column.title">
+        <header class="board__column-header">
+          <span class="board__column-title">{{ column.title }}</span>
+          <span class="board__column-count">{{ column.cards.length }}</span>
+        </header>
+        <div class="board__cards">
+          @for (card of column.cards; track card.issue) {
+            <app-agent-board-card [card]="card" />
+          } @empty {
+            <p class="board__column-empty">Nothing here</p>
+          }
+        </div>
+      </section>
+    }
+  </div>
+}

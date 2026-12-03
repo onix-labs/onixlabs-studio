@@ -60,6 +60,12 @@ export interface AgentBoardEntry {
   readonly needsYou?: string;
 
   /**
+   * Gets the issues its worker says it waits on (#1693), or undefined when it has named none. GitHub's
+   * own "blocked by" links are read beside these.
+   */
+  readonly blockedBy?: readonly number[];
+
+  /**
    * Gets when it last changed, as milliseconds since the epoch.
    */
   readonly updatedAt: number;

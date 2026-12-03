@@ -1,6 +1,17 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { BoardCard, DEFAULT_BOARD_COLUMNS } from '@shared/angular/services/agent-board/agent-board';
 import { SAMPLE_BOARD } from '@shared/angular/services/agent-board/sample-board';
 import { AgentBoardList } from './agent-board-list';
+
+/**
+ * Builds a card.
+ * @param issue Its issue.
+ * @param more The rest.
+ * @returns Returns the card.
+ */
+function card(issue: number, more: Partial<BoardCard> = {}): BoardCard {
+  return { issue, title: `Issue ${issue}`, labels: [], stage: 'open', updated: '', ...more };
+}
 
 describe('AgentBoardList', () => {
   let fixture: ComponentFixture<AgentBoardList>;
@@ -65,5 +76,36 @@ describe('AgentBoardList', () => {
     ].map((stage: Element): string => stage.textContent?.trim() ?? '');
 
     expect(stages.slice(0, 3)).toEqual(['In Progress', 'Pull Request', 'Open']);
+  });
+
+  it('rows_putTheCardsWaitingOnOtherIssues_afterTheReadyOnes_butNeedsYouStillFirst', () => {
+    fixture.componentRef.setInput('board', {
+      repository: 'onix-labs/studio',
+      columns: DEFAULT_BOARD_COLUMNS,
+      cards: [
+        card(1, { blockedBy: [2] }),
+        card(2, { stage: 'testing' }),
+        card(3),
+        card(4, { blockedBy: [3], needsYou: 'Approve it.' }),
+      ],
+    });
+    fixture.detectChanges();
+
+    expect(rows()).toEqual(['#4', '#3', '#2', '#1']);
+  });
+
+  it('rows_byStageAlone_whenNeedsYouFirstIsOff_evenForBlockedCards', () => {
+    fixture.componentRef.setInput('board', {
+      repository: 'onix-labs/studio',
+      columns: DEFAULT_BOARD_COLUMNS,
+      cards: [
+        card(1, { stage: 'testing' }),
+        card(2, { blockedBy: [3] }),
+        card(3, { stage: 'in-progress', needsYou: 'Approve it.' }),
+      ],
+    });
+    press(0);
+
+    expect(rows()).toEqual(['#2', '#3', '#1']);
   });
 });

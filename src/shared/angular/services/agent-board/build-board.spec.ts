@@ -97,6 +97,7 @@ describe('buildBoard (#1683)', () => {
       ],
       stage: 'open',
       updated: '2h',
+      movedAt: Date.parse('2026-12-02T10:00:00Z'),
     });
   });
 
@@ -208,5 +209,94 @@ describe('buildBoard (#1683)', () => {
         entries: [entryOf(1, { branch: 'fix/1' })],
       })?.stage,
     ).toBe('merged');
+  });
+
+  describe('blockers (#1693)', () => {
+    /**
+     * Builds an open issue the host says is blocked.
+     * @param number Its number.
+     * @param blockedBy The open issues blocking it.
+     * @returns Returns the issue.
+     */
+    function blockedIssueOf(number: number, blockedBy: readonly number[]): HostedIssue {
+      return { ...issueOf(number), blockedBy };
+    }
+
+    it('aBlockerTheHostLinks_blocksTheCard_evenWhenNotAmongTheIssuesRead', () => {
+      expect(cardOf(2, { issues: [blockedIssueOf(2, [1, 900])] })?.blockedBy).toEqual([1, 900]);
+    });
+
+    it('aBlockerAWorkerReports_blocksTheCard_whileItIsAmongTheOpenIssuesRead', () => {
+      const entries: readonly AgentBoardEntry[] = [entryOf(2, { blockedBy: [1, 900] })];
+
+      expect(cardOf(2, { issues: [issueOf(1), issueOf(2)], entries })?.blockedBy).toEqual([1]);
+    });
+
+    it('aBlockerAWorkerReported_thatWasClaimedThenClosed_holdsNothingUp', () => {
+      // #1 was claimed and closed without a merged pull request: it has left the open issues read, but
+      // its claim stays on the board.
+      const entries: readonly AgentBoardEntry[] = [
+        entryOf(1, { stage: 'testing' }),
+        entryOf(2, { blockedBy: [1] }),
+      ];
+
+      expect(cardOf(2, { issues: [issueOf(2)], entries })?.blockedBy).toBeUndefined();
+    });
+
+    it('aBlockerAWorkerReported_thatIsAmongTheIssuesReadButClosed_holdsNothingUp', () => {
+      const entries: readonly AgentBoardEntry[] = [entryOf(2, { blockedBy: [1] })];
+
+      expect(
+        cardOf(2, { issues: [{ ...issueOf(1), state: 'closed' }, issueOf(2)], entries })?.blockedBy,
+      ).toBeUndefined();
+    });
+
+    it('blockersFromBoth_areCombined_once', () => {
+      const card: BoardCard | undefined = cardOf(3, {
+        issues: [issueOf(1), issueOf(2), blockedIssueOf(3, [1, 2])],
+        entries: [entryOf(3, { blockedBy: [2, 1] })],
+      });
+
+      expect(card?.blockedBy).toEqual([1, 2]);
+    });
+
+    it('aBlockerWhoseWorkMerged_orThatClosed_holdsNothingUp', () => {
+      const issues: readonly HostedIssue[] = [
+        issueOf(1),
+        { ...issueOf(2), state: 'closed' },
+        blockedIssueOf(3, [1, 2]),
+      ];
+      const entries: readonly AgentBoardEntry[] = [entryOf(1, { branch: 'fix/1' }), entryOf(2)];
+
+      expect(cardOf(3, { issues, entries })?.blockedBy).toEqual([1]);
+      expect(
+        cardOf(3, { issues, entries, pullRequests: [pullRequestOf(10, 'fix/1', 'merged')] })
+          ?.blockedBy,
+      ).toBeUndefined();
+    });
+
+    it('aChainOfThree_namesEachLink', () => {
+      const issues: readonly HostedIssue[] = [
+        issueOf(1),
+        blockedIssueOf(2, [1]),
+        blockedIssueOf(3, [2]),
+      ];
+      const entries: readonly AgentBoardEntry[] = [entryOf(1)];
+
+      expect(cardOf(1, { issues, entries })?.blockedBy).toBeUndefined();
+      expect(cardOf(2, { issues, entries })?.blockedBy).toEqual([1]);
+      expect(cardOf(3, { issues, entries })?.blockedBy).toEqual([2]);
+    });
+
+    it('aFinishedCard_isNotBlocked', () => {
+      const card: BoardCard | undefined = cardOf(2, {
+        issues: [issueOf(1)],
+        entries: [entryOf(2, { branch: 'fix/2', blockedBy: [1] })],
+        pullRequests: [pullRequestOf(11, 'fix/2', 'merged')],
+      });
+
+      expect(card?.stage).toBe('merged');
+      expect(card?.blockedBy).toBeUndefined();
+    });
   });
 });
