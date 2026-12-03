@@ -8,13 +8,13 @@
       "name": "github",
       "version": "1.0.0",
       "dependencies": {
-        "@onixlabs/github": "https://github.com/onix-labs/onixlabs-studio/releases/download/plugin-github-v0.7.0/onixlabs-github-0.7.0.tgz"
+        "@onixlabs/github": "https://github.com/onix-labs/onixlabs-studio/releases/download/plugin-github-v0.8.0/onixlabs-github-0.8.0.tgz"
       }
     },
     "node_modules/@onixlabs/github": {
-      "version": "0.7.0",
-      "resolved": "https://github.com/onix-labs/onixlabs-studio/releases/download/plugin-github-v0.7.0/onixlabs-github-0.7.0.tgz",
-      "integrity": "sha512-rrf9YJbSvheZZpsLJo6QkAox0QUIB18c/fVgvEZlSNo/Hbyo2TUqVp291jJwf8vF1+3UQD7QY2BhBuCI9PtFmg=="
+      "version": "0.8.0",
+      "resolved": "https://github.com/onix-labs/onixlabs-studio/releases/download/plugin-github-v0.8.0/onixlabs-github-0.8.0.tgz",
+      "integrity": "sha512-LqiTnO0mq6TTMV5Hz4Duq1QYfsULKiNiU5TBUX7Zr/A024SaCVS8KPyNhQjiMKviC+xkt9ztmVMDyzznkqU83w=="
     }
   }
 }
