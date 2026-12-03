@@ -192,6 +192,7 @@ interface RawIssue {
   readonly comments?: unknown;
   readonly milestone?: { readonly title?: unknown } | null;
   readonly type?: { readonly name?: unknown } | null;
+  readonly issue_dependencies_summary?: { readonly blocked_by?: unknown } | null;
 }
 
 /**
@@ -674,7 +675,47 @@ export class GitHubHosting {
       options.limit,
       (body: unknown): readonly unknown[] => (Array.isArray(body) ? body : []),
     );
-    return listed.ok ? { ok: true, result: toIssues(listed.result) } : listed;
+    return listed.ok
+      ? { ok: true, result: await this.withBlockers(repository, listed.result) }
+      : listed;
+  }
+
+  /**
+   * Maps raw issues to the protocol's, reading which open issues block each one that GitHub says has
+   * any (#1693). Only those are asked about, together; a failed read leaves that issue's `blockedBy`
+   * out rather than failing the listing.
+   * @param repository The repository.
+   * @param body The raw issues.
+   * @returns Returns the issues.
+   */
+  private async withBlockers(
+    repository: HostedRepositoryRef,
+    body: unknown,
+  ): Promise<readonly HostedIssue[]> {
+    const raw: readonly RawIssue[] = (
+      Array.isArray(body) ? (body as readonly RawIssue[]) : []
+    ).filter((issue: RawIssue): boolean => issue.pull_request === undefined);
+    return Promise.all(
+      raw.map(async (issue: RawIssue): Promise<HostedIssue> => {
+        const mapped: HostedIssue = toIssue(issue);
+        const blocked: unknown = issue.issue_dependencies_summary?.blocked_by;
+        if (typeof blocked !== 'number' || blocked <= 0) {
+          return mapped;
+        }
+        const listed: Outcome<unknown> = await this.get(
+          repository.host,
+          `${repoPath(repository)}/issues/${issueNumber(mapped.number)}/dependencies/blocked_by?per_page=${PAGE_SIZE}`,
+        );
+        if (!listed.ok || !Array.isArray(listed.result)) {
+          return mapped;
+        }
+        const open: readonly number[] = (listed.result as readonly RawIssue[])
+          .filter((blocker: RawIssue): boolean => asString(blocker.state) === 'open')
+          .map((blocker: RawIssue): number => asNumber(blocker.number))
+          .filter((number: number): boolean => number > 0);
+        return open.length === 0 ? mapped : { ...mapped, blockedBy: open };
+      }),
+    );
   }
 
   /**
@@ -714,7 +755,9 @@ export class GitHubHosting {
       repository.host,
       `${repoPath(repository)}/issues/${issueNumber(issue)}/sub_issues?per_page=${PAGE_SIZE}`,
     );
-    return listed.ok ? { ok: true, result: toIssues(listed.result) } : listed;
+    return listed.ok
+      ? { ok: true, result: await this.withBlockers(repository, listed.result) }
+      : listed;
   }
 
   /**
@@ -1792,17 +1835,6 @@ function fullName(raw: RawRepository): string {
   return (
     named.length > 0 ? named : `${asString(raw.owner?.login)}/${asString(raw.name)}`
   ).toLowerCase();
-}
-
-/**
- * Maps a raw issue listing to the protocol's issues. GitHub's issues endpoint returns pull requests
- * too, marked by a `pull_request` member; they have their own listing, so they are left out here.
- * @param body The parsed response body.
- * @returns Returns the issues.
- */
-function toIssues(body: unknown): readonly HostedIssue[] {
-  const raw: readonly RawIssue[] = Array.isArray(body) ? (body as readonly RawIssue[]) : [];
-  return raw.filter((issue: RawIssue): boolean => issue.pull_request === undefined).map(toIssue);
 }
 
 /**
