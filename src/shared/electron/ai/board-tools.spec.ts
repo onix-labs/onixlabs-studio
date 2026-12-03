@@ -144,6 +144,22 @@ describe('board tools (#1683)', () => {
     expect((await entries())[0]?.blockedBy).toBeUndefined();
   });
 
+  it('update_givenBothBlockersAndTheirClearing_failsAndChangesNothing (#1693)', async () => {
+    const tools: ToolSet = await createBoardTools(contextOf(true), (): AgentBoardStore => store);
+    await run(tools, BOARD_CLAIM, { issue: 12, worker: 'Agent 2' });
+    await run(tools, BOARD_UPDATE, { issue: 12, blocked_by: [10] });
+
+    await expect(
+      run(tools, BOARD_UPDATE, {
+        issue: 12,
+        stage: 'testing',
+        blocked_by: [11],
+        clear_blocked_by: true,
+      }),
+    ).rejects.toThrow('not both');
+    expect((await entries())[0]).toMatchObject({ stage: 'in-progress', blockedBy: [10] });
+  });
+
   it('read_describesTheBoard', async () => {
     const tools: ToolSet = await createBoardTools(contextOf(true), (): AgentBoardStore => store);
     expect(await run(tools, BOARD_READ, {})).toBe('Nobody has claimed an issue on the board.');

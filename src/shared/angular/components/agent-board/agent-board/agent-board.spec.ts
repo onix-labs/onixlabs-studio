@@ -105,6 +105,20 @@ describe('AgentBoard', () => {
     expect(element.querySelector('.board__standup')).toBeNull();
   });
 
+  it('needsYou_isDisabled_whileTheStandupIsShown (#1693)', () => {
+    const buttons: NodeListOf<HTMLButtonElement> = (
+      fixture.nativeElement as HTMLElement
+    ).querySelectorAll<HTMLButtonElement>('app-panel-toolbar app-button button');
+
+    buttons[1]?.click();
+    fixture.detectChanges();
+    expect(buttons[0]?.disabled).toBe(true);
+
+    buttons[1]?.click();
+    fixture.detectChanges();
+    expect(buttons[0]?.disabled).toBe(false);
+  });
+
   /**
    * Reads the items of one of the standup's sections.
    * @param name The section's name.

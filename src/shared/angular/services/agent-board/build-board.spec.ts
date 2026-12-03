@@ -226,10 +226,29 @@ describe('buildBoard (#1683)', () => {
       expect(cardOf(2, { issues: [blockedIssueOf(2, [1, 900])] })?.blockedBy).toEqual([1, 900]);
     });
 
-    it('aBlockerAWorkerReports_blocksTheCard_whileTheBoardHasIt', () => {
+    it('aBlockerAWorkerReports_blocksTheCard_whileItIsAmongTheOpenIssuesRead', () => {
       const entries: readonly AgentBoardEntry[] = [entryOf(2, { blockedBy: [1, 900] })];
 
       expect(cardOf(2, { issues: [issueOf(1), issueOf(2)], entries })?.blockedBy).toEqual([1]);
+    });
+
+    it('aBlockerAWorkerReported_thatWasClaimedThenClosed_holdsNothingUp', () => {
+      // #1 was claimed and closed without a merged pull request: it has left the open issues read, but
+      // its claim stays on the board.
+      const entries: readonly AgentBoardEntry[] = [
+        entryOf(1, { stage: 'testing' }),
+        entryOf(2, { blockedBy: [1] }),
+      ];
+
+      expect(cardOf(2, { issues: [issueOf(2)], entries })?.blockedBy).toBeUndefined();
+    });
+
+    it('aBlockerAWorkerReported_thatIsAmongTheIssuesReadButClosed_holdsNothingUp', () => {
+      const entries: readonly AgentBoardEntry[] = [entryOf(2, { blockedBy: [1] })];
+
+      expect(
+        cardOf(2, { issues: [{ ...issueOf(1), state: 'closed' }, issueOf(2)], entries })?.blockedBy,
+      ).toBeUndefined();
     });
 
     it('blockersFromBoth_areCombined_once', () => {

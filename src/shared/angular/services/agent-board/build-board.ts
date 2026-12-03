@@ -105,7 +105,7 @@ export function buildBoard(sources: BoardSources): Board {
         open.get(issue),
         entries.get(issue),
         pullRequests.get(issue),
-        blockersOf(issue, open.get(issue), entries.get(issue), stages),
+        blockersOf(issue, open.get(issue), entries.get(issue), stages, open),
         sources.now,
       ),
     ),
@@ -115,12 +115,14 @@ export function buildBoard(sources: BoardSources): Board {
 /**
  * Works out which of the issues a card waits on still hold it up. One the host links counts unless the
  * board knows it finished: the host lists only open blockers, which may lie beyond the issues read. One a
- * worker reported counts only while the board has it and it is unfinished, since an issue that closed
- * leaves the open ones and would otherwise hold the card up for good.
+ * worker reported counts only while it is among the open issues read and unfinished: an issue that
+ * closed leaves the open ones, and must not hold the card up for good. The trade-off: an open blocker a
+ * worker named that lies beyond the issues read reads as done.
  * @param number The card's issue.
  * @param issue The issue, or undefined when it is no longer open.
  * @param entry What the agents said about it, or undefined when nobody claimed it.
  * @param stages The stage of every issue on the board.
+ * @param open The issues read, by number.
  * @returns Returns the blockers, in the order named, or an empty list when none holds it up.
  */
 function blockersOf(
@@ -128,6 +130,7 @@ function blockersOf(
   issue: HostedIssue | undefined,
   entry: AgentBoardEntry | undefined,
   stages: ReadonlyMap<number, BoardStage>,
+  open: ReadonlyMap<number, HostedIssue>,
 ): readonly number[] {
   const linked: ReadonlySet<number> = new Set<number>(issue?.blockedBy ?? []);
   return [...new Set<number>([...linked, ...(entry?.blockedBy ?? [])])].filter(
@@ -136,10 +139,11 @@ function blockersOf(
         return false;
       }
       const stage: BoardStage | undefined = stages.get(blocker);
-      if (stage === undefined) {
-        return linked.has(blocker);
+      const unfinished: boolean = stage !== 'merged' && stage !== 'closed';
+      if (linked.has(blocker)) {
+        return stage === undefined || unfinished;
       }
-      return stage !== 'merged' && stage !== 'closed';
+      return open.get(blocker)?.state === 'open' && unfinished;
     },
   );
 }

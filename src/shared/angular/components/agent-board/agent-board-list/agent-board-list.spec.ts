@@ -93,4 +93,19 @@ describe('AgentBoardList', () => {
 
     expect(rows()).toEqual(['#4', '#3', '#2', '#1']);
   });
+
+  it('rows_byStageAlone_whenNeedsYouFirstIsOff_evenForBlockedCards', () => {
+    fixture.componentRef.setInput('board', {
+      repository: 'onix-labs/studio',
+      columns: DEFAULT_BOARD_COLUMNS,
+      cards: [
+        card(1, { stage: 'testing' }),
+        card(2, { blockedBy: [3] }),
+        card(3, { stage: 'in-progress', needsYou: 'Approve it.' }),
+      ],
+    });
+    press(0);
+
+    expect(rows()).toEqual(['#2', '#3', '#1']);
+  });
 });

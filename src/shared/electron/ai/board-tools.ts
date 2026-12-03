@@ -160,8 +160,14 @@ export async function createBoardTools(
           .optional()
           .describe('True once your work no longer waits on other issues.'),
       }),
-      execute: (args: UpdateInput): Promise<string> =>
-        write(context, store, key, BOARD_UPDATE, args.issue, {
+      execute: (args: UpdateInput): Promise<string> => {
+        if (args.blocked_by !== undefined && args.clear_blocked_by === true) {
+          // Thrown, the model gets a tool error rather than an answer, and the board is left as it was.
+          return Promise.reject(
+            new Error('Give blocked_by or clear_blocked_by, not both. Nothing was changed.'),
+          );
+        }
+        return write(context, store, key, BOARD_UPDATE, args.issue, {
           ...(args.stage === undefined ? {} : { stage: args.stage }),
           ...(args.branch === undefined ? {} : { branch: args.branch }),
           ...(args.note === undefined ? {} : { note: args.note }),
@@ -175,7 +181,8 @@ export async function createBoardTools(
             : args.clear_blocked_by === true
               ? { blockedBy: null }
               : {}),
-        }),
+        });
+      },
     }),
     [BOARD_RELEASE]: tool({
       description:

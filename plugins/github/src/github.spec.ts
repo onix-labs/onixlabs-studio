@@ -1110,6 +1110,78 @@ describe('GitHubHosting', () => {
       expect(listed.ok && listed.result[0]?.blockedBy).toBeUndefined();
     });
 
+    it('listIssues_asksOnlyAboutOpenIssues_aHundredBlockersAPage (#1693)', async () => {
+      const { github, http } = setup([
+        { match: '/dependencies/blocked_by', status: 200, body: [{ number: 10, state: 'open' }] },
+        {
+          match: '/issues',
+          status: 200,
+          body: [
+            { number: 12, title: 'Waits', issue_dependencies_summary: { blocked_by: 1 } },
+            {
+              number: 11,
+              title: 'Done',
+              state: 'closed',
+              issue_dependencies_summary: { blocked_by: 1 },
+            },
+          ],
+        },
+      ]);
+
+      const listed: Outcome<readonly HostedIssue[]> = await github.listIssues(REPOSITORY);
+      const asked: readonly string[] = http.urls.filter((url: string): boolean =>
+        url.includes('/dependencies/'),
+      );
+
+      expect(asked).toHaveLength(1);
+      expect(asked[0]).toContain('/issues/12/dependencies/blocked_by?per_page=100');
+      expect(listed.ok && listed.result.map((issue) => issue.blockedBy)).toEqual([[10], undefined]);
+    });
+
+    it('listIssues_readsAtMostSixIssuesBlockersAtOnce (#1693)', async () => {
+      let reading: number = 0;
+      let most: number = 0;
+      const issues: readonly unknown[] = Array.from(
+        { length: 20 },
+        (_: unknown, index: number) => ({
+          number: index + 1,
+          title: `Waits ${index + 1}`,
+          issue_dependencies_summary: { blocked_by: 1 },
+        }),
+      );
+      const fetch: Http = (url: string): Promise<HttpResponse> => {
+        const blockers: boolean = url.includes('/dependencies/');
+        if (blockers) {
+          reading += 1;
+          most = Math.max(most, reading);
+        }
+        return new Promise<HttpResponse>((resolve) => {
+          setTimeout((): void => {
+            if (blockers) {
+              reading -= 1;
+            }
+            resolve({
+              ok: true,
+              status: 200,
+              json: (): Promise<unknown> =>
+                Promise.resolve(blockers ? [{ number: 99, state: 'open' }] : issues),
+              header: (): string | null => null,
+            });
+          });
+        });
+      };
+      const github: GitHubHosting = new GitHubHosting(
+        fetch,
+        studioOnly(() => 'ghp_test'),
+        Date.now,
+      );
+
+      const listed: Outcome<readonly HostedIssue[]> = await github.listIssues(REPOSITORY);
+
+      expect(most).toBe(6);
+      expect(listed.ok && listed.result.every((issue) => issue.blockedBy?.[0] === 99)).toBe(true);
+    });
+
     it('listSubIssues_readsTheirBlockersToo (#1693)', async () => {
       const { github } = setup([
         {

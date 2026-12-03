@@ -72,12 +72,18 @@ describe('AgentBoardStore', () => {
     await store.update('k', 7, { blockedBy: [5, 5, 7, 0, 1.5, 6] });
     expect((await store.read('k')).entries[0]?.blockedBy).toEqual([5, 6]);
 
-    await store.update('k', 7, { blockedBy: [7] });
-    expect((await store.read('k')).entries[0]?.blockedBy).toBeUndefined();
-
     await store.update('k', 7, { blockedBy: [9] });
     await store.update('k', 7, { blockedBy: null });
     expect((await store.read('k')).entries[0]?.blockedBy).toBeUndefined();
+  });
+
+  it('update_ignoresABlockerListThatIsOnlyTheIssueItself_keepingTheOnesBefore (#1693)', async () => {
+    const store: AgentBoardStore = open();
+    await store.update('k', 7, { blockedBy: [5] });
+
+    await store.update('k', 7, { blockedBy: [7] });
+
+    expect((await store.read('k')).entries[0]?.blockedBy).toEqual([5]);
   });
 
   it('update_keepsAtMostTwentyBlockers', async () => {

@@ -17,7 +17,8 @@
     [label]="'Needs you (' + needsYouCount() + ')'"
     [tone]="needsYouCount() > 0 ? 'warning' : 'neutral'"
     [pressed]="needsYouOnly()"
-    tooltip="Show only the cards waiting on you"
+    [disabled]="standupShown()"
+    tooltip="Show only the cards waiting on you (not while the standup is shown)"
     (click)="toggleNeedsYou()"
   />
   <app-button

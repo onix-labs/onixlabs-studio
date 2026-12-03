@@ -315,7 +315,9 @@ function applyPatch(entry: AgentBoardEntry, patch: AgentBoardPatch, now: number)
   if (patch.blockedBy === null) {
     delete next.blockedBy;
   } else if (patch.blockedBy !== undefined) {
-    next.blockedBy = blockersOf(patch.blockedBy, entry.issue);
+    // A list left empty once the issue itself and the numbers out of range are dropped is ignored rather
+    // than read as a clearing: only null clears.
+    next.blockedBy = blockersOf(patch.blockedBy, entry.issue) ?? next.blockedBy;
   }
   for (const key of ['branch', 'note', 'needsYou', 'blockedBy'] as const) {
     if (next[key] === undefined) {
