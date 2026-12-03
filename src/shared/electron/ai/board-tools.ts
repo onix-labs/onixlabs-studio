@@ -61,6 +61,8 @@ interface UpdateInput {
   readonly note?: string;
   readonly needs_you?: string;
   readonly clear_needs_you?: boolean;
+  readonly blocked_by?: readonly number[];
+  readonly clear_blocked_by?: boolean;
 }
 
 /**
@@ -102,7 +104,7 @@ export async function createBoardTools(
   const read: ToolSet = {
     [BOARD_READ]: tool({
       description:
-        "Read the repository's agent work board: which issues agents have claimed, who is working each, the stage each reported, and what each waits on the user for.",
+        "Read the repository's agent work board: which issues agents have claimed, who is working each, the stage each reported, what each waits on the user for, and which other issues each waits on.",
       inputSchema: z.object({}),
       execute: async (): Promise<string> => describeBoard(await store.read(key)),
     }),
@@ -132,7 +134,7 @@ export async function createBoardTools(
     }),
     [BOARD_UPDATE]: tool({
       description:
-        "Report progress on an issue you claimed on the repository's agent work board. Set stage to testing while you test and to review while the work is being reviewed (the board sees pull requests, merges and closed issues for itself). Give a short note of what you are doing as it changes. Set needs_you to what you need from the user whenever you are waiting on them, and clear it once you are not.",
+        "Report progress on an issue you claimed on the repository's agent work board. Set stage to testing while you test and to review while the work is being reviewed (the board sees pull requests, merges and closed issues for itself). Give a short note of what you are doing as it changes. Set needs_you to what you need from the user whenever you are waiting on them, and clear it once you are not. Set blocked_by to the issues your work cannot go on without, and clear it once it can; the board clears a blocker by itself once that issue is closed or its work merged.",
       inputSchema: z.object({
         issue,
         stage: z.enum(stages).optional().describe('The stage the work is at.'),
@@ -147,6 +149,16 @@ export async function createBoardTools(
           .boolean()
           .optional()
           .describe('True once you are no longer waiting on the user.'),
+        blocked_by: z
+          .array(issue)
+          .min(1)
+          .max(20)
+          .optional()
+          .describe('The issues your work waits on, replacing any you named before.'),
+        clear_blocked_by: z
+          .boolean()
+          .optional()
+          .describe('True once your work no longer waits on other issues.'),
       }),
       execute: (args: UpdateInput): Promise<string> =>
         write(context, store, key, BOARD_UPDATE, args.issue, {
@@ -157,6 +169,11 @@ export async function createBoardTools(
             ? { needsYou: args.needs_you }
             : args.clear_needs_you === true
               ? { needsYou: null }
+              : {}),
+          ...(args.blocked_by !== undefined
+            ? { blockedBy: args.blocked_by }
+            : args.clear_blocked_by === true
+              ? { blockedBy: null }
               : {}),
         }),
     }),
@@ -197,7 +214,7 @@ async function write(
   if (entry === null) {
     return `The board did not take #${issue}: it already holds ${BOARD_ENTRY_LIMIT} issues. Release one you are no longer working first.`;
   }
-  return `#${entry.issue} is ${entry.stage} with ${entry.worker}${entry.needsYou === undefined ? '' : `, waiting on the user: ${entry.needsYou}`}.`;
+  return `#${entry.issue} is ${entry.stage} with ${entry.worker}${entry.needsYou === undefined ? '' : `, waiting on the user: ${entry.needsYou}`}${describeBlockers(entry, ', blocked by ')}.`;
 }
 
 /**
@@ -215,7 +232,20 @@ function describeBoard(board: AgentBoardSnapshot): string {
       entry.branch === undefined ? '' : `, on ${entry.branch}`,
       entry.note === undefined ? '' : `. ${entry.note}`,
       entry.needsYou === undefined ? '' : ` Waiting on the user: ${entry.needsYou}`,
+      describeBlockers(entry, ' Blocked by '),
     ].join(''),
   );
   return [BOARD_PREAMBLE, ...lines].join('\n');
+}
+
+/**
+ * Describes the issues an entry says it waits on.
+ * @param entry The entry.
+ * @param lead What goes before the list.
+ * @returns Returns the description, or nothing when it waits on none.
+ */
+function describeBlockers(entry: AgentBoardEntry, lead: string): string {
+  return entry.blockedBy === undefined
+    ? ''
+    : `${lead}${entry.blockedBy.map((issue: number): string => `#${issue}`).join(', ')}`;
 }

@@ -52,7 +52,18 @@ export interface AgentBoardPatch {
    * Gets what it waits on the user for, or null when it no longer does.
    */
   readonly needsYou?: string | null;
+
+  /**
+   * Gets the issues the work waits on (#1693), replacing any named before, or null when it no longer
+   * waits on any.
+   */
+  readonly blockedBy?: readonly number[] | null;
 }
+
+/**
+ * The most issues one entry may say it waits on.
+ */
+const BLOCKER_LIMIT: number = 20;
 
 /**
  * Hears that a repository's board changed.
@@ -301,12 +312,40 @@ function applyPatch(entry: AgentBoardEntry, patch: AgentBoardPatch, now: number)
   } else if (patch.needsYou !== undefined) {
     next.needsYou = clip(patch.needsYou);
   }
-  for (const key of ['branch', 'note', 'needsYou'] as const) {
+  if (patch.blockedBy === null) {
+    delete next.blockedBy;
+  } else if (patch.blockedBy !== undefined) {
+    next.blockedBy = blockersOf(patch.blockedBy, entry.issue);
+  }
+  for (const key of ['branch', 'note', 'needsYou', 'blockedBy'] as const) {
     if (next[key] === undefined) {
       delete next[key];
     }
   }
   return next;
+}
+
+/**
+ * Keeps the issues an entry may say it waits on: whole issue numbers within the limit, not itself,
+ * each once, at most {@link BLOCKER_LIMIT}.
+ * @param numbers The numbers given.
+ * @param issue The entry's own issue.
+ * @returns Returns the blockers, or undefined when none is left.
+ */
+function blockersOf(numbers: readonly unknown[], issue: number): readonly number[] | undefined {
+  const kept: readonly number[] = [
+    ...new Set<number>(
+      numbers.filter(
+        (number: unknown): number is number =>
+          typeof number === 'number' &&
+          Number.isInteger(number) &&
+          number > 0 &&
+          number <= BOARD_ISSUE_LIMIT &&
+          number !== issue,
+      ),
+    ),
+  ].slice(0, BLOCKER_LIMIT);
+  return kept.length === 0 ? undefined : kept;
 }
 
 /**
@@ -348,7 +387,7 @@ function readEntry(value: unknown): AgentBoardEntry | null {
   if (!isRecord(value)) {
     return null;
   }
-  const { issue, stage, worker, branch, note, needsYou, updatedAt } = value;
+  const { issue, stage, worker, branch, note, needsYou, blockedBy, updatedAt } = value;
   const reported: ReportedStage | undefined = REPORTED_STAGES.find(
     (candidate: ReportedStage): boolean => candidate === stage,
   );
@@ -370,7 +409,21 @@ function readEntry(value: unknown): AgentBoardEntry | null {
     ...(typeof branch === 'string' ? { branch } : {}),
     ...(typeof note === 'string' ? { note } : {}),
     ...(typeof needsYou === 'string' ? { needsYou } : {}),
+    ...readBlockers(blockedBy, issue),
   };
+}
+
+/**
+ * Reads an entry's blockers out of the file.
+ * @param value What the file held.
+ * @param issue The entry's own issue.
+ * @returns Returns the blockers as a field, or nothing when there are none.
+ */
+function readBlockers(value: unknown, issue: number): { readonly blockedBy?: readonly number[] } {
+  const blockers: readonly number[] | undefined = Array.isArray(value)
+    ? blockersOf(value, issue)
+    : undefined;
+  return blockers === undefined ? {} : { blockedBy: blockers };
 }
 
 /**

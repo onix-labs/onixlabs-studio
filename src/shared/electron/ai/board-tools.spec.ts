@@ -129,6 +129,21 @@ describe('board tools (#1683)', () => {
     expect((await entries())[0]?.needsYou).toBeUndefined();
   });
 
+  it('update_reportsTheIssuesTheWorkWaitsOn_untilCleared', async () => {
+    const tools: ToolSet = await createBoardTools(contextOf(true), (): AgentBoardStore => store);
+    await run(tools, BOARD_CLAIM, { issue: 12, worker: 'Agent 2' });
+
+    expect(await run(tools, BOARD_UPDATE, { issue: 12, blocked_by: [10, 11] })).toBe(
+      '#12 is in-progress with Agent 2, blocked by #10, #11.',
+    );
+    expect(await run(tools, BOARD_READ, {})).toContain(
+      '#12: in-progress, Agent 2 Blocked by #10, #11',
+    );
+
+    await run(tools, BOARD_UPDATE, { issue: 12, clear_blocked_by: true });
+    expect((await entries())[0]?.blockedBy).toBeUndefined();
+  });
+
   it('read_describesTheBoard', async () => {
     const tools: ToolSet = await createBoardTools(contextOf(true), (): AgentBoardStore => store);
     expect(await run(tools, BOARD_READ, {})).toBe('Nobody has claimed an issue on the board.');

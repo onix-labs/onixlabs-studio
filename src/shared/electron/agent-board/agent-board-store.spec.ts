@@ -66,6 +66,39 @@ describe('AgentBoardStore', () => {
     expect((await store.read('k')).entries[0]?.needsYou).toBeUndefined();
   });
 
+  it('update_keepsTheIssuesTheWorkWaitsOn_onceEach_andNeverItself', async () => {
+    const store: AgentBoardStore = open();
+
+    await store.update('k', 7, { blockedBy: [5, 5, 7, 0, 1.5, 6] });
+    expect((await store.read('k')).entries[0]?.blockedBy).toEqual([5, 6]);
+
+    await store.update('k', 7, { blockedBy: [7] });
+    expect((await store.read('k')).entries[0]?.blockedBy).toBeUndefined();
+
+    await store.update('k', 7, { blockedBy: [9] });
+    await store.update('k', 7, { blockedBy: null });
+    expect((await store.read('k')).entries[0]?.blockedBy).toBeUndefined();
+  });
+
+  it('update_keepsAtMostTwentyBlockers', async () => {
+    const many: readonly number[] = Array.from(
+      { length: 30 },
+      (_: unknown, i: number): number => i + 100,
+    );
+
+    const entry: AgentBoardEntry | null = await open().update('k', 7, { blockedBy: many });
+
+    expect(entry?.blockedBy).toEqual(many.slice(0, 20));
+  });
+
+  it('blockers_areKept_acrossAStoreReopened', async () => {
+    const first: AgentBoardStore = open();
+    await first.update('k', 7, { worker: 'Agent 1', blockedBy: [3, 4] });
+    await first.flush();
+
+    expect((await open().read('k')).entries[0]?.blockedBy).toEqual([3, 4]);
+  });
+
   it('update_cutsLongTextShort', async () => {
     const entry: AgentBoardEntry | null = await open().update('k', 7, { note: 'x'.repeat(2_000) });
 

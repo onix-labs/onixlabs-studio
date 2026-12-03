@@ -92,6 +92,12 @@ export interface BoardCard {
   readonly needsYou?: string;
 
   /**
+   * Gets the issues it waits on that are neither merged nor closed (#1693), or undefined when it waits
+   * on none. Another issue, where {@link needsYou} is a person.
+   */
+  readonly blockedBy?: readonly number[];
+
+  /**
    * Gets who is working it, or undefined when nobody is.
    */
   readonly worker?: BoardWorker;
