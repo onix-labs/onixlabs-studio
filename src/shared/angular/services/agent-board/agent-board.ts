@@ -121,6 +121,11 @@ export interface BoardCard {
    * Gets how long ago the card last moved, as it is shown.
    */
   readonly updated: string;
+
+  /**
+   * Gets when the card last moved, in milliseconds since the epoch, or undefined when unknown.
+   */
+  readonly movedAt?: number;
 }
 
 /**

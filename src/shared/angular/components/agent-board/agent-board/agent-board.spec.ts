@@ -1,6 +1,17 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { BoardCard, DEFAULT_BOARD_COLUMNS } from '@shared/angular/services/agent-board/agent-board';
 import { SAMPLE_BOARD } from '@shared/angular/services/agent-board/sample-board';
 import { AgentBoard } from './agent-board';
+
+/**
+ * Builds a card.
+ * @param issue Its issue.
+ * @param more The rest.
+ * @returns Returns the card.
+ */
+function card(issue: number, more: Partial<BoardCard> = {}): BoardCard {
+  return { issue, title: `Issue ${issue}`, labels: [], stage: 'open', updated: '', ...more };
+}
 
 describe('AgentBoard', () => {
   let fixture: ComponentFixture<AgentBoard>;
@@ -55,4 +66,59 @@ describe('AgentBoard', () => {
     fixture.detectChanges();
     expect(columns()[0]).toBe('Open 3');
   });
+
+  it('standup_answersTheThreeQuestions_inPlaceOfTheColumns_andBack', () => {
+    const element: HTMLElement = fixture.nativeElement as HTMLElement;
+    const now: number = Date.parse('2026-12-03T09:00:00Z');
+    fixture.componentRef.setInput('clock', (): number => now);
+    fixture.componentRef.setInput('board', {
+      repository: 'onix-labs/studio',
+      columns: DEFAULT_BOARD_COLUMNS,
+      cards: [
+        card(1, { stage: 'merged', movedAt: now - 60 * 60_000, note: 'Merged it.' }),
+        card(2, {
+          stage: 'in-progress',
+          worker: { name: 'Agent 1', parent: false, running: true },
+          movedAt: now - 3 * 24 * 60 * 60_000,
+        }),
+        card(3, { blockedBy: [2] }),
+        card(4, { stage: 'testing', needsYou: 'Approve it.' }),
+      ],
+    });
+    const standup: HTMLButtonElement = element.querySelectorAll<HTMLButtonElement>(
+      'app-panel-toolbar app-button button',
+    )[1];
+
+    standup.click();
+    fixture.detectChanges();
+
+    expect(element.querySelector('.board__columns')).toBeNull();
+    expect(section('Yesterday')).toEqual(['#1 Issue 1 — Merged. Merged it.']);
+    expect(section('Today')).toEqual(['#2 Issue 2 — In Progress, Agent 1', '#4 Issue 4 — Testing']);
+    expect(section('Blocked')).toEqual([
+      '#3 Issue 3 — waiting on #2',
+      '#4 Issue 4 — needs you: Approve it.',
+    ]);
+
+    standup.click();
+    fixture.detectChanges();
+    expect(element.querySelector('.board__standup')).toBeNull();
+  });
+
+  /**
+   * Reads the items of one of the standup's sections.
+   * @param name The section's name.
+   * @returns Returns each item's words.
+   */
+  function section(name: string): readonly string[] {
+    return [
+      ...(fixture.nativeElement as HTMLElement).querySelectorAll(
+        `.board__standup-section[aria-label="${name}"] .board__standup-item`,
+      ),
+    ].map((item: Element): string =>
+      [...item.children]
+        .map((part: Element): string => (part.textContent ?? '').replace(/\s+/g, ' ').trim())
+        .join(' '),
+    );
+  }
 });

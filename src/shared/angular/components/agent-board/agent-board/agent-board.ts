@@ -12,7 +12,14 @@ import { Button } from '@shared/angular/components/forms/button/button';
 import { Chip } from '@shared/angular/components/chip/chip';
 import { PanelToolbar } from '@shared/angular/components/panel-toolbar/panel-toolbar';
 import { Icon } from '@shared/angular/icons/icon';
-import { Board, BoardCard, BoardColumn } from '@shared/angular/services/agent-board/agent-board';
+import {
+  Board,
+  BOARD_STAGE_TITLES,
+  BoardCard,
+  BoardColumn,
+  BoardStage,
+} from '@shared/angular/services/agent-board/agent-board';
+import { BoardStandup, buildStandup } from '@shared/angular/services/agent-board/standup';
 import { AgentBoardCard } from '../agent-board-card/agent-board-card';
 
 /**
@@ -33,7 +40,8 @@ interface DrawnColumn {
 /**
  * The full agent work board (#1680): a column for each of a team's columns, holding the cards of the
  * stages it groups, beneath a toolbar saying where the board is kept, how many agents are at work, and
- * how many cards wait on the user — which narrows the board to them.
+ * how many cards wait on the user — which narrows the board to them. Its Standup button (#1693) shows,
+ * in place of the columns, what moved since yesterday, what is being worked today, and what is blocked.
  */
 @Component({
   selector: 'app-agent-board',
@@ -52,6 +60,28 @@ export class AgentBoard {
    * Gets the board.
    */
   public readonly board: InputSignal<Board> = input.required<Board>();
+
+  /**
+   * Gets the clock the standup's "yesterday" is counted back from; a test fixes it.
+   */
+  public readonly clock: InputSignal<() => number> = input<() => number>(Date.now);
+
+  /**
+   * Gets the name each stage is shown by, exposed for the template.
+   */
+  protected readonly stageTitles: Readonly<Record<BoardStage, string>> = BOARD_STAGE_TITLES;
+
+  /**
+   * Holds whether the board shows its standup summary in place of its columns.
+   */
+  protected readonly standupShown: WritableSignal<boolean> = signal<boolean>(false);
+
+  /**
+   * Gets the standup summary, read as the board now stands.
+   */
+  protected readonly standup: Signal<BoardStandup> = computed((): BoardStandup =>
+    buildStandup(this.board(), this.clock()()),
+  );
 
   /**
    * Holds whether the board shows only the cards waiting on the user.
@@ -88,6 +118,22 @@ export class AgentBoard {
         ),
       })),
   );
+
+  /**
+   * Reads the issues a card waits on.
+   * @param card The card.
+   * @returns Returns them as they are read: `#4, #7`.
+   */
+  protected blockersOf(card: BoardCard): string {
+    return (card.blockedBy ?? []).map((issue: number): string => `#${issue}`).join(', ');
+  }
+
+  /**
+   * Shows the standup summary, or the columns again.
+   */
+  protected toggleStandup(): void {
+    this.standupShown.update((shown: boolean): boolean => !shown);
+  }
 
   /**
    * Shows only the cards waiting on the user, or every card again.

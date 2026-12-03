@@ -42,9 +42,10 @@ const CHECK_LABELS: Readonly<Record<BoardChecks, string>> = {
 
 /**
  * One card on an agent work board's columns (#1680). Collapsed, every card is the same height: the issue,
- * and a line saying what is going on — what it waits on the user for, else who is working it and what
- * they last said — with its pull request. A chevron expands it to the rest: the whole title, its labels,
- * the whole note, its branch and its pull request's checks. A card waiting on the user is yellow.
+ * and a line saying what is going on — what it waits on the user for, else the issues it waits on, else
+ * who is working it and what they last said — with its pull request. A chevron expands it to the rest:
+ * the whole title, its labels, the whole note, its branch and its pull request's checks. A card waiting
+ * on the user is yellow; one waiting on other issues (#1693) looks inactive.
  */
 @Component({
   selector: 'app-agent-board-card',
@@ -56,6 +57,7 @@ const CHECK_LABELS: Readonly<Record<BoardChecks, string>> = {
     role: 'article',
     '[attr.aria-label]': "'#' + card().issue + ' ' + card().title",
     '[class.board-card--needs-you]': 'card().needsYou !== undefined',
+    '[class.board-card--blocked]': 'card().blockedBy !== undefined',
   },
 })
 export class AgentBoardCard {
@@ -100,6 +102,13 @@ export class AgentBoardCard {
     const checks: BoardChecks | undefined = this.card().pullRequest?.checks;
     return checks === undefined ? '' : CHECK_LABELS[checks];
   });
+
+  /**
+   * Gets the issues the card waits on, as they are read: `#4, #7`; empty when it waits on none.
+   */
+  protected readonly blockers: Signal<string> = computed((): string =>
+    (this.card().blockedBy ?? []).map((issue: number): string => `#${issue}`).join(', '),
+  );
 
   /**
    * Holds whether the card shows everything rather than its summary.

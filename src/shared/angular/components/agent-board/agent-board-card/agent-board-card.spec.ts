@@ -103,4 +103,27 @@ describe('AgentBoardCard', () => {
 
     expect(element.querySelector('.board-card__stage')?.textContent?.trim()).toBe('In Progress');
   });
+
+  it('blocked_saysWhatItWaitsOn_collapsedAndExpanded_andLooksInactive', () => {
+    const element: HTMLElement = draw({ ...WAITING, needsYou: undefined, blockedBy: [4, 7] });
+
+    expect(element.classList.contains('board-card--blocked')).toBe(true);
+    expect(element.querySelector('.board-card__summary')?.textContent).toContain(
+      'Blocked: waiting on #4, #7',
+    );
+
+    toggle(element);
+    expect(element.querySelector('.board-card__blocked')?.textContent).toContain(
+      'Blocked: waiting on #4, #7',
+    );
+  });
+
+  it('blocked_andWaitingOnTheUser_saysWhatTheUserIsNeededFor_first', () => {
+    const element: HTMLElement = draw({ ...WAITING, blockedBy: [4] });
+
+    expect(element.querySelector('.board-card__summary')?.textContent).toContain(
+      'Asks to run a command.',
+    );
+    expect(element.querySelector('.board-card__summary')?.textContent).not.toContain('Blocked');
+  });
 });

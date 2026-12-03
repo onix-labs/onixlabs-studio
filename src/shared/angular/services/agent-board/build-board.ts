@@ -178,6 +178,7 @@ function cardOf(
     labels: (issue?.labels ?? []).map(labelOf),
     stage,
     updated: ageOf(moved, now),
+    ...(moved > 0 ? { movedAt: moved } : {}),
     ...(entry === undefined || finished
       ? {}
       : {

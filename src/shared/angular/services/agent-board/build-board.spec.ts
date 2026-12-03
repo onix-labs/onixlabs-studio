@@ -97,6 +97,7 @@ describe('buildBoard (#1683)', () => {
       ],
       stage: 'open',
       updated: '2h',
+      movedAt: Date.parse('2026-12-02T10:00:00Z'),
     });
   });
 
