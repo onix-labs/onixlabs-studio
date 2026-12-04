@@ -6,6 +6,8 @@ import {
   ApiGraphql,
   ApiRequest,
   ApiSavedMessage,
+  HTTP_METHODS,
+  HttpMethod,
   MAX_REDIRECT_LIMIT,
   MIN_REDIRECT_LIMIT,
 } from './api-client-types';
@@ -75,6 +77,20 @@ function migrateMessages(value: unknown): readonly ApiSavedMessage[] | undefined
 }
 
 /**
+ * Reads a request's method. A method that is not one the API Explorer sends — and a collection file
+ * can say anything, `GET $(…)` included, which would end up in a command pasted into a terminal — is
+ * read as GET, the request that changes nothing, which the user sees in the method picker. The rest
+ * of the file still opens: refusing all of it for one bad field would lose the user's work.
+ * @param request The request as read.
+ * @returns Returns the method.
+ */
+function migrateMethod(request: ApiRequest): HttpMethod {
+  const written: unknown = request.method;
+  const method: string = typeof written === 'string' ? written.trim().toUpperCase() : '';
+  return (HTTP_METHODS as readonly string[]).includes(method) ? (method as HttpMethod) : 'GET';
+}
+
+/**
  * Reads a request, dropping a certificate check, redirect limit or HTTP/2 switch that is not one, and
  * a GraphQL operation or saved messages that are malformed. A kind is kept whenever it is text, even
  * one this build doesn't know, so a request from a newer build survives being opened and saved here.
@@ -92,6 +108,7 @@ function migrateRequest(request: ApiRequest): ApiRequest {
   const saved: readonly ApiSavedMessage[] | undefined = migrateMessages(messages);
   return {
     ...rest,
+    method: migrateMethod(request),
     // Read as text rather than as a kind this build knows: a newer build's must be kept as it is.
     ...(typeof kind === 'string' && (kind as string) !== '' ? { kind } : {}),
     ...(operation === undefined ? {} : { graphql: operation }),

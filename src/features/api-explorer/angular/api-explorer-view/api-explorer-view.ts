@@ -79,6 +79,8 @@ import { ApiRequestOpener } from '../api-request-opener/api-request-opener';
 import { ApiWorkspace } from '../api-workspace/api-workspace';
 import { ApiTls } from '../api-tls/api-tls';
 import { ApiTlsDialogs } from '../api-tls-dialogs/api-tls-dialogs';
+import { ApiConversions } from '../api-conversions/api-conversions';
+import { ApiConversionDialogs } from '../api-conversion-dialogs/api-conversion-dialogs';
 
 /**
  * An API Explorer tab's services, its agent and its dock, which a move to another window keeps. (#1587)
@@ -100,6 +102,8 @@ export const API_EXPLORER_TAB_SCOPE: TabScopedProviders = tabScopedProviders(():
   // The TLS dialogs: a collection's certificates, and the passphrase a send finds missing.
   ApiTls,
   ApiRequestOpener,
+  // cURL import and export, and code generation (#1666).
+  ApiConversions,
   // The explorer's one Find & Replace, which answers ⌘F in any request's bodies.
   ApiFind,
   { provide: FIND_HOST, useExisting: ApiFind },
@@ -152,6 +156,7 @@ export const API_EXPLORER_TAB_SCOPE: TabScopedProviders = tabScopedProviders(():
     Dropdown,
     TextField,
     ApiTlsDialogs,
+    ApiConversionDialogs,
   ],
   templateUrl: './api-explorer-view.html',
   styleUrl: './api-explorer-view.scss',
@@ -258,6 +263,11 @@ export class ApiExplorerView implements OnInit, OnDestroy, ApiExplorerCommandHan
    * more-actions menu.
    */
   protected readonly prompts: ApiPrompts = inject(ApiPrompts);
+
+  /**
+   * Holds the cURL import and code generation, whose Import cURL dialog the ribbon raises.
+   */
+  private readonly conversions: ApiConversions = inject(ApiConversions);
 
   /**
    * Gets the variable syntax shown in the new-environment dialog, written out rather than
@@ -522,6 +532,13 @@ export class ApiExplorerView implements OnInit, OnDestroy, ApiExplorerCommandHan
    */
   public newEnvironment(): void {
     this.prompts.promptEnvironment();
+  }
+
+  /**
+   * Opens the dialog that imports a cURL command as a new request.
+   */
+  public importCurl(): void {
+    this.conversions.promptImport();
   }
 
   /**

@@ -61,6 +61,7 @@ import { ApiSocketLog } from './api-socket-log/api-socket-log';
 import { ApiRequestOpener } from '../../api-request-opener/api-request-opener';
 import { ApiWorkspace } from '../../api-workspace/api-workspace';
 import { ApiTls } from '../../api-tls/api-tls';
+import { ApiConversions } from '../../api-conversions/api-conversions';
 import { diagnosticsForBody } from './api-body-diagnostics';
 import { languageForBodyKind, languageForContentType } from './api-body-language';
 import { indentJson } from './indent-json';
@@ -226,6 +227,11 @@ export class ApiRequestPanel {
    * Holds the explorer's Find, which searches this request's bodies while it is in front.
    */
   private readonly find: ApiFind = inject(ApiFind);
+
+  /**
+   * Holds the conversions, which turn a cURL command pasted into the URL field into the request.
+   */
+  private readonly conversions: ApiConversions = inject(ApiConversions);
 
   /**
    * Gets the fraction of the panel the response pane opens at, until the user drags the divider.
@@ -710,6 +716,18 @@ export class ApiRequestPanel {
     const request: ApiRequest | undefined = this.request();
     if (request !== undefined) {
       this.update({ graphql: { ...(request.graphql ?? EMPTY_GRAPHQL), variables } });
+    }
+  }
+
+  /**
+   * Turns a cURL command pasted into the URL field into the request, rather than pasting it as the
+   * address. Anything else pastes as it would.
+   * @param event The paste.
+   */
+  protected onUrlPaste(event: ClipboardEvent): void {
+    const text: string = event.clipboardData?.getData('text/plain') ?? '';
+    if (this.conversions.pasteInto(this.panel().id, text)) {
+      event.preventDefault();
     }
   }
 

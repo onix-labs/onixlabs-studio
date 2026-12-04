@@ -3,7 +3,9 @@ import { AiRuntime } from '@shared/angular/services/ai-runtime/ai-runtime';
 import { Log } from '@shared/angular/services/log/log';
 import {
   CREATE_API_REQUEST,
+  IMPORT_API_CURL,
   LIST_API_REQUESTS,
+  SCRIPT_API_REQUEST,
   SEND_API_REQUEST,
   SET_API_VARIABLE,
   UPDATE_API_REQUEST,
@@ -22,6 +24,7 @@ import {
   HttpMethod,
   HttpOutcome,
 } from '@shared/api/api-client-types';
+import { ApiConversions, ImportedRequest } from '../api-conversions/api-conversions';
 import { ApiRequestOpener } from '../api-request-opener/api-request-opener';
 import { ApiWorkspace, newField } from '../api-workspace/api-workspace';
 
@@ -80,6 +83,31 @@ interface WriteResult {
    * Gets the name of the environment a variable was set in.
    */
   readonly environment?: string;
+
+  /**
+   * Gets what an imported cURL command had that was not used, as written.
+   */
+  readonly ignored?: readonly string[];
+}
+
+/**
+ * The result of the code capability.
+ */
+interface ScriptResult {
+  /**
+   * Gets whether code was written.
+   */
+  readonly ok: boolean;
+
+  /**
+   * Gets why no code was written, when none was.
+   */
+  readonly error?: string;
+
+  /**
+   * Gets the code.
+   */
+  readonly code?: string;
 }
 
 /**
@@ -170,6 +198,11 @@ export class ApiAgentCapabilities {
   private readonly opener: ApiRequestOpener = inject(ApiRequestOpener);
 
   /**
+   * Holds the conversions between requests and code, the same ones the user's paste and menus use.
+   */
+  private readonly conversions: ApiConversions = inject(ApiConversions);
+
+  /**
    * Holds the structured logger.
    */
   private readonly log: Log = inject(Log);
@@ -193,6 +226,12 @@ export class ApiAgentCapabilities {
       ),
       this.runtime.registerCapability(SET_API_VARIABLE, (input: unknown): WriteResult =>
         this.setVariable(input),
+      ),
+      this.runtime.registerCapability(IMPORT_API_CURL, (input: unknown): WriteResult =>
+        this.importCurl(input),
+      ),
+      this.runtime.registerCapability(SCRIPT_API_REQUEST, (input: unknown): ScriptResult =>
+        this.script(input),
       ),
     ];
     inject(DestroyRef).onDestroy((): void => {
@@ -402,6 +441,52 @@ export class ApiAgentCapabilities {
     this.workspace.setVariables(active.id, variables);
     this.log.info('api-explorer.agent', 'Agent set an environment variable', { name });
     return { ok: true, environment: active.name };
+  }
+
+  /**
+   * Saves a cURL command as a request and opens it.
+   * @param input The tool's arguments.
+   * @returns Returns the {@link WriteResult}, with what the command had that was not used.
+   */
+  private importCurl(input: unknown): WriteResult {
+    const args: Record<string, unknown> = (input ?? {}) as Record<string, unknown>;
+    const named: string = this.text(args['collection']).trim();
+    try {
+      const imported: ImportedRequest = this.conversions.importCommand(
+        this.text(args['command']),
+        named === '' ? undefined : this.resolveCollection(named).id,
+      );
+      this.opener.open(imported.request.id);
+      this.log.info('api-explorer.agent', 'Agent imported a cURL command', {
+        id: imported.request.id,
+      });
+      return {
+        ok: true,
+        id: imported.request.id,
+        name: imported.request.name,
+        ignored: imported.ignored,
+      };
+    } catch (error: unknown) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  /**
+   * Writes a saved request as code, its `{{variables}}` always kept as written and the credentials
+   * in it written as placeholders: the result goes to the model's provider.
+   * @param input The tool's arguments.
+   * @returns Returns the {@link ScriptResult}.
+   */
+  private script(input: unknown): ScriptResult {
+    const args: Record<string, unknown> = (input ?? {}) as Record<string, unknown>;
+    const id: string = this.text(args['id']);
+    if (this.workspace.request(id) === undefined) {
+      return { ok: false, error: `No saved request has the id ${id}.` };
+    }
+    const code: string | undefined = this.conversions.codeForAgent(id, this.text(args['language']));
+    return code === undefined
+      ? { ok: false, error: `Code can't be written in ${this.text(args['language'])}.` }
+      : { ok: true, code };
   }
 
   /**
