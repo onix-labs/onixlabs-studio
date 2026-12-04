@@ -8,6 +8,12 @@ import type {
   WebContents,
 } from 'electron';
 import type { ApiImportOutcome } from '@shared/api/api-import-types';
+import type {
+  ApiOAuth2Outcome,
+  ApiOAuth2Status,
+  ResolvedOAuth2,
+  ResolvedSigning,
+} from '@shared/api/api-auth-types';
 import { showOpenDialog } from '../../dialog-parent';
 import { importFile } from './import/api-import';
 import {
@@ -56,6 +62,9 @@ import {
 } from './api-client-transport';
 import { UpdateBatcher } from './api-client-batcher';
 import { acceptFor, WebSocketSession, webSocketKey } from './api-client-websocket';
+import { ApiOAuth2Tokens, isAllowedEndpoint } from './auth/oauth2-tokens';
+import { connectionOf, sendSigned, SigningServices } from './auth/signed-send';
+import { sanitizeSigning } from './auth/signing-payload';
 
 /**
  * The file in the profile the encrypted passphrases are kept in.
@@ -275,6 +284,103 @@ const MAX_BODY_BYTES: number = 32 * 1024 * 1024;
 const BODYLESS_METHODS: ReadonlySet<string> = new Set<string>(['GET', 'HEAD']);
 
 /**
+ * Reads the OAuth 2.0 auth a renderer named, for a question about its token.
+ * @param value The auth as sent.
+ * @returns Returns the auth.
+ * @throws {@link Error} When it is not an OAuth 2.0 auth.
+ */
+function oauth2Of(value: unknown): ResolvedOAuth2 {
+  const signing: ResolvedSigning | undefined = sanitizeSigning(value);
+  if (signing?.kind !== 'oauth2') {
+    throw new Error('Not an OAuth 2.0 auth');
+  }
+  return signing;
+}
+
+/**
+ * Opens an OAuth 2.0 authorisation address in the system browser: only an `https://` one, or
+ * `http://` on this machine for a server under development, so a document can't have Studio open a
+ * `file:` or an application's own scheme.
+ * @param url The address.
+ * @returns Returns a promise resolving once the browser was asked to open it.
+ * @throws {@link Error} When the address is not one that may be opened.
+ */
+async function openInSystemBrowser(url: string): Promise<void> {
+  if (!isAllowedEndpoint(url)) {
+    throw new Error('Studio opens only an https:// authorisation URL in the browser.');
+  }
+  const { shell } = await import('electron');
+  await shell.openExternal(url);
+}
+
+/**
+ * Masks an OAuth 2.0 access token wherever a response repeats it — its body and its headers — as it
+ * was sent and URL-encoded, the forms a server echoing a request writes it in.
+ * @param response The response.
+ * @param token The token.
+ * @returns Returns the response with the token masked.
+ */
+export function withoutToken(response: HttpResponse, token: string): HttpResponse {
+  const forms: readonly string[] = [...new Set<string>([token, encodeURIComponent(token)])];
+  const mask: (text: string) => string = (text: string): string =>
+    forms.reduce((masked: string, form: string): string => masked.split(form).join('••••'), text);
+  return {
+    ...response,
+    body: mask(response.body),
+    headers: Object.fromEntries(
+      Object.entries(response.headers).map(([name, value]: [string, string]): [string, string] => [
+        name,
+        mask(value),
+      ]),
+    ),
+  };
+}
+
+/**
+ * Defines the signing a request goes with, read from what the renderer sent, and the OAuth 2.0 token
+ * already got for it.
+ */
+interface PreparedSigning {
+  /**
+   * Gets the signing, or undefined for none.
+   */
+  readonly signing: ResolvedSigning | undefined;
+
+  /**
+   * Gets the OAuth 2.0 access token got for it, or undefined for another scheme or none.
+   */
+  readonly token: string | undefined;
+}
+
+/**
+ * What a WebSocket is refused with when its auth signs each request: the handshake would need a
+ * second request (Digest) or a signature over it (AWS, OAuth 1.0a), which the upgrade doesn't take.
+ */
+const SOCKET_SIGNING_REFUSED: string =
+  "A WebSocket can't be opened with Digest, AWS Signature or OAuth 1.0 auth. Use OAuth 2.0, a bearer token, Basic or an API key, or no auth.";
+
+/**
+ * Defines what the OAuth 2.0 flows and the signatures are made with, besides the transport; each
+ * the real thing by default.
+ */
+export interface ApiAuthServices {
+  /**
+   * Opens an authorisation address in the system browser.
+   */
+  readonly openBrowser?: (url: string) => Promise<void>;
+
+  /**
+   * Gets the time, in epoch milliseconds.
+   */
+  readonly now?: () => number;
+
+  /**
+   * Makes a nonce.
+   */
+  readonly nonce?: () => string;
+}
+
+/**
  * The scheme a WebSocket's opening handshake goes by, by the scheme of its address: it is an HTTP
  * request, so the transport's certificate checks and proxies apply to it unchanged.
  */
@@ -456,6 +562,16 @@ export class ApiClientContribution implements MainContribution {
   private readonly runScript: ScriptRunner;
 
   /**
+   * Holds the OAuth 2.0 tokens got this session, in memory only.
+   */
+  private readonly tokens: ApiOAuth2Tokens;
+
+  /**
+   * Holds the clock and the nonces signatures are made with.
+   */
+  private readonly signingServices: ApiAuthServices;
+
+  /**
    * Initializes a new instance of the {@link ApiClientContribution} class.
    * @param transport Sends a request and reads its response; by default Node's client, reading
    * certificate files from disk and their passphrases from {@link passphrases}, and proxy passwords
@@ -466,6 +582,8 @@ export class ApiClientContribution implements MainContribution {
    * @param runScript Runs a request script; by default on a worker thread in QuickJS.
    * @param secrets Keeps the API secrets; by default in the system's secure storage.
    * @param documentPaths Remembers where each document's id lives; by default in the profile.
+   * @param auth Opens the browser for OAuth 2.0 and gives signatures their time and nonces; by
+   * default the system browser, the clock and random bytes.
    */
   public constructor(
     transport?: ApiTransport,
@@ -475,7 +593,9 @@ export class ApiClientContribution implements MainContribution {
     runScript?: ScriptRunner,
     secrets?: ApiPassphrases,
     documentPaths?: ApiDocumentPaths,
+    auth: ApiAuthServices = {},
   ) {
+    this.signingServices = auth;
     this.passphrases = passphrases ?? electronSecrets(PASSPHRASE_FILE);
     this.proxyPasswords = proxyPasswords ?? electronSecrets(PROXY_PASSWORD_FILE);
     this.secretChannels = new ApiSecretChannels(
@@ -500,6 +620,11 @@ export class ApiClientContribution implements MainContribution {
           lookup: systemLookup,
         },
       );
+    this.tokens = new ApiOAuth2Tokens({
+      transport: this.transport,
+      openBrowser: auth.openBrowser ?? openInSystemBrowser,
+      ...(auth.now === undefined ? {} : { now: auth.now }),
+    });
   }
 
   /**
@@ -669,6 +794,27 @@ export class ApiClientContribution implements MainContribution {
       },
     );
 
+    context.handle(
+      ApiClientChannel.OAuth2Token,
+      (_event: IpcMainInvokeEvent, ...args: unknown[]): Promise<ApiOAuth2Outcome> =>
+        this.renewToken(args[0] as ResolvedHttpRequest, context),
+    );
+
+    context.handle(
+      ApiClientChannel.OAuth2Status,
+      (_event: IpcMainInvokeEvent, ...args: unknown[]): ApiOAuth2Status =>
+        this.tokens.status(oauth2Of(args[0])),
+    );
+
+    context.handle(
+      ApiClientChannel.OAuth2Forget,
+      (_event: IpcMainInvokeEvent, ...args: unknown[]): void => {
+        const auth: ResolvedOAuth2 = oauth2Of(args[0]);
+        this.tokens.forget(auth);
+        context.log.info('Forgot an OAuth 2.0 token', { grant: auth.grant });
+      },
+    );
+
     // The renderer sends nothing: the file is the one the user picks in main's own dialog, so a
     // renderer can't name a path for main to read.
     context.handle(
@@ -755,12 +901,7 @@ export class ApiClientContribution implements MainContribution {
   ): Promise<HttpOutcome> {
     const controller: AbortController = new AbortController();
     this.inFlight.set(request.id, controller);
-    const timeout: ReturnType<typeof setTimeout> | undefined =
-      request.timeoutMs > 0
-        ? setTimeout((): void => {
-            controller.abort(new Error(`Timed out after ${request.timeoutMs}ms`));
-          }, request.timeoutMs)
-        : undefined;
+    let timeout: ReturnType<typeof setTimeout> | undefined;
     // Stopping an event stream is how it is meant to end, not a failure: the events stay shown.
     let streamed: number = 0;
     let streaming: boolean = false;
@@ -777,8 +918,17 @@ export class ApiClientContribution implements MainContribution {
     });
     try {
       context.log.info('Opening event stream', { method: request.method, url: loggedUrl(request) });
-      const response: TransportResponse = await this.transport({
-        ...this.transportRequest(request, controller.signal),
+      const going: TransportRequest = this.transportRequest(request, controller.signal);
+      const signed: PreparedSigning = await this.prepareSigning(request, going);
+      // The timeout covers the wait for the answer to start, not signing in.
+      timeout =
+        request.timeoutMs > 0
+          ? setTimeout((): void => {
+              controller.abort(new Error(`Timed out after ${request.timeoutMs}ms`));
+            }, request.timeoutMs)
+          : undefined;
+      const opening: TransportRequest = {
+        ...going,
         stream: (head: TransportHead): ((chunk: Uint8Array) => void) | null => {
           streaming = isEventStream(head.headers['content-type']);
           batch.push({ kind: 'head', ...head, streaming });
@@ -796,7 +946,13 @@ export class ApiClientContribution implements MainContribution {
             }
           };
         },
-      });
+      };
+      const response: TransportResponse = await sendSigned(
+        this.transport,
+        opening,
+        signed.signing,
+        this.signingFor(request, signed),
+      );
       return this.toResponse(request, response, performance.now() - started, streamed);
     } catch (error: unknown) {
       const aborted: boolean = error instanceof Error && error.name === 'AbortError';
@@ -856,20 +1012,32 @@ export class ApiClientContribution implements MainContribution {
       return failure('A WebSocket address starts with ws:// or wss://');
     }
     address.protocol = scheme;
+    // OAuth 2.0's token is one header on the handshake; a scheme that signs each request isn't
+    // offered, since the handshake can't be sent twice (Digest) or signed as the upgrade goes.
+    const signing: ResolvedSigning | undefined = sanitizeSigning(request.signing);
+    if (signing !== undefined && signing.kind !== 'oauth2') {
+      return failure(SOCKET_SIGNING_REFUSED);
+    }
     const key: string = webSocketKey();
     const controller: AbortController = new AbortController();
     this.inFlight.set(request.id, controller);
-    const timeout: ReturnType<typeof setTimeout> | undefined =
-      request.timeoutMs > 0
-        ? setTimeout((): void => {
-            controller.abort(new Error(`Timed out after ${request.timeoutMs}ms`));
-          }, request.timeoutMs)
-        : undefined;
+    let timeout: ReturnType<typeof setTimeout> | undefined;
     const stopWatching: () => void = whenWindowGoes(sender, (): void => {
       controller.abort();
     });
     try {
       context.log.info('Opening WebSocket', { url: loggedUrl(request) });
+      const signed: PreparedSigning = await this.prepareSigning(
+        request,
+        this.transportRequest(request, controller.signal),
+      );
+      // The timeout covers the handshake, not signing in.
+      timeout =
+        request.timeoutMs > 0
+          ? setTimeout((): void => {
+              controller.abort(new Error(`Timed out after ${request.timeoutMs}ms`));
+            }, request.timeoutMs)
+          : undefined;
       const response: TransportResponse = await this.transport({
         ...this.transportRequest(
           {
@@ -879,7 +1047,17 @@ export class ApiClientContribution implements MainContribution {
             body: null,
             followRedirects: false,
             headers: {
-              ...withoutHandshakeHeaders(request.headers),
+              ...withoutHandshakeHeaders(
+                signed.token === undefined
+                  ? request.headers
+                  : Object.fromEntries(
+                      Object.entries(request.headers).filter(
+                        ([name]: [string, string]): boolean =>
+                          name.toLowerCase() !== 'authorization',
+                      ),
+                    ),
+              ),
+              ...(signed.token === undefined ? {} : { Authorization: `Bearer ${signed.token}` }),
               Connection: 'Upgrade',
               Upgrade: 'websocket',
               'Sec-WebSocket-Version': '13',
@@ -992,6 +1170,48 @@ export class ApiClientContribution implements MainContribution {
   }
 
   /**
+   * Reads the signing a request carries and, for OAuth 2.0, gets its token: once, before the send's
+   * timeout starts, since signing in through the browser takes longer than a request is given.
+   * @param request The resolved request.
+   * @param going What the transport is given, whose proxy and certificates a token endpoint is
+   * reached with.
+   * @returns Returns a promise resolving the signing and the token, either undefined for none.
+   */
+  private async prepareSigning(
+    request: ResolvedHttpRequest,
+    going: TransportRequest,
+  ): Promise<PreparedSigning> {
+    const signing: ResolvedSigning | undefined = sanitizeSigning(request.signing);
+    const token: string | undefined =
+      signing?.kind === 'oauth2'
+        ? await this.tokens.accessToken(
+            signing,
+            connectionOf(going, request.timeoutMs),
+            going.signal,
+          )
+        : undefined;
+    return { signing, token };
+  }
+
+  /**
+   * Gathers what {@link sendSigned} signs a request with.
+   * @param request The resolved request.
+   * @param signed Its signing, and the token already got for it.
+   * @returns Returns the services.
+   */
+  private signingFor(
+    request: ResolvedHttpRequest,
+    signed: PreparedSigning,
+  ): SigningServices & { readonly timeoutMs: number } {
+    return {
+      ...this.signingServices,
+      tokens: this.tokens,
+      timeoutMs: request.timeoutMs,
+      ...(signed.token === undefined ? {} : { token: signed.token }),
+    };
+  }
+
+  /**
    * Builds what the transport is given for a resolved request: its own settings, with the engine's
    * defaults where it says nothing, and every value bounded.
    * @param request The resolved request.
@@ -1071,25 +1291,89 @@ export class ApiClientContribution implements MainContribution {
   ): Promise<HttpOutcome> {
     const controller: AbortController = new AbortController();
     this.inFlight.set(request.id, controller);
-    // A timeout of zero is No Limit: only the user's cancel ends it.
-    const timeout: ReturnType<typeof setTimeout> | undefined =
-      request.timeoutMs > 0
-        ? setTimeout((): void => {
-            controller.abort(new Error(`Timed out after ${request.timeoutMs}ms`));
-          }, request.timeoutMs)
-        : undefined;
     const started: number = performance.now();
+    let timeout: ReturnType<typeof setTimeout> | undefined;
 
     try {
       context.log.info('Sending request', { method: request.method, url: loggedUrl(request) });
-      const response: TransportResponse = await this.transport(
-        this.transportRequest(request, controller.signal),
+      const going: TransportRequest = this.transportRequest(request, controller.signal);
+      // Before the timeout starts: signing in through the browser takes longer than a request is
+      // given, and has a limit of its own. Got once, and handed to the send.
+      const signed: PreparedSigning = await this.prepareSigning(request, going);
+      // A timeout of zero is No Limit: only the user's cancel ends it.
+      timeout =
+        request.timeoutMs > 0
+          ? setTimeout((): void => {
+              controller.abort(new Error(`Timed out after ${request.timeoutMs}ms`));
+            }, request.timeoutMs)
+          : undefined;
+      const response: TransportResponse = await sendSigned(
+        this.transport,
+        going,
+        signed.signing,
+        this.signingFor(request, signed),
       );
-      return this.toResponse(request, response, performance.now() - started);
+      const outcome: HttpResponse = this.toResponse(request, response, performance.now() - started);
+      // A send that may not get a token is the agent's: a server that echoes the request would
+      // otherwise hand it the token, which the renderer never had and so can't mask.
+      return signed.signing?.kind === 'oauth2' &&
+        !signed.signing.acquire &&
+        signed.token !== undefined
+        ? withoutToken(outcome, signed.token)
+        : outcome;
     } catch (error: unknown) {
       return this.toFailure(request, error, performance.now() - started, context);
     } finally {
       clearTimeout(timeout);
+      this.inFlight.delete(request.id);
+    }
+  }
+
+  /**
+   * Gets a new OAuth 2.0 token for a request's auth, whatever is kept: the Get New Token button. The
+   * token endpoint is reached as the request would be, through its proxy and with its certificates.
+   * It can be cancelled by the request's id, as a send can.
+   * @param request The request, its signing OAuth 2.0.
+   * @param context The contribution context, for logging.
+   * @returns Returns a promise resolving the new token's status, or why there is none.
+   * @throws {@link Error} When the request carries no OAuth 2.0 auth.
+   */
+  private async renewToken(
+    request: ResolvedHttpRequest,
+    context: ContributionContext,
+  ): Promise<ApiOAuth2Outcome> {
+    const signing: ResolvedSigning | undefined = sanitizeSigning(request.signing);
+    if (signing?.kind !== 'oauth2' || typeof request.id !== 'string') {
+      throw new Error('Not an OAuth 2.0 request');
+    }
+    if (this.inFlight.has(request.id)) {
+      // The send under way is cancelled by this id: taking it over would leave that send uncancellable.
+      return {
+        ok: false,
+        message:
+          'This request is being sent, and gets a token if it needs one. Try again once it is done.',
+      };
+    }
+    const controller: AbortController = new AbortController();
+    this.inFlight.set(request.id, controller);
+    try {
+      const going: TransportRequest = this.transportRequest(request, controller.signal);
+      const status: ApiOAuth2Status = await this.tokens.renew(
+        { ...signing, acquire: true },
+        connectionOf(going, request.timeoutMs),
+        controller.signal,
+      );
+      // The grant and where the token came from; never the token, nor the code it was got with.
+      context.log.info('Got an OAuth 2.0 token', {
+        grant: signing.grant,
+        tokenUrl: signing.tokenUrl,
+      });
+      return { ok: true, status };
+    } catch (error: unknown) {
+      const message: string = this.describe(error);
+      context.log.warn('No OAuth 2.0 token', { grant: signing.grant, message });
+      return { ok: false, message };
+    } finally {
       this.inFlight.delete(request.id);
     }
   }

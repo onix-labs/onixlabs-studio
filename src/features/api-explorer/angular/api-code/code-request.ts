@@ -111,6 +111,16 @@ export interface CodeOptions {
 const VARIABLE: RegExp = /\{\{\s*([\w.-]+)\s*\}\}/g;
 
 /**
+ * What stands in generated code for the `Authorization` header of each scheme Studio signs as the
+ * request goes: the signature covers the moment and the bytes of one send, so none can be written.
+ */
+const SIGNED_PLACEHOLDERS: Readonly<Record<'digest' | 'aws-sigv4' | 'oauth1', string>> = {
+  digest: '{{digest_authorization}}',
+  'aws-sigv4': '{{aws_sigv4_authorization}}',
+  oauth1: '{{oauth1_authorization}}',
+};
+
+/**
  * The content type of each text body kind, when the request sets none.
  */
 const CONTENT_TYPES: Readonly<Record<string, string>> = {
@@ -281,6 +291,16 @@ class CodeResolver {
         }
         return undefined;
       }
+      // A token Studio keeps, and signatures Studio makes as each request goes, can't be written
+      // into code: a placeholder stands where they go, for whoever runs the code to fill in.
+      case 'oauth2':
+        headers.push({ name: 'Authorization', value: 'Bearer {{oauth2_access_token}}' });
+        return undefined;
+      case 'digest':
+      case 'aws-sigv4':
+      case 'oauth1':
+        headers.push({ name: 'Authorization', value: SIGNED_PLACEHOLDERS[auth.kind] });
+        return undefined;
       // The caller hands over the auth a request inherits, so `inherit` here has nothing above it.
       case 'none':
       case 'inherit':

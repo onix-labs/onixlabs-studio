@@ -72,6 +72,14 @@ export function authKindText(auth: HttpAuth): string {
       return $localize`:Auth choice for HTTP Basic authentication:Basic`;
     case 'api-key':
       return $localize`:Auth choice for an API key:API Key`;
+    case 'oauth2':
+      return $localize`:Auth choice for OAuth 2.0:OAuth 2.0`;
+    case 'digest':
+      return $localize`:Auth choice for HTTP Digest authentication:Digest`;
+    case 'aws-sigv4':
+      return $localize`:Auth choice for AWS Signature Version 4:AWS Signature`;
+    case 'oauth1':
+      return $localize`:Auth choice for OAuth 1.0a:OAuth 1.0`;
     default:
       return $localize`:Auth choice for a request sent without credentials:No Auth`;
   }

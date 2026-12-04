@@ -170,6 +170,8 @@
                 [auth]="request.auth"
                 [inheritedFrom]="inheritedAuth().from"
                 [inheritedKind]="inheritedAuth().kind"
+                [inheritsToken]="inheritedAuth().token"
+                [tokenTarget]="{ requestId: request.id }"
                 [completer]="completer"
                 [secretKeyOf]="authSecretKey"
                 (kindChange)="setAuthKind($event)"

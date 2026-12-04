@@ -3,13 +3,16 @@
     data-testid="auth-scheme"
     [options]="options()"
     [value]="auth().kind"
-    [ariaLabel]="text.scheme"
+    [ariaLabel]="text['scheme']"
     (valueChange)="kindChange.emit($event)"
   />
 
   @switch (auth().kind) {
     @case ('inherit') {
       <p class="auth-editor__note" data-testid="auth-inherited">{{ inheritNote() }}</p>
+      @if (inheritsToken() && tokenTarget(); as target) {
+        <app-api-oauth2-token [target]="target" />
+      }
     }
     @case ('bearer') {
       <div class="auth-editor__row">
@@ -18,14 +21,14 @@
             data-testid="auth-token"
             variant="outline"
             [secretKey]="secretKeyFor('token')"
-            [ariaLabel]="text.token"
+            [ariaLabel]="text['token']"
           />
         } @else {
           <app-text-field
             data-testid="auth-token"
             [value]="field('token')"
-            [placeholder]="text.token"
-            [ariaLabel]="text.token"
+            [placeholder]="text['token']"
+            [ariaLabel]="text['token']"
             [completer]="completer()"
             (valueChange)="change('token', $event)"
           />
@@ -36,8 +39,8 @@
     @case ('basic') {
       <app-text-field
         [value]="field('username')"
-        [placeholder]="text.username"
-        [ariaLabel]="text.username"
+        [placeholder]="text['username']"
+        [ariaLabel]="text['username']"
         [completer]="completer()"
         (valueChange)="change('username', $event)"
       />
@@ -47,13 +50,13 @@
             data-testid="auth-password"
             variant="outline"
             [secretKey]="secretKeyFor('password')"
-            [ariaLabel]="text.password"
+            [ariaLabel]="text['password']"
           />
         } @else {
           <app-password-field
             data-testid="auth-password"
             [value]="field('password')"
-            [placeholder]="text.password"
+            [placeholder]="text['password']"
             (valueChange)="change('password', $event)"
           />
         }
@@ -63,8 +66,8 @@
     @case ('api-key') {
       <app-text-field
         [value]="field('key')"
-        [placeholder]="text.key"
-        [ariaLabel]="text.key"
+        [placeholder]="text['key']"
+        [ariaLabel]="text['key']"
         [completer]="completer()"
         (valueChange)="change('key', $event)"
       />
@@ -74,14 +77,14 @@
             data-testid="auth-value"
             variant="outline"
             [secretKey]="secretKeyFor('value')"
-            [ariaLabel]="text.value"
+            [ariaLabel]="text['value']"
           />
         } @else {
           <app-text-field
             data-testid="auth-value"
             [value]="field('value')"
-            [placeholder]="text.value"
-            [ariaLabel]="text.value"
+            [placeholder]="text['value']"
+            [ariaLabel]="text['value']"
             [completer]="completer()"
             (valueChange)="change('value', $event)"
           />
@@ -91,9 +94,95 @@
       <app-dropdown
         [options]="apiKeyInOptions"
         [value]="field('in')"
-        [ariaLabel]="text.in"
+        [ariaLabel]="text['in']"
         (valueChange)="change('in', $event)"
       />
+    }
+    @case ('oauth2') {
+      <app-dropdown
+        data-testid="auth-grant"
+        [options]="grantOptions"
+        [value]="field('grant')"
+        [ariaLabel]="text['grant']"
+        (valueChange)="change('grant', $event)"
+      />
+    }
+    @case ('oauth1') {
+      <app-dropdown
+        data-testid="auth-signature-method"
+        [options]="signatureOptions"
+        [value]="field('signatureMethod')"
+        [ariaLabel]="text['signatureMethod']"
+        (valueChange)="change('signatureMethod', $event)"
+      />
+    }
+  }
+
+  <!-- The schemes the main process applies draw their text fields from one list, which says which
+       are secret: a secret field is typed into a password field, and may be kept in the keychain. -->
+  @for (spec of listedFields(); track spec.key) {
+    @if (spec.secret) {
+      <div class="auth-editor__row">
+        @if (isSecret(spec.key)) {
+          <app-api-secret-field
+            [attr.data-testid]="'auth-' + spec.key"
+            variant="outline"
+            [secretKey]="secretKeyFor(spec.key)"
+            [ariaLabel]="fieldLabel(spec)"
+          />
+        } @else {
+          <app-password-field
+            [attr.data-testid]="'auth-' + spec.key"
+            [value]="field(spec.key)"
+            [placeholder]="fieldLabel(spec)"
+            (valueChange)="change(spec.key, $event)"
+          />
+        }
+        <ng-container *ngTemplateOutlet="secretToggle; context: { $implicit: spec.key }" />
+      </div>
+    } @else {
+      <app-text-field
+        [attr.data-testid]="'auth-' + spec.key"
+        [value]="field(spec.key)"
+        [placeholder]="fieldLabel(spec)"
+        [ariaLabel]="fieldLabel(spec)"
+        [completer]="completer()"
+        (valueChange)="change(spec.key, $event)"
+      />
+    }
+  }
+
+  @switch (auth().kind) {
+    @case ('oauth2') {
+      @if (field('grant') === 'authorization-code') {
+        <!-- The label wraps the checkbox's projected native input, associating them at runtime; the
+             lint rule cannot see through the component boundary to verify this statically. -->
+        <!-- eslint-disable-next-line @angular-eslint/template/label-has-associated-control -->
+        <label class="auth-editor__check">
+          <app-checkbox [checked]="flag('pkce')" (checkedChange)="change('pkce', $event)" />
+          <span>{{ text['pkce'] }}</span>
+        </label>
+      }
+      <app-dropdown
+        data-testid="auth-client-auth"
+        [options]="clientAuthOptions"
+        [value]="field('clientAuth')"
+        [ariaLabel]="text['clientAuth']"
+        (valueChange)="change('clientAuth', $event)"
+      />
+      @if (tokenTarget(); as target) {
+        <app-api-oauth2-token [target]="target" />
+      }
+    }
+    @case ('aws-sigv4') {
+      <!-- eslint-disable-next-line @angular-eslint/template/label-has-associated-control -->
+      <label class="auth-editor__check">
+        <app-checkbox
+          [checked]="flag('unsignedPayload')"
+          (checkedChange)="change('unsignedPayload', $event)"
+        />
+        <span>{{ text['unsignedPayload'] }}</span>
+      </label>
     }
   }
 </div>
@@ -108,8 +197,8 @@
       [attr.data-testid]="'auth-secret-' + field"
       [icon]="isSecret(field) ? Icon.SECRET : Icon.NOT_SECRET"
       [pressed]="isSecret(field)"
-      [ariaLabel]="isSecret(field) ? text.unmark : text.mark"
-      [tooltip]="isSecret(field) ? text.unmark : text.mark"
+      [ariaLabel]="isSecret(field) ? text['unmark'] : text['mark']"
+      [tooltip]="isSecret(field) ? text['unmark'] : text['mark']"
       (click)="secretChange.emit({ field: field, secret: !isSecret(field) })"
     />
   }

@@ -1,6 +1,6 @@
 import {
   API_DOCUMENT_KIND,
-  API_DOCUMENT_VERSION,
+  apiDocumentVersion,
   ApiDocument,
   ApiEnvironment,
   ApiFolder,
@@ -14,6 +14,12 @@ import {
   MAX_REDIRECT_LIMIT,
   MIN_REDIRECT_LIMIT,
 } from './api-client-types';
+import {
+  OAUTH1_SIGNATURE_METHODS,
+  OAUTH2_GRANTS,
+  type OAuth1SignatureMethod,
+  type OAuth2Grant,
+} from './api-auth-types';
 import { sanitizeCollectionProxy } from './api-proxy';
 import { AUTH_SECRET_FIELDS, fillAuthSecrets, isDocumentId } from './api-secrets';
 import { ApiAssertion, sanitizeAssertions, sanitizeScript } from './api-scripts';
@@ -107,8 +113,22 @@ function optionalFields<K extends string>(
  * @returns Returns an object holding the auth, or an empty object.
  */
 function optionalAuth(value: unknown): { readonly auth?: HttpAuth } {
-  const auth: HttpAuth | undefined = sanitizeAuth(value);
+  const auth: HttpAuth | undefined = sanitizeAuth(value) ?? unknownAuth(value);
   return auth === undefined ? {} : { auth };
+}
+
+/**
+ * Keeps an auth of a scheme this build doesn't know — a newer build's — whole, so saving here doesn't
+ * lose it, as a request's is kept. It is never sent: an auth this build can't apply is sent as none.
+ * @param value The auth as read.
+ * @returns Returns it, or undefined when it isn't an object naming a scheme.
+ */
+function unknownAuth(value: unknown): HttpAuth | undefined {
+  return typeof value === 'object' &&
+    value !== null &&
+    typeof (value as Record<string, unknown>)['kind'] === 'string'
+    ? (value as HttpAuth)
+    : undefined;
 }
 
 /**
@@ -203,6 +223,65 @@ function knownAuth(auth: Readonly<Record<string, unknown>>): HttpAuth | undefine
         in: auth['in'] === 'query' ? 'query' : 'header',
       };
     default:
+      return sanitizeSigningAuth(auth, text);
+  }
+}
+
+/**
+ * Cleans an auth of one of the schemes the main process applies (#1668): every text field text, and
+ * every choice one this build offers.
+ * @param auth The auth as read.
+ * @param text Reads a text field, or an empty string when it isn't text.
+ * @returns Returns the auth, or undefined when it is not one of those schemes.
+ */
+function sanitizeSigningAuth(
+  auth: Readonly<Record<string, unknown>>,
+  text: (key: string) => string,
+): HttpAuth | undefined {
+  switch (auth['kind']) {
+    case 'oauth2':
+      return {
+        kind: 'oauth2',
+        grant:
+          OAUTH2_GRANTS.find((grant: OAuth2Grant): boolean => grant === auth['grant']) ??
+          'client-credentials',
+        authUrl: text('authUrl'),
+        tokenUrl: text('tokenUrl'),
+        clientId: text('clientId'),
+        clientSecret: text('clientSecret'),
+        scope: text('scope'),
+        username: text('username'),
+        password: text('password'),
+        // PKCE unless the file says plainly not: it costs a public client nothing.
+        pkce: auth['pkce'] !== false,
+        clientAuth: auth['clientAuth'] === 'body' ? 'body' : 'basic',
+      };
+    case 'digest':
+      return { kind: 'digest', username: text('username'), password: text('password') };
+    case 'aws-sigv4':
+      return {
+        kind: 'aws-sigv4',
+        accessKeyId: text('accessKeyId'),
+        secretAccessKey: text('secretAccessKey'),
+        sessionToken: text('sessionToken'),
+        region: text('region'),
+        service: text('service'),
+        unsignedPayload: auth['unsignedPayload'] === true,
+      };
+    case 'oauth1':
+      return {
+        kind: 'oauth1',
+        signatureMethod:
+          OAUTH1_SIGNATURE_METHODS.find(
+            (method: OAuth1SignatureMethod): boolean => method === auth['signatureMethod'],
+          ) ?? 'HMAC-SHA1',
+        consumerKey: text('consumerKey'),
+        consumerSecret: text('consumerSecret'),
+        token: text('token'),
+        tokenSecret: text('tokenSecret'),
+        realm: text('realm'),
+      };
+    default:
       return undefined;
   }
 }
@@ -239,7 +318,8 @@ function migrateMethod(request: ApiRequest): HttpMethod {
 /**
  * Reads a request, dropping a certificate check, redirect limit, HTTP/2 switch, variable list,
  * assertion list or script that is not one, a method that is not one, and a GraphQL operation or
- * saved messages that are malformed. A kind is kept whenever it is text, even one this build doesn't
+ * saved messages that are malformed, and cleaning its auth. A kind is kept whenever it is text, even
+ * one this build doesn't
  * know, so a request from a newer build survives being opened and saved here.
  * @param request The request as read.
  * @returns Returns the request.
@@ -269,6 +349,12 @@ function migrateRequest(request: ApiRequest): ApiRequest {
   return {
     ...rest,
     method: migrateMethod(request),
+    // A scheme this build knows is cleaned; one from a newer build is kept as it is, so saving here
+    // doesn't lose it.
+    // A scheme from a newer build loses only the secret marks this build can't check.
+    auth:
+      sanitizeAuth(auth) ??
+      (typeof auth === 'object' && auth !== null ? sanitizeAuthSecrets(auth) : auth),
     // Read as text rather than as a kind this build knows: a newer build's must be kept as it is.
     ...(typeof kind === 'string' && (kind as string) !== '' ? { kind } : {}),
     ...(operation === undefined ? {} : { graphql: operation }),
@@ -277,7 +363,6 @@ function migrateRequest(request: ApiRequest): ApiRequest {
     ...(limit ? { maxRedirects } : {}),
     ...(typeof allowHttp2 === 'boolean' ? { allowHttp2 } : {}),
     ...optionalFields('variables', variables),
-    auth: typeof auth === 'object' && auth !== null ? sanitizeAuthSecrets(auth) : auth,
     ...optionalTests({ assertions, preRequestScript, postResponseScript }),
   };
 }
@@ -328,14 +413,15 @@ function documentId(id: unknown): string {
  * older build does with a version 2 file. A document with no identifier of its own is given one, which
  * its secrets are kept under once it is saved.
  * @param document A document of this build's version or older, its shape already checked.
- * @returns Returns the document at {@link API_DOCUMENT_VERSION}.
+ * @returns Returns the document at the version it is written as (see {@link apiDocumentVersion}).
  */
 export function migrateApiDocument(document: ApiDocument): ApiDocument {
+  const folders: readonly ApiFolder[] = document.folders.map(migrateFolder);
   return {
     kind: API_DOCUMENT_KIND,
-    version: API_DOCUMENT_VERSION,
+    version: apiDocumentVersion(folders),
     id: documentId(document.id),
-    folders: document.folders.map(migrateFolder),
+    folders,
     requests: document.requests.map(migrateRequest),
     environments: document.environments.map(migrateEnvironment),
     activeEnvironmentId: document.activeEnvironmentId,

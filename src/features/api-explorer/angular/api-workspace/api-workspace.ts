@@ -17,7 +17,7 @@ import { SettingsStore } from '@shared/angular/services/settings-store/settings-
 import {
   API_DOCUMENT_KIND,
   API_DOCUMENT_SUFFIX,
-  API_DOCUMENT_VERSION,
+  apiDocumentVersion,
   ApiClientCertificate,
   ApiCollectionProxy,
   ApiCollectionTls,
@@ -130,9 +130,16 @@ import {
   authTexts,
   effectiveAuth,
   effectiveHeaders,
+  signingOf,
   upsertField,
   variableLayers,
 } from './api-request-scopes';
+import type {
+  ApiOAuth2Outcome,
+  ApiOAuth2Status,
+  ResolvedOAuth2,
+  ResolvedSigning,
+} from '@shared/api/api-auth-types';
 
 /**
  * How many times one send asks for a passphrase before reporting the failure: a wrong passphrase is
@@ -252,6 +259,59 @@ function withoutQueryNames(url: string, names: readonly string[]): string {
     });
   return `${url.slice(0, at)}${kept.length === 0 ? '' : `?${kept.join('&')}`}${url.slice(end)}`;
 }
+
+/**
+ * The name an OAuth 2.0 token goes by in the question before values from this computer are sent.
+ */
+const OAUTH2_TOKEN_NAME: string = $localize`:Listed among the values a request sends from this computer, for the OAuth 2.0 token it is sent with:OAuth 2.0 access token`;
+
+/**
+ * Defines where a send that may carry values from this computer goes, and what it carries.
+ */
+interface SecretsTarget {
+  /**
+   * Gets the address it goes to.
+   */
+  readonly url: string;
+
+  /**
+   * Gets who asked for it.
+   */
+  readonly origin: SendOrigin;
+
+  /**
+   * Gets whether it carries an OAuth 2.0 token.
+   */
+  readonly token?: boolean;
+
+  /**
+   * Gets whether a script someone other than the user wrote changed it, which asks whoever sends.
+   */
+  readonly steered?: boolean;
+}
+
+/**
+ * Says who may get an OAuth 2.0 token for a send: the user's sends may sign in or refresh, and the
+ * agent's only use a token the user already got (#1668), since a flow it could start would open the
+ * user's browser or send a secret to a token endpoint of a document's choosing.
+ * @param request The request as it goes.
+ * @param origin Who asked for the send.
+ * @returns Returns the request, its OAuth 2.0 told whether it may get a token.
+ */
+function withTokenAcquisition(
+  request: ResolvedHttpRequest,
+  origin: SendOrigin,
+): ResolvedHttpRequest {
+  return request.signing?.kind === 'oauth2'
+    ? { ...request, signing: { ...request.signing, acquire: origin === 'user' } }
+    : request;
+}
+
+/**
+ * Defines whose OAuth 2.0 token is meant: a request's (its own auth's, or the one it inherits), or a
+ * collection's or folder's.
+ */
+export type ApiTokenTarget = { readonly requestId: string } | { readonly folderId: string };
 
 /**
  * Defines what a send knows that a preview doesn't: the answers to its prompts and the values of the
@@ -617,6 +677,13 @@ export class ApiWorkspace {
   private fromFile: boolean = false;
 
   /**
+   * Holds what is known of the OAuth 2.0 tokens the main process keeps, by owner (see
+   * {@link tokenOwner}): never a token, only whether one is kept, its last characters and expiry.
+   */
+  private readonly tokenStatusesSignal: WritableSignal<ReadonlyMap<string, ApiOAuth2Status>> =
+    signal<ReadonlyMap<string, ApiOAuth2Status>>(new Map<string, ApiOAuth2Status>());
+
+  /**
    * Holds the requests not written by the user in this tab: created or changed by the agent,
    * imported, or pasted.
    */
@@ -850,7 +917,7 @@ export class ApiWorkspace {
   public toDocument(): ApiDocument {
     return withoutSecretValues({
       kind: API_DOCUMENT_KIND,
-      version: API_DOCUMENT_VERSION,
+      version: apiDocumentVersion(this.foldersSignal()),
       id: this.documentIdValue,
       folders: this.foldersSignal(),
       requests: this.requestsSignal(),
@@ -2458,6 +2525,12 @@ export class ApiWorkspace {
     );
 
     this.applyAuth(shape.auth, { headers, query }, sub);
+    // The auth the main process applies goes as its signing, its secret fields as the send read them.
+    const signing: ResolvedSigning | undefined = signingOf(
+      shape.auth,
+      sub,
+      this.tokenOwner(this.effectiveAuth(request).from?.id ?? request.id),
+    );
     // A GraphQL operation goes as a POST of the JSON GraphQL over HTTP expects (#1673).
     const graphql: boolean = request.kind === 'graphql';
     const body: string | null = graphql
@@ -2470,6 +2543,7 @@ export class ApiWorkspace {
       url: this.buildUrl(sub(request.url).trim(), query),
       headers,
       body,
+      ...(signing === undefined ? {} : { signing }),
       timeoutMs:
         (request.timeoutSeconds ?? this.settings.get('apiExplorer.requestTimeoutSeconds')) *
         MS_PER_SECOND,
@@ -2799,9 +2873,10 @@ export class ApiWorkspace {
       await this.allowSecrets(request, values, {
         url: sent.url,
         origin,
+        token: sent.signing?.kind === 'oauth2',
         steered: scripts.steered && !this.scripts.isOwn(request, 'pre'),
       });
-    if (!secrets.allowed) {
+    if (!secrets.allowed || !(await this.allowTokenEndpoint(request, values, sent, origin))) {
       return this.settle(id, {
         kind: 'failure',
         id,
@@ -2815,8 +2890,10 @@ export class ApiWorkspace {
     }
     this.preparing.delete(id);
     // Values allowed for this host alone don't follow a redirect to another.
-    const going: ResolvedHttpRequest =
-      secrets.carried.length === 0 ? sent : { ...sent, sameOriginRedirects: true };
+    const going: ResolvedHttpRequest = withTokenAcquisition(
+      secrets.carried.length === 0 ? sent : { ...sent, sameOriginRedirects: true },
+      origin,
+    );
     // Every form the secrets went out in — read from what was sent, not from the document, so an
     // Authorization header built from variables is known by the bytes that went.
     const forms: readonly string[] = secretForms(secretValues, going, kept);
@@ -2829,8 +2906,13 @@ export class ApiWorkspace {
       forms,
       scripts: { gate: scripts.gate, pre: scripts.pre },
     });
+    if (going.signing?.kind === 'oauth2') {
+      // A send may have got, or refreshed, a token: the Auth tab says so.
+      await this.noteTokenStatus(going.signing);
+    }
     // The agent sees what came back, not the secrets that went: a server that echoes a request
-    // (an Authorization header, a token in the address) would otherwise hand them to it.
+    // (an Authorization header, a token in the address) would otherwise hand them to it. An OAuth
+    // 2.0 token, which never reaches this side, is masked by the main process.
     return origin === 'agent' ? maskSecretValues(outcome, forms) : outcome;
   }
 
@@ -2858,17 +2940,21 @@ export class ApiWorkspace {
    *
    * Not asked of the user's own sends from a document that didn't come from a file — everything in
    * it was written in this tab — but always of the agent's, which a document's text can steer.
+   *
+   * An OAuth 2.0 token counts the same way (#1668): it was got with the user's own sign-in or
+   * secret, and the document chose where it goes.
    * @param request The request.
    * @param values The send's `.env` values.
-   * @param target Where it goes, who asked, and whether a script someone else wrote changed it.
+   * @param target Where it goes, who asked, whether a script someone else wrote changed it, and
+   * whether it carries an OAuth 2.0 token.
    * @param scope The texts that go out — the request's unless only a WebSocket message is being
-   * sent — and whether its auth goes with them.
-   * @returns Returns a promise resolving true when the send may go ahead.
+   * sent, or the auth's for its token endpoint — and whether its auth goes with them.
+   * @returns Returns a promise resolving whether the send may go ahead, and the names it carries.
    */
   private async allowSecrets(
     request: ApiRequest,
     values: ApiSendValues,
-    target: { readonly url: string; readonly origin: SendOrigin; readonly steered?: boolean },
+    target: SecretsTarget,
     scope: ApiSendScope = { texts: this.requestTexts(request), auth: true },
   ): Promise<{ readonly allowed: boolean; readonly carried: readonly string[] }> {
     const reached: readonly ApiResolvedVariable[] = reachedVariables(
@@ -2880,9 +2966,16 @@ export class ApiWorkspace {
       // A secret auth field is a value from this computer's keychain like any other: a file that
       // shares a document's id would otherwise send its token wherever the file says.
       scope.auth ? authSecretFields(this.effectiveAuth(request).auth) : [],
+      // A token got through the user's own sign-in is theirs, as a keychain secret is (#1668).
+      target.token === true ? [OAUTH2_TOKEN_NAME] : [],
     );
     const carried: readonly string[] = [
-      ...new Set<string>([...groups.dotenv, ...groups.globals, ...groups.keychain]),
+      ...new Set<string>([
+        ...groups.dotenv,
+        ...groups.globals,
+        ...groups.keychain,
+        ...(groups.tokens ?? []),
+      ]),
     ].sort();
     if (
       carried.length === 0 ||
@@ -2992,6 +3085,193 @@ export class ApiWorkspace {
    */
   public distrustVariable(name: string): void {
     this.agentVariables.add(name);
+  }
+
+  /**
+   * Makes sure the user allows an OAuth 2.0 send to carry `.env` values or global variables in its
+   * auth — a client secret, say — to its token endpoint, which may be another host than the request's.
+   * Only a user's send can reach the token endpoint; the agent's uses a kept token or none.
+   * @param request The request.
+   * @param values The send's `.env` values.
+   * @param sent The request as it goes.
+   * @param origin Who asked for the send.
+   * @returns Returns a promise resolving true when the send may go ahead.
+   */
+  private async allowTokenEndpoint(
+    request: ApiRequest,
+    values: ApiSendValues,
+    sent: ResolvedHttpRequest,
+    origin: SendOrigin,
+  ): Promise<boolean> {
+    if (sent.signing?.kind !== 'oauth2' || origin !== 'user') {
+      return true;
+    }
+    const allowed: { readonly allowed: boolean } = await this.allowSecrets(
+      request,
+      values,
+      { url: sent.signing.tokenUrl, origin },
+      { texts: authTexts(this.effectiveAuth(request).auth), auth: true },
+    );
+    return allowed.allowed;
+  }
+
+  /**
+   * Gets what is known of the OAuth 2.0 token a request or folder is sent with, or null when nothing
+   * has been asked yet or its auth isn't OAuth 2.0. Reads a signal, so a view showing it follows it.
+   * @param target The request or folder.
+   * @returns Returns the status, or null.
+   */
+  public tokenStatus(target: ApiTokenTarget): ApiOAuth2Status | null {
+    const statuses: ReadonlyMap<string, ApiOAuth2Status> = this.tokenStatusesSignal();
+    const resolved: ResolvedHttpRequest | null = this.tokenRequest(target);
+    return resolved?.signing?.kind === 'oauth2'
+      ? (statuses.get(resolved.signing.owner) ?? null)
+      : null;
+  }
+
+  /**
+   * Asks the main process what it keeps for a request's or folder's OAuth 2.0 auth. Not asked when
+   * the auth takes a `.env` value or a prompt's answer: those exist only at send time, and the
+   * status the last send or Get New Token noted stands.
+   * @param target The request or folder.
+   * @returns Returns a promise resolving once the status is noted.
+   */
+  public async refreshTokenStatus(target: ApiTokenTarget): Promise<void> {
+    const request: ApiRequest | undefined = this.tokenSubject(target);
+    const resolved: ResolvedHttpRequest | null = this.tokenRequest(target);
+    if (request === undefined || resolved?.signing?.kind !== 'oauth2') {
+      return;
+    }
+    const sources: ApiVariableSources = this.variableSources(request);
+    if (
+      authTexts(this.effectiveAuth(request).auth).some((text: string): boolean =>
+        holdsSendTimeSecret(text, sources),
+      )
+    ) {
+      return;
+    }
+    await this.noteTokenStatus(resolved.signing);
+  }
+
+  /**
+   * Gets a new OAuth 2.0 token for a request or folder: the Get New Token button. It is the user's
+   * alone — the agent has no way to it — and asks what a send would ask first: the questions of its
+   * prompts, sending values from this computer to the token endpoint, and the collection's files.
+   * @param target The request or folder.
+   * @returns Returns a promise resolving the token's status, or why there is none.
+   */
+  public async getToken(target: ApiTokenTarget): Promise<ApiOAuth2Outcome> {
+    const request: ApiRequest | undefined = this.tokenSubject(target);
+    if (request === undefined || this.effectiveAuth(request).auth.kind !== 'oauth2') {
+      return { ok: false, message: 'Not an OAuth 2.0 auth.' };
+    }
+    const values: ApiSendValues | null = await this.sendValues(request);
+    const sent: ResolvedHttpRequest | null =
+      values === null ? null : withTokenAcquisition(this.resolve(request, values), 'user');
+    if (
+      values === null ||
+      sent?.signing?.kind !== 'oauth2' ||
+      !(await this.allowTokenEndpoint(request, values, sent, 'user')) ||
+      !(await this.allowCollection(request))
+    ) {
+      return {
+        ok: false,
+        message: $localize`:Shown when Get New Token stops because a question before it was not answered or allowed:No token: what it needed wasn't allowed.`,
+      };
+    }
+    const outcome: ApiOAuth2Outcome = await this.http.oauth2Token(sent);
+    this.log.info('api-explorer.workspace', 'Asked for an OAuth 2.0 token', {
+      grant: sent.signing.grant,
+      ok: outcome.ok,
+    });
+    if (outcome.ok) {
+      this.setTokenStatus(sent.signing.owner, outcome.status);
+    }
+    return outcome;
+  }
+
+  /**
+   * Forgets the OAuth 2.0 token kept for a request or folder.
+   * @param target The request or folder.
+   * @returns Returns a promise resolving once it is forgotten.
+   */
+  public async forgetToken(target: ApiTokenTarget): Promise<void> {
+    const resolved: ResolvedHttpRequest | null = this.tokenRequest(target);
+    if (resolved?.signing?.kind !== 'oauth2') {
+      return;
+    }
+    await this.http.oauth2Forget(resolved.signing);
+    this.setTokenStatus(resolved.signing.owner, { state: 'none', masked: '', refreshable: false });
+  }
+
+  /**
+   * Asks the main process what it keeps for an OAuth 2.0 auth exactly as it was sent, and notes it.
+   * @param signing The auth.
+   * @returns Returns a promise resolving once it is noted.
+   */
+  private async noteTokenStatus(signing: ResolvedOAuth2): Promise<void> {
+    this.setTokenStatus(signing.owner, await this.http.oauth2Status(signing));
+  }
+
+  /**
+   * Notes the status of the token an owner's auth is sent with.
+   * @param owner The owner, from {@link tokenOwner}.
+   * @param status The status.
+   */
+  private setTokenStatus(owner: string, status: ApiOAuth2Status): void {
+    this.tokenStatusesSignal.update(
+      (statuses: ReadonlyMap<string, ApiOAuth2Status>): ReadonlyMap<string, ApiOAuth2Status> =>
+        new Map<string, ApiOAuth2Status>([...statuses, [owner, status]]),
+    );
+  }
+
+  /**
+   * Finds the request whose auth a target is sent with: the request itself, or for a collection or
+   * folder a request that would inherit from it, so its variables are the ones that request sees.
+   * @param target The request or folder.
+   * @returns Returns the request, or undefined when there is no such request or folder.
+   */
+  private tokenSubject(target: ApiTokenTarget): ApiRequest | undefined {
+    if ('requestId' in target) {
+      return this.request(target.requestId);
+    }
+    const folder: ApiFolder | undefined = this.foldersSignal().find(
+      (candidate: ApiFolder): boolean => candidate.id === target.folderId,
+    );
+    return folder === undefined
+      ? undefined
+      : {
+          id: folder.id,
+          parentId: folder.id,
+          name: folder.name,
+          method: 'GET',
+          url: '',
+          params: [],
+          headers: [],
+          body: { kind: 'none', text: '', fields: [] },
+          auth: { kind: 'inherit' },
+          description: '',
+        };
+  }
+
+  /**
+   * Resolves a target's request with the values a preview has, for naming its token.
+   * @param target The request or folder.
+   * @returns Returns the resolved request, or null when there is no such request or folder.
+   */
+  private tokenRequest(target: ApiTokenTarget): ResolvedHttpRequest | null {
+    const request: ApiRequest | undefined = this.tokenSubject(target);
+    return request === undefined ? null : this.resolve(request);
+  }
+
+  /**
+   * Names whose OAuth 2.0 token a request's auth is sent with: this document's, and the request's or
+   * folder's that sets the auth, so a token got for one collection is never sent with another's.
+   * @param id The identifier of the request or folder the auth is set on.
+   * @returns Returns the owner.
+   */
+  private tokenOwner(id: string): string {
+    return `${this.documentKey()}#${id}`;
   }
 
   /**
@@ -3273,9 +3553,10 @@ export class ApiWorkspace {
       await this.allowSecrets(request, values, {
         url: sent.url,
         origin: 'user',
+        token: sent.signing?.kind === 'oauth2',
         steered: request !== original && !this.scripts.isOwn(original, 'pre'),
       });
-    if (!secrets.allowed) {
+    if (!secrets.allowed || !(await this.allowTokenEndpoint(request, values, sent, 'user'))) {
       return {
         failure: $localize`:Shown when a request is not sent because sending its .env values, global variables or secrets to its host was not allowed:Not sent: sending values from this computer there wasn't allowed.`,
         cancelled: false,
@@ -3288,12 +3569,15 @@ export class ApiWorkspace {
       };
     }
     return {
-      resolved: {
-        ...sent,
-        id: newId(),
-        // Values allowed for this host alone don't follow a redirect to another.
-        ...(secrets.carried.length === 0 ? {} : { sameOriginRedirects: true }),
-      },
+      resolved: withTokenAcquisition(
+        {
+          ...sent,
+          id: newId(),
+          // Values allowed for this host alone don't follow a redirect to another.
+          ...(secrets.carried.length === 0 ? {} : { sameOriginRedirects: true }),
+        },
+        'user',
+      ),
     };
   }
 

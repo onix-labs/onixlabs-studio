@@ -77,7 +77,7 @@ describe('ApiScopeDialogs (#1667)', () => {
     editor.editFolder(folder.id);
 
     expect(dialogs.inheritLabel()).toBe('Inherit from Parent');
-    expect(dialogs.inherited()).toEqual({ kind: 'Basic', from: 'Shop' });
+    expect(dialogs.inherited()).toEqual({ kind: 'Basic', from: 'Shop', token: false });
   });
 
   it('folderLists_areWrittenToTheFolder', () => {

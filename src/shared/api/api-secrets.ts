@@ -6,6 +6,7 @@ import type {
   HttpAuth,
   HttpField,
 } from './api-client-types';
+import { type ApiAuthField, AUTH_FIELDS } from './api-auth-types';
 
 /**
  * The API Explorer's secrets (#1665): which values are secrets, and the names they are kept under in
@@ -50,25 +51,39 @@ const SECRET_KEY: RegExp =
   /^(?:doc\/[^/\s]+\/(?:environment|folder|request|auth)\/[^/\s]+\/[^/\s]+|global\/[^/\s]+)$/;
 
 /**
- * The fields of each auth scheme that may be secrets. A scheme added later names its own here (OAuth
- * 2's client secret and tokens, say), and the keychain, the masking, History, the exports and the
- * generated code all follow.
+ * The fields of each auth scheme that may be secrets: those {@link AUTH_FIELDS} marks `secret` —
+ * bearer's token, Basic's password, an API key's value, and (#1668) OAuth 2.0's client secret and
+ * password, Digest's password, AWS's secret access key and session token, and OAuth 1.0a's consumer
+ * secret, token and token secret. The keychain, the masking, History, the exports and the generated
+ * code all follow. An OAuth 2.0 access or refresh token is never one: it isn't a field of the auth,
+ * and the main process keeps it in memory alone.
  */
-export const AUTH_SECRET_FIELDS: Readonly<Record<string, readonly string[]>> = {
-  bearer: ['token'],
-  basic: ['password'],
-  'api-key': ['value'],
-};
+export const AUTH_SECRET_FIELDS: Readonly<Record<string, readonly string[]>> = Object.fromEntries(
+  Object.entries(AUTH_FIELDS).map(
+    ([kind, fields]: [string, readonly ApiAuthField[]]): [string, readonly string[]] => [
+      kind,
+      fields
+        .filter((field: ApiAuthField): boolean => field.secret)
+        .map((field: ApiAuthField): string => field.key),
+    ],
+  ),
+);
 
 /**
  * The placeholder written in place of each secret auth field where a value can't go: generated code
- * and exports.
+ * and exports. A field's own placeholder from {@link AUTH_FIELDS}, else its name in snake case
+ * (`clientSecret` as `client_secret`).
  */
-export const AUTH_SECRET_PLACEHOLDERS: Readonly<Record<string, string>> = {
-  token: 'token',
-  password: 'password',
-  value: 'api_key',
-};
+export const AUTH_SECRET_PLACEHOLDERS: Readonly<Record<string, string>> = Object.fromEntries(
+  Object.values(AUTH_FIELDS)
+    .flat()
+    .filter((field: ApiAuthField): boolean => field.secret)
+    .map((field: ApiAuthField): [string, string] => [
+      field.key,
+      field.placeholder ??
+        field.key.replace(/[A-Z]/g, (letter: string): string => `_${letter.toLowerCase()}`),
+    ]),
+);
 
 /**
  * Names that look like they hold a credential: `token`, `secret`, `password`, `key`, `apikey`,

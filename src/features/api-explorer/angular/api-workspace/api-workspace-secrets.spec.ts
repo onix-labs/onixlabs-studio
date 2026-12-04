@@ -435,6 +435,34 @@ describe('ApiWorkspace secrets (#1665)', () => {
     expect(logged.join('\n')).not.toContain('pw-secret');
   });
 
+  it('send_withASecretSigningField_handsItToMainAtSendTime_andKeepsItNowhere (#1668)', async () => {
+    const own: ApiRequest = request({ url: 'https://api.test/' });
+    workspace.updateRequest(own.id, {
+      auth: {
+        kind: 'aws-sigv4',
+        accessKeyId: 'AKID',
+        secretAccessKey: 'aws-secret',
+        sessionToken: '',
+        region: 'eu-west-2',
+        service: 'execute-api',
+        unsignedPayload: false,
+        secrets: ['secretAccessKey'],
+      },
+    });
+    await settled();
+
+    await workspace.send(own.id);
+
+    const signing: unknown = http.sent[0].signing;
+    expect([
+      (signing as { secretAccessKey?: string }).secretAccessKey,
+      'secrets' in (signing as object),
+    ]).toEqual(['aws-secret', false]);
+    expect(JSON.stringify(workspace.history())).not.toContain('aws-secret');
+    expect(JSON.stringify(workspace.request(own.id)?.auth)).not.toContain('aws-secret');
+    expect(logged.join('\n')).not.toContain('aws-secret');
+  });
+
   it('send_readsOnlyTheSecretsItReaches', async () => {
     secretToken();
     workspace.setGlobalVariables([

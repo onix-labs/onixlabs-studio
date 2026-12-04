@@ -13,6 +13,8 @@ import { ApiClientContribution } from './api-client.contribution';
 import { ApiPassphrases, SecretStorage } from './api-client-passphrases';
 import { PassphraseNeededError } from './api-client-tls';
 import { TransportRequest, TransportResponse } from './api-client-transport';
+import type { ResolvedSigning } from '@shared/api/api-auth-types';
+import { NO_TOKEN_FOR_AGENT } from './auth/oauth2-tokens';
 
 /**
  * Builds a transport response with the fields a test cares about.
@@ -546,6 +548,193 @@ describe('ApiClientContribution', () => {
         await context.handlers.get(ApiClientChannel.Import)!({ sender: {} } as never),
       ).toMatchObject({ kind: 'failed', code: 'not-recognised' });
       expect(context.logged.join('\n')).toContain('not-recognised');
+    });
+  });
+
+  describe('auth applied here (#1668)', () => {
+    /**
+     * An OAuth 2.0 signing with the fields a test cares about.
+     * @param acquire Whether a token may be got.
+     * @returns Returns the signing.
+     */
+    function oauth2(acquire: boolean): ResolvedSigning {
+      return {
+        kind: 'oauth2',
+        grant: 'client-credentials',
+        authUrl: '',
+        tokenUrl: 'https://auth.test/token',
+        clientId: 'client',
+        clientSecret: 'secret',
+        scope: '',
+        username: '',
+        password: '',
+        pkce: true,
+        clientAuth: 'basic',
+        owner: 'doc#r',
+        acquire,
+      };
+    }
+
+    /**
+     * Answers the token endpoint with a token, and anything else with an empty 200.
+     * @param going The request.
+     * @returns Returns the answer.
+     */
+    function tokenOrEmpty(going: TransportRequest): Promise<TransportResponse> {
+      return Promise.resolve(
+        going.url === 'https://auth.test/token'
+          ? answer({
+              body: new TextEncoder().encode('{"access_token":"the-token","expires_in":3600}'),
+            })
+          : answer(),
+      );
+    }
+
+    it('send_forTheAgent_masksTheTokenAServerEchoesBack', async () => {
+      transport = (going: TransportRequest): Promise<TransportResponse> =>
+        going.url === 'https://auth.test/token'
+          ? tokenOrEmpty(going)
+          : Promise.resolve(
+              answer({
+                headers: { 'x-echo': going.headers['authorization'] ?? '' },
+                body: new TextEncoder().encode(
+                  JSON.stringify({ seen: going.headers['authorization'] }),
+                ),
+              }),
+            );
+      await send(request({ signing: oauth2(true) }));
+
+      const outcome: HttpOutcome = await send(request({ signing: oauth2(false) }));
+
+      expect(JSON.stringify(outcome)).not.toContain('the-token');
+      expect(outcome.kind === 'response' && outcome.headers['x-echo']).toBe('Bearer ••••');
+    });
+
+    it('send_forTheAgent_withNoTokenKept_isRefused_andNothingIsSent', async () => {
+      const urls: string[] = [];
+      transport = (going: TransportRequest): Promise<TransportResponse> => {
+        urls.push(going.url);
+        return tokenOrEmpty(going);
+      };
+
+      const outcome: HttpOutcome = await send(request({ signing: oauth2(false) }));
+
+      expect([outcome.kind === 'failure' && outcome.message, urls]).toEqual([
+        NO_TOKEN_FOR_AGENT,
+        [],
+      ]);
+    });
+
+    it('send_forTheUser_getsAToken_thenTheAgentMayUseIt', async () => {
+      const seen: TransportRequest[] = [];
+      transport = (going: TransportRequest): Promise<TransportResponse> => {
+        seen.push(going);
+        return tokenOrEmpty(going);
+      };
+
+      await send(request({ signing: oauth2(true) }));
+      await send(request({ signing: oauth2(false) }));
+
+      const last: TransportRequest = seen[seen.length - 1];
+      expect([seen.length, last.headers['authorization'], last.sameOriginRedirects]).toEqual([
+        3,
+        'Bearer the-token',
+        true,
+      ]);
+      expect(context.logged.join('\n')).not.toContain('the-token');
+    });
+
+    it('send_withATokenThatLivesSeconds_asksTheEndpointOnce', async () => {
+      const urls: string[] = [];
+      transport = (going: TransportRequest): Promise<TransportResponse> => {
+        urls.push(going.url);
+        return Promise.resolve(
+          going.url === 'https://auth.test/token'
+            ? answer({
+                body: new TextEncoder().encode('{"access_token":"short-token","expires_in":1}'),
+              })
+            : answer(),
+        );
+      };
+
+      await send(request({ signing: oauth2(true) }));
+
+      expect(urls).toEqual(['https://auth.test/token', 'https://api.test/thing']);
+    });
+
+    it('oauth2Token_whileThatRequestIsBeingSent_leavesTheSendCancellable', async () => {
+      let release: () => void = (): void => undefined;
+      transport = (): Promise<TransportResponse> =>
+        new Promise<TransportResponse>((resolve: (value: TransportResponse) => void): void => {
+          release = (): void => resolve(answer());
+        });
+      const sending: Promise<HttpOutcome> = send(request());
+
+      const outcome: unknown = await context.handlers.get(ApiClientChannel.OAuth2Token)!(
+        {} as never,
+        request({ signing: oauth2(true) }),
+      );
+      release();
+      await sending;
+
+      expect(outcome).toMatchObject({ ok: false });
+    });
+
+    it('oauth2Token_getsATokenAndReportsItsStatus_neverTheToken', async () => {
+      transport = tokenOrEmpty;
+
+      const outcome: unknown = await context.handlers.get(ApiClientChannel.OAuth2Token)!(
+        {} as never,
+        request({ signing: oauth2(false) }),
+      );
+
+      expect(outcome).toMatchObject({ ok: true, status: { state: 'valid', masked: '••••oken' } });
+      expect(JSON.stringify(outcome)).not.toContain('the-token');
+      expect(
+        await context.handlers.get(ApiClientChannel.OAuth2Status)!({} as never, oauth2(false)),
+      ).toMatchObject({ state: 'valid' });
+    });
+
+    it('oauth2Forget_forgetsTheToken', async () => {
+      transport = tokenOrEmpty;
+      await context.handlers.get(ApiClientChannel.OAuth2Token)!(
+        {} as never,
+        request({ signing: oauth2(true) }),
+      );
+
+      await context.handlers.get(ApiClientChannel.OAuth2Forget)!({} as never, oauth2(true));
+
+      expect(
+        await context.handlers.get(ApiClientChannel.OAuth2Status)!({} as never, oauth2(true)),
+      ).toMatchObject({ state: 'none' });
+    });
+
+    it('oauth2Status_ofSomethingElse_isRefused', () => {
+      expect(() =>
+        context.handlers.get(ApiClientChannel.OAuth2Status)!({} as never, { kind: 'bearer' }),
+      ).toThrow('Not an OAuth 2.0 auth');
+    });
+
+    it('send_withDigest_answersTheChallenge', async () => {
+      const seen: TransportRequest[] = [];
+      transport = (going: TransportRequest): Promise<TransportResponse> => {
+        seen.push(going);
+        return Promise.resolve(
+          seen.length === 1
+            ? answer({
+                status: 401,
+                headers: { 'www-authenticate': 'Digest realm="r", nonce="n"' },
+              })
+            : answer(),
+        );
+      };
+
+      const outcome: HttpOutcome = await send(
+        request({ signing: { kind: 'digest', username: 'u', password: 'p' } }),
+      );
+
+      expect([outcome.kind === 'response' && outcome.status, seen.length]).toEqual([200, 2]);
+      expect(seen[1].headers['authorization']).toMatch(/^Digest username="u", realm="r"/);
     });
   });
 

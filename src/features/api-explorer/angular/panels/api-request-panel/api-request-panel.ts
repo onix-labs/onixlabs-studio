@@ -829,22 +829,27 @@ export class ApiRequestPanel {
   );
 
   /**
-   * Gets the sentence under an inheriting auth: what it inherits and from where.
+   * Gets what the sentence under an inheriting auth says — what it inherits and from where — and
+   * whether what it inherits is OAuth 2.0, whose token row it then shows too.
    */
   protected readonly inheritedAuth: Signal<{
     readonly kind: string | null;
     readonly from: string | null;
-  }> = computed((): { readonly kind: string | null; readonly from: string | null } => {
-    const request: ApiRequest | undefined = this.request();
-    const effective: ApiEffectiveAuth | undefined =
-      request === undefined ? undefined : this.workspace.effectiveAuth(request);
-    return effective === undefined || effective.from === null
-      ? { kind: null, from: null }
-      : {
-          kind: authKindText(effective.auth),
-          from: pathLabel(this.workspace.folderPath(effective.from.id)),
-        };
-  });
+    readonly token: boolean;
+  }> = computed(
+    (): { readonly kind: string | null; readonly from: string | null; readonly token: boolean } => {
+      const request: ApiRequest | undefined = this.request();
+      const effective: ApiEffectiveAuth | undefined =
+        request === undefined ? undefined : this.workspace.effectiveAuth(request);
+      return effective === undefined || effective.from === null
+        ? { kind: null, from: null, token: false }
+        : {
+            kind: authKindText(effective.auth),
+            from: pathLabel(this.workspace.folderPath(effective.from.id)),
+            token: effective.auth.kind === 'oauth2',
+          };
+    },
+  );
 
   /**
    * Constructs the panel, registering its body diagnostics with the view and publishing them whenever
@@ -1187,7 +1192,7 @@ export class ApiRequestPanel {
    * Applies a partial change to the current auth scheme.
    * @param changes The auth fields to change.
    */
-  protected updateAuth(changes: Record<string, string>): void {
+  protected updateAuth(changes: Record<string, string | boolean>): void {
     const request: ApiRequest | undefined = this.request();
     if (request === undefined) {
       return;

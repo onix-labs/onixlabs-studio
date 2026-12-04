@@ -9,6 +9,7 @@ import {
   ApiSocketUpdate,
   ApiStreamUpdate,
 } from '@shared/api/api-client-streams';
+import type { ResolvedSigning } from '@shared/api/api-auth-types';
 import { HttpOutcome, ResolvedHttpRequest } from '@shared/api/api-client-types';
 import {
   ContributionContext,
@@ -185,6 +186,12 @@ describe('ApiClientContribution streams and sockets', () => {
         request.socket.write(
           'HTTP/1.1 101 Switching Protocols\r\nUpgrade: other\r\nConnection: Upgrade\r\n\r\n',
         );
+      } else if (request.url === '/token') {
+        response.writeHead(200, { 'content-type': 'application/json' });
+        response.end('{"access_token":"socket-token-1","expires_in":3600}');
+      } else if (request.url === '/auth-events') {
+        response.writeHead(200, { 'content-type': 'text/event-stream' });
+        response.end(`data: ${String(request.headers.authorization)}\n\n`);
       } else if (request.url === '/forever') {
         response.writeHead(200, { 'content-type': 'text/event-stream' });
         response.write('data: first\n\n');
@@ -464,6 +471,94 @@ describe('ApiClientContribution streams and sockets', () => {
     await expect(
       invoke(ApiClientChannel.SocketSend, 'w5', { type: 'text', data: 'anyone?' }),
     ).rejects.toThrow(/not open/);
+  });
+
+  /**
+   * An OAuth 2.0 auth whose token endpoint is the test server, under an owner of its own.
+   * @returns Returns the signing.
+   */
+  function oauth2(): ResolvedSigning {
+    return {
+      kind: 'oauth2',
+      grant: 'client-credentials',
+      authUrl: '',
+      tokenUrl: `http://${base}/token`,
+      clientId: 'c',
+      clientSecret: 's',
+      scope: '',
+      username: '',
+      password: '',
+      pkce: true,
+      clientAuth: 'basic',
+      owner: `doc#${crypto.randomUUID()}`,
+      acquire: true,
+    };
+  }
+
+  it('opensAnEventStream_withItsOAuth2Token (#1668)', async () => {
+    await invoke<HttpOutcome>(
+      ApiClientChannel.Stream,
+      request(`http://${base}/auth-events`, { signing: oauth2() }),
+    );
+
+    const events: unknown[] = sender
+      .updates<ApiStreamUpdate>(ApiClientChannel.StreamUpdate)
+      .map((update: ApiStreamUpdate): unknown => (update.kind === 'event' ? update.event : null))
+      .filter((event: unknown): boolean => event !== null);
+    expect(events).toEqual([expect.objectContaining({ data: 'Bearer socket-token-1' })]);
+  });
+
+  it('opensAWebSocket_withItsOAuth2TokenOnTheHandshake (#1668)', async () => {
+    const opened: ApiSocketOpenOutcome = await invoke<ApiSocketOpenOutcome>(
+      ApiClientChannel.SocketOpen,
+      request(`ws://${base}/chat`, {
+        id: 'w-oauth',
+        headers: { authorization: 'typed' },
+        signing: oauth2(),
+      }),
+    );
+
+    expect(opened.kind === 'open' && opened.headers['x-seen-auth']).toBe('Bearer socket-token-1');
+    listeners.get(ApiClientChannel.SocketClose)!({ sender } as never, 'w-oauth');
+  });
+
+  it.each([
+    ['Digest', { kind: 'digest', username: 'u', password: 'p' }],
+    [
+      'AWS Signature',
+      {
+        kind: 'aws-sigv4',
+        accessKeyId: 'a',
+        secretAccessKey: 's',
+        sessionToken: '',
+        region: 'r',
+        service: 'execute-api',
+        unsignedPayload: false,
+      },
+    ],
+    [
+      'OAuth 1.0a',
+      {
+        kind: 'oauth1',
+        signatureMethod: 'HMAC-SHA1',
+        consumerKey: 'k',
+        consumerSecret: 's',
+        token: '',
+        tokenSecret: '',
+        realm: '',
+      },
+    ],
+  ])('refusesAWebSocketWhoseAuthIs_%s (#1668)', async (_case: string, signing: object) => {
+    const opened: ApiSocketOpenOutcome = await invoke<ApiSocketOpenOutcome>(
+      ApiClientChannel.SocketOpen,
+      request(`ws://${base}/chat`, { id: 'w-signed', signing: signing as ResolvedSigning }),
+    );
+
+    expect([
+      opened.kind,
+      opened.kind === 'failure' &&
+        opened.message.includes("can't be opened with Digest, AWS Signature or OAuth 1.0"),
+    ]).toEqual(['failure', true]);
   });
 
   it('refusesAnAddressThatIsNotAWebSocketOne', async () => {

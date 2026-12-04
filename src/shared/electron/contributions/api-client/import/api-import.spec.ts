@@ -60,6 +60,8 @@ function authOf(auth: HttpAuth): string {
       return `basic ${auth.username}:${auth.password}`;
     case 'api-key':
       return `api-key ${auth.in} ${auth.key}=${auth.value}`;
+    default:
+      return auth.kind;
   }
 }
 

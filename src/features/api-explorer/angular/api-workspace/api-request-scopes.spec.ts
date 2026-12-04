@@ -1,12 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import type { ApiFolder, ApiRequest, HttpField } from '@shared/api/api-client-types';
 import type { ApiVariableLayer } from '@shared/api/api-variables';
+import type { ResolvedSigning } from '@shared/api/api-auth-types';
 import {
   authTexts,
   blankAuth,
   effectiveAuth,
   effectiveHeaders,
   scopeVariables,
+  signingOf,
   upsertField,
   variableLayers,
 } from './api-request-scopes';
@@ -147,18 +149,73 @@ describe('api-request-scopes', () => {
     ]);
   });
 
-  it.each(['inherit', 'none', 'bearer', 'basic', 'api-key', 'nonsense'])(
-    'blankAuth_%s_isThatSchemesEmptyForm',
-    (kind: string) => {
-      expect(blankAuth(kind).kind).toBe(kind === 'nonsense' ? 'none' : kind);
-    },
-  );
+  it.each([
+    'inherit',
+    'none',
+    'bearer',
+    'basic',
+    'api-key',
+    'oauth2',
+    'digest',
+    'aws-sigv4',
+    'oauth1',
+    'nonsense',
+  ])('blankAuth_%s_isThatSchemesEmptyForm', (kind: string) => {
+    expect(blankAuth(kind).kind).toBe(kind === 'nonsense' ? 'none' : kind);
+  });
+
+  it('blankAuth_oauth2_startsWithTheBrowserSignInAndPkce', () => {
+    expect(blankAuth('oauth2')).toMatchObject({ grant: 'authorization-code', pkce: true });
+  });
 
   it('authTexts_givesTheFieldsThatCanHoldReferences', () => {
     expect(authTexts({ kind: 'basic', username: 'u', password: 'p' })).toEqual(['u', 'p']);
     expect(authTexts({ kind: 'api-key', key: 'k', value: 'v', in: 'query' })).toEqual(['k', 'v']);
     expect(authTexts({ kind: 'bearer', token: 't' })).toEqual(['t']);
     expect(authTexts({ kind: 'inherit' })).toEqual([]);
+    expect(authTexts({ kind: 'digest', username: 'u', password: 'p' })).toEqual(['u', 'p']);
+  });
+
+  it('signingOf_aHeaderScheme_isNone', () => {
+    expect(signingOf({ kind: 'bearer', token: 't' }, (text: string): string => text, 'o')).toBe(
+      undefined,
+    );
+  });
+
+  it('signingOf_oauth1_substitutesEveryTextAndKeepsTheChoices', () => {
+    const signing: ResolvedSigning | undefined = signingOf(
+      {
+        kind: 'oauth1',
+        signatureMethod: 'PLAINTEXT',
+        consumerKey: '{{k}}',
+        consumerSecret: '{{s}}',
+        token: '',
+        tokenSecret: '',
+        realm: '',
+      },
+      (text: string): string => text.replace(/[{}]/g, ''),
+      'owner',
+    );
+
+    expect(signing).toEqual({
+      kind: 'oauth1',
+      signatureMethod: 'PLAINTEXT',
+      consumerKey: 'k',
+      consumerSecret: 's',
+      token: '',
+      tokenSecret: '',
+      realm: '',
+    });
+  });
+
+  it('signingOf_oauth2_isOwned_andNeverGetsATokenOfItsOwnAccord', () => {
+    const signing: ResolvedSigning | undefined = signingOf(
+      blankAuth('oauth2'),
+      (text: string): string => text,
+      'doc#shop',
+    );
+
+    expect(signing).toMatchObject({ kind: 'oauth2', owner: 'doc#shop', acquire: false });
   });
 
   it('upsertField_changesTheFirstOfThatName_orAddsOne', () => {

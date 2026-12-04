@@ -29,3 +29,10 @@
   font-size: 0.75rem;
   color: var(--form-muted-foreground-color);
 }
+
+.auth-editor__check {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.8125rem;
+}

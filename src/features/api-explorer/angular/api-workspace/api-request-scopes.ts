@@ -5,6 +5,11 @@ import {
   HttpAuth,
   HttpField,
 } from '@shared/api/api-client-types';
+import {
+  authFields,
+  authTexts as authFieldTexts,
+  type ResolvedSigning,
+} from '@shared/api/api-auth-types';
 import type {
   ApiScopeVariable,
   ApiVariableLayer,
@@ -319,26 +324,99 @@ export function blankAuth(kind: string): HttpAuth {
       return { kind: 'basic', username: '', password: '' };
     case 'api-key':
       return { kind: 'api-key', key: '', value: '', in: 'header' };
+    case 'oauth2':
+      return {
+        kind: 'oauth2',
+        grant: 'authorization-code',
+        authUrl: '',
+        tokenUrl: '',
+        clientId: '',
+        clientSecret: '',
+        scope: '',
+        username: '',
+        password: '',
+        pkce: true,
+        clientAuth: 'basic',
+      };
+    case 'digest':
+      return { kind: 'digest', username: '', password: '' };
+    case 'aws-sigv4':
+      return {
+        kind: 'aws-sigv4',
+        accessKeyId: '',
+        secretAccessKey: '',
+        sessionToken: '',
+        region: '',
+        service: '',
+        unsignedPayload: false,
+      };
+    case 'oauth1':
+      return {
+        kind: 'oauth1',
+        signatureMethod: 'HMAC-SHA1',
+        consumerKey: '',
+        consumerSecret: '',
+        token: '',
+        tokenSecret: '',
+        realm: '',
+      };
     default:
       return { kind: 'none' };
   }
 }
 
 /**
- * Gets the texts of an auth that can hold references.
+ * Gets the texts of an auth that can hold references: every text field of its scheme.
  * @param auth The auth.
  * @returns Returns the texts.
  */
 export function authTexts(auth: HttpAuth): readonly string[] {
-  switch (auth.kind) {
-    case 'bearer':
-      return [auth.token];
-    case 'basic':
-      return [auth.username, auth.password];
-    case 'api-key':
-      return [auth.key, auth.value];
+  return authFieldTexts(auth);
+}
+
+/**
+ * Substitutes the references in every text field of an auth, leaving its choices as they are.
+ * @typeParam T The scheme's type.
+ * @param auth The auth.
+ * @param sub Substitutes one text.
+ * @returns Returns the auth with its texts substituted.
+ */
+export function substitutedAuth<T extends HttpAuth>(auth: T, sub: (text: string) => string): T {
+  const copy: Record<string, unknown> = { ...auth };
+  for (const field of authFields(auth.kind)) {
+    const value: unknown = copy[field.key];
+    copy[field.key] = sub(typeof value === 'string' ? value : '');
+  }
+  return copy as T;
+}
+
+/**
+ * Works out the signing a send carries to the main process for an auth that is applied there — OAuth
+ * 2.0, Digest, AWS Signature Version 4 or OAuth 1.0a — its texts substituted.
+ * @param auth The auth the request is sent with.
+ * @param sub Substitutes one text.
+ * @param owner Whose OAuth 2.0 token it is: the document and the request or folder the auth is on.
+ * @returns Returns the signing, or undefined for an auth folded into the headers.
+ */
+export function signingOf(
+  auth: HttpAuth,
+  sub: (text: string) => string,
+  owner: string,
+): ResolvedSigning | undefined {
+  // Which fields are secrets is the document's business: the values are already filled in, and the
+  // main process, which cleans a secret field it is handed as a file's, must not be told.
+  const plain: HttpAuth = { ...auth };
+  delete (plain as { secrets?: readonly string[] }).secrets;
+  switch (plain.kind) {
+    case 'oauth2':
+      // Never got by a send until the workspace says who asked: the agent may only use a kept one.
+      return { ...substitutedAuth(plain, sub), owner, acquire: false };
+    case 'digest':
+    case 'aws-sigv4':
+    case 'oauth1':
+      return substitutedAuth(plain, sub);
     default:
-      return [];
+      return undefined;
   }
 }
 

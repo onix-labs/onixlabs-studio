@@ -5,6 +5,13 @@
  * Angular or on Electron, so both halves compile against the same shapes.
  */
 
+import type {
+  HttpAwsSigV4Auth,
+  HttpDigestAuth,
+  HttpOAuth1Auth,
+  HttpOAuth2Auth,
+  ResolvedSigning,
+} from './api-auth-types';
 import type { ApiAssertion, ApiTestReport } from './api-scripts';
 
 /**
@@ -260,11 +267,15 @@ export interface HttpBody {
 
 /**
  * How a request authenticates. Modelled as a discriminated union so the editor renders only the
- * inputs a scheme actually needs, and so a scheme added later (OAuth 2, AWS SigV4) is a new member
- * rather than a widening of an options bag.
+ * inputs a scheme actually needs, and so a scheme added later is a new member rather than a widening
+ * of an options bag.
  *
  * `inherit` takes the auth of the nearest folder or collection above that has one of its own, so a
  * token is set once on the collection rather than on every request. With none above, it is `none`.
+ *
+ * Bearer, basic and API key are written into the request's headers or query once. OAuth 2.0, Digest,
+ * AWS Signature Version 4 and OAuth 1.0a (#1668) are carried to the main process as a
+ * {@link ResolvedHttpRequest.signing}, which gets the token or signs the request there.
  */
 export type HttpAuth = (
   | { readonly kind: 'none' }
@@ -277,6 +288,10 @@ export type HttpAuth = (
       readonly value: string;
       readonly in: 'header' | 'query';
     }
+  | HttpOAuth2Auth
+  | HttpDigestAuth
+  | HttpAwsSigV4Auth
+  | HttpOAuth1Auth
 ) &
   HttpAuthSecrets;
 
@@ -656,8 +671,42 @@ export interface ApiDocument {
  * Secrets (#1665) — a row's `secret` flag and an auth's `secrets` list — are the same kind of field.
  * The document's `id` is new at the top level, which an older build drops when it saves: the file then
  * gets a new id when this build next opens it, and its secrets show as missing and are asked for again.
+ *
+ * Version 3 (#1668) is written only when a collection or folder sets an auth a version 2 build
+ * doesn't know — OAuth 2.0, Digest, AWS Signature or OAuth 1.0a — because a version 2 build drops a
+ * folder's auth it doesn't know when it saves. It leaves a version 3 file to the text editor instead.
+ * Every other document is still written as version 2, so older builds keep opening it.
  */
-export const API_DOCUMENT_VERSION: number = 2;
+export const API_DOCUMENT_VERSION: number = 3;
+
+/**
+ * The version of a document that needs nothing newer than version 2.
+ */
+const BASE_DOCUMENT_VERSION: number = 2;
+
+/**
+ * The auth schemes a version 2 build drops from a collection or folder.
+ */
+const VERSION_3_FOLDER_AUTHS: ReadonlySet<string> = new Set<string>([
+  'oauth2',
+  'digest',
+  'aws-sigv4',
+  'oauth1',
+]);
+
+/**
+ * Works out the version a document is written as: the lowest that keeps everything it holds.
+ * @param folders The document's collections and folders.
+ * @returns Returns {@link API_DOCUMENT_VERSION} when a folder's auth needs it, else version 2.
+ */
+export function apiDocumentVersion(folders: readonly ApiFolder[]): number {
+  return folders.some(
+    (folder: ApiFolder): boolean =>
+      folder.auth !== undefined && VERSION_3_FOLDER_AUTHS.has(folder.auth.kind),
+  )
+    ? API_DOCUMENT_VERSION
+    : BASE_DOCUMENT_VERSION;
+}
 
 /**
  * Determines whether a file name is an API document by its suffix. Name-based, so routing an opened
@@ -759,6 +808,13 @@ export interface ResolvedHttpRequest {
    * `.env` values or global variables, which were allowed for its host alone.
    */
   readonly sameOriginRedirects?: boolean;
+
+  /**
+   * Gets the auth the main process applies as the request goes — an OAuth 2.0 token it keeps, or a
+   * Digest, AWS Signature Version 4 or OAuth 1.0a signature over exactly what is sent — or undefined
+   * when the headers already carry it.
+   */
+  readonly signing?: ResolvedSigning;
 }
 
 /**

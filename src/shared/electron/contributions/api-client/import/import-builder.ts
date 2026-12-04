@@ -4,7 +4,6 @@ import {
   ApiFolder,
   ApiRequest,
   HTTP_METHODS,
-  HttpAuth,
   HttpBody,
   HttpBodyKind,
   HttpField,
@@ -12,6 +11,7 @@ import {
   MAX_REDIRECT_LIMIT,
   MIN_REDIRECT_LIMIT,
 } from '@shared/api/api-client-types';
+import { authTexts } from '@shared/api/api-auth-types';
 import type {
   ApiImportFormat,
   ApiImportNote,
@@ -499,25 +499,6 @@ export class ImportBuilder {
       notes: this.notes,
       moreNotes: this.moreNotes,
     };
-  }
-}
-
-/**
- * Lists the texts an auth scheme holds.
- * @param auth The scheme.
- * @returns Returns its texts.
- */
-function authTexts(auth: HttpAuth): readonly string[] {
-  switch (auth.kind) {
-    case 'bearer':
-      return [auth.token];
-    case 'basic':
-      return [auth.username, auth.password];
-    case 'api-key':
-      return [auth.key, auth.value];
-    case 'none':
-    case 'inherit':
-      return [];
   }
 }
 

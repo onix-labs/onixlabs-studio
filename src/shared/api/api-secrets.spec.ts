@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { API_DOCUMENT_KIND, ApiDocument, HttpAuth } from './api-client-types';
 import {
+  AUTH_SECRET_FIELDS,
+  AUTH_SECRET_PLACEHOLDERS,
   authSecretFields,
   documentSecretKey,
   fillAuthSecrets,
@@ -209,6 +211,56 @@ describe('api-secrets', () => {
         password: '',
         secrets: ['password'],
       });
+    });
+  });
+
+  describe('the auth schemes the main process applies (#1668)', () => {
+    it('AUTH_SECRET_FIELDS_namesEverySecretFieldOfTheNewSchemes', () => {
+      expect([
+        AUTH_SECRET_FIELDS['oauth2'],
+        AUTH_SECRET_FIELDS['digest'],
+        AUTH_SECRET_FIELDS['aws-sigv4'],
+        AUTH_SECRET_FIELDS['oauth1'],
+        AUTH_SECRET_FIELDS['bearer'],
+        AUTH_SECRET_FIELDS['basic'],
+        AUTH_SECRET_FIELDS['api-key'],
+      ]).toEqual([
+        ['clientSecret', 'password'],
+        ['password'],
+        ['secretAccessKey', 'sessionToken'],
+        ['consumerSecret', 'token', 'tokenSecret'],
+        ['token'],
+        ['password'],
+        ['value'],
+      ]);
+    });
+
+    it('AUTH_SECRET_PLACEHOLDERS_namesEachInSnakeCase_andKeepsTheOldOnes', () => {
+      expect([
+        AUTH_SECRET_PLACEHOLDERS['clientSecret'],
+        AUTH_SECRET_PLACEHOLDERS['secretAccessKey'],
+        AUTH_SECRET_PLACEHOLDERS['value'],
+        AUTH_SECRET_PLACEHOLDERS['token'],
+      ]).toEqual(['client_secret', 'secret_access_key', 'api_key', 'token']);
+    });
+
+    it('withSecretPlaceholders_writesAPlaceholderForASecretClientSecret', () => {
+      const auth: HttpAuth = withSecretPlaceholders({
+        kind: 'oauth2',
+        grant: 'client-credentials',
+        authUrl: '',
+        tokenUrl: 'https://auth.test/token',
+        clientId: 'c',
+        clientSecret: '',
+        scope: '',
+        username: '',
+        password: '',
+        pkce: true,
+        clientAuth: 'basic',
+        secrets: ['clientSecret'],
+      });
+
+      expect(auth).toMatchObject({ clientSecret: '{{client_secret}}' });
     });
   });
 });

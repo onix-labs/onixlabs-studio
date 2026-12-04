@@ -19,6 +19,12 @@ export interface ApiCarriedValues {
    * Gets the secrets from this computer's keychain: variables by name, auth fields as `auth.field`.
    */
   readonly keychain: readonly string[];
+
+  /**
+   * Gets the OAuth 2.0 tokens it carries (#1668), which the main process keeps in memory, by name;
+   * none for most sends.
+   */
+  readonly tokens?: readonly string[];
 }
 
 /**
@@ -40,11 +46,13 @@ export interface ApiSendScope {
  * Sorts the values a send takes from outside the document by where they come from.
  * @param reached Every value the send's texts take.
  * @param authSecrets The secret fields of the auth it is sent with.
+ * @param tokens The OAuth 2.0 tokens it is sent with, by name; none by default.
  * @returns Returns the names, each group sorted, each name once.
  */
 export function carriedValues(
   reached: readonly ApiResolvedVariable[],
   authSecrets: readonly string[],
+  tokens: readonly string[] = [],
 ): ApiCarriedValues {
   const names: (keep: (variable: ApiResolvedVariable) => boolean) => readonly string[] = (
     keep: (variable: ApiResolvedVariable) => boolean,
@@ -65,6 +73,7 @@ export function carriedValues(
       ),
       ...authSecrets.map((field: string): string => `auth.${field}`),
     ],
+    ...(tokens.length === 0 ? {} : { tokens }),
   };
 }
 
@@ -79,6 +88,10 @@ export function carriedDetail(groups: ApiCarriedValues): string {
     [
       $localize`:Heading over the secrets a request would send, in the question asked before it does:Secrets from this computer's keychain:`,
       groups.keychain,
+    ],
+    [
+      $localize`:Heading over the OAuth 2.0 tokens a request would send, in the question asked before it does:Tokens you signed in for, kept until Studio quits:`,
+      groups.tokens ?? [],
     ],
     [
       $localize`:Heading over the global variables a request would send, in the question asked before it does:Global variables:`,

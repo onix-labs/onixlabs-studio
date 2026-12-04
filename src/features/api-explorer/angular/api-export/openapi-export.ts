@@ -1,3 +1,4 @@
+import type { HttpOAuth2Auth } from '@shared/api/api-auth-types';
 import type { ApiRequest, HttpAuth, HttpBody, HttpField } from '@shared/api/api-client-types';
 import { isOnlyVariables } from '../api-variables/only-variables';
 import {
@@ -221,10 +222,63 @@ function schemeOf(auth: HttpAuth): { readonly name: string; readonly scheme: Jso
         scheme: { type: 'apiKey', in: auth.in, name: key },
       };
     }
+    case 'oauth2':
+      return { name: 'oauth2', scheme: { type: 'oauth2', flows: oauth2Flows(auth) } };
+    case 'digest':
+      return { name: 'digestAuth', scheme: { type: 'http', scheme: 'digest' } };
+    // OpenAPI has no scheme for a signature: an Authorization header, described, is the nearest.
+    case 'aws-sigv4':
+      return {
+        name: 'awsSigV4',
+        scheme: {
+          type: 'apiKey',
+          in: 'header',
+          name: 'Authorization',
+          description: 'AWS Signature Version 4',
+        },
+      };
+    case 'oauth1':
+      return {
+        name: 'oauth1',
+        scheme: {
+          type: 'apiKey',
+          in: 'header',
+          name: 'Authorization',
+          description: 'OAuth 1.0a',
+        },
+      };
     // The caller hands over the auth a request inherits, so `inherit` has nothing above it.
     case 'none':
     case 'inherit':
       return null;
+  }
+}
+
+/**
+ * Writes an OAuth 2.0 auth's flow as OpenAPI's `flows`: its endpoints and scopes, never its client.
+ * @param auth The auth.
+ * @returns Returns the flows.
+ */
+function oauth2Flows(auth: HttpOAuth2Auth): Json {
+  const scopes: Record<string, Json> = Object.fromEntries(
+    auth.scope
+      .split(/\s+/)
+      .filter((scope: string): boolean => scope !== '')
+      .map((scope: string): [string, Json] => [scope, '']),
+  );
+  switch (auth.grant) {
+    case 'authorization-code':
+      return {
+        authorizationCode: {
+          authorizationUrl: auth.authUrl,
+          tokenUrl: auth.tokenUrl,
+          scopes,
+        },
+      };
+    case 'client-credentials':
+      return { clientCredentials: { tokenUrl: auth.tokenUrl, scopes } };
+    case 'password':
+      return { password: { tokenUrl: auth.tokenUrl, scopes } };
   }
 }
 

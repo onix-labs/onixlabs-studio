@@ -339,7 +339,7 @@ describe('ApiRequestPanel', () => {
       panel.setAuthKind('inherit');
 
       expect(panel.request()?.auth).toEqual({ kind: 'inherit' });
-      expect(panel.inheritedAuth()).toEqual({ kind: null, from: null });
+      expect(panel.inheritedAuth()).toEqual({ kind: null, from: null, token: false });
     });
   });
 

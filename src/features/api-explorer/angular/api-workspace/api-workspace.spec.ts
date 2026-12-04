@@ -22,6 +22,7 @@ import { ApiTls } from '../api-tls/api-tls';
 import { ApiWorkspace, newField } from './api-workspace';
 import type { ApiDotenv } from '@shared/api/api-dotenv';
 import { ApiVariablePrompts } from '../api-variable-prompts/api-variable-prompts';
+import type { ApiOAuth2Outcome, ApiOAuth2Status, ResolvedOAuth2 } from '@shared/api/api-auth-types';
 import type { ApiScriptOutcome, ApiScriptRun, ApiTestReport } from '@shared/api/api-scripts';
 
 /**
@@ -119,6 +120,51 @@ class FakeHttp {
    * Holds, for each read of the `.env` file, whether the values were asked for.
    */
   public readonly dotenvReads: boolean[] = [];
+
+  /**
+   * Holds the requests Get New Token was asked for.
+   */
+  public readonly tokenRequests: ResolvedHttpRequest[] = [];
+
+  /**
+   * Holds the OAuth 2.0 auths whose status was asked, and the ones forgotten.
+   */
+  public readonly statusAsked: ResolvedOAuth2[] = [];
+
+  /**
+   * Holds the status the main process reports.
+   */
+  public tokenState: ApiOAuth2Status = { state: 'none', masked: '', refreshable: false };
+
+  /**
+   * Records a Get New Token and resolves a kept token.
+   * @param request The request.
+   * @returns Returns the new token's status.
+   */
+  public oauth2Token(request: ResolvedHttpRequest): Promise<ApiOAuth2Outcome> {
+    this.tokenRequests.push(request);
+    this.tokenState = { state: 'valid', masked: '••••abcd', refreshable: false };
+    return Promise.resolve({ ok: true, status: this.tokenState });
+  }
+
+  /**
+   * Records a question about a token.
+   * @param auth The auth.
+   * @returns Returns the configured status.
+   */
+  public oauth2Status(auth: ResolvedOAuth2): Promise<ApiOAuth2Status> {
+    this.statusAsked.push(auth);
+    return Promise.resolve(this.tokenState);
+  }
+
+  /**
+   * Forgets the token.
+   * @returns Returns a promise resolving once forgotten.
+   */
+  public oauth2Forget(): Promise<void> {
+    this.tokenState = { state: 'none', masked: '', refreshable: false };
+    return Promise.resolve();
+  }
 
   /**
    * Reads the configured `.env` file, its values only when asked for, as the main process does.
@@ -611,7 +657,7 @@ describe('ApiWorkspace', () => {
         unknown
       >;
       expect(document['kind']).toBe('onixlabs.studio.api');
-      expect(document['version']).toBe(API_DOCUMENT_VERSION);
+      expect(document['version']).toBe(2);
       expect(document['folders']).toHaveLength(1);
     });
 
@@ -2155,6 +2201,269 @@ describe('ApiWorkspace', () => {
       expect(names).toContain('process.env.API_KEY');
     });
   });
+
+  describe('auth applied by the main process (#1668)', () => {
+    /**
+     * An OAuth 2.0 auth with the fields a test cares about.
+     * @param values The fields.
+     * @returns Returns the auth.
+     */
+    function oauth2(values: Partial<HttpAuth> = {}): HttpAuth {
+      return {
+        kind: 'oauth2',
+        grant: 'client-credentials',
+        authUrl: '',
+        tokenUrl: 'https://auth.test/token',
+        clientId: '{{client}}',
+        clientSecret: 'shh',
+        scope: 'read',
+        username: '',
+        password: '',
+        pkce: true,
+        clientAuth: 'basic',
+        ...values,
+      } as HttpAuth;
+    }
+
+    it('resolve_ownOAuth2_carriesItSubstituted_ownedByTheRequest_andGetsNoToken', () => {
+      workspace.setGlobalVariables([newField('client', 'the-client')]);
+      const saved: ApiRequest = request({ url: 'https://api.test/', auth: oauth2() });
+
+      const resolved: ResolvedHttpRequest = workspace.resolve(saved);
+
+      expect([
+        resolved.signing?.kind,
+        resolved.signing?.kind === 'oauth2' && resolved.signing.clientId,
+        resolved.signing?.kind === 'oauth2' && resolved.signing.owner.endsWith(`#${saved.id}`),
+        resolved.signing?.kind === 'oauth2' && resolved.signing.acquire,
+        resolved.headers['Authorization'],
+      ]).toEqual(['oauth2', 'the-client', true, false, undefined]);
+    });
+
+    it('resolve_inheritedOAuth2_isOwnedByTheCollectionThatSetsIt', () => {
+      const saved: ApiRequest = request({ url: 'https://api.test/' });
+      const collection: ApiFolder = workspace.folderPath(saved.parentId)[0];
+      workspace.setFolderAuth(collection.id, oauth2());
+
+      const resolved: ResolvedHttpRequest = workspace.resolve(saved);
+
+      expect(
+        resolved.signing?.kind === 'oauth2' && resolved.signing.owner.endsWith(`#${collection.id}`),
+      ).toBe(true);
+    });
+
+    it.each([
+      ['digest', { kind: 'digest', username: '{{user}}', password: 'pw' }],
+      [
+        'aws-sigv4',
+        {
+          kind: 'aws-sigv4',
+          accessKeyId: '{{user}}',
+          secretAccessKey: 's',
+          sessionToken: '',
+          region: 'eu-west-2',
+          service: 'execute-api',
+          unsignedPayload: false,
+        },
+      ],
+      [
+        'oauth1',
+        {
+          kind: 'oauth1',
+          signatureMethod: 'HMAC-SHA1',
+          consumerKey: '{{user}}',
+          consumerSecret: 's',
+          token: '',
+          tokenSecret: '',
+          realm: '',
+        },
+      ],
+    ])('resolve_%s_isSignedInMain_notWrittenIntoTheHeaders', (_kind: string, auth: object) => {
+      workspace.setGlobalVariables([newField('user', 'ada')]);
+      const saved: ApiRequest = request({ url: 'https://api.test/', auth: auth as HttpAuth });
+
+      const resolved: ResolvedHttpRequest = workspace.resolve(saved);
+
+      expect([
+        resolved.signing?.kind,
+        Object.values(resolved.signing ?? {}).includes('ada'),
+      ]).toEqual([_kind, true]);
+      expect(resolved.headers).not.toHaveProperty('Authorization');
+    });
+
+    it('send_byTheUser_mayGetAToken_byTheAgent_mayNot', async () => {
+      const saved: ApiRequest = request({ url: 'https://api.test/', auth: oauth2() });
+
+      await workspace.send(saved.id);
+      await workspace.send(saved.id, 'agent');
+
+      expect(
+        http.sent.map(
+          (sent: ResolvedHttpRequest): boolean =>
+            sent.signing?.kind === 'oauth2' && sent.signing.acquire,
+        ),
+      ).toEqual([true, false]);
+    });
+
+    it('send_withOAuth2_notesTheTokensStatus_forTheAuthTab', async () => {
+      const saved: ApiRequest = request({ url: 'https://api.test/', auth: oauth2() });
+      http.tokenState = { state: 'valid', masked: '••••1234', refreshable: true };
+
+      await workspace.send(saved.id);
+
+      expect(workspace.tokenStatus({ requestId: saved.id })?.masked).toBe('••••1234');
+    });
+
+    it('send_fromAFile_asksBeforeSendingTheToken_andTheSecretToTheTokenEndpoint', async () => {
+      workspace.setGlobalVariables([newField('secret', 'global-secret')]);
+      workspace.load(emptyDocument(), '/work/shop.api.json');
+      const saved: ApiRequest = request({
+        url: 'https://api.test/',
+        auth: oauth2({ clientSecret: '{{secret}}' }),
+      });
+
+      await workspace.send(saved.id);
+
+      expect(asked).toHaveLength(2);
+      expect(asked[0]).toContain('OAuth 2.0 access token');
+      expect(asked[1]).toContain('secret');
+    });
+
+    it('send_byTheAgent_neverAsksAboutTheTokenEndpoint', async () => {
+      workspace.setGlobalVariables([newField('secret', 'global-secret')]);
+      const saved: ApiRequest = request({
+        url: 'https://api.test/',
+        auth: oauth2({ clientSecret: '{{secret}}' }),
+      });
+
+      await workspace.send(saved.id, 'agent');
+
+      // Only the API's own host is asked about: the agent can't reach the token endpoint.
+      expect(asked).toHaveLength(1);
+    });
+
+    it('historyEntry_ofAnOAuth2Send_keepsTheAuthAsWritten_andNoToken', async () => {
+      const saved: ApiRequest = request({ url: 'https://api.test/', auth: oauth2() });
+
+      await workspace.send(saved.id);
+
+      const entry: ApiHistoryEntry = workspace.history()[0];
+      expect([entry.sent?.auth, JSON.stringify(entry).includes('Bearer')]).toEqual([
+        saved.auth,
+        false,
+      ]);
+    });
+
+    it('getToken_forARequest_asksTheMainProcess_andNotesTheStatus', async () => {
+      const saved: ApiRequest = request({ url: 'https://api.test/', auth: oauth2() });
+
+      const outcome: ApiOAuth2Outcome = await workspace.getToken({ requestId: saved.id });
+
+      expect([
+        outcome.ok,
+        http.tokenRequests[0].signing?.kind === 'oauth2' && http.tokenRequests[0].signing.acquire,
+        workspace.tokenStatus({ requestId: saved.id })?.state,
+      ]).toEqual([true, true, 'valid']);
+    });
+
+    it('getToken_forACollection_isTheTokenItsRequestsInherit', async () => {
+      const saved: ApiRequest = request({ url: 'https://api.test/' });
+      const collection: ApiFolder = workspace.folderPath(saved.parentId)[0];
+      workspace.setFolderAuth(collection.id, oauth2());
+
+      await workspace.getToken({ folderId: collection.id });
+
+      expect(workspace.tokenStatus({ requestId: saved.id })?.state).toBe('valid');
+    });
+
+    it('getToken_whenTheTokenEndpointIsNotAllowed_asksNothingOfTheMainProcess', async () => {
+      workspace.setGlobalVariables([newField('secret', 'global-secret')]);
+      workspace.load(emptyDocument(), '/work/shop.api.json');
+      allowFiles = false;
+      const saved: ApiRequest = request({
+        url: 'https://api.test/',
+        auth: oauth2({ clientSecret: '{{secret}}' }),
+      });
+
+      const outcome: ApiOAuth2Outcome = await workspace.getToken({ requestId: saved.id });
+
+      expect([outcome.ok, http.tokenRequests]).toEqual([false, []]);
+    });
+
+    it('getToken_forAnotherScheme_refuses', async () => {
+      const saved: ApiRequest = request({ url: 'https://api.test/' });
+
+      const outcome: ApiOAuth2Outcome = await workspace.getToken({ requestId: saved.id });
+
+      expect(outcome.ok).toBe(false);
+    });
+
+    it('forgetToken_saysNoTokenIsKept', async () => {
+      const saved: ApiRequest = request({ url: 'https://api.test/', auth: oauth2() });
+      await workspace.getToken({ requestId: saved.id });
+
+      await workspace.forgetToken({ requestId: saved.id });
+
+      expect(workspace.tokenStatus({ requestId: saved.id })?.state).toBe('none');
+    });
+
+    it('refreshTokenStatus_withAPromptInTheAuth_asksNothing', async () => {
+      const saved: ApiRequest = request({
+        url: 'https://api.test/',
+        auth: oauth2({ clientId: '{{?Client}}' }),
+      });
+
+      await workspace.refreshTokenStatus({ requestId: saved.id });
+
+      expect(http.statusAsked).toEqual([]);
+    });
+
+    it('toDocument_isVersionThree_onlyWhileAFolderSetsAnAuthAVersionTwoBuildWouldDrop', () => {
+      const saved: ApiRequest = request({ url: 'https://api.test/', auth: oauth2() });
+      const collection: ApiFolder = workspace.folderPath(saved.parentId)[0];
+      const own: number = workspace.toDocument().version;
+
+      workspace.setFolderAuth(collection.id, oauth2());
+      const onFolder: number = workspace.toDocument().version;
+
+      expect([own, onFolder]).toEqual([2, API_DOCUMENT_VERSION]);
+    });
+
+    it('resolve_aGraphqlRequest_isAPostCarryingItsSigning', () => {
+      const saved: ApiRequest = request({
+        url: 'https://api.test/graphql',
+        kind: 'graphql',
+        graphql: { query: '{ me { id } }', variables: '', operationName: '' },
+        auth: { kind: 'digest', username: 'ann', password: 'pw' },
+      });
+
+      const resolved: ResolvedHttpRequest = workspace.resolve(saved);
+
+      expect([resolved.method, resolved.signing?.kind]).toEqual(['POST', 'digest']);
+    });
+
+    it('prepareConnection_byTheUser_mayGetAToken', async () => {
+      const saved: ApiRequest = request({ url: 'https://api.test/events', auth: oauth2() });
+
+      const prepared: Awaited<ReturnType<ApiWorkspace['prepareConnection']>> =
+        await workspace.prepareConnection(saved);
+
+      expect(
+        'resolved' in prepared &&
+          prepared.resolved.signing?.kind === 'oauth2' &&
+          prepared.resolved.signing.acquire,
+      ).toBe(true);
+    });
+
+    it('requestTexts_includeEveryTextOfTheAuth', () => {
+      const saved: ApiRequest = request({ url: 'u', auth: oauth2() });
+
+      expect(workspace.requestTexts(saved)).toEqual(
+        expect.arrayContaining(['https://auth.test/token', '{{client}}', 'shh', 'read']),
+      );
+    });
+  });
+
   describe('tests and scripts (#1669)', () => {
     /**
      * Adds a request the user wrote, with scripts they typed in its editors.
@@ -2228,6 +2537,40 @@ describe('ApiWorkspace', () => {
         phase: 'pre',
         request: { url: 'https://api.test/items' },
       });
+    });
+
+    it('send_aSignedRequest_isSignedAsThePreRequestScriptLeftIt_whichNeverSeesItsAuth (#1668)', async () => {
+      http.answerRun = (): Partial<ApiScriptOutcome> => ({
+        edits: [
+          { kind: 'url', value: 'https://api.test/changed' },
+          { kind: 'header', name: 'X-Amz-Meta', value: 'm' },
+        ],
+      });
+      const signed: ApiRequest = scripted(
+        {
+          url: 'https://api.test/items',
+          auth: {
+            kind: 'aws-sigv4',
+            accessKeyId: 'AKID',
+            secretAccessKey: 'secret-key',
+            sessionToken: '',
+            region: 'eu-west-2',
+            service: 'execute-api',
+            unsignedPayload: false,
+          },
+        },
+        { pre: "req.setUrl('https://api.test/changed')" },
+      );
+
+      await workspace.send(signed.id);
+
+      // The engine signs what it is handed, which is the script's edit; the script saw no auth.
+      expect([
+        http.sent[0].url,
+        http.sent[0].headers['X-Amz-Meta'],
+        http.sent[0].signing?.kind,
+        JSON.stringify(http.runs[0]).includes('secret-key'),
+      ]).toEqual(['https://api.test/changed', 'm', 'aws-sigv4', false]);
     });
 
     it('send_aPreRequestScriptThatStops_sendsNothing_andSaysWhy', async () => {
