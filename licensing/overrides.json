@@ -160,12 +160,12 @@
       "texts": ["node_modules/@phosphor-icons/web/LICENSE"]
     },
     {
-      "name": "Monaco Editor grammars (C#, SCSS, HTML)",
+      "name": "Monaco Editor grammars (C#, CSS, SCSS, Less, HTML)",
       "licence": "MIT",
       "repository": "https://github.com/microsoft/monaco-editor",
       "homepage": "https://microsoft.github.io/monaco-editor/",
       "scope": "component",
-      "notice": "Studio's grammars for C# and SCSS are derived from Monaco Editor's, and its Svelte grammar from Monaco Editor's HTML grammar.",
+      "notice": "Studio's grammars for C#, CSS, SCSS and Less are derived from Monaco Editor's, and its Svelte grammar from Monaco Editor's HTML grammar.",
       "texts": ["node_modules/monaco-editor/LICENSE"]
     },
     {
