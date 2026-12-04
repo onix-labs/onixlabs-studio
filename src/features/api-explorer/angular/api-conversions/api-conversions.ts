@@ -13,9 +13,17 @@ import {
 import { CODE_LANGUAGES, codeLanguage, CodeLanguageInfo } from '../api-code/code-languages';
 import { toCodeRequest } from '../api-code/code-request';
 import { CurlImport, CurlImportError, importCurl, isCurlCommand } from '../api-curl/curl-import';
+import { asHttpRequest } from '../api-graphql/as-http-request';
 import { ApiRequestOpener } from '../api-request-opener/api-request-opener';
 import { ApiWorkspace } from '../api-workspace/api-workspace';
 import { isOnlyVariables } from '../api-variables/only-variables';
+
+/**
+ * Says a request can't be written as code: a WebSocket's handshake is all an HTTP client could show.
+ * @returns Returns the text.
+ */
+const NOT_AS_CODE: () => string = (): string =>
+  $localize`:Shown instead of code, or as a notification, for a WebSocket request, which code generation and Copy as cURL don't support:Code generation and Copy as cURL work for HTTP, GraphQL and event-stream requests only.`;
 
 /**
  * The name a request is given when it is added, which an import replaces with one of its own.
@@ -32,6 +40,11 @@ const CREDENTIAL_HEADERS: ReadonlySet<string> = new Set<string>([
   'x-api-key',
   'api-key',
 ]);
+
+/**
+ * Gets a request as code writes it: see {@link asHttpRequest}.
+ */
+export const asCodeRequest: (request: ApiRequest) => ApiRequest | null = asHttpRequest;
 
 /**
  * Replaces a value with a placeholder unless it is only variables already.
@@ -337,6 +350,14 @@ export class ApiConversions {
    * @returns Returns a promise that settles once it is copied, or the failure is reported.
    */
   public async copyAsCurl(requestId: string, variables: CodeVariables): Promise<void> {
+    const request: ApiRequest | undefined = this.workspace.request(requestId);
+    if (request !== undefined && asCodeRequest(request) === null) {
+      this.notifications.notify({
+        severity: 'warning',
+        title: NOT_AS_CODE(),
+      });
+      return;
+    }
     const command: string | undefined = this.codeFor(requestId, 'curl', variables);
     if (command !== undefined) {
       await this.copy(command);
@@ -404,6 +425,10 @@ export class ApiConversions {
    * @returns Returns a promise that settles once it is copied, or the failure is reported.
    */
   public async copyCode(): Promise<void> {
+    const request: ApiRequest | null = this.codeRequest();
+    if (request !== null && asCodeRequest(request) === null) {
+      return;
+    }
     await this.copy(this.code());
   }
 
@@ -415,8 +440,12 @@ export class ApiConversions {
    * @returns Returns the code.
    */
   private write(request: ApiRequest, language: CodeLanguageInfo, variables: CodeVariables): string {
+    const written: ApiRequest | null = asCodeRequest(request);
+    if (written === null) {
+      return NOT_AS_CODE();
+    }
     return language.generate(
-      toCodeRequest(request, {
+      toCodeRequest(written, {
         variables: variables === 'keep' ? null : this.environmentValues(),
       }),
     );

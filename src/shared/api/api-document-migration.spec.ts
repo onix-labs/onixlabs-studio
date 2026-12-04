@@ -174,6 +174,61 @@ describe('migrateApiDocument', () => {
     ]);
   });
 
+  it('migrateApiDocument_keepsARequestsKindOperationAndMessages_withoutANewVersion', () => {
+    const graphql: ApiRequest = request({
+      id: 'g',
+      kind: 'graphql',
+      graphql: { query: '{ me { id } }', variables: '{}', operationName: '' },
+    });
+    const socket: ApiRequest = request({
+      id: 'w',
+      kind: 'websocket',
+      messages: [{ id: 'm1', name: 'Hello', format: 'json', text: '{"hi":1}' }],
+    });
+
+    const after: ApiDocument = migrateApiDocument(versionOne({ requests: [graphql, socket] }));
+
+    expect(API_DOCUMENT_VERSION).toBe(2);
+    expect(after.requests).toEqual([graphql, socket]);
+  });
+
+  it('migrateApiDocument_keepsAKindFromANewerBuild_asItWasWritten', () => {
+    const after: ApiDocument = migrateApiDocument(
+      versionOne({ requests: [request({ kind: 'grpc' as never })] }),
+    );
+
+    expect(after.requests[0].kind as string).toBe('grpc');
+  });
+
+  it('migrateApiDocument_dropsAMalformedOperation_andMessagesThatArentOnes', () => {
+    const after: ApiDocument = migrateApiDocument(
+      versionOne({
+        requests: [
+          request({
+            kind: 'graphql',
+            graphql: { query: 42 } as never,
+            messages: [
+              { id: 'm1', name: 'Ok', format: 'binary', text: 'AQI=' },
+              { id: 'm2', name: 'Odd', format: 'smoke', text: '' } as never,
+              'nonsense' as never,
+            ],
+          }),
+          request({ id: 'r2', graphql: { query: 'query Q { a }', variables: 7 } as never }),
+        ],
+      }),
+    );
+
+    expect(after.requests[0].graphql).toBeUndefined();
+    expect(after.requests[0].messages).toEqual([
+      { id: 'm1', name: 'Ok', format: 'binary', text: 'AQI=' },
+    ]);
+    expect(after.requests[1].graphql).toEqual({
+      query: 'query Q { a }',
+      variables: '',
+      operationName: '',
+    });
+  });
+
   describe('variable scopes (#1667)', () => {
     it('migrateApiDocument_keepsVariablesHeadersAuthAndABase_whereTheyAreWhatTheyClaim', () => {
       const after: ApiDocument = migrateApiDocument(

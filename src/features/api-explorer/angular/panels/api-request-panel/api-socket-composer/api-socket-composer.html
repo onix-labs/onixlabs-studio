@@ -1,0 +1,66 @@
+<!-- The message being written: how, what, and the buttons that send it or keep it. -->
+<div class="composer__bar">
+  <app-dropdown
+    class="composer__format"
+    [options]="formatOptions"
+    [value]="draft().format"
+    [ariaLabel]="text.format"
+    (valueChange)="write({ format: $any($event) })"
+  />
+  <app-button
+    variant="solid"
+    [icon]="Icon.SEND"
+    [label]="text.send"
+    [disabled]="!open()"
+    [tooltip]="open() ? '' : text.notOpen"
+    (click)="send()"
+  />
+  <app-button [icon]="Icon.SAVE" [label]="text.save" (click)="save()" />
+  @if (problem(); as problem) {
+    <span class="composer__problem" data-testid="socket-problem">{{ problem }}</span>
+  }
+</div>
+@if (draft().format === 'binary') {
+  <p class="composer__hint">{{ text.binaryHint }}</p>
+}
+<app-code-field
+  class="composer__editor"
+  [value]="draft().text"
+  [language]="language(draft().format)"
+  [minRows]="4"
+  [maxRows]="10"
+  [ariaLabel]="text.message"
+  (valueChange)="write({ text: $event })"
+/>
+
+<h4 class="composer__heading">{{ text.saved }}</h4>
+<ul class="composer__saved" data-testid="socket-saved">
+  @for (message of saved(); track message.id) {
+    <li class="composer__row">
+      <app-text-field
+        class="composer__name"
+        [value]="message.name"
+        [ariaLabel]="text.name"
+        (valueChange)="rename(message.id, $event)"
+      />
+      <span class="composer__kind">{{ formatLabel(message.format) }}</span>
+      <app-button
+        size="small"
+        [icon]="Icon.SEND"
+        [label]="text.send"
+        [disabled]="!open()"
+        (click)="sendSaved(message)"
+      />
+      <app-button size="small" [label]="text.load" (click)="load(message)" />
+      <app-button
+        size="small"
+        [icon]="Icon.TRASH"
+        [ariaLabel]="text.remove"
+        [tooltip]="text.remove"
+        (click)="remove(message.id)"
+      />
+    </li>
+  } @empty {
+    <li class="composer__hint">{{ text.noSaved }}</li>
+  }
+</ul>

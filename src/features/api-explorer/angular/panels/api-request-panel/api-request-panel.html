@@ -12,19 +12,33 @@
       (valueChange)="rename($event)"
     />
     <app-dropdown
-      class="request__method"
-      [options]="methodOptions"
-      [value]="request.method"
+      class="request__kind"
+      [options]="kindOptions"
+      [value]="kind() ?? ''"
       [fullWidth]="true"
-      ariaLabel="HTTP method"
-      (valueChange)="update({ method: $any($event) })"
+      [ariaLabel]="kindText.kind"
+      (valueChange)="setKind($event)"
     />
+    @if (kind() === 'http' || kind() === 'sse') {
+      <app-dropdown
+        class="request__method"
+        [options]="methodOptions"
+        [value]="request.method"
+        [fullWidth]="true"
+        ariaLabel="HTTP method"
+        (valueChange)="update({ method: $any($event) })"
+      />
+    }
     <app-text-field
       #urlField
       class="request__url"
       [value]="request.url"
       [completer]="completer"
-      placeholder="https://api.example.com/resource"
+      [placeholder]="
+        kind() === 'websocket'
+          ? 'wss://echo.example.com/socket'
+          : 'https://api.example.com/resource'
+      "
       ariaLabel="Request URL"
       (valueChange)="update({ url: $event })"
       (enter)="send()"
@@ -40,9 +54,10 @@
     />
     <app-button
       variant="solid"
-      [icon]="sending() ? Icon.STOP : Icon.SEND"
-      [label]="sending() ? 'Cancel' : 'Send'"
-      [tooltip]="sending() ? 'Cancel this request' : 'Send this request'"
+      [icon]="action().icon"
+      [label]="action().label"
+      [tooltip]="action().tooltip"
+      [disabled]="kind() === null"
       (click)="send()"
     />
   </app-panel-toolbar>
@@ -79,16 +94,51 @@
           </p>
         }
 
-        <!-- The request's sections, mirroring the tabs a person expects on a request. -->
+        @if (kind() === 'websocket') {
+          <p class="request__hint">{{ kindText.socketHint }}</p>
+        } @else if (kind() === 'sse') {
+          <p class="request__hint">{{ kindText.streamHint }}</p>
+        }
+
+        @if (kind() === null) {
+          <p class="request__hint" data-testid="request-unknown-kind">{{ kindText.unknown }}</p>
+        }
+
+        <!-- The request's sections, mirroring the tabs a person expects on a request of its kind. -->
         <app-tab-list
           ariaLabel="Request sections"
-          [tabs]="sectionTabs"
-          [value]="section()"
+          [tabs]="sectionTabs()"
+          [value]="shownSection()"
           (valueChange)="section.set($any($event))"
         />
 
         <div class="request__body">
-          @switch (section()) {
+          @switch (shownSection()) {
+            @case ('query') {
+              <app-api-graphql-editor [request]="request" (editorCreated)="onBodyEditor($event)" />
+            }
+
+            @case ('operation') {
+              <div class="request__form request__form--fill">
+                <app-code-field
+                  (editorCreated)="onBodyEditor($event)"
+                  [value]="request.graphql?.variables ?? ''"
+                  language="json"
+                  [fill]="true"
+                  [ariaLabel]="kindText.variables"
+                  (valueChange)="setGraphqlVariables($event)"
+                />
+              </div>
+            }
+
+            @case ('schema') {
+              <app-api-graphql-schema-view [request]="request" />
+            }
+
+            @case ('messages') {
+              <app-api-socket-composer [request]="request" />
+            }
+
             @case ('params') {
               <app-property-grid
                 [rows]="request.params"
@@ -299,7 +349,11 @@
       [maxSize]="900"
     >
       <div class="request__response" role="region" aria-label="Response">
-        @if (sending()) {
+        @if (kind() === 'sse') {
+          <app-api-event-log [requestId]="request.id" />
+        } @else if (kind() === 'websocket') {
+          <app-api-socket-log [requestId]="request.id" />
+        } @else if (sending()) {
           <p class="request__hint">
             <app-icon [icon]="Icon.SPINNER" />
             Sending…

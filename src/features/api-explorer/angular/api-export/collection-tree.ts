@@ -1,3 +1,4 @@
+import { asHttpRequest } from '../api-graphql/as-http-request';
 import type {
   ApiEnvironment,
   ApiFolder,
@@ -101,6 +102,33 @@ export function variableValue(tree: CollectionTree, name: string): string | unde
  */
 export function named(rows: readonly HttpField[]): readonly HttpField[] {
   return rows.filter((row: HttpField): boolean => row.name.trim() !== '');
+}
+
+/**
+ * Gets a collection as the plain HTTP requests another tool can take (#1673): GraphQL requests as the
+ * POSTs they are sent as, event streams as the requests that open them, and WebSockets — which
+ * neither Postman's collection format nor OpenAPI can describe — left out and named.
+ * @param tree The collection.
+ * @returns Returns the collection to write, and the names of the requests in it that were left out.
+ */
+export function asHttpTree(tree: CollectionTree): {
+  readonly tree: CollectionTree;
+  readonly left: readonly string[];
+} {
+  const within: ReadonlySet<string> = new Set<string>(
+    requestsWithin(tree).map((entry: { readonly request: ApiRequest }): string => entry.request.id),
+  );
+  const left: string[] = [];
+  const requests: ApiRequest[] = [];
+  for (const request of tree.requests) {
+    const http: ApiRequest | null = asHttpRequest(request);
+    if (http !== null) {
+      requests.push(http);
+    } else if (within.has(request.id)) {
+      left.push(request.name);
+    }
+  }
+  return { tree: { ...tree, requests }, left };
 }
 
 /**
