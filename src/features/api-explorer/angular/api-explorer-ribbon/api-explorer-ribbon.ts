@@ -54,6 +54,14 @@ export class ApiExplorerRibbon {
   private readonly commands: ApiExplorerCommands = inject(ApiExplorerCommands);
 
   /**
+   * Gets the Import group's texts, marked here because a binding can't be.
+   */
+  protected readonly importText: Readonly<Record<'group' | 'curl', string>> = {
+    group: $localize`:Title of the API Explorer ribbon group that imports requests:Import`,
+    curl: $localize`:API Explorer ribbon button that imports a cURL command as a new request:cURL`,
+  };
+
+  /**
    * Gets the extra actions offered by the Save menu button's dropdown.
    */
   protected readonly saveItems: readonly RibbonMenuItem[] = [
@@ -75,6 +83,11 @@ export class ApiExplorerRibbon {
             label: 'Save',
             binding: 'api.save',
             run: (): void => this.onSave(),
+          },
+          {
+            id: 'api.importCurl',
+            label: $localize`:Menu command that imports a cURL command as a new request:Import cURL…`,
+            run: (): void => this.onImportCurl(),
           },
         ],
       },
@@ -136,5 +149,12 @@ export class ApiExplorerRibbon {
    */
   protected onNewEnvironment(): void {
     this.commands.newEnvironment();
+  }
+
+  /**
+   * Opens the dialog that imports a cURL command as a new request.
+   */
+  protected onImportCurl(): void {
+    this.commands.importCurl();
   }
 }

@@ -4,7 +4,9 @@ import { TestBed } from '@angular/core/testing';
 import { AiRuntime } from '@shared/angular/services/ai-runtime/ai-runtime';
 import {
   CREATE_API_REQUEST,
+  IMPORT_API_CURL,
   LIST_API_REQUESTS,
+  SCRIPT_API_REQUEST,
   SEND_API_REQUEST,
   SET_API_VARIABLE,
   UPDATE_API_REQUEST,
@@ -154,6 +156,8 @@ describe('ApiAgentCapabilities', () => {
       UPDATE_API_REQUEST,
       SEND_API_REQUEST,
       SET_API_VARIABLE,
+      IMPORT_API_CURL,
+      SCRIPT_API_REQUEST,
     ]) {
       expect(runtime.capabilities.has(name)).toBe(true);
     }
@@ -337,6 +341,59 @@ describe('ApiAgentCapabilities', () => {
     const result: Record<string, unknown> = await invoke(CREATE_API_REQUEST, {
       name: { unexpected: true },
       url: 'https://api.test/x',
+    });
+
+    expect(result['ok']).toBe(false);
+  });
+
+  it('importApiCurl_savesTheCommandAsARequest_andSaysWhatWasLeftOut', async () => {
+    const result: Record<string, unknown> = await invoke(IMPORT_API_CURL, {
+      command: "curl -X POST https://api.test/orders -H 'Accept: application/json' -o out.json",
+      collection: 'Imported',
+    });
+
+    const saved: ApiRequest | undefined = workspace.request(String(result['id']));
+    expect([result['ok'], result['ignored'], saved?.method, saved?.url, opener.opened]).toEqual([
+      true,
+      ['-o out.json'],
+      'POST',
+      'https://api.test/orders',
+      [result['id']],
+    ]);
+  });
+
+  it('importApiCurl_whenNotACurlCommand_refuses', async () => {
+    const result: Record<string, unknown> = await invoke(IMPORT_API_CURL, { command: 'wget x' });
+
+    expect(result['ok']).toBe(false);
+  });
+
+  it('scriptApiRequest_writesTheRequestInTheLanguageAsked', async () => {
+    const created: Record<string, unknown> = await invoke(CREATE_API_REQUEST, {
+      name: 'Orders',
+      url: 'https://api.test/orders',
+    });
+
+    const result: Record<string, unknown> = await invoke(SCRIPT_API_REQUEST, {
+      id: created['id'],
+      language: 'python',
+    });
+
+    expect(String(result['code'])).toContain('url = "https://api.test/orders"');
+  });
+
+  it.each([
+    ['an unknown request', { id: 'nope', language: 'go' }],
+    ['an unknown language', { id: '', language: 'cobol' }],
+  ])('scriptApiRequest_refuses_%s', async (_name: string, args: Record<string, unknown>) => {
+    const created: Record<string, unknown> = await invoke(CREATE_API_REQUEST, {
+      name: 'Orders',
+      url: 'https://api.test/orders',
+    });
+
+    const result: Record<string, unknown> = await invoke(SCRIPT_API_REQUEST, {
+      ...args,
+      id: args['id'] === '' ? created['id'] : args['id'],
     });
 
     expect(result['ok']).toBe(false);

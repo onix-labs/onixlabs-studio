@@ -59,6 +59,11 @@ export interface ApiExplorerCommandHandler {
   newEnvironment(): void;
 
   /**
+   * Opens the dialog that imports a cURL command as a new request.
+   */
+  importCurl(): void;
+
+  /**
    * Cycles to the next environment, so the user can switch target without leaving the ribbon.
    */
   cycleEnvironment(): void;
@@ -163,6 +168,13 @@ export class ApiExplorerCommands {
    */
   public newEnvironment(): void {
     this.handler()?.newEnvironment();
+  }
+
+  /**
+   * Opens the dialog that imports a cURL command.
+   */
+  public importCurl(): void {
+    this.handler()?.importCurl();
   }
 
   /**

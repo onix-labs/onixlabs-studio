@@ -59,6 +59,8 @@ import {
   SEND_API_REQUEST,
   SET_API_VARIABLE,
   UPDATE_API_REQUEST,
+  IMPORT_API_CURL,
+  SCRIPT_API_REQUEST,
   OPEN_DOCUMENT,
   READ_DOCUMENT,
   EDIT_DOCUMENT,
@@ -99,6 +101,8 @@ import {
   BINARY_PROMPT_APPENDIX,
   CLARIFYING_QUESTION_APPENDIX,
   createApiRequest,
+  importApiCurl,
+  scriptApiRequest,
   deleteRunConfigurations,
   listApiRequests,
   listRunConfigurations,
@@ -976,6 +980,26 @@ export async function createApiTools(context: AgentRunContext): Promise<ToolSet>
       inputSchema: z.object({}),
       execute: (): Promise<string> => listApiRequests(context),
     }),
+    [SCRIPT_API_REQUEST]: tool({
+      description:
+        "Write a saved request as code in a language, without sending it. Variables are replaced by the active environment's values unless asked to keep them.",
+      inputSchema: z.object({
+        id: z.string().min(1).describe('The id of the request.'),
+        language: z
+          .enum(['curl', 'fetch', 'node', 'python', 'go', 'csharp', 'java', 'powershell'])
+          .describe(
+            'The language: cURL, JavaScript fetch, Node.js https, Python requests, Go net/http, C# HttpClient, Java java.net.http, or PowerShell Invoke-RestMethod.',
+          ),
+        variables: z
+          .enum(['substitute', 'keep'])
+          .optional()
+          .describe(
+            'Replace {{variables}} with their values (the default), or keep them as written.',
+          ),
+      }),
+      execute: (args: { id: string; language: string; variables?: string }): Promise<string> =>
+        scriptApiRequest(context, args.id, args.language, args.variables ?? 'substitute'),
+    }),
   };
   // Chat mode is read-only: the agent may look at the collections but not add to them or send.
   if (context.mode === 'chat') {
@@ -1041,6 +1065,19 @@ export async function createApiTools(context: AgentRunContext): Promise<ToolSet>
       execute: gated(context, SEND_API_REQUEST, (args: { id: string }): Promise<string> =>
         sendApiRequest(context, args.id),
       ),
+    }),
+    [IMPORT_API_CURL]: tool({
+      description:
+        'Save a cURL command as a request in the API Explorer and open it in the API well. Says which options of the command were left out.',
+      inputSchema: z.object({
+        command: z.string().min(1).describe('The cURL command, as it would be typed in a shell.'),
+        collection: z
+          .string()
+          .optional()
+          .describe('The collection to add it to; created when it does not exist.'),
+      }),
+      execute: (args: { command: string; collection?: string }): Promise<string> =>
+        importApiCurl(context, args.command, args.collection),
     }),
     [SET_API_VARIABLE]: tool({
       description:

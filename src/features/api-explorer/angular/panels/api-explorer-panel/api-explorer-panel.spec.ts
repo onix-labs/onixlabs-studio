@@ -295,13 +295,20 @@ describe('ApiExplorerPanel', () => {
       expect(chordOfDelete()).toBeUndefined();
     });
 
-    it('contextMenuFor_aRequest_offersRenameDuplicateAndDelete', () => {
+    it('contextMenuFor_aRequest_offersRenameDuplicateTheCodeCommandsAndDelete', () => {
       const collection: ApiFolder = workspace.addCollection('Orders');
       workspace.addRequest(collection.id, { name: 'Get order' });
       panel().expandAll();
       fixture.detectChanges();
 
-      expect(itemIds(rowFor('Get order'))).toEqual(['rename', 'duplicate', 'delete']);
+      expect(itemIds(rowFor('Get order'))).toEqual([
+        'rename',
+        'duplicate',
+        'api-code.copy-curl',
+        'api-code.copy-curl-variables',
+        'api-code.generate',
+        'delete',
+      ]);
     });
 
     it('contextMenuFor_theActiveEnvironment_omitsSetAsActive', () => {
