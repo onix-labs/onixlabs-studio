@@ -24,7 +24,6 @@ import { readCertificateFile } from './api-client-tls';
 import {
   createApiTransport,
   http2Headers,
-  serverIdentity,
   type ApiTransport,
   type ProxyServices,
   type TransportRequest,
@@ -188,16 +187,6 @@ describe('http2Headers, refusing what HTTP/1.1 would', () => {
       ':authority': 'api.test',
       ':path': '/a',
     });
-  });
-});
-
-describe('serverIdentity', () => {
-  it('serverIdentity_isATypedHostWithoutItsPort_elseTheUrls', () => {
-    expect(serverIdentity('127.0.0.1', { Host: 'api.test:8443' })).toBe('api.test');
-    expect(serverIdentity('127.0.0.1', { host: '[::1]:443' })).toBe('::1');
-    expect(serverIdentity('api.test', {})).toBe('api.test');
-    expect(serverIdentity('api.test', { host: '  ' })).toBe('api.test');
-    expect(serverIdentity('api.test', { host: 'bad host/' })).toBe('api.test');
   });
 });
 
@@ -520,8 +509,30 @@ describe.skipIf(!hasOpenssl(openssl))('createApiTransport over HTTP/2', () => {
     expect(visits).toEqual([]);
   });
 
-  it('aTypedHost_namesTheServer_andIsWhatItsCertificateIsCheckedAgainst', async () => {
-    // Overall: an address the certificate names, and a Host it names too.
+  it('aTypedHost_isSent_butTheCertificateIsCheckedAgainstTheUrlsHost', async () => {
+    // The certificate names localhost, not the Host: as curl has it, the URL's host decides.
+    for (const [port, allowHttp2] of [
+      [h2Port, true],
+      [h1Port, true],
+      [h2Port, false],
+    ] as const) {
+      visits = [];
+      const response: TransportResponse = await send({
+        url: `https://localhost:${port}/`,
+        headers: { Host: 'wrong.test' },
+        allowHttp2,
+      });
+
+      expect(response.status).toBe(200);
+      expect(visits[0].servername).toBe('localhost');
+      expect(visits[0].headers[visits[0].version === '2.0' ? ':authority' : 'host']).toBe(
+        'wrong.test',
+      );
+    }
+  });
+
+  it('theUrlsHost_notATypedHost_isSentAsTheServerName', async () => {
+    // An address goes with no name (SNI carries none for one), whatever Host was typed.
     for (const [port, allowHttp2] of [
       [h2Port, true],
       [h1Port, true],
@@ -535,20 +546,23 @@ describe.skipIf(!hasOpenssl(openssl))('createApiTransport over HTTP/2', () => {
       });
 
       expect(response.status).toBe(200);
-      expect(visits[0].servername).toBe('localhost');
+      expect(visits[0].servername).toBeFalsy();
     }
   });
 
-  it('aTypedHostTheCertificateDoesntName_failsVerification', async () => {
-    for (const [port, allowHttp2] of [
-      [h2Port, true],
-      [h1Port, true],
-      [h2Port, false],
-    ] as const) {
+  it('throughATunnel_aTypedHostTheCertificateNames_doesntPassAUrlHostItDoesnt', async () => {
+    const proxy: TestProxy<HttpProxyVisit> = await startHttpProxy({ forwardTo: h2Port });
+    proxies.push(proxy);
+
+    for (const allowHttp2 of [true, false]) {
       await expect(
-        send({ url: `https://localhost:${port}/`, headers: { Host: 'wrong.test' }, allowHttp2 }),
-      ).rejects.toThrow(/wrong\.test|altnames/i);
+        send(
+          { url: 'https://api.invalid/', headers: { Host: 'localhost' }, allowHttp2 },
+          { mode: 'custom', address: `http://127.0.0.1:${proxy.port}`, bypass: '' },
+        ),
+      ).rejects.toThrow(/api\.invalid|altnames/i);
     }
+    expect(visits).toEqual([]);
   });
 
   it('aHostTheCertificateDoesntName_failsVerificationOverHttp2', async () => {
@@ -586,8 +600,6 @@ describe.skipIf(!hasOpenssl(openssl))('createApiTransport over HTTP/2', () => {
     const response: TransportResponse = await send({
       method: 'POST',
       url: `https://localhost:${h2Port}/echo`,
-      // The certificate doesn't name the Host below, which the check would now go by.
-      verifyTls: false,
       headers: {
         Host: 'custom.test',
         Connection: 'keep-alive',

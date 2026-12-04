@@ -561,29 +561,9 @@ function refuseRepeatedHost(headers: OutgoingHttpHeaders): void {
 }
 
 /**
- * Finds the name a server's certificate is checked against, as Node's HTTPS client does: the host of
- * a `Host` header the user typed, else the URL's.
- * @param hostname The URL's host name, without brackets.
- * @param headers The hop's headers.
- * @returns Returns the name, without a port or brackets.
- */
-export function serverIdentity(hostname: string, headers: OutgoingHttpHeaders): string {
-  const typed: OutgoingHttpHeaders[string] = Object.entries(headers).find(
-    ([name]: [string, OutgoingHttpHeaders[string]]): boolean => name.toLowerCase() === 'host',
-  )?.[1];
-  if (typeof typed !== 'string' || typed.trim() === '') {
-    return hostname;
-  }
-  try {
-    return new URL(`https://${typed.trim()}`).hostname.replace(/^\[|\]$/g, '');
-  } catch {
-    return hostname;
-  }
-}
-
-/**
  * Builds the TLS options that name a server and check its certificate against that name, wherever
- * the connection goes: through a tunnel, Node would otherwise check it against the proxy's name.
+ * the connection goes: through a tunnel, Node would otherwise check it against the proxy's name, and
+ * directly, against a Host header the user typed.
  * @param identity The name.
  * @returns Returns the options.
  */
@@ -591,7 +571,9 @@ function identifiedAs(
   identity: string,
 ): Pick<ConnectionOptions, 'servername' | 'checkServerIdentity'> {
   return {
-    ...(isIP(identity) === 0 ? { servername: identity } : {}),
+    // SNI names no address; an empty name, rather than none, stops Node's HTTPS client sending the
+    // host of a typed Host header instead.
+    servername: isIP(identity) === 0 ? identity : '',
     checkServerIdentity: (_host: string, certificate: PeerCertificate): Error | undefined =>
       checkServerIdentity(identity, certificate),
   };
@@ -831,25 +813,23 @@ async function sendHop(
   // landing between redirect hops, or before the send began, would be.
   signal.throwIfAborted();
   refuseRepeatedHost(stripped.headers);
-  // Through a tunnel the server is the URL's host, whatever the proxy is called.
+  // The server is the URL's host, as curl has it, whichever way the connection goes: not the proxy,
+  // and not a Host header the user typed, which is still sent but doesn't pick the certificate. (A
+  // shared collection could otherwise set the Host of another site whose certificate is valid.)
   const target: Pick<ConnectionOptions, 'servername' | 'checkServerIdentity'> =
     identifiedAs(hostname);
   const negotiated: boolean = secure && hop.http2;
   if (route === null) {
-    // Directly, a Host the user typed names the server, as Node's HTTPS client has it name it.
     return negotiated
       ? exchangeNegotiated(
-          {
-            ...(tls as ConnectionOptions),
-            host: hostname,
-            port,
-            ...identifiedAs(serverIdentity(hostname, stripped.headers)),
-          },
+          { ...(tls as ConnectionOptions), host: hostname, port, ...target },
           hop,
           options,
           signal,
         )
-      : fromHttp1(await exchange(secure, options, hop.body, signal));
+      : fromHttp1(
+          await exchange(secure, secure ? { ...options, ...target } : options, hop.body, signal),
+        );
   }
   const { endpoint } = route;
   const label: string = formatProxyAddress(endpoint);
