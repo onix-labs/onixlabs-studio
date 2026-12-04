@@ -47,7 +47,13 @@ async function setLanguage(page: Page, language: string): Promise<void> {
  * @returns Returns the settings view.
  */
 async function openCodeAppearance(page: Page): Promise<Locator> {
-  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  // The Settings button stands disabled while Settings is open; its tab brings it back.
+  const button: Locator = page.getByRole('button', { name: 'Settings', exact: true });
+  if (await button.isEnabled()) {
+    await button.click();
+  } else {
+    await page.locator('app-title-strip-tab [role="tab"]', { hasText: 'Settings' }).first().click();
+  }
   const settings: Locator = page.locator('app-settings-view');
   await expect(settings).toBeVisible();
   await settings.getByRole('searchbox', { name: 'Search Settings' }).fill('Syntax Colours');
