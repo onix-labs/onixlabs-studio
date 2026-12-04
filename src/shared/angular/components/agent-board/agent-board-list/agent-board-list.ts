@@ -129,16 +129,17 @@ export class AgentBoardList {
    */
   protected readonly stageOptions: Signal<readonly MultiSelectItem[]> = computed(
     (): readonly MultiSelectItem[] =>
-      boardListStages(this.view()).map(
-        (stage: BoardStage): MultiSelectItem => ({ value: stage, label: BOARD_STAGE_TITLES[stage] }),
-      ),
+      boardListStages(this.view()).map((stage: BoardStage): MultiSelectItem => ({
+        value: stage,
+        label: BOARD_STAGE_TITLES[stage],
+      })),
   );
 
   /**
    * Gets the stages ticked in the stage filter.
    */
-  protected readonly pickedStages: Signal<readonly string[]> = computed(
-    (): readonly string[] => pickedBoardStages(this.view()),
+  protected readonly pickedStages: Signal<readonly string[]> = computed((): readonly string[] =>
+    pickedBoardStages(this.view()),
   );
 
   /**

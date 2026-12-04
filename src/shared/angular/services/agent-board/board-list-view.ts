@@ -143,9 +143,7 @@ export function boardListStages(view: BoardListView): readonly BoardStage[] {
  * @returns Returns the stages, or none when the view shows every stage it can.
  */
 export function pickedBoardStages(view: BoardListView): readonly BoardStage[] {
-  return boardListStages(view).filter((stage: BoardStage): boolean =>
-    view.stages.includes(stage),
-  );
+  return boardListStages(view).filter((stage: BoardStage): boolean => view.stages.includes(stage));
 }
 
 /**
@@ -252,9 +250,7 @@ export function readBoardListView(raw: unknown): BoardListView {
   if (typeof raw !== 'object' || raw === null) {
     return DEFAULT_BOARD_LIST_VIEW;
   }
-  const value: Partial<Record<keyof BoardListView, unknown>> = raw as Partial<
-    Record<keyof BoardListView, unknown>
-  >;
+  const value: Partial<Record<keyof BoardListView, unknown>> = raw;
   const fallback: BoardListView = DEFAULT_BOARD_LIST_VIEW;
   return {
     sort:

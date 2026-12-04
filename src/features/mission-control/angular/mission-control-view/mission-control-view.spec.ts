@@ -13,12 +13,7 @@ import { AgentConversation } from '@shared/angular/services/agent-conversation/a
 import { Settings } from '@shared/angular/services/settings/settings';
 import { TileScrollMode } from '@shared/angular/services/settings/settings-registry';
 import { DockState } from '@shared/angular/services/dock-layout/dock-state';
-import {
-  DockLane,
-  DockNode,
-  SplitNode,
-  StackNode,
-} from '@shared/angular/services/dock-layout/dock-node';
+import { DockLane, SplitNode, StackNode } from '@shared/angular/services/dock-layout/dock-node';
 import { findLanes } from '@shared/angular/services/dock-layout/dock-tree';
 import { SHELL_WINDOW } from '@shared/angular/services/tabs/tabs';
 import {
@@ -72,7 +67,7 @@ function makeHost(id: string): AgentHost {
  */
 function makeBoardHost(id: string, repository: string): AgentHost {
   const board: Board = { repository, columns: DEFAULT_BOARD_COLUMNS, cards: [] };
-  return { ...makeHost(id), board: signal<Board | null>(board) } as AgentHost;
+  return { ...makeHost(id), board: signal<Board | null>(board) };
 }
 
 describe('MissionControlView', () => {
@@ -197,7 +192,7 @@ describe('MissionControlView', () => {
      * @returns Returns the stacks.
      */
     function stacks(): readonly StackNode[] {
-      return (findLanes(dock.layout())?.children ?? []) as readonly DockNode[] as StackNode[];
+      return (findLanes(dock.layout())?.children ?? []) as StackNode[];
     }
 
     /**

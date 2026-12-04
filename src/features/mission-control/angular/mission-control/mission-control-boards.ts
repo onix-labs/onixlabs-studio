@@ -1,7 +1,8 @@
 import { inject, Service, untracked, WritableSignal } from '@angular/core';
 import type { AgentHost } from '@shared/angular/services/agent-hosts/agent-hosts';
 import { RememberedState } from '@shared/angular/services/remembered-state/remembered-state';
-import { Tab, Tabs } from '@shared/angular/services/tabs/tabs';
+import { Tab } from '@shared/angular/services/tabs/tab';
+import { Tabs } from '@shared/angular/services/tabs/tabs';
 
 /**
  * Names the tab in front in an agent's group (#1684): its conversation, or its repository's board.
@@ -46,12 +47,11 @@ export class MissionControlBoards {
    * @returns Returns the shared, writable value, the conversation until another is remembered.
    */
   public tabOf(key: string): WritableSignal<AgentGroupTab> {
-    return untracked(
-      (): WritableSignal<AgentGroupTab> =>
-        this.remembered.acrossLaunches<AgentGroupTab>(
-          `missionControl.board.${key}.tab`,
-          'conversation',
-        ),
+    return untracked((): WritableSignal<AgentGroupTab> =>
+      this.remembered.acrossLaunches<AgentGroupTab>(
+        `missionControl.board.${key}.tab`,
+        'conversation',
+      ),
     );
   }
 
@@ -63,9 +63,8 @@ export class MissionControlBoards {
    */
   public viewOf(key: string): WritableSignal<unknown> {
     // Made outside any reactive read, as the remembered value is persisted by an effect of its own.
-    return untracked(
-      (): WritableSignal<unknown> =>
-        this.remembered.acrossLaunches<unknown>(`missionControl.board.${key}.view`, null),
+    return untracked((): WritableSignal<unknown> =>
+      this.remembered.acrossLaunches<unknown>(`missionControl.board.${key}.view`, null),
     );
   }
 }

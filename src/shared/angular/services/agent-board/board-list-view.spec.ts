@@ -114,7 +114,7 @@ describe('board list view (#1684)', () => {
       const shown: BoardListView = view({ stages: ['merged'] });
 
       expect(pickedBoardStages(shown)).toEqual([]);
-      expect(isBoardListFiltered(shown)).toBeFalse();
+      expect(isBoardListFiltered(shown)).toBe(false);
       expect(numbers(cards, shown)).toEqual([1701, 1700, 1702]);
       expect(numbers(cards, { ...shown, showDone: true })).toEqual([1703]);
     });
@@ -153,13 +153,13 @@ describe('board list view (#1684)', () => {
     });
 
     it('isFiltered_byAnyFilter_butNotBySortOrFinishedWork', () => {
-      expect(isBoardListFiltered(view())).toBeFalse();
-      expect(isBoardListFiltered(view({ sort: 'worker', showDone: true }))).toBeFalse();
-      expect(isBoardListFiltered(view({ stages: ['open'] }))).toBeTrue();
-      expect(isBoardListFiltered(view({ needsYouOnly: true }))).toBeTrue();
-      expect(isBoardListFiltered(view({ worker: '' }))).toBeTrue();
-      expect(isBoardListFiltered(view({ text: '  ' }))).toBeFalse();
-      expect(isBoardListFiltered(view({ text: 'x' }))).toBeTrue();
+      expect(isBoardListFiltered(view())).toBe(false);
+      expect(isBoardListFiltered(view({ sort: 'worker', showDone: true }))).toBe(false);
+      expect(isBoardListFiltered(view({ stages: ['open'] }))).toBe(true);
+      expect(isBoardListFiltered(view({ needsYouOnly: true }))).toBe(true);
+      expect(isBoardListFiltered(view({ worker: '' }))).toBe(true);
+      expect(isBoardListFiltered(view({ text: '  ' }))).toBe(false);
+      expect(isBoardListFiltered(view({ text: 'x' }))).toBe(true);
     });
 
     it('clearingTheFilters_keepsTheSortAndFinishedWork', () => {

@@ -267,9 +267,7 @@ describe('AgentBoardList', () => {
     fixture.componentRef.setInput('board', { ...SAMPLE_BOARD, cards: [] });
     fixture.detectChanges();
 
-    expect(element().querySelector('.board-list__empty')?.textContent).toContain(
-      'no open issues',
-    );
+    expect(element().querySelector('.board-list__empty')?.textContent).toContain('no open issues');
   });
 
   it('everyChoice_isReportedAsTheView_soTheSurfaceCanKeepIt', () => {
