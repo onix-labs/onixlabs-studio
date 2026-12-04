@@ -2,6 +2,7 @@ import type * as MonacoApi from 'monaco-editor';
 import type { ContributedGrammar } from '@shared/api/plugin-channels';
 import { asmGrammar, ASM_LANGUAGE_ID } from './monaco-asm-language';
 import { csharpGrammar, CSHARP_LANGUAGE_ID } from './monaco-csharp-language';
+import { cssGrammar, CSS_LANGUAGE_ID } from './monaco-css-language';
 import { cypherGrammar, CYPHER_LANGUAGE_ID } from './monaco-cypher-language';
 import {
   GO_MODULE_LANGUAGE_ID,
@@ -9,6 +10,7 @@ import {
   goModuleGrammar,
 } from './monaco-go-module-language';
 import { inRealm } from './monaco-realm';
+import { lessGrammar, LESS_LANGUAGE_ID } from './monaco-less-language';
 import { scssGrammar, SCSS_LANGUAGE_ID } from './monaco-scss-language';
 import { svelteGrammar, SVELTE_LANGUAGE_ID } from './monaco-svelte-language';
 import { tomlGrammar, TOML_LANGUAGE_ID } from './monaco-toml-language';
@@ -39,7 +41,9 @@ const CORE_GRAMMARS: ReadonlyMap<string, () => MonacoApi.languages.IMonarchLangu
   () => MonacoApi.languages.IMonarchLanguage
 >([
   [ASM_LANGUAGE_ID, asmGrammar],
+  [CSS_LANGUAGE_ID, cssGrammar],
   [SCSS_LANGUAGE_ID, scssGrammar],
+  [LESS_LANGUAGE_ID, lessGrammar],
   [CSHARP_LANGUAGE_ID, csharpGrammar],
   [CYPHER_LANGUAGE_ID, cypherGrammar],
   [GO_MODULE_LANGUAGE_ID, goModuleGrammar],

@@ -108,10 +108,11 @@ export interface AgentHost {
   readonly board?: Signal<Board | null>;
 
   /**
-   * Keeps the host's {@link board} current while a surface shows it (#1683), or undefined for a host with
-   * no board. Returns a function the surface calls when it no longer shows it.
+   * Keeps the host's {@link board} current while a surface attached to it is shown (#1683, #1679), or
+   * undefined for a host with no board. Takes whether the surface shows the board now, and returns a
+   * function the surface calls when it goes.
    */
-  readonly attachBoard?: () => () => void;
+  readonly attachBoard?: (shown: Signal<boolean>) => () => void;
 
   /**
    * Gets the tool surface the host's runs act on.

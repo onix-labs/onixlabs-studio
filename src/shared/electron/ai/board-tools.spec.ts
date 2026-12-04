@@ -11,6 +11,7 @@ import {
   BOARD_READ,
   BOARD_RELEASE,
   BOARD_UPDATE,
+  boardPromptAppendix,
   createBoardTools,
 } from './board-tools';
 
@@ -80,6 +81,25 @@ describe('board tools (#1683)', () => {
   afterEach(async () => {
     await store.flush();
     await rm(folder, { recursive: true, force: true });
+  });
+
+  describe('boardPromptAppendix (#1679)', () => {
+    it('tellsAnAgentToClaimReportAndRelease_whereItCanWriteTheBoard', () => {
+      const appendix: string = boardPromptAppendix(contextOf(true));
+
+      expect(appendix).toContain(BOARD_CLAIM);
+      expect(appendix).toContain('testing');
+      expect(appendix).toContain('review');
+      expect(appendix).toContain('needs_you');
+      expect(appendix).toContain('clear_needs_you');
+      expect(appendix).toContain(BOARD_RELEASE);
+    });
+
+    it('saysNothing_whereTheBoardCannotBeWritten', () => {
+      expect(boardPromptAppendix(contextOf(false))).toBe('');
+      expect(boardPromptAppendix(contextOf(true, 'chat'))).toBe('');
+      expect(boardPromptAppendix(contextOf(true, 'agent', false))).toBe('');
+    });
   });
 
   it('outsideAHostedRepository_offersNone', async () => {

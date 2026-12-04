@@ -3,8 +3,10 @@ import type { ContributedGrammar } from '@shared/api/plugin-channels';
 import { parseMonarchGrammar } from '@shared/api/monarch-grammar';
 import { asmGrammar } from './monaco-asm-language';
 import { csharpGrammar } from './monaco-csharp-language';
+import { cssGrammar } from './monaco-css-language';
 import { cypherGrammar } from './monaco-cypher-language';
 import { goModuleGrammar } from './monaco-go-module-language';
+import { lessGrammar } from './monaco-less-language';
 import { AppliedGrammar, applyPluginGrammars } from './monaco-plugin-grammars';
 import { scssGrammar } from './monaco-scss-language';
 import { svelteGrammar } from './monaco-svelte-language';
@@ -152,12 +154,13 @@ describe('applyPluginGrammars', () => {
   });
 
   it('takesARemovedGrammarBack', () => {
-    apply(grammar('less'));
+    // Sass, not Less: core has a grammar of its own for Less, which it would hand the language back to.
+    apply(grammar('sass'));
 
     apply();
 
-    expect(monaco.providers.has('less')).toBe(false);
-    expect(monaco.factories.has('less')).toBe(false);
+    expect(monaco.providers.has('sass')).toBe(false);
+    expect(monaco.factories.has('sass')).toBe(false);
     expect(applied.size).toBe(0);
   });
 
@@ -183,12 +186,17 @@ describe('applyPluginGrammars', () => {
 });
 
 describe('core grammars against the plugin grammar validator', () => {
-  // Core's SCSS grammar is left out: its identifier, kept from Monaco's own CSS family, repeats an
-  // escape whose hex digits can be split many ways, which backtracks exponentially on a line of
-  // escapes with no colon after (#1652's second review). The lint is right to refuse it, and the
-  // grammar is fixed when it moves to a plugin.
-  it('refusesCoresScssGrammar_whoseIdentifierBacktracks', () => {
-    const json: unknown = JSON.parse(JSON.stringify(scssGrammar()));
+  // Core's CSS-family grammars once failed this lint: Monaco's identifier repeats an escape whose hex
+  // digits can be split many ways, which backtracks exponentially on a line of escapes (#1657). Their
+  // identifier is now read one way only, so they pass with the rest.
+  it('refusesMonacosOwnCssIdentifier_whichBacktracks', () => {
+    const json: unknown = JSON.parse(
+      JSON.stringify({
+        ...scssGrammar(),
+        identifier:
+          '-?-?([a-zA-Z]|(\\\\(([0-9a-fA-F]{1,6}\\s?)|[^[0-9a-fA-F])))([\\w\\-]|(\\\\(([0-9a-fA-F]{1,6}\\s?)|[^[0-9a-fA-F])))*',
+      }),
+    );
 
     expect(parseMonarchGrammar(json).errors[0]?.message).toContain('length can vary');
   });
@@ -196,8 +204,11 @@ describe('core grammars against the plugin grammar validator', () => {
   it.each([
     ['asm', asmGrammar],
     ['csharp', csharpGrammar],
+    ['css', cssGrammar],
     ['cypher', cypherGrammar],
     ['go.mod', goModuleGrammar],
+    ['less', lessGrammar],
+    ['scss', scssGrammar],
     ['svelte', svelteGrammar],
     ['toml', tomlGrammar],
   ])(

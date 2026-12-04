@@ -55,6 +55,8 @@ import { editorSuggestOptions, wordSuggestionsOption } from './editor-suggest-op
 import { editorTypingOptions } from './editor-typing-options';
 import { registerAsmLanguage } from './monaco-asm-language';
 import { registerCsharpLanguage } from './monaco-csharp-language';
+import { registerCssLanguage } from './monaco-css-language';
+import { registerLessLanguage } from './monaco-less-language';
 import { registerScssLanguage } from './monaco-scss-language';
 import { registerCypherLanguage } from './monaco-cypher-language';
 import { registerGoModuleLanguages } from './monaco-go-module-language';
@@ -1110,7 +1112,9 @@ export class Monaco {
     }
     this.defineThemesIn(window.monaco);
     registerAsmLanguage(window.monaco);
+    registerCssLanguage(window.monaco);
     registerScssLanguage(window.monaco);
+    registerLessLanguage(window.monaco);
     registerCsharpLanguage(window.monaco);
     registerCypherLanguage(window.monaco);
     registerGoModuleLanguages(window.monaco);
@@ -1488,7 +1492,9 @@ export class Monaco {
       captureBuiltInFormatters(monaco);
       this.defineThemesIn(monaco);
       registerAsmLanguage(monaco, target);
+      registerCssLanguage(monaco, target);
       registerScssLanguage(monaco, target);
+      registerLessLanguage(monaco, target);
       registerCsharpLanguage(monaco, target);
       registerCypherLanguage(monaco, target);
       registerGoModuleLanguages(monaco, target);
