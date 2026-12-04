@@ -1,118 +1,19 @@
 import type * as MonacoApi from 'monaco-editor';
+import {
+  compileMonarchState,
+  type MonarchToken as Token,
+  monarchTokenize,
+  monarchTokenOf,
+} from '@shared/angular/testing/monarch-tokenize';
 import { registerScssLanguage, SCSS_LANGUAGE_ID, scssGrammar } from './monaco-scss-language';
 
 /**
- * A token the interpreter emitted: the text it covers and its token name (without the postfix).
- */
-interface Token {
-  readonly text: string;
-  readonly token: string;
-}
-
-/**
- * A rule compiled for the interpreter: its anchored expression and what a match does.
- */
-interface CompiledRule {
-  readonly regex: RegExp;
-  readonly token: string;
-  readonly next: string | undefined;
-  readonly switchTo: string | undefined;
-}
-
-/**
- * The shape of an action object in the grammar.
- */
-interface Action {
-  readonly token: string;
-  readonly next?: string;
-  readonly switchTo?: string;
-}
-
-/**
- * Substitutes the grammar's `@attribute` references in a rule's source, as Monarch does.
- * @param grammar The grammar.
- * @param source The rule's source.
- * @returns Returns the substituted source.
- */
-function substitute(grammar: MonacoApi.languages.IMonarchLanguage, source: string): string {
-  return source.replace(/@(\w+)/g, (_match: string, attribute: string): string => {
-    const value: unknown = (grammar as unknown as Record<string, unknown>)[attribute];
-    if (typeof value !== 'string') {
-      throw new Error(`The grammar has no attribute '${attribute}'`);
-    }
-    return value;
-  });
-}
-
-/**
- * Compiles a state's rules, expanding its includes, the way Monarch does.
- * @param grammar The grammar.
- * @param state The state name.
- * @returns Returns the state's rules in order.
- */
-function compileState(
-  grammar: MonacoApi.languages.IMonarchLanguage,
-  state: string,
-): CompiledRule[] {
-  const rules: unknown[] | undefined = (grammar.tokenizer as Record<string, unknown[]>)[state];
-  if (rules === undefined) {
-    throw new Error(`The grammar has no state '${state}'`);
-  }
-  return rules.flatMap((rule: unknown): CompiledRule[] => {
-    if (!Array.isArray(rule)) {
-      return compileState(grammar, (rule as { include: string }).include.slice(1));
-    }
-    const [source, action, next] = rule as [string, string | Action, string | undefined];
-    const regex: RegExp = new RegExp(`^(?:${substitute(grammar, source)})`);
-    return typeof action === 'string'
-      ? [{ regex, token: action, next, switchTo: undefined }]
-      : [{ regex, token: action.token, next: action.next, switchTo: action.switchTo }];
-  });
-}
-
-/**
- * Tokenizes lines against a grammar with a minimal Monarch interpreter: at each position the first
- * rule of the current state that matches wins, and a character nothing matches takes the default
- * token. Enough of Monarch for this grammar, which uses only tokens, `next`, `switchTo` and `include`.
+ * Tokenizes lines against the SCSS grammar.
  * @param lines The source lines.
  * @returns Returns the tokens, across every line.
  */
 function tokenize(...lines: string[]): Token[] {
-  const grammar: MonacoApi.languages.IMonarchLanguage = scssGrammar();
-  const tokens: Token[] = [];
-  const stack: string[] = ['root'];
-  for (const line of lines) {
-    let position: number = 0;
-    while (position < line.length) {
-      const rest: string = line.slice(position);
-      const state: string = stack[stack.length - 1];
-      const rule: CompiledRule | undefined = compileState(grammar, state).find(
-        (candidate: CompiledRule): boolean => candidate.regex.test(rest),
-      );
-      if (rule === undefined) {
-        position++;
-        continue;
-      }
-      const text: string = rule.regex.exec(rest)![0];
-      if (text === '' && rule.next === undefined && rule.switchTo === undefined) {
-        throw new Error(`No progress in state '${state}' at '${rest}'`);
-      }
-      if (text !== '') {
-        tokens.push({ text, token: rule.token });
-      }
-      if (rule.switchTo !== undefined) {
-        stack[stack.length - 1] = rule.switchTo.slice(1);
-      } else if (rule.next === '@pop') {
-        if (stack.length > 1) {
-          stack.pop();
-        }
-      } else if (rule.next !== undefined) {
-        stack.push(rule.next.slice(1));
-      }
-      position += text.length;
-    }
-  }
-  return tokens;
+  return monarchTokenize(scssGrammar(), ...lines);
 }
 
 /**
@@ -122,14 +23,14 @@ function tokenize(...lines: string[]): Token[] {
  * @returns Returns the token name, or undefined when no token has that text.
  */
 function tokenOf(tokens: readonly Token[], text: string): string | undefined {
-  return tokens.find((token: Token): boolean => token.text === text)?.token;
+  return monarchTokenOf(tokens, text);
 }
 
 describe('SCSS grammar', (): void => {
   it('should compile every rule and name only states it defines', (): void => {
     const grammar: MonacoApi.languages.IMonarchLanguage = scssGrammar();
     for (const state of Object.keys(grammar.tokenizer)) {
-      for (const rule of compileState(grammar, state)) {
+      for (const rule of compileMonarchState(grammar, state)) {
         for (const target of [rule.next, rule.switchTo]) {
           if (target !== undefined && target !== '@pop') {
             expect(Object.keys(grammar.tokenizer)).toContain(target.slice(1));
@@ -243,6 +144,77 @@ describe('SCSS grammar', (): void => {
 
     expect(tokenOf(tokens, '@at-root')).toBe('keyword');
     expect(tokenOf(tokens, '!global')).toBe('literal');
+  });
+
+  it('should read variables, their declarations and references', (): void => {
+    const tokens: Token[] = tokenize(
+      '$base-colour: #336699 !default;',
+      '.k { color: $base-colour; }',
+    );
+
+    expect(tokens[0]).toEqual({ text: '$base-colour:', token: 'variable.decl' });
+    expect(tokenOf(tokens, '#336699')).toBe('number.hex');
+    expect(tokenOf(tokens, '!default')).toBe('literal');
+    expect(tokenOf(tokens, '$base-colour')).toBe('variable.ref');
+  });
+
+  it('should read a mixin, its parameters and an include of it', (): void => {
+    const tokens: Token[] = tokenize(
+      '@mixin card($padding: 2px) { padding: $padding; }',
+      '.l { @include card(4px); }',
+    );
+
+    expect(tokens[0]).toEqual({ text: '@mixin', token: 'keyword' });
+    expect(tokenOf(tokens, 'card(')).toBe('meta');
+    expect(tokenOf(tokens, '$padding:')).toBe('variable.decl');
+    expect(tokenOf(tokens, 'padding:')).toBe('attribute.name');
+    expect(tokenOf(tokens, '@include')).toBe('keyword');
+    expect(tokenOf(tokens, '4')).toBe('number');
+  });
+
+  it('should read nested selectors, the parent selector and nested properties', (): void => {
+    const tokens: Token[] = tokenize(
+      '.m { &:hover { color: red; } .n { font: { family: serif; } } }',
+    );
+
+    expect(tokenOf(tokens, '.m')).toBe('tag');
+    expect(tokenOf(tokens, '&')).toBe('tag');
+    expect(tokenOf(tokens, ':hover')).toBe('tag');
+    expect(tokenOf(tokens, 'color:')).toBe('attribute.name');
+    expect(tokenOf(tokens, 'red')).toBe('attribute.value');
+    expect(tokenOf(tokens, '.n')).toBe('tag');
+    expect(tokenOf(tokens, 'font:')).toBe('attribute.name');
+    expect(tokenOf(tokens, 'family:')).toBe('attribute.name');
+  });
+
+  it('should read an escape, and the one space that ends a hex escape, as part of the name', (): void => {
+    const tokens: Token[] = tokenize(
+      '.\\31 0 { width: 10%; }',
+      '.a\\:b { color: red; }',
+      '.\\@media { margin: 0; }',
+      '.icon-\\a2b3c4d { color: blue; }',
+    );
+
+    expect(tokenOf(tokens, '.\\31 0')).toBe('tag');
+    expect(tokenOf(tokens, '.a\\:b')).toBe('tag');
+    expect(tokenOf(tokens, '.\\@media')).toBe('tag');
+    // Six hex digits at most belong to an escape; the seventh is an ordinary name character.
+    expect(tokenOf(tokens, '.icon-\\a2b3c4d')).toBe('tag');
+    expect(tokenOf(tokens, 'width:')).toBe('attribute.name');
+  });
+
+  it('should tokenize a 5,000-character line of escapes in well under a second', (): void => {
+    const line: string = '\\aaaaaa'.repeat(715).slice(0, 5000);
+    const started: number = performance.now();
+
+    // Each of these once tried every way to split the line's hex digits (#1657).
+    tokenize(line);
+    tokenize('.a {', line);
+    tokenize('.a { color:', line);
+    tokenize('@include', line);
+    tokenize(`$${line}`);
+
+    expect(performance.now() - started).toBeLessThan(1000);
   });
 });
 
