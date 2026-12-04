@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { GitHubAuth } from './auth';
 import {
+  closingReferences,
   GitHubHosting,
   graphqlUrlFor,
   Http,
@@ -941,6 +942,71 @@ describe('GitHubHosting', () => {
         checks: 'none',
       });
       expect(http.urls[0]).toContain('/repos/a%20b/c%20d/pulls');
+    });
+
+    it('saysWhichIssuesItCloses_andWhetherItComesFromAFork (#1679)', async () => {
+      const { github } = setup([
+        {
+          match: '/pulls',
+          status: 200,
+          body: [
+            {
+              number: 7,
+              body: 'Closes #12.\n\nfixes: onix-labs/onixlabs-studio#13',
+              head: { ref: 'fix', repo: { id: 2, full_name: 'someone/onixlabs-studio' } },
+              base: { repo: { id: 1, full_name: 'onix-labs/onixlabs-studio' } },
+            },
+            {
+              number: 8,
+              body: 'Part of #12',
+              head: { ref: 'fix', repo: { id: 1 } },
+              base: { repo: { id: 1 } },
+            },
+            // A deleted fork leaves the head's repository null.
+            { number: 9, head: { ref: 'fix', repo: null }, base: { repo: { id: 1 } } },
+          ],
+        },
+      ]);
+
+      const listed: Outcome<readonly HostedPullRequest[]> =
+        await github.listPullRequests(REPOSITORY);
+
+      const [forked, own, deleted]: readonly HostedPullRequest[] = listed.ok ? listed.result : [];
+      expect(forked.closesIssues).toEqual([12, 13]);
+      expect(forked.fromFork).toBe(true);
+      expect(own.closesIssues).toBeUndefined();
+      expect(own.fromFork).toBe(false);
+      expect(deleted.fromFork).toBe(true);
+    });
+  });
+
+  describe('closingReferences (#1679)', () => {
+    it.each<[string, readonly number[]]>([
+      ['Closes #12', [12]],
+      ['CLOSED #12', [12]],
+      ['close #12', [12]],
+      ['Fix #12, fixes #13 and Fixed #14', [12, 13, 14]],
+      ['Resolves: #12', [12]],
+      ['resolved #12\nResolve #12', [12]],
+      ['Closes https://github.com/onix-labs/onixlabs-studio/issues/12', [12]],
+      ['Closes ONIX-LABS/OnixLabs-Studio#12', [12]],
+      // Only the first issue after a keyword counts, as on GitHub.
+      ['Closes #12, #13', [12]],
+    ])('reads %j as closing %j', (body: string, expected: readonly number[]) => {
+      expect(closingReferences(body, REPOSITORY)).toEqual(expected);
+    });
+
+    it.each<string>([
+      'Part of #12',
+      'Encloses #12',
+      'prefix #12',
+      'Closes #12abc',
+      'Closes someone/elsewhere#12',
+      'Closes https://github.com/someone/elsewhere/issues/12',
+      'Closes #0',
+      'Closes 12',
+    ])('reads %j as closing nothing', (body: string) => {
+      expect(closingReferences(body, REPOSITORY)).toEqual([]);
     });
   });
 

@@ -180,7 +180,21 @@ interface RawPullRequest {
   readonly state?: unknown;
   readonly merged_at?: unknown;
   readonly user?: RawUser;
-  readonly head?: { readonly ref?: unknown; readonly sha?: unknown };
+  readonly body?: unknown;
+  readonly head?: {
+    readonly ref?: unknown;
+    readonly sha?: unknown;
+    readonly repo?: RawRepoRef | null;
+  };
+  readonly base?: { readonly repo?: RawRepoRef | null };
+}
+
+/**
+ * The raw shape of the repository a pull request's head or base branch lives in, as much as this reads.
+ */
+interface RawRepoRef {
+  readonly id?: unknown;
+  readonly full_name?: unknown;
 }
 
 /**
@@ -666,7 +680,7 @@ export class GitHubHosting {
     return {
       ok: true,
       result: raw.map((pull: RawPullRequest, index: number): HostedPullRequest =>
-        toPullRequest(pull, checks[index]),
+        toPullRequest(pull, checks[index], repository),
       ),
     };
   }
@@ -1386,7 +1400,9 @@ export class GitHubHosting {
       },
     );
     // Checks start only after it is opened, so a fresh pull request has none to report yet.
-    return sent.ok ? { ok: true, result: toPullRequest(sent.result ?? {}, 'none') } : sent;
+    return sent.ok
+      ? { ok: true, result: toPullRequest(sent.result ?? {}, 'none', repository) }
+      : sent;
   }
 
   /**
@@ -1455,7 +1471,7 @@ export class GitHubHosting {
     const sha: string = asString(pull.head?.sha);
     const checks: HostedCheckStatus =
       sha.length === 0 ? 'none' : await this.checksFor(repository, sha);
-    return { ok: true, result: toPullRequest(pull, checks) };
+    return { ok: true, result: toPullRequest(pull, checks, repository) };
   }
 
   /**
@@ -1882,9 +1898,16 @@ function fullName(raw: RawRepository): string {
  * Maps a raw pull request to the protocol's.
  * @param pull The raw pull request.
  * @param checks The combined state of its checks.
+ * @param repository The repository it was opened in, which its closing references are read against.
  * @returns Returns the pull request.
  */
-function toPullRequest(pull: RawPullRequest, checks: HostedCheckStatus): HostedPullRequest {
+function toPullRequest(
+  pull: RawPullRequest,
+  checks: HostedCheckStatus,
+  repository: HostedRepositoryRef,
+): HostedPullRequest {
+  const closes: readonly number[] = closingReferences(asString(pull.body), repository);
+  const fork: boolean | undefined = isFromFork(pull);
   return {
     number: asNumber(pull.number),
     title: asString(pull.title, '(untitled)'),
@@ -1903,7 +1926,70 @@ function toPullRequest(pull: RawPullRequest, checks: HostedCheckStatus): HostedP
     // what makes a fork's pull request checkoutable at all.
     fetchRef: `refs/pull/${asNumber(pull.number)}/head`,
     checks,
+    ...(closes.length === 0 ? {} : { closesIssues: closes }),
+    ...(fork === undefined ? {} : { fromFork: fork }),
   };
+}
+
+/**
+ * Matches GitHub's closing keywords in a pull request's description (#1679): `close`, `fix` or `resolve`
+ * in any tense and case, then an optional colon, then the issue as `#12`, `owner/name#12` or the issue's
+ * URL. Only the issue directly after the keyword counts, as on GitHub, so `Closes #1, #2` closes #1.
+ */
+const CLOSING_REFERENCE: RegExp =
+  /(?<![\w/-])(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)(?::\s*|\s+)(?:([\w.-]+)\/([\w.-]+)#|https?:\/\/[^\s/]+\/([\w.-]+)\/([\w.-]+)\/issues\/|#)(\d{1,9})(?![\w-])/gi;
+
+/**
+ * Reads the issues a pull request's description says it closes, by GitHub's closing keywords. A
+ * reference to another repository's issue is left out: it is not one of this repository's.
+ * @param body The description.
+ * @param repository The repository the pull request was opened in.
+ * @returns Returns the issues' numbers, each once, in the order named.
+ */
+export function closingReferences(
+  body: string,
+  repository: HostedRepositoryRef,
+): readonly number[] {
+  const numbers: Set<number> = new Set<number>();
+  for (const match of body.matchAll(CLOSING_REFERENCE)) {
+    const owner: string | undefined = match[1] ?? match[3];
+    const name: string | undefined = match[2] ?? match[4];
+    const elsewhere: boolean =
+      owner !== undefined &&
+      name !== undefined &&
+      (owner.toLowerCase() !== repository.owner.toLowerCase() ||
+        name.toLowerCase() !== repository.name.toLowerCase());
+    const number: number = Number(match[5]);
+    if (!elsewhere && number > 0) {
+      numbers.add(number);
+    }
+  }
+  return [...numbers];
+}
+
+/**
+ * Works out whether a pull request's head branch lives in another repository than its base. GitHub
+ * leaves the head's repository null once a fork is deleted; the base can never be, so that counts as
+ * a fork too.
+ * @param pull The raw pull request.
+ * @returns Returns whether it comes from a fork, or undefined when GitHub did not say.
+ */
+function isFromFork(pull: RawPullRequest): boolean | undefined {
+  const head: RawRepoRef | null | undefined = pull.head?.repo;
+  const base: RawRepoRef | null | undefined = pull.base?.repo;
+  if (head === null) {
+    return true;
+  }
+  if (head === undefined || base === undefined || base === null) {
+    return undefined;
+  }
+  // By id where both carry one, which survives a rename; by full name otherwise.
+  if (head.id !== undefined && base.id !== undefined) {
+    return head.id !== base.id;
+  }
+  const headName: string = asString(head.full_name).toLowerCase();
+  const baseName: string = asString(base.full_name).toLowerCase();
+  return headName.length === 0 || baseName.length === 0 ? undefined : headName !== baseName;
 }
 
 /**
