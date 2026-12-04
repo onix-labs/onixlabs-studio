@@ -6,6 +6,7 @@ import {
   inject,
   Injectable,
   Injector,
+  linkedSignal,
   signal,
   Signal,
   untracked,
@@ -24,9 +25,15 @@ import { GitRemote } from '@shared/angular/services/repository/repository-data';
 import { Repository } from '@shared/angular/services/repository/repository';
 
 /**
- * The sections of the workspace's repository the board keeps current.
+ * The sections of the workspace's repository the board keeps current while it is shown.
  */
-const WATCHED: readonly string[] = ['issues', 'pullRequests'];
+const WATCHED: readonly string[] = ['issues', 'pullRequests', 'mergedPullRequests'];
+
+/**
+ * The section of recently updated issues of every state, kept current only while a claimed issue is
+ * missing from the open ones: it may have been closed since.
+ */
+const RECENT_ISSUES: string = 'recentIssues';
 
 /**
  * The name the board watches the repository's sections under, beside the Repository panel's own.
@@ -39,15 +46,28 @@ const WATCH_OWNER: string = 'agent-board';
 const AGE_TICK_MS: number = 60_000;
 
 /**
+ * Describes one surface attached to the board.
+ */
+interface SurfaceAttachment {
+  /**
+   * Gets whether the surface shows the board now.
+   */
+  readonly shown: Signal<boolean>;
+}
+
+/**
  * The agent work board of the repository a workspace is in (#1683): its open issues and pull requests
  * from its host, and what the agents have said about them, as the cards the Board panel and the
  * workspace's Board tab in Mission Control show.
  *
  * It costs next to nothing until something shows it: the workspace's remotes are matched to a hosting
- * plugin, so a surface knows there is a board, but only while a surface {@link attach}es — for as long as
- * it shows the board — are the repository's issues and pull requests read and kept current. Recent pull
- * requests are read again whenever the branches the agents named change, so a pull request opened for a
- * claimed issue's branch, or merged, shows up.
+ * plugin, so a surface knows there is a board, but only while a surface {@link attach}ed to it is shown
+ * are the repository's issues and pull requests read, and re-read at the Hosting Refresh Interval
+ * (#1679) — whether that surface is the workspace's own Board panel, with the workspace in front, or
+ * the workspace's Board tab in Mission Control, with the workspace behind it. Recent pull requests are
+ * also read again whenever the branches the agents named change, so a pull request opened for a claimed
+ * issue's branch, or merged, shows up at once; and recent issues of every state are read while a claimed
+ * issue is missing from the open ones, so one closed without a pull request shows as Closed.
  *
  * Provided per workspace, beside the {@link ForgeRepository} it reads.
  */
@@ -69,9 +89,25 @@ export class WorkspaceBoard {
   private readonly injector: Injector = inject(Injector);
 
   /**
-   * Holds how many surfaces show the board.
+   * Holds the surfaces attached to the board, each by whether it is shown; one surface may attach the
+   * same signal more than once, so each attachment is its own entry.
    */
-  private attached: number = 0;
+  private readonly surfaces: WritableSignal<readonly SurfaceAttachment[]> = signal<
+    readonly SurfaceAttachment[]
+  >([]);
+
+  /**
+   * Gets whether any attached surface shows the board now.
+   */
+  private readonly shown: Signal<boolean> = computed((): boolean =>
+    this.surfaces().some((surface: SurfaceAttachment): boolean => surface.shown()),
+  );
+
+  /**
+   * Holds the effect that starts and stops keeping the board current as surfaces show and hide it, or
+   * null while nothing is attached — so an unseen board runs nothing at all.
+   */
+  private follower: EffectRef | null = null;
 
   /**
    * Holds the effects and timer that keep the board current while it is shown.
@@ -116,6 +152,44 @@ export class WorkspaceBoard {
   );
 
   /**
+   * Gets the numbers of the open issues last read in full, or null before any were: kept through a
+   * re-read or a failed one, so a poll does not briefly take every claim for missing.
+   */
+  private readonly openNumbers: Signal<ReadonlySet<number> | null> = linkedSignal<
+    ForgeSection<ForgeIssue>,
+    ReadonlySet<number> | null
+  >({
+    source: (): ForgeSection<ForgeIssue> => this.forge.issues(),
+    computation: (
+      issues: ForgeSection<ForgeIssue>,
+      previous?: {
+        readonly source: ForgeSection<ForgeIssue>;
+        readonly value: ReadonlySet<number> | null;
+      },
+    ): ReadonlySet<number> | null =>
+      issues.state === 'ready'
+        ? new Set<number>(issues.items.map((issue: ForgeIssue): number => issue.number))
+        : (previous?.value ?? null),
+  });
+
+  /**
+   * Gets the claimed issues missing from the open issues read, as one string, which changes only when
+   * one does. Empty until the open issues have been read, so the first read is not taken for every
+   * claim having closed.
+   */
+  private readonly missing: Signal<string> = computed((): string => {
+    const open: ReadonlySet<number> | null = this.openNumbers();
+    if (open === null) {
+      return '';
+    }
+    return this.entries()
+      .map((entry: AgentBoardEntry): number => entry.issue)
+      .filter((issue: number): boolean => !open.has(issue))
+      .sort((a: number, b: number): number => a - b)
+      .join(',');
+  });
+
+  /**
    * Gets the board, or null while the workspace is in no repository on a host.
    */
   public readonly board: Signal<Board | null> = computed((): Board | null => {
@@ -128,6 +202,7 @@ export class WorkspaceBoard {
     return buildBoard({
       repository: `${reference.owner}/${reference.name}`,
       issues: issues.items,
+      recentIssues: this.forge.recentIssues(),
       pullRequests: [...this.forge.mergedPullRequests(), ...open.items],
       entries: this.entries(),
       now: this.now(),
@@ -150,22 +225,36 @@ export class WorkspaceBoard {
   }
 
   /**
-   * Keeps the board current while a surface shows it.
-   * @returns Returns a function the surface calls when it no longer shows it.
+   * Keeps the board current while a surface attached to it is shown.
+   * @param shown Whether the surface shows the board now. By default, while the workspace is the tab in
+   * front, as for the workspace's own Board panel: a hidden workspace keeps its panels mounted.
+   * @returns Returns a function the surface calls when it goes.
    */
-  public attach(): () => void {
-    this.attached += 1;
-    if (this.attached === 1) {
-      this.start();
-    }
+  public attach(shown: Signal<boolean> = this.forge.viewActive): () => void {
+    const attachment: SurfaceAttachment = { shown };
+    this.surfaces.update((surfaces: readonly SurfaceAttachment[]): readonly SurfaceAttachment[] => [
+      ...surfaces,
+      attachment,
+    ]);
+    this.follower ??= effect(
+      (): void => {
+        const shownNow: boolean = this.shown();
+        untracked((): void => (shownNow ? this.start() : this.stop()));
+      },
+      { injector: this.injector },
+    );
     let detached: boolean = false;
     return (): void => {
       if (detached) {
         return;
       }
       detached = true;
-      this.attached -= 1;
-      if (this.attached === 0) {
+      this.surfaces.update((surfaces: readonly SurfaceAttachment[]): readonly SurfaceAttachment[] =>
+        surfaces.filter((surface: SurfaceAttachment): boolean => surface !== attachment),
+      );
+      if (this.surfaces().length === 0) {
+        this.follower?.destroy();
+        this.follower = null;
         this.stop();
       }
     };
@@ -175,11 +264,13 @@ export class WorkspaceBoard {
    * Starts reading the repository's sections, once the repository is known, and keeping them current.
    */
   private start(): void {
-    if (!this.forge.isAvailable) {
+    if (!this.forge.isAvailable || this.running !== null) {
       return;
     }
+    // Kept current while the workspace is hidden too: the board is watched only while it is shown,
+    // and Mission Control shows it from behind the workspace.
     for (const key of WATCHED) {
-      this.forge.watch(key, WATCH_OWNER);
+      this.forge.watch(key, WATCH_OWNER, true);
     }
     const load: EffectRef = effect(
       (): void => {
@@ -204,9 +295,29 @@ export class WorkspaceBoard {
       },
       { injector: this.injector },
     );
+    // A claimed issue missing from the open ones may have closed without a pull request.
+    let watchingRecent: boolean = false;
+    const recent: EffectRef = effect(
+      (): void => {
+        if (this.forge.repositoryRef() === null) {
+          return;
+        }
+        const missing: boolean = this.missing().length > 0;
+        untracked((): void => {
+          if (missing) {
+            this.forge.watch(RECENT_ISSUES, WATCH_OWNER, true);
+            void this.forge.loadRecentIssues();
+          } else if (watchingRecent) {
+            this.forge.unwatch(RECENT_ISSUES, WATCH_OWNER);
+          }
+          watchingRecent = missing;
+        });
+      },
+      { injector: this.injector },
+    );
     this.now.set(Date.now());
     const timer: number = window.setInterval((): void => this.now.set(Date.now()), AGE_TICK_MS);
-    this.running = { effects: [load, merged], timer };
+    this.running = { effects: [load, merged, recent], timer };
   }
 
   /**
@@ -221,7 +332,7 @@ export class WorkspaceBoard {
     }
     window.clearInterval(this.running.timer);
     this.running = null;
-    for (const key of WATCHED) {
+    for (const key of [...WATCHED, RECENT_ISSUES]) {
       this.forge.unwatch(key, WATCH_OWNER);
     }
   }

@@ -534,6 +534,15 @@ describe('ForgeRepository', () => {
       ).toEqual([2]);
     });
 
+    it('loadRecentIssues_readsOnePageOfEveryState (#1679)', async () => {
+      await service.loadRecentIssues();
+
+      expect(forge.options['issues'].at(-1)).toEqual({ limit: 100, state: 'all' });
+      expect(service.recentIssues().map((issue: ForgeIssue): number => issue.number)).toEqual([12]);
+      // Its own list: the Issues section is not touched.
+      expect(service.issues().items).toEqual([]);
+    });
+
     it('reportsNoForge_whenTheRemoteIsNotOnOne', async () => {
       forge.forgeUrls = [];
 
@@ -817,6 +826,44 @@ describe('ForgeRepository', () => {
         service.setActive(true);
         await vi.advanceTimersByTimeAsync(60_000);
         expect(forge.readCounts.pullRequests).toBe(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('keepsPollingWhileHidden_onlyWhatAnOwnerAskedToBeKeptCurrentWhileHidden (#1679)', async () => {
+      // The board shown in Mission Control, with its workspace behind it.
+      vi.useFakeTimers();
+      try {
+        service.watch('pullRequests', 'board', true);
+        service.watch('issues', 'panel');
+        service.setActive(false);
+        const issueReads: number = forge.options['issues'].length;
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(forge.readCounts.pullRequests).toBe(1);
+        expect(forge.options['issues']).toHaveLength(issueReads);
+
+        service.unwatch('pullRequests', 'board');
+        await vi.advanceTimersByTimeAsync(5 * 60_000);
+        expect(forge.readCounts.pullRequests).toBe(1);
+
+        service.setActive(true);
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(forge.options['issues']).toHaveLength(issueReads + 1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('pollsTheBoardsSections_mergedPullRequestsAndRecentIssues (#1679)', async () => {
+      vi.useFakeTimers();
+      try {
+        service.watch('mergedPullRequests', 'board', true);
+        service.watch('recentIssues', 'board', true);
+        await vi.advanceTimersByTimeAsync(60_000);
+
+        expect(forge.options['pullRequests'].at(-1)).toEqual({ limit: 100, state: 'all' });
+        expect(forge.options['issues'].at(-1)).toEqual({ limit: 100, state: 'all' });
       } finally {
         vi.useRealTimers();
       }

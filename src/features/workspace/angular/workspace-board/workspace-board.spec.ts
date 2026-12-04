@@ -32,12 +32,17 @@ describe('WorkspaceBoard (#1683)', () => {
   let reference: WritableSignal<ForgeRepositoryRef | null>;
   let remotes: WritableSignal<readonly GitRemote[]>;
   let entries: WritableSignal<readonly AgentBoardEntry[]>;
+  let viewActive: WritableSignal<boolean>;
+  let issues: WritableSignal<ForgeSection<ForgeIssue>>;
+  let recentIssues: WritableSignal<readonly ForgeIssue[]>;
   let calls: string[];
 
   beforeEach(() => {
     reference = signal<ForgeRepositoryRef | null>(null);
     remotes = signal<readonly GitRemote[]>([]);
     entries = signal<readonly AgentBoardEntry[]>([]);
+    viewActive = signal<boolean>(true);
+    recentIssues = signal<readonly ForgeIssue[]>([]);
     calls = [];
     const issue: Partial<ForgeIssue> = {
       number: 3,
@@ -49,7 +54,9 @@ describe('WorkspaceBoard (#1683)', () => {
     const forge: Partial<ForgeRepository> = {
       isAvailable: true,
       repositoryRef: reference,
-      issues: signal<ForgeSection<ForgeIssue>>(sectionOf([issue as ForgeIssue])),
+      issues: (issues = signal<ForgeSection<ForgeIssue>>(sectionOf([issue as ForgeIssue]))),
+      recentIssues,
+      viewActive,
       pullRequests: signal<ForgeSection<ForgePullRequest>>(sectionOf<ForgePullRequest>([])),
       mergedPullRequests: signal<readonly ForgePullRequest[]>([]),
       detect: (): Promise<ForgeRepositoryRef | null> => {
@@ -59,7 +66,9 @@ describe('WorkspaceBoard (#1683)', () => {
       loadIssues: (): Promise<void> => Promise.resolve(void calls.push('issues')),
       loadPullRequests: (): Promise<void> => Promise.resolve(void calls.push('pull requests')),
       loadMergedPullRequests: (): Promise<void> => Promise.resolve(void calls.push('merged')),
-      watch: (key: string, owner: string): void => void calls.push(`watch ${key} ${owner}`),
+      loadRecentIssues: (): Promise<void> => Promise.resolve(void calls.push('recent')),
+      watch: (key: string, owner: string, whileHidden?: boolean): void =>
+        void calls.push(`watch ${key} ${owner}${whileHidden === true ? ' hidden' : ''}`),
       unwatch: (key: string, owner: string): void => void calls.push(`unwatch ${key} ${owner}`),
     };
     const boards: Partial<AgentBoards> = {
@@ -105,7 +114,12 @@ describe('WorkspaceBoard (#1683)', () => {
     const first: () => void = board.attach();
     const second: () => void = board.attach();
     TestBed.tick();
-    expect(calls).toEqual(['watch issues agent-board', 'watch pullRequests agent-board']);
+    // Kept current even while the workspace is hidden: it is watched only while shown.
+    expect(calls).toEqual([
+      'watch issues agent-board hidden',
+      'watch pullRequests agent-board hidden',
+      'watch mergedPullRequests agent-board hidden',
+    ]);
 
     reference.set(REFERENCE);
     TestBed.tick();
@@ -120,6 +134,112 @@ describe('WorkspaceBoard (#1683)', () => {
     second();
     expect(calls).toContain('unwatch issues agent-board');
     expect(calls).toContain('unwatch pullRequests agent-board');
+    expect(calls).toContain('unwatch mergedPullRequests agent-board');
+  });
+
+  describe('while shown anywhere (#1679)', () => {
+    /**
+     * Counts the calls made.
+     * @param call The call.
+     * @returns Returns how many times it was made.
+     */
+    function count(call: string): number {
+      return calls.filter((made: string): boolean => made === call).length;
+    }
+
+    it('thePanel_keepsItCurrentOnlyWhileTheWorkspaceIsInFront', () => {
+      const board: WorkspaceBoard = TestBed.inject(WorkspaceBoard);
+      reference.set(REFERENCE);
+      viewActive.set(false);
+      board.attach();
+      TestBed.tick();
+      expect(calls).toEqual([]);
+
+      viewActive.set(true);
+      TestBed.tick();
+      expect(count('watch issues agent-board hidden')).toBe(1);
+      expect(count('issues')).toBe(1);
+
+      viewActive.set(false);
+      TestBed.tick();
+      expect(count('unwatch issues agent-board')).toBe(1);
+    });
+
+    it('missionControl_keepsItCurrentWhileItIsInFront_whereverTheWorkspaceIs', () => {
+      const board: WorkspaceBoard = TestBed.inject(WorkspaceBoard);
+      reference.set(REFERENCE);
+      viewActive.set(false);
+      const missionControl: WritableSignal<boolean> = signal<boolean>(true);
+      board.attach();
+      board.attach(missionControl);
+      TestBed.tick();
+      expect(count('watch issues agent-board hidden')).toBe(1);
+
+      missionControl.set(false);
+      TestBed.tick();
+      expect(count('unwatch issues agent-board')).toBe(1);
+
+      missionControl.set(true);
+      TestBed.tick();
+      expect(count('watch issues agent-board hidden')).toBe(2);
+    });
+
+    it('nothingIsRun_onceEverySurfaceHasGone', () => {
+      const board: WorkspaceBoard = TestBed.inject(WorkspaceBoard);
+      reference.set(REFERENCE);
+      const detach: () => void = board.attach();
+      TestBed.tick();
+      detach();
+      calls = [];
+
+      viewActive.set(false);
+      TestBed.tick();
+      viewActive.set(true);
+      TestBed.tick();
+
+      expect(calls).toEqual([]);
+    });
+  });
+
+  describe('claimed issues no longer open (#1679)', () => {
+    it('readsRecentIssues_whileAClaimIsMissingFromTheOpenOnes_andShowsItClosed', () => {
+      const board: WorkspaceBoard = TestBed.inject(WorkspaceBoard);
+      reference.set(REFERENCE);
+      board.attach();
+      TestBed.tick();
+      expect(calls).not.toContain('recent');
+
+      entries.set([{ issue: 8, stage: 'testing', worker: 'A', updatedAt: 1 }]);
+      TestBed.tick();
+      expect(calls).toContain('watch recentIssues agent-board hidden');
+      expect(calls).toContain('recent');
+
+      recentIssues.set([
+        {
+          number: 8,
+          title: 'Gone',
+          labels: [],
+          state: 'closed',
+          updatedAt: '',
+        } as Partial<ForgeIssue> as ForgeIssue,
+      ]);
+      expect(board.board()?.cards.find((card): boolean => card.issue === 8)?.stage).toBe('closed');
+
+      entries.set([]);
+      TestBed.tick();
+      expect(calls).toContain('unwatch recentIssues agent-board');
+    });
+
+    it('readsNoRecentIssues_beforeTheOpenOnesWereRead', () => {
+      issues.set({ state: 'loading', items: [], stale: false, message: null });
+      entries.set([{ issue: 3, stage: 'testing', worker: 'A', updatedAt: 1 }]);
+      const board: WorkspaceBoard = TestBed.inject(WorkspaceBoard);
+      reference.set(REFERENCE);
+      board.attach();
+      TestBed.tick();
+
+      expect(calls).not.toContain('recent');
+    });
   });
 
   it('rereadsMergedPullRequests_onlyWhenTheBranchesTheAgentsNamedChange', () => {

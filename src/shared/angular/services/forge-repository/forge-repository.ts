@@ -106,6 +106,13 @@ const POLL_INTERVAL_MS: number = 60_000;
 const MERGED_PULL_REQUEST_LOOKBACK: number = 100;
 
 /**
+ * How many of the most recently updated issues of every state are read to learn what became of claimed
+ * issues no longer open (#1679): one page, like {@link MERGED_PULL_REQUEST_LOOKBACK}, since an issue
+ * closed lately was updated lately.
+ */
+const RECENT_ISSUE_LOOKBACK: number = 100;
+
+/**
  * Names the hosting lists Load More can grow.
  */
 export type ForgeListKind = 'pullRequests' | 'issues' | 'runs';
@@ -295,6 +302,20 @@ export class ForgeRepository {
   );
 
   /**
+   * Holds the most recently updated issues of every state, read for what became of claimed ones (#1679).
+   */
+  private readonly recentIssueSection: WritableSignal<ForgeSection<ForgeIssue>> =
+    signal<ForgeSection<ForgeIssue>>(IDLE);
+
+  /**
+   * Gets the repository's most recently updated issues of every state, so the agent work board can tell
+   * a claimed issue closed since from one merely beyond the open issues read.
+   */
+  public readonly recentIssues: Signal<readonly ForgeIssue[]> = computed(
+    (): readonly ForgeIssue[] => this.recentIssueSection().items,
+  );
+
+  /**
    * Holds how many pages of each list Load More has asked for; one page is Hosting List Size items.
    */
   private readonly pagesSignal: WritableSignal<Readonly<Record<ForgeListKind, number>>> = signal<
@@ -453,6 +474,20 @@ export class ForgeRepository {
     }
     return this.load(this.mergedPullRequestSection, (reference: ForgeRepositoryRef) =>
       this.forge.pullRequests(reference, { limit: MERGED_PULL_REQUEST_LOOKBACK, state: 'all' }),
+    );
+  }
+
+  /**
+   * Reads one page of the repository's issues of every state into {@link recentIssues}, most recently
+   * updated first. Asks nothing of a repository whose hosting plugin does not list issues.
+   * @returns Returns a promise that resolves once the list has settled.
+   */
+  public loadRecentIssues(): Promise<void> {
+    if (!this.supports('issues')) {
+      return Promise.resolve();
+    }
+    return this.load(this.recentIssueSection, (reference: ForgeRepositoryRef) =>
+      this.forge.issues(reference, { limit: RECENT_ISSUE_LOOKBACK, state: 'all' }),
     );
   }
 
@@ -737,10 +772,14 @@ export class ForgeRepository {
 
   /**
    * Holds the section keys currently being watched — those a user has open in front of them — each with
-   * the owners watching it (#1683). A key is kept current while any owner watches it, so one surface
-   * letting go (the Repository panel closing) never stops another (the Board) being kept current.
+   * the owners watching it (#1683), and whether each keeps it current while this view is hidden. A key
+   * is kept current while any owner watches it, so one surface letting go (the Repository panel closing)
+   * never stops another (the Board) being kept current.
    */
-  private readonly watched: Map<string, Set<string>> = new Map<string, Set<string>>();
+  private readonly watched: Map<string, Map<string, boolean>> = new Map<
+    string,
+    Map<string, boolean>
+  >();
 
   /**
    * Holds the poll timer, or null while nothing is being watched.
@@ -750,7 +789,12 @@ export class ForgeRepository {
   /**
    * Holds whether the view this belongs to is the one the user is looking at.
    */
-  private viewActive: boolean = true;
+  private readonly viewActiveSignal: WritableSignal<boolean> = signal<boolean>(true);
+
+  /**
+   * Gets whether the view this belongs to is the one the user is looking at.
+   */
+  public readonly viewActive: Signal<boolean> = this.viewActiveSignal.asReadonly();
 
   /**
    * Holds the reads a section key runs, so the poll can re-run whichever are watched.
@@ -762,19 +806,23 @@ export class ForgeRepository {
     ['pullRequests', (): Promise<void> => this.loadPullRequests()],
     ['issues', (): Promise<void> => this.loadIssues()],
     ['actions', (): Promise<void> => this.loadWorkflowRuns()],
+    ['mergedPullRequests', (): Promise<void> => this.loadMergedPullRequests()],
+    ['recentIssues', (): Promise<void> => this.loadRecentIssues()],
   ]);
 
   /**
    * Begins watching a section for an owner, so it is kept current while the user has it open.
    * @param key The section key.
    * @param owner Who watches it: each surface its own name.
+   * @param whileHidden Whether to keep it current while this view is hidden too: for an owner shown
+   * elsewhere (the board in Mission Control), which watches only while it is shown.
    */
-  public watch(key: string, owner: string): void {
+  public watch(key: string, owner: string, whileHidden: boolean = false): void {
     if (!this.readers.has(key)) {
       return;
     }
-    const owners: Set<string> = this.watched.get(key) ?? new Set<string>();
-    owners.add(owner);
+    const owners: Map<string, boolean> = this.watched.get(key) ?? new Map<string, boolean>();
+    owners.set(owner, whileHidden);
     this.watched.set(key, owners);
     this.syncPoll();
   }
@@ -785,7 +833,7 @@ export class ForgeRepository {
    * @param owner Who stops watching it.
    */
   public unwatch(key: string, owner: string): void {
-    const owners: Set<string> | undefined = this.watched.get(key);
+    const owners: Map<string, boolean> | undefined = this.watched.get(key);
     owners?.delete(owner);
     if (owners?.size === 0) {
       this.watched.delete(key);
@@ -811,11 +859,27 @@ export class ForgeRepository {
    * @param active Whether the view is active.
    */
   public setActive(active: boolean): void {
-    if (this.viewActive === active) {
+    // Untracked: this is called from effects, which must not come to depend on what they set.
+    if (untracked(this.viewActive) === active) {
       return;
     }
-    this.viewActive = active;
+    this.viewActiveSignal.set(active);
     this.syncPoll();
+  }
+
+  /**
+   * Gets the section keys the poll re-reads now: every watched one while the view is in front, else
+   * only those an owner keeps current while it is hidden.
+   * @returns Returns the keys.
+   */
+  private polledKeys(): readonly string[] {
+    const active: boolean = untracked(this.viewActive);
+    return [...this.watched.entries()]
+      .filter(
+        ([, owners]: [string, Map<string, boolean>]): boolean =>
+          active || [...owners.values()].includes(true),
+      )
+      .map(([key]: [string, Map<string, boolean>]): string => key);
   }
 
   /**
@@ -824,7 +888,7 @@ export class ForgeRepository {
    */
   private syncPoll(): void {
     const seconds: number = this.settings.get('versionControl.hostingRefreshSeconds');
-    const wanted: boolean = this.viewActive && this.watched.size > 0 && seconds > 0;
+    const wanted: boolean = this.polledKeys().length > 0 && seconds > 0;
     if (wanted && this.timer === null) {
       this.timer = setInterval(
         (): void => this.poll(),
@@ -851,7 +915,7 @@ export class ForgeRepository {
    * process without a request — which is also how it recovers, once the window rolls over.
    */
   private poll(): void {
-    for (const key of this.watched.keys()) {
+    for (const key of this.polledKeys()) {
       void this.readers.get(key)?.();
     }
   }
@@ -1005,6 +1069,7 @@ export class ForgeRepository {
     this.closeReasonsSignal.set(BASIC_CLOSE_REASONS);
     this.pullRequestSection.set(IDLE);
     this.issueSection.set(IDLE);
+    this.recentIssueSection.set(IDLE);
     this.runSection.set(IDLE);
   }
 
