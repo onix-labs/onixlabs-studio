@@ -38,6 +38,16 @@ export interface MenuEntry {
   readonly binding?: string;
 
   /**
+   * Gets a value indicating whether the {@link binding}'s chord is served by the tab's embedded editor
+   * while it has focus (Monaco's Find and Format Document, Milkdown's Bold, the markdown pane's Save),
+   * so the window's key listener must not run the entry ({@link AppMenu.dispatchChord}). The menu still
+   * shows the chord, and the native macOS bar binds it as it always did; but on Windows and Linux a
+   * press in a terminal or composer docked beside the editor never reaches the document, which is what
+   * the fixed accelerators these entries had before #1036 did.
+   */
+  readonly servedInEditor?: boolean;
+
+  /**
    * Gets whether the entry can be chosen. Defaults to enabled. A command that does not apply right now
    * is disabled rather than hidden, so the menu stays a stable map of what the app can do rather than a
    * shifting list of what it can do this second.

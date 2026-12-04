@@ -875,14 +875,21 @@ describe('MarkdownEditor', () => {
     window.localStorage.removeItem('settings');
   });
 
-  it('saveChord_withNoSaveCommand_isLeftToTheWindow', async () => {
+  it('saveChord_withNoSaveCommand_isKeptFromTheDocumentBehind_butRequestsNoSave', async () => {
+    // A form field or the composer's prompt editor: Ctrl+S must not save the tab's document.
     catalogueSave();
     const { fixture, saveRequests } = await bootEditor('content\n');
+    const heardByWindow: KeyboardEvent[] = [];
+    const listener: (event: KeyboardEvent) => void = (event: KeyboardEvent): void =>
+      void heardByWindow.push(event);
+    window.addEventListener('keydown', listener);
 
     const event: KeyboardEvent = pressInEditor(fixture, { key: 's', ctrlKey: true });
 
+    window.removeEventListener('keydown', listener);
     expect(saveRequests()).toBe(0);
-    expect(event.defaultPrevented).toBe(false);
+    expect(event.defaultPrevented).toBe(true);
+    expect(heardByWindow).toEqual([]);
     fixture.destroy();
   });
 

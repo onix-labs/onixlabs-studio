@@ -377,6 +377,36 @@ describe('AppMenu', () => {
     expect(printed).toBe(0);
   });
 
+  it('dispatchChord_anEntryTheEditorServes_isShownButNeverRunFromTheKeyboard (#1036)', () => {
+    // Format Document is Ctrl+Shift+I on Linux; typed in a terminal docked in the code tab it must
+    // reach the terminal, not format the document.
+    let ran: number = 0;
+    menu.contribute(
+      'feature',
+      [
+        {
+          id: 'file',
+          label: 'File',
+          items: [
+            {
+              id: 'code.print',
+              label: 'Print',
+              binding: 'code.print',
+              servedInEditor: true,
+              run: (): void => void (ran += 1),
+            },
+          ],
+        },
+      ],
+      FEATURE_PRIORITY,
+    );
+    TestBed.tick();
+
+    expect(itemsOf('file')[0].accelerator).toBe('CmdOrCtrl+P');
+    expect(menu.dispatchChord(modEvent('p'))).toBe(false);
+    expect(ran).toBe(0);
+  });
+
   it('dispatchChord_whenAnEditorAlreadyActedOnThePress_runsNothing (#1036)', () => {
     // ProseMirror bolds on Ctrl+B and prevents the default without stopping the event; the menu's
     // Bold on the same chord would undo it.

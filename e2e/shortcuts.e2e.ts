@@ -115,4 +115,60 @@ test.describe('keyboard shortcuts', () => {
     await expect(menuRow).toBeVisible();
     await page.keyboard.press('Escape');
   });
+
+  test('keyboardSettings_rebindsMonacosToggleComment_monacoFollows (#1036)', async ({
+    app,
+    page,
+  }) => {
+    // Toggle Line Comment is Monaco's own command; only its chord (⌘/) moved into the registry.
+    await openTabFromWelcome(app, page, 'New Code File', 'app-code-view');
+    const monaco: Locator = page.locator('app-code-view .monaco-editor');
+    await expect(monaco).toBeVisible();
+    await page.getByRole('button', { name: 'Settings', exact: true }).click();
+    const settings: Locator = page.locator('app-settings-view');
+    await settings
+      .getByRole('searchbox', { name: 'Search Settings' })
+      .fill('Comment or uncomment the line');
+    await settings.locator('[role="treeitem"][data-tree-id="code-keyboard"]').click();
+    const row: Locator = page.locator('app-keyboard-settings .keyboard__row', {
+      hasText: 'Comment or uncomment the line',
+    });
+    const before: readonly Page[] = app.windows();
+    await row
+      .getByRole('button', { name: 'Set the shortcut for Comment or uncomment the line' })
+      .click();
+    const dialog: Page = await modalWindow(app, before);
+    await expect(dialog.getByTestId('chord-reading')).toBeFocused();
+    await dialog.keyboard.press(`${MOD}+Alt+8`);
+    await dialog.getByTestId('chord-accept').getByRole('button').click();
+    await expect(row.locator('.keyboard__chord kbd')).toHaveText([
+      IS_MAC ? '⌘' : 'Ctrl',
+      IS_MAC ? '⌥' : 'Alt',
+      '8',
+    ]);
+
+    await page
+      .locator('app-title-strip-tab [role="tab"]', { hasText: 'New Document' })
+      .first()
+      .click();
+    await expect(monaco).toBeVisible();
+    // A language with line comments, so the command has something to do.
+    await page.evaluate((): void => {
+      const api: {
+        editor: {
+          getEditors(): { getModel(): { setValue(value: string): void } | null; focus(): void }[];
+          setModelLanguage(model: unknown, language: string): void;
+        };
+      } = (window as unknown as { monaco: typeof api }).monaco;
+      const editor: ReturnType<typeof api.editor.getEditors>[number] = api.editor.getEditors()[0];
+      api.editor.setModelLanguage(editor.getModel(), 'typescript');
+      editor.getModel()?.setValue('const answer = 42;');
+      editor.focus();
+    });
+    await monaco.locator('.view-lines').click();
+
+    await page.keyboard.press(`${MOD}+Alt+8`);
+
+    await expect(monaco.locator('.view-lines')).toContainText('// const answer = 42;');
+  });
 });

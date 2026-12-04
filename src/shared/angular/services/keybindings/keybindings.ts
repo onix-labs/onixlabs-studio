@@ -556,15 +556,12 @@ export class Keybindings {
       return 'Unknown command.';
     }
     const normalized: string = this.normalizeChord(chord);
-    // A command's own default is always acceptable, so setting it back by hand works too: the
+    // A command's own default relaxes the Mod+Shift rule only, so setting it back by hand works: the
     // terminal's Find is ⌘F on a Mac, where ⌘ never reaches the shell, though its other chords must
-    // hold Shift.
-    if (
+    // hold Shift. It never relaxes the editing-chord ban, which is checked first.
+    const isDefault: boolean =
       normalized !== NO_CHORD &&
-      normalized === this.normalizeChord(this.defaultChordOf(catalogued.binding))
-    ) {
-      return null;
-    }
+      normalized === this.normalizeChord(this.defaultChordOf(catalogued.binding));
     // Every chord of a sequence is held to the same rules as a single one.
     for (const step of normalized.length === 0 ? [''] : normalized.split(CHORD_STEP_SEPARATOR)) {
       const key: string = step.split('+').pop() ?? '';
@@ -575,6 +572,7 @@ export class Keybindings {
         return `${this.formatChord(step)} is kept for undo, redo, cut, copy, paste and select all in every text box.`;
       }
       if (
+        !isDefault &&
         catalogued.entry.modShiftOnly === true &&
         !(step.includes('Mod+') && step.includes('Shift+'))
       ) {

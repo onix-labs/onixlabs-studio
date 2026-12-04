@@ -538,6 +538,16 @@ describe('Keybindings per platform (#1036)', () => {
     expect(keybindings.validateOverride('terminal.format', 'Mod+F')).not.toBeNull();
   });
 
+  it('validateOverride_neverAcceptsAnEditingChord_evenAsACommandsOwnDefault', (): void => {
+    const keybindings: Keybindings = build('darwin');
+    keybindings.contribute({
+      view: 'Careless',
+      bindings: [{ id: 'careless.copy', description: 'Copy', chord: 'Mod+C' }],
+    });
+
+    expect(keybindings.validateOverride('careless.copy', 'Mod+C')).not.toBeNull();
+  });
+
   it('validateOverride_offAMac_stillRefusesTheBareChord', (): void => {
     const keybindings: Keybindings = build('win32');
 

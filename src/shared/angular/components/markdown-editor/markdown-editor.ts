@@ -97,6 +97,13 @@ const INITIAL_MERMAID_ID: number = 0;
 const NEXT_TICK_DELAY: number = 0;
 
 /**
+ * Names the platform's save chord (⌘S, Ctrl+S), which a pane with no {@link MarkdownEditor.saveCommand}
+ * keeps to itself rather than let it save the document behind it. Not a shortcut of its own: nothing
+ * runs on it.
+ */
+const UNHOSTED_SAVE_CHORD: string = 'Mod+S';
+
+/**
  * Represents the shared markdown-editor pane: a single Milkdown Crepe (ProseMirror) WYSIWYG editor
  * instance bound to a markdown content string, with the application's custom plugins, theming, image
  * pipeline, and atom-block (HTML image / mermaid) editors. It owns the editor instance and only the
@@ -985,7 +992,16 @@ export class MarkdownEditor implements AfterViewInit, OnChanges, OnDestroy {
    */
   private handleKeydown(event: KeyboardEvent): void {
     const command: string | undefined = this.saveCommand();
-    if (command === undefined || !this.keybindings.matches(event, command)) {
+    if (command === undefined) {
+      // A host that saves nothing from here (a form field, the composer's prompt editor) still keeps
+      // ⌘S / Ctrl+S to itself, as the pane always did, so it never saves the document behind it.
+      if (this.keybindings.chordFromEvent(event) === UNHOSTED_SAVE_CHORD) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+      return;
+    }
+    if (!this.keybindings.matches(event, command)) {
       return;
     }
     event.preventDefault();
