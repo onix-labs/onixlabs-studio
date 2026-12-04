@@ -39,4 +39,15 @@
       />
     </app-ribbon-strip-column>
   </app-ribbon-strip-group>
+
+  <!-- A request from a cURL command: the other way in, beside the new ones. -->
+  <app-ribbon-strip-group [title]="importText.group">
+    <app-ribbon-strip-column>
+      <app-ribbon-strip-button-small
+        [icon]="Icon.TERMINAL"
+        [label]="importText.curl"
+        (action)="onImportCurl()"
+      />
+    </app-ribbon-strip-column>
+  </app-ribbon-strip-group>
 </app-ribbon-overflow>

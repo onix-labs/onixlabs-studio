@@ -28,6 +28,7 @@
       ariaLabel="Request URL"
       (valueChange)="update({ url: $event })"
       (enter)="send()"
+      (paste)="onUrlPaste($event)"
     />
     <app-button
       variant="none"

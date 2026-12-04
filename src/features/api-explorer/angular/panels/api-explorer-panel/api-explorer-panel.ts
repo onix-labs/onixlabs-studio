@@ -36,6 +36,12 @@ import { ApiTreeState } from '../../api-tree-state/api-tree-state';
 import { Notifications } from '@shared/angular/services/notifications/notifications';
 import { ApiTls } from '../../api-tls/api-tls';
 import { ApiScopeEditor } from '../../api-scope-editor/api-scope-editor';
+import { ApiConversions } from '../../api-conversions/api-conversions';
+import {
+  folderImportItem,
+  requestCodeItems,
+  runRequestCodeItem,
+} from '../../api-conversions/request-code-menu';
 import { DELETE_CHORD, RENAME_CHORD } from '@shared/angular/services/keybindings/row-chords';
 
 /**
@@ -268,6 +274,11 @@ export class ApiExplorerPanel {
    * and auth.
    */
   private readonly scopes: ApiScopeEditor = inject(ApiScopeEditor);
+
+  /**
+   * Holds the conversions a request's Copy as cURL and Generate Code run.
+   */
+  private readonly conversions: ApiConversions = inject(ApiConversions);
 
   /**
    * Holds the icon tokens used by the template.
@@ -579,6 +590,7 @@ export class ApiExplorerPanel {
         return [
           { id: ACTION_RENAME, label: 'Rename', icon: Icon.PENCIL, chord: RENAME_CHORD },
           { id: ACTION_DUPLICATE, label: 'Duplicate', icon: Icon.COPY },
+          ...requestCodeItems(),
           { id: 'api-menu.sep', label: '', separator: true },
           this.deleteItem(),
         ];
@@ -647,6 +659,7 @@ export class ApiExplorerPanel {
     return [
       { id: ACTION_NEW_REQUEST, label: 'New Request', icon: Icon.API_REQUEST },
       { id: ACTION_NEW_FOLDER, label: this.text.newFolder, icon: Icon.FOLDER_PLUS },
+      folderImportItem(),
     ];
   }
 
@@ -673,6 +686,9 @@ export class ApiExplorerPanel {
   public onContextAction(selection: TreeMenuSelection): void {
     const data: ApiRow = selection.row.data as ApiRow;
     const target: RowTarget = { kind: data.kind, id: selection.row.id, label: data.label };
+    if (runRequestCodeItem(this.conversions, selection.itemId, selection.row.id)) {
+      return;
+    }
     switch (selection.itemId) {
       case ACTION_NEW_REQUEST:
         this.addRequestTo(selection.row.id);

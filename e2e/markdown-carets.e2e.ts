@@ -1,34 +1,29 @@
-import { ElectronApplication, Locator, Page } from '@playwright/test';
+import { Locator, Page } from '@playwright/test';
 import { expect, test } from './fixtures';
-import { isModalWindow, modalWindow } from './helpers';
+import { MOD, modalWindow } from './helpers';
+import {
+  BlinkingStyle,
+  CaretKind,
+  expectASelectionHeld,
+  expectCarets,
+  expectOneCaret,
+  holdASelection,
+  STYLES,
+} from './markdown-caret';
+import { pasteMarkdown, withSettings } from './markdown-editor';
 import { adoptFakeHarnessConnection, seedFakeHarness } from './seeded-installs';
 
 /**
- * The markdown editor shows exactly one caret, wherever it is and however it blinks (#1607). Several
- * things can draw one — the browser, the drawn caret of the non-Blink styles, Crepe's virtual cursor,
- * a fence's Monaco, the gap cursor and the drop indicator — so a tour of the places a caret goes
- * counts them after every step, in the main window, the Markdown Prompt Editor's modal and a tab moved
- * to a window of its own, with the main window holding a selection of its own while the others are
- * toured: the case that put a second caret in a child window.
+ * The markdown editor shows exactly one caret, wherever it is and however it blinks (#1607, #1609).
+ * Several things can draw one — the browser, the drawn caret of the non-Blink styles, Crepe's virtual
+ * cursor, a fence's Monaco, the gap cursor and the drop indicator — so a tour of the places a caret
+ * goes counts them after every step, for every blinking style, in the main window, the Markdown Prompt
+ * Editor's modal and a tab moved to a window of its own, with the main window holding a selection of
+ * its own while the others are toured: the case that put a second caret in a child window.
+ *
+ * The agent's message box is a plain text box, not a markdown editor, so it has no tour of its own:
+ * its Write in Markdown button opens the modal toured here.
  */
-
-/**
- * Identifies one of the things that can draw a caret.
- */
-type CaretKind = 'native' | 'drawn' | 'virtual' | 'gap' | 'monaco' | 'drop';
-
-/**
- * Identifies a blinking style of the Markdown editor's caret.
- */
-type BlinkingStyle = 'blink' | 'smooth' | 'phase' | 'expand' | 'solid';
-
-const STYLES: readonly BlinkingStyle[] = ['blink', 'smooth', 'phase', 'expand', 'solid'];
-
-/**
- * Holds the styles toured in the other windows: the browser's caret and one drawn caret, which is
- * every way a caret is made there.
- */
-const CHILD_WINDOW_STYLES: readonly BlinkingStyle[] = ['blink', 'smooth'];
 
 /**
  * Holds the document the tour walks: a divider first, so that a gap cursor has a place to go, then
@@ -52,139 +47,9 @@ const TOUR_DOCUMENT: string = [
 ].join('\n');
 
 /**
- * Lists every caret showing in a window, by what draws it. A caret counts by its state rather than
- * its pixels, so a blink's off phase does not hide it.
- * @param window The window.
- * @returns Returns what draws each caret showing.
- */
-function caretsIn(window: Page): Promise<readonly CaretKind[]> {
-  return window.evaluate((): CaretKind[] => {
-    const found: CaretKind[] = [];
-    const shown: (element: Element) => boolean = (element: Element): boolean =>
-      getComputedStyle(element).display !== 'none';
-    const painted: (element: Element) => boolean = (element: Element): boolean => {
-      const colour: string = getComputedStyle(element).caretColor;
-      return colour !== 'transparent' && !/rgba\(.*,\s*0\)$/.test(colour);
-    };
-    for (const caret of document.querySelectorAll('.markdown-caret')) {
-      if (shown(caret)) {
-        found.push('drawn');
-      }
-    }
-    for (const caret of document.querySelectorAll(
-      '.ProseMirror-focused .prosemirror-virtual-cursor',
-    )) {
-      if (shown(caret)) {
-        found.push('virtual');
-      }
-    }
-    for (const caret of document.querySelectorAll('.ProseMirror-gapcursor')) {
-      if (shown(caret)) {
-        found.push('gap');
-      }
-    }
-    for (const caret of document.querySelectorAll('.crepe-drop-cursor')) {
-      if (shown(caret)) {
-        found.push('drop');
-      }
-    }
-    for (const caret of document.querySelectorAll(
-      '.monaco-editor.focused .cursors-layer .cursor',
-    )) {
-      if (shown(caret)) {
-        found.push('monaco');
-      }
-    }
-    // The editor's elements can come from the main window's script, so they are told apart by their
-    // tag rather than by the window's own element classes.
-    const active: Element | null = document.activeElement;
-    const field: (HTMLInputElement | HTMLTextAreaElement) | null =
-      active !== null && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA')
-        ? (active as HTMLInputElement)
-        : null;
-    if (field !== null) {
-      // Monaco takes its keys through a hidden text area, and draws its cursor itself.
-      if (
-        field.closest('.monaco-editor') === null &&
-        painted(field) &&
-        field.selectionStart === field.selectionEnd
-      ) {
-        found.push('native');
-      }
-    } else if (active !== null && (active as HTMLElement).isContentEditable) {
-      const selection: Selection | null = document.getSelection();
-      const at: Node | null = selection?.focusNode ?? null;
-      const holder: Element | null =
-        at === null ? null : at.nodeType === Node.ELEMENT_NODE ? (at as Element) : at.parentElement;
-      if (selection?.isCollapsed === true && holder !== null && painted(holder)) {
-        found.push('native');
-      }
-    }
-    return found;
-  });
-}
-
-/**
- * Waits for exactly one caret to show, drawn by what is expected.
- * @param window The window.
- * @param kind What should draw it.
- * @param step The step of the tour, named in a failure.
- */
-async function expectOneCaret(window: Page, kind: CaretKind, step: string): Promise<void> {
-  await expectCarets(window, [kind], step);
-}
-
-/**
- * Waits for the carets showing to be exactly those expected.
- * @param window The window.
- * @param kinds What should draw each caret.
- * @param step The step of the tour, named in a failure.
- */
-async function expectCarets(
-  window: Page,
-  kinds: readonly CaretKind[],
-  step: string,
-): Promise<void> {
-  await expect
-    .poll((): Promise<readonly CaretKind[] | string> => steadyCaretsIn(window), { message: step })
-    .toEqual(kinds);
-}
-
-/**
- * Lists the carets showing in a window, read twice a moment apart, so that a step cannot pass on a
- * passing moment: a caret that a mount or a focus change is about to add or take away is caught.
- * @param window The window.
- * @returns Returns what draws each caret, or how the carets changed between the readings.
- */
-async function steadyCaretsIn(window: Page): Promise<readonly CaretKind[] | string> {
-  const first: readonly CaretKind[] = await caretsIn(window);
-  await window.waitForTimeout(100);
-  const second: readonly CaretKind[] = await caretsIn(window);
-  return first.join() === second.join()
-    ? second
-    : `changing: [${first.join()}] then [${second.join()}]`;
-}
-
-/**
- * Pastes markdown into an editor the way the clipboard does, which the editor parses as markdown.
- * @param editor The editor's document.
- * @param markdown The markdown.
- */
-async function pasteMarkdown(editor: Locator, markdown: string): Promise<void> {
-  await editor.click();
-  await editor.evaluate((element: Element, text: string): void => {
-    const data: DataTransfer = new DataTransfer();
-    data.setData('text/plain', text);
-    element.dispatchEvent(
-      new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }),
-    );
-  }, markdown);
-  await expect(editor.getByRole('table')).toBeVisible();
-}
-
-/**
  * Walks a caret through prose, a mark's edge, a gap cursor, a table cell, into and out of a fence,
- * the fence's language field and the link tooltip, expecting exactly one caret at every step.
+ * the fence's language field and the link tooltip, then through typing, undo and redo, select-all and
+ * a fence left by ⌘Enter, expecting exactly one caret at every step.
  * @param window The window the editor is in.
  * @param host The editor's component.
  * @param style The caret's blinking style.
@@ -193,7 +58,7 @@ async function tour(window: Page, host: Locator, style: BlinkingStyle): Promise<
   const own: CaretKind = style === 'blink' ? 'native' : 'drawn';
   const editor: Locator = host.locator('.ProseMirror[contenteditable="true"]');
   await expect(editor).toBeVisible();
-  await pasteMarkdown(editor, TOUR_DOCUMENT);
+  await pasteMarkdown(editor, TOUR_DOCUMENT, editor.getByRole('table'));
   const prose: Locator = editor.locator('p', { hasText: 'Plain' });
 
   await prose.click();
@@ -263,53 +128,32 @@ async function tour(window: Page, host: Locator, style: BlinkingStyle): Promise<
   await prose.click();
   await expect(window.locator('.milkdown-link-edit input')).toBeHidden();
   await expectOneCaret(window, own, 'back from the link tooltip');
-}
 
-/**
- * Sets settings and reloads, so the welcome screen opens again under them.
- * @param app The launched application.
- * @param page The main window.
- * @param settings The settings to set.
- * @returns Returns the fresh welcome screen.
- */
-async function withSettings(
-  app: ElectronApplication,
-  page: Page,
-  settings: Readonly<Record<string, unknown>>,
-): Promise<Page> {
-  await page.evaluate((extra: Readonly<Record<string, unknown>>): void => {
-    const stored: Record<string, unknown> = JSON.parse(
-      localStorage.getItem('settings') ?? '{}',
-    ) as Record<string, unknown>;
-    localStorage.setItem('settings', JSON.stringify({ ...stored, ...extra }));
-  }, settings);
-  const stale: readonly Page[] = app.windows().filter(isModalWindow);
-  await page.reload();
-  return modalWindow(app, stale);
-}
+  // Typing, undoing it and redoing it each leave the one caret where the typing was.
+  await prose.click();
+  await window.keyboard.press('End');
+  await window.keyboard.type('Q');
+  await expect(prose).toContainText('here.Q');
+  await expectOneCaret(window, own, 'after typing');
+  await window.keyboard.press(`${MOD}+z`);
+  await expect(prose).not.toContainText('here.Q');
+  await expectOneCaret(window, own, 'after undo');
+  await window.keyboard.press(`${MOD}+Shift+z`);
+  await expect(prose).toContainText('here.Q');
+  await expectOneCaret(window, own, 'after redo');
+  await window.keyboard.press('Backspace');
 
-/**
- * Selects text in a window, so it holds a selection of its own while another window is toured.
- * @param window The window.
- */
-async function holdASelection(window: Page): Promise<void> {
-  await window.evaluate((): void => {
-    const range: Range = document.createRange();
-    range.selectNodeContents(document.body);
-    document.getSelection()?.removeAllRanges();
-    document.getSelection()?.addRange(range);
-  });
-  await expectASelectionHeld(window);
-}
+  // Everything selected shows no caret; an arrow collapses the selection to one.
+  await window.keyboard.press(`${MOD}+a`);
+  await expectCarets(window, [], 'with everything selected');
+  await window.keyboard.press('ArrowRight');
+  await expectOneCaret(window, own, 'collapsed after select-all');
 
-/**
- * Expects a window to hold a selection that is not empty.
- * @param window The window.
- */
-async function expectASelectionHeld(window: Page): Promise<void> {
-  expect(await window.evaluate((): boolean => document.getSelection()?.isCollapsed === false)).toBe(
-    true,
-  );
+  // ⌘Enter leaves a fence for the line after it.
+  await host.locator('.milkdown-monaco-code-block').getByText('const x = 1;').click();
+  await expectOneCaret(window, 'monaco', 'into a fence again');
+  await window.keyboard.press(`${MOD}+Enter`);
+  await expectOneCaret(window, own, 'out of a fence by ⌘Enter');
 }
 
 test.describe('one markdown caret in the main window (#1607)', () => {
@@ -328,7 +172,7 @@ test.describe('one markdown caret in the main window (#1607)', () => {
 test.describe('one markdown caret in the prompt editor modal (#1607)', () => {
   test.use({ seedUserData: { write: (dir: string): void => seedFakeHarness(dir) } });
 
-  for (const style of CHILD_WINDOW_STYLES) {
+  for (const style of STYLES) {
     test(`${style}_showsOneCaret_whileTheMainWindowHoldsASelection`, async ({ app, page }) => {
       // The connection first: adopting it replaces the settings.
       await adoptFakeHarnessConnection(await modalWindow(app));
@@ -353,7 +197,7 @@ test.describe('one markdown caret in the prompt editor modal (#1607)', () => {
 });
 
 test.describe('one markdown caret in a tab moved to its own window (#1607)', () => {
-  for (const style of CHILD_WINDOW_STYLES) {
+  for (const style of STYLES) {
     test(`${style}_showsOneCaret_whileTheMainWindowHoldsASelection`, async ({ app, page }) => {
       const welcome: Page = await withSettings(app, page, {
         'application.tabWindows': true,

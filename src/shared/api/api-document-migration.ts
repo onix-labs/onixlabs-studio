@@ -7,6 +7,8 @@ import {
   ApiRequest,
   HttpAuth,
   HttpField,
+  HTTP_METHODS,
+  HttpMethod,
   MAX_REDIRECT_LIMIT,
   MIN_REDIRECT_LIMIT,
 } from './api-client-types';
@@ -135,8 +137,22 @@ function migrateEnvironment(environment: ApiEnvironment): ApiEnvironment {
 }
 
 /**
+ * Reads a request's method. A method that is not one the API Explorer sends — and a collection file
+ * can say anything, `GET $(…)` included, which would end up in a command pasted into a terminal — is
+ * read as GET, the request that changes nothing, which the user sees in the method picker. The rest
+ * of the file still opens: refusing all of it for one bad field would lose the user's work.
+ * @param request The request as read.
+ * @returns Returns the method.
+ */
+function migrateMethod(request: ApiRequest): HttpMethod {
+  const written: unknown = request.method;
+  const method: string = typeof written === 'string' ? written.trim().toUpperCase() : '';
+  return (HTTP_METHODS as readonly string[]).includes(method) ? (method as HttpMethod) : 'GET';
+}
+
+/**
  * Reads a request, dropping a certificate check, redirect limit, HTTP/2 switch or variable list that
- * is not one.
+ * is not one, and a method that is not one.
  * @param request The request as read.
  * @returns Returns the request.
  */
@@ -149,6 +165,7 @@ function migrateRequest(request: ApiRequest): ApiRequest {
     maxRedirects <= MAX_REDIRECT_LIMIT;
   return {
     ...rest,
+    method: migrateMethod(request),
     ...(typeof verifyTls === 'boolean' ? { verifyTls } : {}),
     ...(limit ? { maxRedirects } : {}),
     ...(typeof allowHttp2 === 'boolean' ? { allowHttp2 } : {}),

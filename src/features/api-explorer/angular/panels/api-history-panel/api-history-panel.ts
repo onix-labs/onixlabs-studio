@@ -16,6 +16,7 @@ import { PanelToolbar } from '@shared/angular/components/panel-toolbar/panel-too
 import { Icon } from '@shared/angular/icons/icon';
 import { DockPanel } from '@shared/angular/services/dock-layout/dock-panel';
 import { ApiHistoryEntry } from '@shared/api/api-client-types';
+import { ApiConversions } from '../../api-conversions/api-conversions';
 import { ApiRequestOpener } from '../../api-request-opener/api-request-opener';
 import { ApiWorkspace } from '../../api-workspace/api-workspace';
 
@@ -54,6 +55,11 @@ export class ApiHistoryPanel {
   private readonly opener: ApiRequestOpener = inject(ApiRequestOpener);
 
   /**
+   * Holds the conversions an entry's Copy as cURL writes with.
+   */
+  private readonly conversions: ApiConversions = inject(ApiConversions);
+
+  /**
    * Holds the icon tokens used by the template.
    */
   protected readonly Icon: typeof Icon = Icon;
@@ -62,8 +68,13 @@ export class ApiHistoryPanel {
    * Gets the texts of the Open As Sent button, marked here because a binding can't be.
    */
   protected readonly text: Readonly<
-    Record<'openAsSent' | 'openAsSentTitle' | 'openAsSentKept', string>
+    Record<
+      'openAsSent' | 'openAsSentTitle' | 'openAsSentKept' | 'copyAsCurl' | 'copyAsCurlTitle',
+      string
+    >
   > = {
+    copyAsCurl: $localize`:Request menu command that copies the request as a cURL command with the environment's values written in:Copy as cURL`,
+    copyAsCurlTitle: $localize`:Tooltip of Copy as cURL on a history entry:Copy what was sent as a cURL command, with the auth as it was written rather than the credentials that went out`,
     openAsSent: $localize`:Button on a history entry that opens a new request made from exactly what was sent:Open as Sent`,
     openAsSentTitle: $localize`:Tooltip of Open as Sent on a history entry:Open a new request with the method, address, headers and body exactly as they were sent`,
     openAsSentKept: $localize`:Tooltip of Open as Sent on a history entry from an earlier session, whose headers and body were not kept:Open a new request with the method and address as they were sent. Headers and bodies are only kept for this session.`,
@@ -108,6 +119,15 @@ export class ApiHistoryPanel {
    */
   protected openAsSent(entry: ApiHistoryEntry): void {
     this.opener.open(this.workspace.addRequestAsSent(entry).id);
+  }
+
+  /**
+   * Copies what a history entry sent as a cURL command, its credentials left out as Open as Sent
+   * leaves them out.
+   * @param entry The history entry.
+   */
+  protected copyAsCurl(entry: ApiHistoryEntry): void {
+    void this.conversions.copyHistoryAsCurl(entry);
   }
 
   /**

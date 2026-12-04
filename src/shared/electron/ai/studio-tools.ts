@@ -13,6 +13,8 @@ import {
   SEND_API_REQUEST,
   SET_API_VARIABLE,
   UPDATE_API_REQUEST,
+  IMPORT_API_CURL,
+  SCRIPT_API_REQUEST,
   EDIT_ACTIVE_DOCUMENT,
   INSERT_ACTIVE_DOCUMENT,
   INSERT_BINARY_BYTES,
@@ -1196,12 +1198,15 @@ export const API_PROMPT_APPENDIX: string = [
   '  certificate was not verified.',
   `- "${SET_API_VARIABLE}" sets a variable in the active environment, or with scope "runtime" for`,
   '  this session only (never saved): use runtime for a token you obtained.',
+  `- "${IMPORT_API_CURL}" saves a cURL command as a request and says which of its options it left out.`,
+  `- "${SCRIPT_API_REQUEST}" writes a saved request as code (cURL, JavaScript, Node.js, Python, Go,`,
+  '  C#, Java or PowerShell) without sending it, its {{variables}} kept as written; hand that code to',
+  '  the user when they ask for it.',
   'Listing shows variable names and where they are defined, never their values: any of them may be',
   'a secret. Reference them as {{name}}; the send fills them in. A request inherits the auth and',
   'headers of its collection and folders unless it sets its own. {{$guid}}, {{$timestamp}},',
   '{{$isoTimestamp}} and {{$randomInt}} make a fresh value at each send; {{?Question}} asks the user',
   'when the request is sent.',
-
   'When the user asks about an API, set it up rather than only explaining it: list what is there,',
   'then create the requests you are describing so they can press Send. Write what an endpoint does,',
   "what it expects and what it returns into the request's description, so the explanation lives with",
@@ -1877,4 +1882,54 @@ export async function setApiVariable(
   return write.scope === 'runtime'
     ? `Set {{${name}}} for this session; it is not saved.`
     : `Set {{${name}}} in the "${write.environment ?? 'active'}" environment.`;
+}
+
+/**
+ * Saves a cURL command as a request through the renderer bridge and renders the outcome.
+ * @param context The agent run context (carries the bridge).
+ * @param command The cURL command.
+ * @param collection The collection to add it to, or undefined for the first.
+ * @returns Returns a confirmation naming what was left out, or the reason nothing was saved.
+ */
+export async function importApiCurl(
+  context: AgentRunContext,
+  command: string,
+  collection: string | undefined,
+): Promise<string> {
+  logger.trace('StudioTools', 'Tool invoked: import_api_curl');
+  const result: unknown = await context.bridge.request(IMPORT_API_CURL, { command, collection });
+  const write: { ok?: boolean; error?: string; id?: string; name?: string; ignored?: string[] } =
+    result ?? {};
+  if (write.ok !== true) {
+    logger.debug('StudioTools', `import_api_curl refused: ${write.error ?? 'unknown reason'}`);
+    return write.error ?? 'The command could not be imported.';
+  }
+  logger.info('StudioTools', `Imported a cURL command as API request ${write.id ?? ''}`);
+  const ignored: readonly string[] = write.ignored ?? [];
+  return [
+    `Created "${write.name ?? 'request'}" (id ${write.id ?? ''}) and opened it in the API well.`,
+    ...(ignored.length === 0 ? [] : [`Left out of the command: ${ignored.join(', ')}`]),
+  ].join('\n');
+}
+
+/**
+ * Writes a saved request as code through the renderer bridge. Its `{{variables}}` are always kept as
+ * written, so an environment's values — tokens, passwords — never reach the model this way.
+ * @param context The agent run context (carries the bridge).
+ * @param id The identifier of the request.
+ * @param language The language to write it in.
+ * @returns Returns the code, or the reason there is none.
+ */
+export async function scriptApiRequest(
+  context: AgentRunContext,
+  id: string,
+  language: string,
+): Promise<string> {
+  logger.trace('StudioTools', `Tool invoked: script_api_request (${id}, ${language})`);
+  const result: unknown = await context.bridge.request(SCRIPT_API_REQUEST, { id, language });
+  const read: { ok?: boolean; error?: string; code?: string } = result ?? {};
+  if (read.ok !== true) {
+    return read.error ?? 'The request could not be written as code.';
+  }
+  return read.code ?? '';
 }

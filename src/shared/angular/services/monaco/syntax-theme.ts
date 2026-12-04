@@ -204,7 +204,7 @@ const THEME_ID: RegExp = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 /**
  * Matches a colour: `#rrggbb`. Token colours carry no alpha, which Monaco would ignore.
  */
-const COLOUR: RegExp = /^#[0-9a-fA-F]{6}$/;
+export const SYNTAX_COLOUR: RegExp = /^#[0-9a-fA-F]{6}$/;
 
 /**
  * Matches a Monaco token name: dot-separated words, or empty for the default.
@@ -278,7 +278,7 @@ function parseColours(
   for (const [name, colour] of Object.entries(value)) {
     if (!names.includes(name)) {
       errors.push(`${field}.${name} is not a known name.`);
-    } else if (typeof colour !== 'string' || !COLOUR.test(colour)) {
+    } else if (typeof colour !== 'string' || !SYNTAX_COLOUR.test(colour)) {
       errors.push(`${field}.${name} must be a colour written #rrggbb.`);
     } else {
       colours[name] = colour;
@@ -318,7 +318,10 @@ function parseRules(value: unknown, errors: string[]): SyntaxThemeRule[] {
     if (typeof token !== 'string' || token.length > 128 || !TOKEN_NAME.test(token)) {
       errors.push(`${at}.token must be a token name.`);
     }
-    if (foreground !== undefined && (typeof foreground !== 'string' || !COLOUR.test(foreground))) {
+    if (
+      foreground !== undefined &&
+      (typeof foreground !== 'string' || !SYNTAX_COLOUR.test(foreground))
+    ) {
       errors.push(`${at}.foreground must be a colour written #rrggbb.`);
     }
     if (fontStyle !== undefined && (typeof fontStyle !== 'string' || !FONT_STYLE.test(fontStyle))) {
@@ -399,7 +402,7 @@ export function parseSyntaxTheme(value: unknown): SyntaxThemeParse {
  * @param colour The colour.
  * @returns Returns the bare hex.
  */
-function bareHex(colour: string): string {
+export function bareHex(colour: string): string {
   return colour.slice(1).toUpperCase();
 }
 

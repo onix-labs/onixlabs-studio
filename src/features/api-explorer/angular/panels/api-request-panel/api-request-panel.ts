@@ -74,6 +74,7 @@ import {
   DYNAMIC_VARIABLES,
   referencesIn,
 } from '@shared/api/api-variables';
+import { ApiConversions } from '../../api-conversions/api-conversions';
 import { diagnosticsForBody } from './api-body-diagnostics';
 import { languageForBodyKind, languageForContentType } from './api-body-language';
 import { indentJson } from './indent-json';
@@ -281,6 +282,11 @@ export class ApiRequestPanel {
       ', ',
     )}:dynamic: make a new value each time the request is sent, ${'{{?Question}}'}:prompt: asks you for a value when it is sent and keeps it nowhere, and ${'{{process.env.NAME}}'}:dotenv: reads NAME from the .env file beside this document.`,
   };
+
+  /**
+   * Holds the conversions, which turn a cURL command pasted into the URL field into the request.
+   */
+  private readonly conversions: ApiConversions = inject(ApiConversions);
 
   /**
    * Gets the fraction of the panel the response pane opens at, until the user drags the divider.
@@ -617,6 +623,18 @@ export class ApiRequestPanel {
       return;
     }
     void this.workspace.send(id);
+  }
+
+  /**
+   * Turns a cURL command pasted into the URL field into the request, rather than pasting it as the
+   * address. Anything else pastes as it would.
+   * @param event The paste.
+   */
+  protected onUrlPaste(event: ClipboardEvent): void {
+    const text: string = event.clipboardData?.getData('text/plain') ?? '';
+    if (this.conversions.pasteInto(this.panel().id, text)) {
+      event.preventDefault();
+    }
   }
 
   /**
