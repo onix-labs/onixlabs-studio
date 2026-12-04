@@ -75,6 +75,9 @@ import { ApiFind } from '../api-find/api-find';
 import { ApiEnvironmentEditor } from '../api-environment-editor/api-environment-editor';
 import { ApiPrompts } from '../api-prompts/api-prompts';
 import { ApiTreeState } from '../api-tree-state/api-tree-state';
+import { ApiEventStreams } from '../api-connections/api-event-streams';
+import { ApiSockets } from '../api-connections/api-sockets';
+import { ApiGraphqlSchemas } from '../api-graphql/api-graphql-schemas';
 import { ApiHttp } from '../api-http/api-http';
 import { ApiSecrets } from '../api-secrets/api-secrets';
 import { ApiCredentialOffer } from '../api-secrets/api-credential-offer';
@@ -98,6 +101,10 @@ export const API_EXPLORER_TAB_SCOPE: TabScopedProviders = tabScopedProviders(():
   ApiSecrets,
   ApiCredentialOffer,
   ApiWorkspace,
+  // The request kinds beyond plain HTTP (#1673): GraphQL schemas fetched, event streams and sockets.
+  ApiGraphqlSchemas,
+  ApiEventStreams,
+  ApiSockets,
   ApiPrompts,
   // Which environment the Environment panel edits, which needn't be the active one (#1664).
   ApiEnvironmentEditor,

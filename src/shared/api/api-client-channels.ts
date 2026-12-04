@@ -25,6 +25,43 @@ export enum ApiClientChannel {
   Cancel = 'api-client:cancel',
 
   /**
+   * Performs one resolved request as a server-sent event stream and resolves its outcome when the
+   * stream ends (invoke): the response with an empty body when it was an event stream, or as
+   * {@link Send} would when it was not. Meanwhile its head and each event are pushed to the sender on
+   * {@link StreamUpdate}. Stopped by {@link Cancel}, which resolves the outcome rather than a failure.
+   */
+  Stream = 'api-client:stream',
+
+  /**
+   * Pushes a stream's head and events to the window that opened it (main → renderer), with the
+   * stream's id and an `ApiStreamUpdate`.
+   */
+  StreamUpdate = 'api-client:stream-update',
+
+  /**
+   * Opens a WebSocket from a resolved request, its `ws:` or `wss:` address given as is (invoke).
+   * Resolves an `ApiSocketOpenOutcome`; never rejects.
+   */
+  SocketOpen = 'api-client:socket-open',
+
+  /**
+   * Sends a message on an open WebSocket (invoke), with its id and an `ApiSocketMessage`. Rejects
+   * when the socket isn't open or the message isn't one.
+   */
+  SocketSend = 'api-client:socket-send',
+
+  /**
+   * Closes a WebSocket, or abandons one still opening (send), by its id.
+   */
+  SocketClose = 'api-client:socket-close',
+
+  /**
+   * Pushes a WebSocket's messages and its closing to the window that opened it (main → renderer), with
+   * the socket's id and an `ApiSocketUpdate`.
+   */
+  SocketUpdate = 'api-client:socket-update',
+
+  /**
    * Reports, for some key and PFX files, which have a passphrase kept, and whether one is kept
    * across launches or only until Studio quits (invoke). Resolves an {@link ApiPassphraseStatus}.
    */

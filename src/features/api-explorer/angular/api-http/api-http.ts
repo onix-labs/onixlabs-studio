@@ -6,7 +6,13 @@ import {
   ApiPassphraseKeeping,
   ApiPassphraseStatus,
 } from '@shared/api/api-client-channels';
-import { HttpOutcome, ResolvedHttpRequest } from '@shared/api/api-client-types';
+import {
+  ApiSocketMessage,
+  ApiSocketOpenOutcome,
+  ApiSocketUpdate,
+  ApiStreamUpdate,
+} from '@shared/api/api-client-streams';
+import { HttpFailure, HttpOutcome, ResolvedHttpRequest } from '@shared/api/api-client-types';
 import { ApiDotenv } from '@shared/api/api-dotenv';
 import type { ApiImportOutcome } from '@shared/api/api-import-types';
 
@@ -98,6 +104,82 @@ export class ApiHttp {
   }
 
   /**
+   * Performs one resolved request as a server-sent event stream. Its head and events arrive through
+   * {@link onStreamUpdate} while it runs; {@link cancel} stops it.
+   * @param request The request to perform.
+   * @returns Returns a promise resolving the outcome when the stream ends; it never rejects.
+   */
+  public stream(request: ResolvedHttpRequest): Promise<HttpOutcome> {
+    this.log.debug('api-explorer.http', 'Opening event stream', { id: request.id });
+    return (
+      this.bridge?.invoke<HttpOutcome>(ApiClientChannel.Stream, request) ??
+      Promise.resolve(unavailable(request.id))
+    );
+  }
+
+  /**
+   * Listens to every stream's head and events, which come in batches.
+   * @param listener Hears the stream's id and a batch of updates, oldest first.
+   * @returns Returns a function that stops listening.
+   */
+  public onStreamUpdate(
+    listener: (id: string, updates: readonly ApiStreamUpdate[]) => void,
+  ): () => void {
+    return (
+      this.bridge?.on(ApiClientChannel.StreamUpdate, (...args: unknown[]): void => {
+        listener(args[0] as string, args[1] as readonly ApiStreamUpdate[]);
+      }) ?? ((): void => undefined)
+    );
+  }
+
+  /**
+   * Opens a WebSocket from a resolved request.
+   * @param request The request, its address `ws:` or `wss:`.
+   * @returns Returns a promise resolving whether it opened; it never rejects.
+   */
+  public openSocket(request: ResolvedHttpRequest): Promise<ApiSocketOpenOutcome> {
+    this.log.debug('api-explorer.http', 'Opening WebSocket', { id: request.id });
+    return (
+      this.bridge?.invoke<ApiSocketOpenOutcome>(ApiClientChannel.SocketOpen, request) ??
+      Promise.resolve(unavailable(request.id))
+    );
+  }
+
+  /**
+   * Sends a message on an open WebSocket.
+   * @param id The socket's id.
+   * @param message The message.
+   * @returns Returns a promise resolving once it is sent, or rejecting when the socket isn't open.
+   */
+  public sendOnSocket(id: string, message: ApiSocketMessage): Promise<void> {
+    return this.bridge?.invoke<void>(ApiClientChannel.SocketSend, id, message) ?? Promise.resolve();
+  }
+
+  /**
+   * Closes a WebSocket, or abandons one still opening. Harmless when it is already closed.
+   * @param id The socket's id.
+   */
+  public closeSocket(id: string): void {
+    this.log.debug('api-explorer.http', 'Closing WebSocket', { id });
+    this.bridge?.send(ApiClientChannel.SocketClose, id);
+  }
+
+  /**
+   * Listens to every WebSocket's messages and closing, which come in batches.
+   * @param listener Hears the socket's id and a batch of updates, oldest first.
+   * @returns Returns a function that stops listening.
+   */
+  public onSocketUpdate(
+    listener: (id: string, updates: readonly ApiSocketUpdate[]) => void,
+  ): () => void {
+    return (
+      this.bridge?.on(ApiClientChannel.SocketUpdate, (...args: unknown[]): void => {
+        listener(args[0] as string, args[1] as readonly ApiSocketUpdate[]);
+      }) ?? ((): void => undefined)
+    );
+  }
+
+  /**
    * Asks which of some secrets have a value kept on this computer, and whether one is kept across
    * launches.
    * @param keys The secrets' keys.
@@ -148,4 +230,19 @@ export class ApiHttp {
       await this.bridge?.invoke<void>(ApiClientChannel.CopySecrets, pairs);
     }
   }
+}
+
+/**
+ * Builds the failure every call has outside the desktop application, where there is no engine.
+ * @param id The request's id.
+ * @returns Returns the failure.
+ */
+function unavailable(id: string): HttpFailure {
+  return {
+    kind: 'failure',
+    id,
+    message: 'The request engine is unavailable outside the desktop application.',
+    cancelled: false,
+    durationMs: 0,
+  };
 }
