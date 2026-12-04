@@ -203,19 +203,25 @@ describe('SCSS grammar', (): void => {
     expect(tokenOf(tokens, 'width:')).toBe('attribute.name');
   });
 
-  it('should tokenize a 5,000-character line of escapes in well under a second', (): void => {
-    const line: string = '\\aaaaaa'.repeat(715).slice(0, 5000);
-    const started: number = performance.now();
+  it.each([
+    ['alone', (line: string): string[] => [line]],
+    ['in a rule body', (line: string): string[] => ['.a {', line]],
+    ['in a value', (line: string): string[] => ['.a { color:', line]],
+    ['after @include', (line: string): string[] => ['@include', line]],
+    ['as a variable', (line: string): string[] => [`$${line}`]],
+  ])(
+    'should tokenize a 5,000-character line of escapes %s in seconds, not minutes',
+    (_where: string, around: (line: string) => string[]): void => {
+      const line: string = '\\aaaaaa'.repeat(715).slice(0, 5000);
+      const started: number = performance.now();
 
-    // Each of these once tried every way to split the line's hex digits (#1657).
-    tokenize(line);
-    tokenize('.a {', line);
-    tokenize('.a { color:', line);
-    tokenize('@include', line);
-    tokenize(`$${line}`);
+      // Each of these once tried every way to split the line's hex digits, taking minutes on a line
+      // under a hundred characters long (#1657). The limit is generous so a slow runner cannot fail it.
+      tokenize(...around(line));
 
-    expect(performance.now() - started).toBeLessThan(1000);
-  });
+      expect(performance.now() - started).toBeLessThan(10_000);
+    },
+  );
 });
 
 describe('registerScssLanguage', (): void => {

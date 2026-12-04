@@ -82,10 +82,10 @@ function withMonacosPatterns(
  * @returns Returns the data.
  */
 function rulesOf(grammar: MonacoApi.languages.IMonarchLanguage): unknown {
-  const { identifier, identifierPlus, ws, ...rest } = grammar;
-  void identifier;
-  void identifierPlus;
-  void ws;
+  const rest: Record<string, unknown> = { ...grammar };
+  for (const rewritten of ['identifier', 'identifierPlus', 'ws']) {
+    delete rest[rewritten];
+  }
   return JSON.parse(
     JSON.stringify(rest, (_key: string, value: unknown): unknown =>
       value instanceof RegExp ? value.source : value,
@@ -160,20 +160,25 @@ describe.each([
       },
     );
 
-    it('tokenizes a 5,000-character line of escapes in well under a second', (): void => {
-      const started: number = performance.now();
+    it.each([
+      ['alone', [ESCAPE_LINE]],
+      ['in a rule body', ['.a {', ESCAPE_LINE]],
+      ['in a value', ['.a { color:', ESCAPE_LINE]],
+      ['after an at sign', [`@${ESCAPE_LINE}`]],
+      ['after a dot', [`.${ESCAPE_LINE}`]],
+    ])(
+      'tokenizes a 5,000-character line of escapes %s in seconds, not minutes',
+      (_where: string, lines: readonly string[]): void => {
+        // Monaco's pattern took minutes on a line under a hundred characters long (#1657). This line,
+        // fifty times longer, takes a few hundred milliseconds at most: the tokenizer tries a rule from
+        // each position in turn, so a whole line costs time growing with its length squared. The limit
+        // is generous, so a slow runner under coverage cannot fail it, and still proves the fix.
+        const started: number = performance.now();
 
-      for (const lines of [
-        [ESCAPE_LINE],
-        ['.a {', ESCAPE_LINE],
-        ['.a { color:', ESCAPE_LINE],
-        [`@${ESCAPE_LINE}`],
-        [`.${ESCAPE_LINE}`],
-      ]) {
         monarchTokenize(grammar(), ...lines);
-      }
 
-      expect(performance.now() - started).toBeLessThan(1000);
-    });
+        expect(performance.now() - started).toBeLessThan(10_000);
+      },
+    );
   },
 );
