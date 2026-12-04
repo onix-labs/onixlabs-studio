@@ -87,10 +87,25 @@ describe('StudioStore', () => {
       expect(await invoke(StudioChannel.Load, candidate)).toBeNull();
       expect(await invoke(StudioChannel.SaveWorkspace, candidate, {})).toBe(false);
       expect(await invoke(StudioChannel.SaveUser, candidate, {})).toBe(false);
+      expect(await invoke(StudioChannel.LoadBoard, candidate)).toBeNull();
 
       expect(fs.readdirSync(root)).toEqual([]);
     },
   );
+
+  it('loadBoard_readsTheRootsBoardSettings_checked (#1680)', async () => {
+    expect(await invoke(StudioChannel.LoadBoard, root)).toEqual({ config: {} });
+
+    fs.mkdirSync(path.join(root, STUDIO_DIR));
+    fs.writeFileSync(studioFile('board.json'), '{ "maxAgents": 4 }');
+    expect(await invoke(StudioChannel.LoadBoard, root)).toEqual({ config: { maxAgents: 4 } });
+
+    fs.writeFileSync(studioFile('board.json'), '{ "maxAgents": 4, "extra": true }');
+    expect(await invoke(StudioChannel.LoadBoard, root)).toEqual({
+      config: {},
+      problem: 'It has an unknown setting "extra".',
+    });
+  });
 
   it('channels_refuseAFolderInsideARoot', async () => {
     const inner: string = path.join(root, 'inner');

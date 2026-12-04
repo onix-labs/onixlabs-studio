@@ -1,7 +1,8 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { BoardCard, DEFAULT_BOARD_COLUMNS } from '@shared/angular/services/agent-board/agent-board';
 import { SAMPLE_BOARD } from '@shared/angular/services/agent-board/sample-board';
-import { AgentBoard } from './agent-board';
+import { MenuItem } from '@shared/angular/components/menu/menu';
+import { AgentBoard, BoardCardChoice } from './agent-board';
 
 /**
  * Builds a card.
@@ -117,6 +118,150 @@ describe('AgentBoard', () => {
     buttons[1]?.click();
     fixture.detectChanges();
     expect(buttons[0]?.disabled).toBe(false);
+  });
+
+  describe('the team’s settings (#1680)', () => {
+    it('render_theTeamsColumns_eachHoldingTheCardsOfItsStages', () => {
+      fixture.componentRef.setInput('board', {
+        ...SAMPLE_BOARD,
+        columns: [
+          { title: 'Waiting', stages: ['open'] },
+          { title: 'Doing', stages: ['in-progress', 'testing'] },
+          { title: 'Shipping', stages: ['pull-request', 'review'] },
+          { title: 'Done', stages: ['merged', 'closed'] },
+        ],
+      });
+      fixture.detectChanges();
+
+      expect(columns()).toEqual(['Waiting 3', 'Doing 3', 'Shipping 3', 'Done 2']);
+    });
+
+    it('render_theTeamsLimit_sayingHowManyOfItAreWorking', () => {
+      const element: HTMLElement = fixture.nativeElement as HTMLElement;
+      fixture.componentRef.setInput('board', {
+        repository: 'onix-labs/studio',
+        columns: DEFAULT_BOARD_COLUMNS,
+        agentLimit: 4,
+        cards: [1, 2, 3].map((issue: number) =>
+          card(issue, {
+            stage: 'in-progress',
+            worker: { name: `Agent ${issue}`, parent: false, running: true },
+          }),
+        ),
+      });
+      fixture.detectChanges();
+
+      const agents: HTMLElement = element.querySelector('.board__agents')!;
+      expect(agents.textContent?.trim()).toBe('3 of 4 agents working');
+      expect(agents.classList).not.toContain('board__agents--over');
+    });
+
+    it('render_moreAgentsWorkingThanTheLimit_isMarked', () => {
+      fixture.componentRef.setInput('board', {
+        repository: 'onix-labs/studio',
+        columns: DEFAULT_BOARD_COLUMNS,
+        agentLimit: 1,
+        cards: [1, 2].map((issue: number) =>
+          card(issue, {
+            stage: 'testing',
+            worker: { name: `Agent ${issue}`, parent: false, running: true },
+          }),
+        ),
+      });
+      fixture.detectChanges();
+
+      const agents: HTMLElement = (fixture.nativeElement as HTMLElement).querySelector(
+        '.board__agents',
+      )!;
+      expect(agents.textContent?.trim()).toBe('2 of 1 agent working');
+      expect(agents.classList).toContain('board__agents--over');
+    });
+
+    it('render_aProblemWithTheSettings_warns_andKeepsTheBoard', () => {
+      const element: HTMLElement = fixture.nativeElement as HTMLElement;
+      expect(element.querySelector('app-alert')).toBeNull();
+
+      fixture.componentRef.setInput('board', {
+        ...SAMPLE_BOARD,
+        settingsProblem: 'The stage "merged" is in no column.',
+      });
+      fixture.detectChanges();
+
+      expect(element.querySelector('app-alert')?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
+        '.studio/board.json can\'t be used: The stage "merged" is in no column. The board shows Studio\'s own columns until it is fixed.',
+      );
+      expect(columns()[0]).toBe('Open 3');
+    });
+  });
+
+  describe('a card’s menu (#1680)', () => {
+    /**
+     * Right-clicks a card.
+     * @param index The card's place on the board.
+     */
+    function rightClick(index: number): void {
+      const cards: NodeListOf<HTMLElement> = (
+        fixture.nativeElement as HTMLElement
+      ).querySelectorAll<HTMLElement>('app-agent-board-card');
+      cards[index]?.dispatchEvent(
+        new MouseEvent('contextmenu', { bubbles: true, cancelable: true }),
+      );
+      fixture.detectChanges();
+    }
+
+    /**
+     * Gets the open menu's items.
+     * @returns Returns them.
+     */
+    function menuItems(): HTMLButtonElement[] {
+      return [...document.querySelectorAll<HTMLButtonElement>('.app-menu-panel__item')];
+    }
+
+    afterEach(() => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    });
+
+    it('rightClick_showsWhatTheSurfaceOffersForTheCard_andPassesTheChoiceOn', () => {
+      const chosen: BoardCardChoice[] = [];
+      fixture.componentRef.setInput('cardMenu', (picked: BoardCard): readonly MenuItem[] => [
+        { id: 'open', label: `Open #${picked.issue}` },
+      ]);
+      fixture.componentInstance.cardChosen.subscribe((choice: BoardCardChoice): void => {
+        chosen.push(choice);
+      });
+      fixture.detectChanges();
+      const first: BoardCard = SAMPLE_BOARD.cards.find(
+        (candidate: BoardCard): boolean => candidate.stage === 'open',
+      )!;
+
+      rightClick(0);
+      expect(
+        menuItems().map((item: HTMLButtonElement): string => item.textContent?.trim() ?? ''),
+      ).toEqual([`Open #${first.issue}`]);
+
+      menuItems()[0]?.click();
+      fixture.detectChanges();
+      expect(
+        chosen.map((choice: BoardCardChoice): string => `${choice.id} ${choice.card.issue}`),
+      ).toEqual([`open ${first.issue}`]);
+    });
+
+    it('rightClick_onACardWithNothingToOpen_opensNoMenu', () => {
+      fixture.componentRef.setInput('cardMenu', (): readonly MenuItem[] => []);
+      fixture.detectChanges();
+
+      rightClick(0);
+
+      expect(document.querySelectorAll('.app-menu-panel')).toHaveLength(0);
+    });
+
+    it('withoutAMenu_cardsAreNotFocusable', () => {
+      expect(
+        (fixture.nativeElement as HTMLElement)
+          .querySelector('app-agent-board-card')
+          ?.getAttribute('tabindex'),
+      ).toBeNull();
+    });
   });
 
   /**

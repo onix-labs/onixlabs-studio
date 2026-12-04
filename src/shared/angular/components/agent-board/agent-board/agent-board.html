@@ -7,9 +7,19 @@
   } @else {
     <app-chip>Studio board</app-chip>
   }
-  <span class="board__agents"
-    >{{ working() }} {{ working() === 1 ? 'agent' : 'agents' }} working</span
-  >
+  @if (current.agentLimit; as limit) {
+    <!-- The team's limit on agents at work (#1680), from its committed .studio/board.json. -->
+    <span
+      class="board__agents"
+      [class.board__agents--over]="overLimit()"
+      [title]="'The team lets at most ' + limit + ' work at once, in .studio/board.json'"
+      >{{ working() }} of {{ limit }} {{ limit === 1 ? 'agent' : 'agents' }} working</span
+    >
+  } @else {
+    <span class="board__agents"
+      >{{ working() }} {{ working() === 1 ? 'agent' : 'agents' }} working</span
+    >
+  }
   <span class="panel-toolbar__spacer"></span>
   <app-button
     variant="none"
@@ -30,6 +40,14 @@
     (click)="toggleStandup()"
   />
 </app-panel-toolbar>
+
+@if (current.settingsProblem; as problem) {
+  <!-- Never blocks the board: it goes on with Studio's own columns until the file is put right. -->
+  <app-alert class="board__settings-problem" tone="warning">
+    <strong>.studio/board.json can't be used:</strong> {{ problem }} The board shows Studio's own
+    columns until it is fixed.
+  </app-alert>
+}
 
 @if (standupShown()) {
   @let summary = standup();
@@ -97,7 +115,15 @@
         </header>
         <div class="board__cards">
           @for (card of column.cards; track card.issue) {
-            <app-agent-board-card [card]="card" />
+            <app-agent-board-card
+              [card]="card"
+              [cdkContextMenuTriggerFor]="
+                cardMenu() === null ? null : (cardMenuPanel.panel() ?? null)
+              "
+              [appMenuSubject]="card"
+              [cdkContextMenuDisabled]="!hasMenu(card)"
+              [attr.tabindex]="cardMenu() === null ? null : 0"
+            />
           } @empty {
             <p class="board__column-empty">Nothing here</p>
           }
@@ -106,3 +132,6 @@
     }
   </div>
 }
+
+<!-- A card's menu (#1680): what the surface showing the board can open from it. -->
+<app-menu #cardMenuPanel [itemsFor]="menuItemsFor" (chosen)="onCardChoice($event)" />

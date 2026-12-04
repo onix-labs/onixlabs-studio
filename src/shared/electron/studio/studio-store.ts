@@ -16,7 +16,9 @@ import {
   StudioUser,
   StudioWorkspace,
 } from '@shared/api/studio';
+import type { BoardConfigRead } from '@shared/api/board-config';
 import { WorkspaceContext } from '../workspace-context';
+import { readBoardConfigFile } from './board-config-file';
 import { logger } from '../logger';
 
 /**
@@ -66,6 +68,13 @@ export class StudioStore {
       },
     );
     ipcMain.handle(
+      StudioChannel.LoadBoard,
+      (_event: IpcMainInvokeEvent, root: unknown): Promise<BoardConfigRead | null> => {
+        logger.trace('StudioStore', `LoadBoard requested for ${String(root)}`);
+        return this.loadBoard(root);
+      },
+    );
+    ipcMain.handle(
       StudioChannel.SaveUser,
       (_event: IpcMainInvokeEvent, root: unknown, user: unknown): Promise<boolean> => {
         logger.trace('StudioStore', `SaveUser requested for ${String(root)}`);
@@ -93,6 +102,19 @@ export class StudioStore {
     const user: StudioUser = parseUser(await this.readJson(path.join(directory, STUDIO_USER_FILE)));
     logger.info('StudioStore.load', `Loaded studio snapshot for ${root}`);
     return { workspace, user };
+  }
+
+  /**
+   * Reads a workspace root's committed board settings (#1680). Confined to open roots.
+   * @param root The candidate workspace root.
+   * @returns Returns what was read, or null when the root is not open.
+   */
+  private async loadBoard(root: unknown): Promise<BoardConfigRead | null> {
+    if (typeof root !== 'string' || !this.workspace.isRoot(root)) {
+      logger.warn('StudioStore.loadBoard', `Rejected load for non-open root ${String(root)}`);
+      return null;
+    }
+    return readBoardConfigFile(root);
   }
 
   /**

@@ -1,4 +1,5 @@
 import { WorkspaceBoard } from '../workspace-board/workspace-board';
+import { WorkspaceBoardSettings } from '../workspace-board/workspace-board-settings';
 import { Board } from '@shared/angular/services/agent-board/agent-board';
 import {
   ChangeDetectionStrategy,
@@ -305,6 +306,7 @@ function workspaceViewProviders(): Provider[] {
     // The agent work board of this tab's repository (#1683), beside the forge it reads, for the Board
     // panel and this workspace's Board tab in Mission Control.
     WorkspaceBoard,
+    WorkspaceBoardSettings,
     Diffs,
     DiffOpener,
     // The merge tool (#1321), beside the diff pair and for the same reason: its opener tabs it into

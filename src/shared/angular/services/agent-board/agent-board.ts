@@ -1,11 +1,7 @@
 import { ChipTone } from '@shared/angular/components/chip/chip';
+import { BOARD_STAGES, type BoardStage } from '@shared/api/board-config';
 
-/**
- * Names the stage a piece of work is at on an agent work board (#1683): Studio's own fixed stages, which
- * a team's columns group as it likes.
- */
-export type BoardStage =
-  'open' | 'in-progress' | 'testing' | 'pull-request' | 'review' | 'merged' | 'closed';
+export type { BoardStage };
 
 /**
  * Names how a pull request's checks stand.
@@ -60,6 +56,11 @@ export interface BoardPullRequest {
    * Gets how its checks stand.
    */
   readonly checks: BoardChecks;
+
+  /**
+   * Gets its address on the host, or undefined when the host gave none.
+   */
+  readonly url?: string;
 }
 
 /**
@@ -75,6 +76,11 @@ export interface BoardCard {
    * Gets the issue's title.
    */
   readonly title: string;
+
+  /**
+   * Gets the issue's address on the host, or undefined when the issue was not read from it.
+   */
+  readonly url?: string;
 
   /**
    * Gets the labels the issue carries.
@@ -116,6 +122,13 @@ export interface BoardCard {
    * Gets the latest thing its worker said about it, or undefined when nothing has been said.
    */
   readonly note?: string;
+
+  /**
+   * Gets the Studio conversation its worker last reported from, by its session's identifier, or
+   * undefined when no conversation is known. The conversation the board tools were called in: an agent
+   * it started reports through it.
+   */
+  readonly conversation?: string;
 
   /**
    * Gets how long ago the card last moved, as it is shown.
@@ -163,6 +176,18 @@ export interface Board {
   readonly columns: readonly BoardColumn[];
 
   /**
+   * Gets what is wrong with the team's board settings, in a sentence, or undefined when nothing is.
+   * While something is, the board has Studio's own columns.
+   */
+  readonly settingsProblem?: string;
+
+  /**
+   * Gets how many sub-agents the team lets work in the repository at once, or undefined when it sets no
+   * limit.
+   */
+  readonly agentLimit?: number;
+
+  /**
    * Gets the board's cards.
    */
   readonly cards: readonly BoardCard[];
@@ -197,6 +222,6 @@ export const BOARD_STAGE_TONES: Readonly<Record<BoardStage, ChipTone>> = {
 /**
  * The columns a board has when its team has named none: one per stage.
  */
-export const DEFAULT_BOARD_COLUMNS: readonly BoardColumn[] = (
-  Object.keys(BOARD_STAGE_TITLES) as BoardStage[]
-).map((stage: BoardStage): BoardColumn => ({ title: BOARD_STAGE_TITLES[stage], stages: [stage] }));
+export const DEFAULT_BOARD_COLUMNS: readonly BoardColumn[] = BOARD_STAGES.map(
+  (stage: BoardStage): BoardColumn => ({ title: BOARD_STAGE_TITLES[stage], stages: [stage] }),
+);
