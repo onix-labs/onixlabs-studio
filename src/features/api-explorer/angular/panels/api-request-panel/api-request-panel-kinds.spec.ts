@@ -175,10 +175,26 @@ describe('ApiRequestPanel request kinds (#1673)', () => {
   }
 
   it('offersEachKindItsOwnSections_andFallsBackToTheKindsFirst', () => {
-    expect(sections()).toEqual(['params', 'auth', 'headers', 'body', 'tests', 'settings']);
+    expect(sections()).toEqual([
+      'params',
+      'auth',
+      'headers',
+      'body',
+      'variables',
+      'tests',
+      'settings',
+    ]);
 
     panel.setKind('graphql');
-    expect(sections()).toEqual(['query', 'variables', 'schema', 'auth', 'headers', 'settings']);
+    expect(sections()).toEqual([
+      'query',
+      'operation',
+      'schema',
+      'auth',
+      'headers',
+      'variables',
+      'settings',
+    ]);
     expect(panel.shownSection()).toBe('query');
 
     panel.setKind('websocket');

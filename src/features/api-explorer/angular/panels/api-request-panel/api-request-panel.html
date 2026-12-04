@@ -30,8 +30,10 @@
       />
     }
     <app-text-field
+      #urlField
       class="request__url"
       [value]="request.url"
+      [completer]="completer"
       [placeholder]="
         kind() === 'websocket'
           ? 'wss://echo.example.com/socket'
@@ -41,6 +43,14 @@
       (valueChange)="update({ url: $event })"
       (enter)="send()"
       (paste)="onUrlPaste($event)"
+    />
+    <app-button
+      variant="none"
+      data-testid="set-as-variable"
+      [icon]="Icon.API_VARIABLE"
+      [ariaLabel]="variableText.setAs"
+      [tooltip]="variableText.setAsHint"
+      (click)="setAsVariable()"
     />
     <app-button
       variant="solid"
@@ -58,9 +68,29 @@
   <app-split-panel class="request" dir="col" sizesKey="api-request">
     <app-split-pane [minSize]="120">
       <div class="request__editor">
-        @if (resolvedUrl(); as resolved) {
-          <p class="request__resolved" title="The URL after variable substitution">
-            → {{ resolved }}
+        <!-- The URL as it will be sent, each reference shown as its value with a hover saying where
+             that came from. -->
+        @if (resolvedUrl().length > 0) {
+          <p class="request__resolved" data-testid="resolved-url">
+            →
+            @for (piece of resolvedUrl(); track $index) {
+              @if (piece.title) {
+                <span
+                  class="request__variable"
+                  [class.request__variable--missing]="piece.missing"
+                  [title]="piece.title"
+                  >{{ piece.text }}</span
+                >
+              } @else {
+                <span>{{ piece.text }}</span>
+              }
+            }
+          </p>
+        }
+        @if (undefinedVariables(); as missing) {
+          <p class="request__undefined" data-testid="undefined-variables">
+            <app-icon [icon]="Icon.WARNING" />
+            {{ variableText.undefined }} {{ missing }}
           </p>
         }
 
@@ -88,7 +118,7 @@
               <app-api-graphql-editor [request]="request" (editorCreated)="onBodyEditor($event)" />
             }
 
-            @case ('variables') {
+            @case ('operation') {
               <div class="request__form request__form--fill">
                 <app-code-field
                   (editorCreated)="onBodyEditor($event)"
@@ -112,6 +142,7 @@
             @case ('params') {
               <app-property-grid
                 [rows]="request.params"
+                [valueCompleter]="completer"
                 nameHeader="Parameter"
                 valueHeader="Value"
                 ariaLabel="Query parameters"
@@ -124,6 +155,7 @@
             @case ('headers') {
               <app-property-grid
                 [rows]="request.headers"
+                [valueCompleter]="completer"
                 nameHeader="Header"
                 valueHeader="Value"
                 ariaLabel="Request headers"
@@ -134,58 +166,14 @@
             }
 
             @case ('auth') {
-              <div class="request__form">
-                <app-dropdown
-                  [options]="authOptions"
-                  [value]="request.auth.kind"
-                  ariaLabel="Authentication scheme"
-                  (valueChange)="setAuthKind($event)"
-                />
-
-                @switch (request.auth.kind) {
-                  @case ('bearer') {
-                    <app-text-field
-                      [value]="$any(request.auth).token"
-                      placeholder="Token"
-                      ariaLabel="Bearer token"
-                      (valueChange)="updateAuth({ token: $event })"
-                    />
-                  }
-                  @case ('basic') {
-                    <app-text-field
-                      [value]="$any(request.auth).username"
-                      placeholder="Username"
-                      ariaLabel="Username"
-                      (valueChange)="updateAuth({ username: $event })"
-                    />
-                    <app-password-field
-                      [value]="$any(request.auth).password"
-                      placeholder="Password"
-                      (valueChange)="updateAuth({ password: $event })"
-                    />
-                  }
-                  @case ('api-key') {
-                    <app-text-field
-                      [value]="$any(request.auth).key"
-                      placeholder="Key"
-                      ariaLabel="API key name"
-                      (valueChange)="updateAuth({ key: $event })"
-                    />
-                    <app-text-field
-                      [value]="$any(request.auth).value"
-                      placeholder="Value"
-                      ariaLabel="API key value"
-                      (valueChange)="updateAuth({ value: $event })"
-                    />
-                    <app-dropdown
-                      [options]="apiKeyInOptions"
-                      [value]="$any(request.auth).in"
-                      ariaLabel="Where the key is sent"
-                      (valueChange)="updateAuth({ in: $event })"
-                    />
-                  }
-                }
-              </div>
+              <app-api-auth-editor
+                [auth]="request.auth"
+                [inheritedFrom]="inheritedAuth().from"
+                [inheritedKind]="inheritedAuth().kind"
+                [completer]="completer"
+                (kindChange)="setAuthKind($event)"
+                (fieldsChange)="updateAuth($event)"
+              />
             }
 
             @case ('body') {
@@ -230,6 +218,40 @@
                     />
                   }
                 }
+              </div>
+            }
+
+            @case ('variables') {
+              <div class="request__form request__form--fill">
+                <h3 class="request__heading">{{ variableText.own }}</h3>
+                <app-property-grid
+                  [rows]="request.variables ?? []"
+                  [nameHeader]="variableText.variable"
+                  [valueHeader]="variableText.value"
+                  [namePlaceholder]="variableText.variable"
+                  [valueCompleter]="completer"
+                  [ariaLabel]="variableText.own"
+                  (rowChange)="editVariable($event)"
+                  (add)="addVariable($event)"
+                  (remove)="removeVariable($event)"
+                />
+                <h3 class="request__heading">{{ variableText.inUse }}</h3>
+                @if (variableUses().length === 0) {
+                  <p class="request__hint">{{ variableText.none }}</p>
+                } @else {
+                  <ul class="request__uses" data-testid="variable-uses">
+                    @for (use of variableUses(); track use.reference.name) {
+                      <li
+                        class="request__use"
+                        [class.request__use--missing]="use.resolved === undefined"
+                        [title]="useTitle(use)"
+                      >
+                        {{ useTitle(use) }}
+                      </li>
+                    }
+                  </ul>
+                }
+                <p class="request__hint">{{ variableText.special }}</p>
               </div>
             }
 
@@ -384,6 +406,14 @@
               }
               @if (response.redirected) {
                 <span class="request__metric" [title]="response.finalUrl">redirected</span>
+              }
+              @if (response.heldRedirect; as held) {
+                <span
+                  class="request__metric request__unverified"
+                  data-testid="response-held-redirect"
+                  [title]="variableText.heldTitle + ' ' + held"
+                  >{{ variableText.held }}</span
+                >
               }
               @if (response.unverified) {
                 <span

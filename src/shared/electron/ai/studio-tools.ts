@@ -1198,11 +1198,18 @@ export const API_PROMPT_APPENDIX: string = [
   '  ones from their tab) and returns its status, headers and body, the',
   '  "protocol" it came by ("HTTP/2" or "HTTP/1.1"), and "unverified": true when the server\'s',
   '  certificate was not verified.',
-  `- "${SET_API_VARIABLE}" sets a variable in the active environment.`,
+  `- "${SET_API_VARIABLE}" sets a variable in the active environment, or with scope "runtime" for`,
+  '  this session only (never saved): use runtime for a token you obtained.',
   `- "${IMPORT_API_CURL}" saves a cURL command as a request and says which of its options it left out.`,
   `- "${SCRIPT_API_REQUEST}" writes a saved request as code (cURL, JavaScript, Node.js, Python, Go,`,
   '  C#, Java or PowerShell) without sending it, its {{variables}} kept as written; hand that code to',
   '  the user when they ask for it.',
+  'Listing shows variable names and where they are defined, never their values: any of them may be',
+  'a secret. Reference them as {{name}}; the send fills them in. A request inherits the auth and',
+  'headers of its collection and folders unless it sets its own. {{$guid}}, {{$timestamp}},',
+  '{{$isoTimestamp}} and {{$randomInt}} make a fresh value at each send; {{?Question}} asks the user',
+  'when the request is sent. A request that uses {{?…}} or {{process.env.…}} can only be sent by the',
+  'user: ask them to press Send.',
   'When the user asks about an API, set it up rather than only explaining it: list what is there,',
   'then create the requests you are describing so they can press Send. Write what an endpoint does,',
   "what it expects and what it returns into the request's description, so the explanation lives with",
@@ -1848,25 +1855,36 @@ export async function listTerminals(context: AgentRunContext): Promise<string> {
 }
 
 /**
- * Sets a variable in the API Explorer's active environment through the renderer bridge.
+ * Sets a variable in the API Explorer through the renderer bridge: in the active environment, or for
+ * this session only.
  * @param context The agent run context (carries the bridge).
  * @param name The variable name.
  * @param value The variable value.
+ * @param scope `runtime` to set it for this session only, never saved; otherwise the active
+ * environment.
  * @returns Returns a confirmation, or the reason the variable was not set.
  */
 export async function setApiVariable(
   context: AgentRunContext,
   name: string,
   value: string,
+  scope?: 'runtime' | 'environment',
 ): Promise<string> {
   logger.trace('StudioTools', `Tool invoked: set_api_variable (${name})`);
-  const result: unknown = await context.bridge.request(SET_API_VARIABLE, { name, value });
-  const write: { ok?: boolean; error?: string; environment?: string } = result ?? {};
+  const result: unknown = await context.bridge.request(SET_API_VARIABLE, {
+    name,
+    value,
+    ...(scope === undefined ? {} : { scope }),
+  });
+  const write: { ok?: boolean; error?: string; environment?: string; scope?: string } =
+    result ?? {};
   if (write.ok !== true) {
     return write.error ?? 'The variable could not be set.';
   }
   logger.info('StudioTools', `Set API variable ${name}`);
-  return `Set {{${name}}} in the "${write.environment ?? 'active'}" environment.`;
+  return write.scope === 'runtime'
+    ? `Set {{${name}}} for this session; it is not saved.`
+    : `Set {{${name}}} in the "${write.environment ?? 'active'}" environment.`;
 }
 
 /**

@@ -223,6 +223,35 @@ describe('createApiTransport against a local fixture', () => {
     });
   });
 
+  it('sameOriginRedirects_holdsARedirectToAnotherOrigin_butFollowsOneToItsOwn (#1667)', async () => {
+    handler = (request: IncomingMessage, response: ServerResponse): void => {
+      if (request.url === '/away') {
+        response.writeHead(307, { location: `http://localhost:${port}/landed` });
+        response.end();
+      } else if (request.url === '/home') {
+        response.writeHead(307, { location: '/landed' });
+        response.end();
+      } else {
+        response.end('landed');
+      }
+    };
+
+    const held: TransportResponse = await send({
+      url: `${origin}/away`,
+      sameOriginRedirects: true,
+    });
+    const followed: TransportResponse = await send({
+      url: `${origin}/home`,
+      sameOriginRedirects: true,
+    });
+
+    expect(held.status).toBe(307);
+    expect(held.heldRedirect).toBe(`http://localhost:${port}/landed`);
+    expect(held.redirected).toBe(false);
+    expect(followed.status).toBe(200);
+    expect(followed.heldRedirect).toBeUndefined();
+  });
+
   it('readsAResponse_withWhatTheServerStated', async () => {
     handler = (_request: IncomingMessage, response: ServerResponse): void => {
       response.setHeader('content-length', '5');

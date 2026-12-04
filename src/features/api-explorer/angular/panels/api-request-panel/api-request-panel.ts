@@ -13,6 +13,7 @@ import {
   InputSignal,
   Signal,
   signal,
+  viewChild,
   WritableSignal,
 } from '@angular/core';
 import type * as MonacoApi from 'monaco-editor';
@@ -20,8 +21,11 @@ import { Button } from '@shared/angular/components/forms/button/button';
 import { TabList, TabListTab } from '@shared/angular/components/forms/tab-list/tab-list';
 import { CodeField, CodeFieldMarker } from '@shared/angular/components/forms/code-field/code-field';
 import { Dropdown, DropdownOption } from '@shared/angular/components/forms/dropdown/dropdown';
-import { PasswordField } from '@shared/angular/components/forms/password-field/password-field';
-import { TextField } from '@shared/angular/components/forms/text-field/text-field';
+import {
+  TextField,
+  TextFieldCompleter,
+  TextFieldSelection,
+} from '@shared/angular/components/forms/text-field/text-field';
 import { Textarea } from '@shared/angular/components/forms/textarea/textarea';
 import { AppIcon } from '@shared/angular/components/icon/app-icon';
 import { PanelToolbar } from '@shared/angular/components/panel-toolbar/panel-toolbar';
@@ -61,6 +65,25 @@ import { ApiSocketLog } from './api-socket-log/api-socket-log';
 import { ApiRequestOpener } from '../../api-request-opener/api-request-opener';
 import { ApiWorkspace } from '../../api-workspace/api-workspace';
 import { ApiTls } from '../../api-tls/api-tls';
+import { ApiAuthEditor } from '../../api-auth-editor/api-auth-editor';
+import { addField, editField, removeField } from '../../api-field-edits/api-field-edits';
+import { ApiScopeEditor } from '../../api-scope-editor/api-scope-editor';
+import {
+  authKindText,
+  useText,
+  variableCompleter,
+} from '../../api-variable-text/api-variable-text';
+import {
+  blankAuth,
+  type ApiEffectiveAuth,
+  pathLabel,
+} from '../../api-workspace/api-request-scopes';
+import { ApiVariableUse } from '../../api-workspace/api-workspace';
+import {
+  type ApiDynamicVariable,
+  DYNAMIC_VARIABLES,
+  referencesIn,
+} from '@shared/api/api-variables';
 import { ApiConversions } from '../../api-conversions/api-conversions';
 import { diagnosticsForBody } from './api-body-diagnostics';
 import { languageForBodyKind, languageForContentType } from './api-body-language';
@@ -78,8 +101,30 @@ type RequestSection =
   | 'settings'
   | 'query'
   | 'variables'
+  | 'operation'
   | 'schema'
   | 'messages';
+
+/**
+ * One piece of the URL as the preview beneath the URL bar shows it: text as typed, or a reference
+ * shown as what it resolves to, with a hover saying where that came from.
+ */
+interface UrlPiece {
+  /**
+   * Gets the text shown.
+   */
+  readonly text: string;
+
+  /**
+   * Gets the hover, or an empty string for text as typed.
+   */
+  readonly title: string;
+
+  /**
+   * Gets whether the piece is a reference with no value, shown as a warning.
+   */
+  readonly missing: boolean;
+}
 
 /**
  * The sections shown in the tab strip, with the label each carries.
@@ -89,6 +134,10 @@ const SECTIONS: readonly { readonly id: RequestSection; readonly label: string }
   { id: 'auth', label: 'Auth' },
   { id: 'headers', label: 'Headers' },
   { id: 'body', label: 'Body' },
+  {
+    id: 'variables',
+    label: $localize`:Tab of a request listing its own variables and the ones it uses:Variables`,
+  },
   { id: 'tests', label: 'Tests' },
   { id: 'settings', label: 'Settings' },
 ];
@@ -96,9 +145,10 @@ const SECTIONS: readonly { readonly id: RequestSection; readonly label: string }
 /**
  * The sections only the newer request kinds have (#1673), with their labels.
  */
-const KIND_SECTIONS: Readonly<Record<'query' | 'variables' | 'schema' | 'messages', string>> = {
+const KIND_SECTIONS: Readonly<Record<'query' | 'operation' | 'schema' | 'messages', string>> = {
   query: $localize`:Tab of a GraphQL request holding its query:Query`,
-  variables: $localize`:Tab of a GraphQL request holding its variables:Variables`,
+  // The operation's own variables, as JSON; the request's variables (#1667) are the Variables tab.
+  operation: $localize`:Tab of a GraphQL request holding the GraphQL operation's variables, as JSON:GraphQL Variables`,
   schema: $localize`:Tab of a GraphQL request showing the endpoint's schema:Schema`,
   messages: $localize`:Tab of a WebSocket request holding the messages to send:Messages`,
 };
@@ -108,10 +158,10 @@ const KIND_SECTIONS: Readonly<Record<'query' | 'variables' | 'schema' | 'message
  * WebSocket's messages.
  */
 const SECTIONS_BY_KIND: Readonly<Record<ApiRequestKind, readonly RequestSection[]>> = {
-  http: ['params', 'auth', 'headers', 'body', 'tests', 'settings'],
-  graphql: ['query', 'variables', 'schema', 'auth', 'headers', 'settings'],
-  sse: ['params', 'auth', 'headers', 'body', 'settings'],
-  websocket: ['messages', 'params', 'auth', 'headers', 'settings'],
+  http: ['params', 'auth', 'headers', 'body', 'variables', 'tests', 'settings'],
+  graphql: ['query', 'operation', 'schema', 'auth', 'headers', 'variables', 'settings'],
+  sse: ['params', 'auth', 'headers', 'body', 'variables', 'settings'],
+  websocket: ['messages', 'params', 'auth', 'headers', 'variables', 'settings'],
 };
 
 /**
@@ -172,9 +222,9 @@ let panelSequence: number = 0;
     DecimalPipe,
     Dropdown,
     AppIcon,
+    ApiAuthEditor,
     NgTemplateOutlet,
     PanelToolbar,
-    PasswordField,
     PropertyGrid,
     SettingRow,
     SplitDivider,
@@ -227,6 +277,63 @@ export class ApiRequestPanel {
    * Holds the explorer's Find, which searches this request's bodies while it is in front.
    */
   private readonly find: ApiFind = inject(ApiFind);
+
+  /**
+   * Holds the variable dialogs, which Set as Variable opens.
+   */
+  private readonly scopes: ApiScopeEditor = inject(ApiScopeEditor);
+
+  /**
+   * Holds the URL field, whose selection Set as Variable takes.
+   */
+  private readonly urlField: Signal<TextField | undefined> = viewChild<TextField>('urlField');
+
+  /**
+   * Gets what offers variable names after `{{` in the request's fields.
+   */
+  protected readonly completer: TextFieldCompleter = variableCompleter(() =>
+    this.workspace.variableNames(this.request()),
+  );
+
+  /**
+   * Gets the texts of the variables parts of the panel, marked here because a binding can't be.
+   */
+  protected readonly variableText: Readonly<
+    Record<
+      | 'setAs'
+      | 'setAsHint'
+      | 'undefined'
+      | 'own'
+      | 'variable'
+      | 'value'
+      | 'inUse'
+      | 'none'
+      | 'pending'
+      | 'atSend'
+      | 'special'
+      | 'held'
+      | 'heldTitle',
+      string
+    >
+  > = {
+    setAs: $localize`:Button that makes the text selected in the URL a variable:Set as Variable`,
+    setAsHint: $localize`:Tooltip of Set as Variable:Select part of the URL, then make it a variable`,
+    undefined: $localize`:Warning listing the variables a request uses that have no value:Not defined:`,
+    own: $localize`:Heading of a request's own variables:This Request's Variables`,
+    variable: $localize`:Column heading in a list of API variables:Variable`,
+    value: $localize`:Column heading of a variable's or header's value:Value`,
+    inUse: $localize`:Heading of the variables a request uses, with their values and where each came from:In Use`,
+    none: $localize`:Shown when a request uses no variables:This request uses no variables.`,
+    pending: $localize`:Said of a variable a request uses that has no value:not defined`,
+    atSend: $localize`:Said of a dynamic or prompt variable, whose value is made when the request is sent:given a value when sent`,
+    held: $localize`:Mark on a response whose redirect to another host was not followed:redirect not followed`,
+    heldTitle: $localize`:Tooltip on a redirect not followed, before the address it led to:The request carried .env or global values allowed for its own host only, so it didn't follow the redirect to`,
+    special: $localize`:Lists the special API variables; the placeholders are the variables themselves, which are not translated:Besides your own variables, ${DYNAMIC_VARIABLES.map(
+      (variable: ApiDynamicVariable): string => `{{${variable.name}}}`,
+    ).join(
+      ', ',
+    )}:dynamic: make a new value each time the request is sent, ${'{{?Question}}'}:prompt: asks you for a value when it is sent and keeps it nowhere, and ${'{{process.env.NAME}}'}:dotenv: reads NAME from the .env file beside this document.`,
+  };
 
   /**
    * Holds the conversions, which turn a cURL command pasted into the URL field into the request.
@@ -493,24 +600,6 @@ export class ApiRequestPanel {
   );
 
   /**
-   * Gets the auth-scheme options offered by the auth picker.
-   */
-  protected readonly authOptions: readonly DropdownOption[] = [
-    { value: 'none', label: 'No auth' },
-    { value: 'bearer', label: 'Bearer token' },
-    { value: 'basic', label: 'Basic' },
-    { value: 'api-key', label: 'API key' },
-  ];
-
-  /**
-   * Gets where an API key is carried.
-   */
-  protected readonly apiKeyInOptions: readonly DropdownOption[] = [
-    { value: 'header', label: 'Header' },
-    { value: 'query', label: 'Query' },
-  ];
-
-  /**
    * Gets the request being edited, or undefined once it has been deleted from under this tab.
    */
   protected readonly request: Signal<ApiRequest | undefined> = computed(
@@ -606,19 +695,68 @@ export class ApiRequestPanel {
   });
 
   /**
-   * Gets the URL as it will actually be sent, with `{{variables}}` substituted from the active
-   * environment. Shown beneath the URL bar whenever it differs from what was typed, so a wrong or
-   * missing variable is visible before the request is sent rather than after it fails.
+   * Gets the URL as it will actually be sent, each reference shown as its value from whichever scope
+   * it comes from, with a hover saying which. Shown beneath the URL bar whenever the URL holds a
+   * reference, so a wrong or missing variable is visible before the request is sent rather than after
+   * it fails. A secret shows masked; a dynamic or prompt reference shows as written, since it has no
+   * value until the send.
    */
-  protected readonly resolvedUrl: Signal<string> = computed((): string => {
+  protected readonly resolvedUrl: Signal<readonly UrlPiece[]> = computed(
+    (): readonly UrlPiece[] => {
+      const request: ApiRequest | undefined = this.request();
+      if (request === undefined) {
+        return [];
+      }
+      const uses: readonly ApiVariableUse[] = this.workspace.variableUses([request.url], request);
+      if (uses.length === 0) {
+        return [];
+      }
+      return this.urlPieces(request, uses);
+    },
+  );
+
+  /**
+   * Gets the references the request makes that have no value, warned of beneath the URL bar.
+   */
+  protected readonly undefinedVariables: Signal<string> = computed((): string => {
     const request: ApiRequest | undefined = this.request();
-    if (request === undefined) {
-      return '';
-    }
-    // Track the active environment so a change to it re-resolves the preview.
-    this.workspace.activeEnvironment();
-    const resolved: string = this.workspace.substitute(request.url);
-    return resolved === request.url ? '' : resolved;
+    return request === undefined
+      ? ''
+      : this.workspace
+          .undefinedVariables(request)
+          .map((name: string): string => `{{${name}}}`)
+          .join(', ');
+  });
+
+  /**
+   * Gets every reference the request makes — in its address, parameters, headers (its own and those
+   * it inherits), body and auth — with what each resolves to and where from, for the Variables tab.
+   */
+  protected readonly variableUses: Signal<readonly ApiVariableUse[]> = computed(
+    (): readonly ApiVariableUse[] => {
+      const request: ApiRequest | undefined = this.request();
+      return request === undefined
+        ? []
+        : this.workspace.variableUses(this.workspace.requestTexts(request), request);
+    },
+  );
+
+  /**
+   * Gets the sentence under an inheriting auth: what it inherits and from where.
+   */
+  protected readonly inheritedAuth: Signal<{
+    readonly kind: string | null;
+    readonly from: string | null;
+  }> = computed((): { readonly kind: string | null; readonly from: string | null } => {
+    const request: ApiRequest | undefined = this.request();
+    const effective: ApiEffectiveAuth | undefined =
+      request === undefined ? undefined : this.workspace.effectiveAuth(request);
+    return effective === undefined || effective.from === null
+      ? { kind: null, from: null }
+      : {
+          kind: authKindText(effective.auth),
+          from: pathLabel(this.workspace.folderPath(effective.from.id)),
+        };
   });
 
   /**
@@ -756,18 +894,7 @@ export class ApiRequestPanel {
    */
   protected updateField(list: FieldList, edit: PropertyGridEdit): void {
     this.writeFields(list, (fields: readonly HttpField[]): readonly HttpField[] =>
-      fields
-        .map((field: HttpField): HttpField =>
-          field.id === edit.id
-            ? {
-                ...field,
-                ...(edit.name !== undefined ? { name: edit.name } : {}),
-                ...(edit.value !== undefined ? { value: edit.value } : {}),
-                ...(edit.enabled !== undefined ? { enabled: edit.enabled } : {}),
-              }
-            : field,
-        )
-        .filter((field: HttpField): boolean => field.name !== '' || field.value !== ''),
+      editField(fields, edit),
     );
   }
 
@@ -778,10 +905,9 @@ export class ApiRequestPanel {
    * @param row The new row.
    */
   protected addField(list: FieldList, row: PropertyGridRow): void {
-    this.writeFields(list, (fields: readonly HttpField[]): readonly HttpField[] => [
-      ...fields,
-      { id: row.id, name: row.name, value: row.value, enabled: row.enabled !== false },
-    ]);
+    this.writeFields(list, (fields: readonly HttpField[]): readonly HttpField[] =>
+      addField(fields, row),
+    );
   }
 
   /**
@@ -791,7 +917,7 @@ export class ApiRequestPanel {
    */
   protected removeField(list: FieldList, id: string): void {
     this.writeFields(list, (fields: readonly HttpField[]): readonly HttpField[] =>
-      fields.filter((field: HttpField): boolean => field.id !== id),
+      removeField(fields, id),
     );
   }
 
@@ -841,13 +967,115 @@ export class ApiRequestPanel {
    * @param kind The scheme to switch to.
    */
   protected setAuthKind(kind: string): void {
-    const schemes: Readonly<Record<string, HttpAuth>> = {
-      none: { kind: 'none' },
-      bearer: { kind: 'bearer', token: '' },
-      basic: { kind: 'basic', username: '', password: '' },
-      'api-key': { kind: 'api-key', key: '', value: '', in: 'header' },
-    };
-    this.update({ auth: schemes[kind] ?? { kind: 'none' } });
+    this.update({ auth: blankAuth(kind) });
+  }
+
+  /**
+   * Says, for a hover, what a reference in the Variables tab resolves to and where from.
+   * @param use The reference.
+   * @returns Returns the line.
+   */
+  protected useTitle(use: ApiVariableUse): string {
+    return useText(use.reference.name, use.resolved, this.pendingText(use));
+  }
+
+  /**
+   * Starts Set as Variable on the text selected in the URL: the dialog names the variable and picks
+   * its scope, and the reference then takes the selection's place.
+   */
+  protected setAsVariable(): void {
+    const request: ApiRequest | undefined = this.request();
+    const selection: TextFieldSelection | null = this.urlField()?.selection() ?? null;
+    if (request === undefined || selection === null) {
+      return;
+    }
+    const url: string = request.url;
+    this.scopes.startSetAs({
+      value: url.slice(selection.start, selection.end),
+      requestId: request.id,
+      replace: (reference: string): void => {
+        // The URL as it is when the dialog closes, in case it changed meanwhile.
+        const now: string = this.workspace.request(request.id)?.url ?? url;
+        if (
+          now.slice(selection.start, selection.end) === url.slice(selection.start, selection.end)
+        ) {
+          // By the request's id rather than this panel's: the dock may have rebuilt the panel since.
+          this.workspace.updateRequest(request.id, {
+            url: `${now.slice(0, selection.start)}${reference}${now.slice(selection.end)}`,
+          });
+        }
+      },
+    });
+  }
+
+  /**
+   * Applies an edit to one of the request's own variables.
+   * @param edit The edit the grid reported.
+   */
+  protected editVariable(edit: PropertyGridEdit): void {
+    this.update({ variables: editField(this.request()?.variables ?? [], edit) });
+  }
+
+  /**
+   * Adds one of the request's own variables.
+   * @param row The row.
+   */
+  protected addVariable(row: PropertyGridRow): void {
+    this.update({ variables: addField(this.request()?.variables ?? [], row) });
+  }
+
+  /**
+   * Removes one of the request's own variables.
+   * @param id The row.
+   */
+  protected removeVariable(id: string): void {
+    this.update({ variables: removeField(this.request()?.variables ?? [], id) });
+  }
+
+  /**
+   * Splits the URL into the pieces the preview shows.
+   * @param request The request.
+   * @param uses The references in the URL, once each.
+   * @returns Returns the pieces.
+   */
+  private urlPieces(request: ApiRequest, uses: readonly ApiVariableUse[]): readonly UrlPiece[] {
+    const url: string = request.url;
+    const missing: ReadonlySet<string> = new Set<string>(
+      this.workspace.undefinedVariables(request),
+    );
+    const pieces: UrlPiece[] = [];
+    let at: number = 0;
+    for (const reference of referencesIn(url)) {
+      const use: ApiVariableUse | undefined = uses.find(
+        (candidate: ApiVariableUse): boolean => candidate.reference.name === reference.name,
+      );
+      if (reference.start > at) {
+        pieces.push({ text: url.slice(at, reference.start), title: '', missing: false });
+      }
+      const written: string = url.slice(reference.start, reference.end);
+      pieces.push({
+        text: use?.resolved === undefined ? written : this.workspace.preview(written, request),
+        title: use === undefined ? '' : this.useTitle(use),
+        missing: missing.has(reference.name),
+      });
+      at = reference.end;
+    }
+    if (at < url.length) {
+      pieces.push({ text: url.slice(at), title: '', missing: false });
+    }
+    return pieces;
+  }
+
+  /**
+   * Says what a reference with no value is: one that gets a value when the request is sent, or one
+   * that is not defined.
+   * @param use The reference.
+   * @returns Returns the words.
+   */
+  private pendingText(use: ApiVariableUse): string {
+    return use.reference.kind === 'dynamic' || use.reference.kind === 'prompt'
+      ? this.variableText.atSend
+      : this.variableText.pending;
   }
 
   /**

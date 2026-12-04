@@ -141,7 +141,7 @@ export class ApiEventStreams {
   }
 
   /**
-   * Starts a request's event stream, after the same questions about its collection a send asks.
+   * Starts a request's event stream, after the same questions a send asks.
    * @param requestId The request's id.
    * @returns Returns a promise resolving when the stream has ended.
    */
@@ -151,13 +151,6 @@ export class ApiEventStreams {
       return;
     }
     const streamId: string = connectionId();
-    const resolved: ResolvedHttpRequest = {
-      ...this.workspace.resolve(request),
-      id: streamId,
-    };
-    const accept: boolean = !Object.keys(resolved.headers).some(
-      (name: string): boolean => name.toLowerCase() === 'accept',
-    );
     this.set(requestId, {
       streamId,
       running: true,
@@ -165,16 +158,31 @@ export class ApiEventStreams {
       events: [],
       count: 0,
     });
-    let outcome: HttpOutcome;
-    const allowed: boolean = await this.workspace.mayConnect(request);
+    // Prepared as a send is: its questions, its .env, its values from this computer and its
+    // collection's files are all asked about first (#1667).
+    const prepared: Awaited<ReturnType<ApiWorkspace['prepareConnection']>> =
+      await this.workspace.prepareConnection(request);
     if (
       this.stateOf(requestId)?.streamId !== streamId ||
       this.stateOf(requestId)?.running !== true
     ) {
-      // Stopped, or started again, while the question was open.
+      // Stopped, or started again, while the questions were open.
       return;
     }
-    if (allowed) {
+    let outcome: HttpOutcome;
+    if ('failure' in prepared) {
+      outcome = {
+        kind: 'failure',
+        id: streamId,
+        message: prepared.failure,
+        cancelled: prepared.cancelled,
+        durationMs: 0,
+      };
+    } else {
+      const resolved: ResolvedHttpRequest = { ...prepared.resolved, id: streamId };
+      const accept: boolean = !Object.keys(resolved.headers).some(
+        (name: string): boolean => name.toLowerCase() === 'accept',
+      );
       outcome = await this.http
         .stream({
           ...resolved,
@@ -192,14 +200,6 @@ export class ApiEventStreams {
           cancelled: false,
           durationMs: 0,
         }));
-    } else {
-      outcome = {
-        kind: 'failure',
-        id: streamId,
-        message: $localize`:Shown when a request is not sent because its collection's certificate files were not allowed:Not sent: the collection's certificate files weren't allowed.`,
-        cancelled: false,
-        durationMs: 0,
-      };
     }
     const state: EventStreamState | undefined = this.stateOf(requestId);
     if (state?.streamId === streamId) {

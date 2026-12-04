@@ -164,6 +164,13 @@ export interface TransportRequest {
   readonly signal: AbortSignal;
 
   /**
+   * Gets whether a redirect is followed only to the origin it came from. Set when the send carries
+   * values from this computer the user allowed for its host alone, which a custom header or a 307/308
+   * body would otherwise carry on to another.
+   */
+  readonly sameOriginRedirects?: boolean;
+
+  /**
    * Gets whether the request asks to switch protocols, as a WebSocket's opening handshake does: it
    * goes as HTTP/1.1 only, through a tunnel when there is an HTTP proxy, and is never redirected; a
    * `101` answer hands back the connection ({@link TransportResponse.upgraded}) instead of a body.
@@ -289,6 +296,12 @@ export interface TransportResponse {
    * Gets the protocol the answering hop spoke: `HTTP/2`, `HTTP/1.1` or `HTTP/1.0`.
    */
   readonly protocol: string;
+
+  /**
+   * Gets where a redirect to another origin led that wasn't followed, because the send carried values
+   * allowed for its own host alone; absent otherwise.
+   */
+  readonly heldRedirect?: string;
 
   /**
    * Gets the connection a `101` answer to an {@link TransportRequest.upgrade} handed over, or
@@ -1292,17 +1305,24 @@ export function createApiTransport(
       unverified ||= sent.unverified;
       const status: number = response.status;
       const location: string | undefined = response.headers.location;
+      const next: string | undefined =
+        location === undefined ? undefined : new URL(location, url).href;
+      const held: boolean =
+        next !== undefined &&
+        request.sameOriginRedirects === true &&
+        new URL(next).origin !== new URL(hop.url).origin;
       if (
         REDIRECT_STATUSES.has(status) &&
-        location !== undefined &&
+        next !== undefined &&
         request.followRedirects &&
+        !held &&
         request.upgrade !== true
       ) {
         response.discard();
         if (hops >= maxRedirects) {
           throw new Error(`Stopped after ${maxRedirects} redirects`);
         }
-        hop = redirected(hop, status, new URL(location, url).href);
+        hop = redirected(hop, status, next);
         wasRedirected = true;
         continue;
       }
@@ -1351,6 +1371,7 @@ export function createApiTransport(
         firstByteMs,
         unverified,
         protocol: response.protocol,
+        ...(held && REDIRECT_STATUSES.has(status) ? { heldRedirect: next } : {}),
       };
     }
   };

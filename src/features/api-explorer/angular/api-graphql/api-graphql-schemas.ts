@@ -44,7 +44,7 @@ export class ApiGraphqlSchemas {
    * @returns Returns the address.
    */
   public keyOf(request: ApiRequest): string {
-    return this.workspace.substitute(request.url).trim();
+    return this.workspace.substitute(request.url, request).trim();
   }
 
   /**

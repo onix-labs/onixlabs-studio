@@ -36,6 +36,21 @@ import { ApiWorkspace, newField } from '../api-workspace/api-workspace';
 const MAX_AGENT_BODY_CHARS: number = 8_000;
 
 /**
+ * Finds a `.env` reference, to hide its name from the agent.
+ */
+const DOTENV_REFERENCE: RegExp = /\{\{[ \t]*process\.env\.[A-Za-z0-9_]*[ \t]*\}\}/g;
+
+/**
+ * Hides the names of the `.env` values a text references, which can say what the file holds
+ * (`STRIPE_LIVE_KEY`), leaving that it references one.
+ * @param text The text.
+ * @returns Returns the text with each reference written `{{process.env.…}}`.
+ */
+export function maskDotenvNames(text: string): string {
+  return text.replace(DOTENV_REFERENCE, '{{process.env.…}}');
+}
+
+/**
  * The result of the list capability.
  */
 interface ListResult {
@@ -50,9 +65,19 @@ interface ListResult {
   readonly collections: readonly unknown[];
 
   /**
-   * Gets the environments and their variables, with the active one marked.
+   * Gets the environments and the names of their variables, with the active one marked.
    */
   readonly environments: readonly unknown[];
+
+  /**
+   * Gets the names of the global variables, which every API document sees.
+   */
+  readonly globals: readonly string[];
+
+  /**
+   * Gets the names of the runtime variables set this session.
+   */
+  readonly runtime: readonly string[];
 }
 
 /**
@@ -83,6 +108,11 @@ interface WriteResult {
    * Gets the name of the environment a variable was set in.
    */
   readonly environment?: string;
+
+  /**
+   * Gets the scope a variable was set in.
+   */
+  readonly scope?: string;
 
   /**
    * Gets what an imported cURL command had that was not used, as written.
@@ -243,8 +273,13 @@ export class ApiAgentCapabilities {
   }
 
   /**
-   * Lists the collections — each with its folders, as deep as they go, and its requests — and the
-   * environments.
+   * Lists the collections — each with its folders, as deep as they go, and its requests — the
+   * environments, and the global and runtime variables.
+   *
+   * Variables are listed by name and scope, never by value (#1667): any of them may hold a token, and
+   * a value handed to the agent is a value in the conversation, in its logs and with its provider.
+   * The agent references a variable as `{{name}}` and the send substitutes it; it never needs to see
+   * what it is. Nor does it learn of the `.env` file at all.
    * @returns Returns the {@link ListResult}.
    */
   private list(): ListResult {
@@ -259,14 +294,23 @@ export class ApiAgentCapabilities {
         id: environment.id,
         name: environment.name,
         active: environment.id === activeId,
-        variables: environment.variables
-          .filter((variable: HttpField): boolean => variable.enabled)
-          .map((variable: HttpField): unknown => ({
-            name: variable.name,
-            value: variable.value,
-          })),
+        ...(environment.baseId === undefined ? {} : { buildsOn: environment.baseId }),
+        variables: this.names(environment.variables),
       })),
+      globals: this.names(this.workspace.globalVariables()),
+      runtime: [...this.workspace.runtimeVariables().keys()],
     };
+  }
+
+  /**
+   * Names the variables in use in a list, for the agent: names only, never values.
+   * @param fields The rows.
+   * @returns Returns the names of the enabled, named rows.
+   */
+  private names(fields: readonly HttpField[] | undefined): readonly string[] {
+    return (fields ?? [])
+      .filter((field: HttpField): boolean => field.enabled && field.name.trim() !== '')
+      .map((field: HttpField): string => field.name);
   }
 
   /**
@@ -283,6 +327,9 @@ export class ApiAgentCapabilities {
     return {
       id: folder.id,
       name: folder.name,
+      variables: this.names(folder.variables),
+      headers: this.names(folder.headers),
+      auth: folder.auth?.kind ?? 'inherit',
       folders: this.workspace
         .foldersIn(folder.id)
         .filter((child: ApiFolder): boolean => !seen.has(child.id))
@@ -292,13 +339,15 @@ export class ApiAgentCapabilities {
         name: request.name,
         kind: requestKindOf(request),
         method: request.method,
-        url: request.url,
+        url: maskDotenvNames(request.url),
         description: request.description,
+        auth: request.auth.kind,
+        variables: this.names(request.variables),
         ...(request.graphql === undefined
           ? {}
           : {
               query: request.graphql.query,
-              variables: request.graphql.variables,
+              graphql_variables: request.graphql.variables,
               operation_name: request.graphql.operationName,
             }),
       })),
@@ -328,6 +377,8 @@ export class ApiAgentCapabilities {
       body: this.toBody(args['body'], args['body_kind']),
       ...this.toKind(args, undefined),
     });
+    // The agent wrote it: sending .env values or globals with it asks first, whoever presses Send.
+    this.workspace.distrust(request.id);
     this.opener.open(request.id);
     this.log.info('api-explorer.agent', 'Agent created a request', {
       id: request.id,
@@ -361,6 +412,7 @@ export class ApiAgentCapabilities {
       ...this.toKind(args, existing),
     };
     this.workspace.updateRequest(id, changes);
+    this.workspace.distrust(id);
     if (changes.name !== undefined) {
       this.opener.retitle(id, changes.name);
     }
@@ -386,6 +438,15 @@ export class ApiAgentCapabilities {
       return {
         ok: false,
         error: `This is a ${kind} request. Event streams and WebSockets are opened by the user from the request's tab; the agent can create and change them but not open them.`,
+      };
+    }
+    // A request that asks the user something, or reads the .env file, is the user's to send: an agent
+    // that could would choose the question put to them, or have a .env value echoed back (#1667).
+    if (this.workspace.onlyTheUserMaySend(request)) {
+      return {
+        ok: false,
+        error:
+          'This request asks the user for a value ({{?…}}) or reads the .env file ({{process.env.…}}), so only the user can send it. Ask them to press Send; do not try to work around this.',
       };
     }
     // The send goes through the workspace, so the agent's call lands in the response pane, the
@@ -418,7 +479,9 @@ export class ApiAgentCapabilities {
   }
 
   /**
-   * Sets a variable in the active environment, creating an environment when none is active.
+   * Sets a variable: in the active environment (creating one when none is active), or — when the
+   * agent says `runtime` — for this session only, winning over every other scope and never saved,
+   * which is where a token the agent obtained belongs.
    * @param input The tool's arguments.
    * @returns Returns the {@link WriteResult}.
    */
@@ -429,6 +492,14 @@ export class ApiAgentCapabilities {
       return { ok: false, error: 'A variable needs a name.' };
     }
     const value: string = this.text(args['value']);
+    // Wherever it goes, the agent chose where a request through it leads.
+    this.workspace.distrustVariable(name);
+    if (args['scope'] === 'runtime') {
+      this.workspace.setRuntimeVariable(name, value);
+      this.log.info('api-explorer.agent', 'Agent set a runtime variable', { name });
+      return { ok: true, scope: 'runtime' };
+    }
+
     const active: ApiEnvironment =
       this.workspace.activeEnvironment() ?? this.workspace.addEnvironment('Default');
     const existing: readonly HttpField[] = active.variables;
@@ -440,7 +511,7 @@ export class ApiAgentCapabilities {
       : [...existing, newField(name, value)];
     this.workspace.setVariables(active.id, variables);
     this.log.info('api-explorer.agent', 'Agent set an environment variable', { name });
-    return { ok: true, environment: active.name };
+    return { ok: true, environment: active.name, scope: 'environment' };
   }
 
   /**
@@ -526,7 +597,7 @@ export class ApiAgentCapabilities {
     const named: boolean = kind !== undefined;
     const operation: boolean =
       args['query'] !== undefined ||
-      args['variables'] !== undefined ||
+      args['graphql_variables'] !== undefined ||
       args['operation_name'] !== undefined;
     const graphql: boolean = kind === 'graphql' || (!named && operation);
     if (!named && !operation) {
@@ -540,7 +611,9 @@ export class ApiAgentCapabilities {
             graphql: {
               query: args['query'] === undefined ? before.query : this.text(args['query']),
               variables:
-                args['variables'] === undefined ? before.variables : this.text(args['variables']),
+                args['graphql_variables'] === undefined
+                  ? before.variables
+                  : this.text(args['graphql_variables']),
               operationName:
                 args['operation_name'] === undefined
                   ? before.operationName

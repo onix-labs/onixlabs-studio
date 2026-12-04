@@ -4,6 +4,7 @@ import {
   asHttpTree,
   CollectionTree,
   named,
+  requestAuth,
   requestsWithin,
   variableValue,
 } from './collection-tree';
@@ -220,7 +221,9 @@ function schemeOf(auth: HttpAuth): { readonly name: string; readonly scheme: Jso
         scheme: { type: 'apiKey', in: auth.in, name: key },
       };
     }
+    // The caller hands over the auth a request inherits, so `inherit` has nothing above it.
     case 'none':
+    case 'inherit':
       return null;
   }
 }
@@ -394,7 +397,9 @@ export function toOpenApi(collection: CollectionTree): OpenApiExport {
     if (tag !== undefined && !tags.includes(tag)) {
       tags.push(tag);
     }
-    const scheme: { readonly name: string; readonly scheme: Json } | null = schemeOf(request.auth);
+    const scheme: { readonly name: string; readonly scheme: Json } | null = schemeOf(
+      requestAuth(tree, request),
+    );
     if (scheme !== null) {
       schemes[scheme.name] = scheme.scheme;
     }

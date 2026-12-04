@@ -20,6 +20,7 @@ import { ApiTreeState } from '../../api-tree-state/api-tree-state';
 import { Notifications } from '@shared/angular/services/notifications/notifications';
 import { ApiImports } from '../../api-imports/api-imports';
 import { ApiExplorerPanel } from './api-explorer-panel';
+import type { ApiDotenv } from '@shared/api/api-dotenv';
 
 /**
  * A stand-in engine, so the panel's tests never reach a socket.
@@ -49,6 +50,13 @@ class FakeHttp {
    */
   public cancel(): void {
     // Intentionally empty.
+  }
+  /**
+   * Finds no .env file: there is none beside a test's document.
+   * @returns Returns that there is none.
+   */
+  public dotenv(): Promise<ApiDotenv> {
+    return Promise.resolve({ found: false, entries: {} });
   }
 
   /**
@@ -299,7 +307,7 @@ describe('ApiExplorerPanel', () => {
       expect(component.contextMenuFor(rowFor('Environments'))).toEqual([]);
     });
 
-    it('contextMenuFor_aCollection_offersNewRequestNewFolderImportRenameTlsProxyExportsAndDelete', () => {
+    it('contextMenuFor_aCollection_offersNewRequestNewFolderImportRenameScopeTlsProxyExportsAndDelete', () => {
       const collection: ApiFolder = workspace.addCollection('Orders');
       fixture.detectChanges();
 
@@ -308,6 +316,7 @@ describe('ApiExplorerPanel', () => {
         'new-folder',
         'api-code.import-curl',
         'rename',
+        'scope',
         'tls',
         'proxy',
         'export-openapi',
@@ -648,7 +657,7 @@ describe('ApiExplorerPanel', () => {
       expect(labels()).toContain('Ping');
     });
 
-    it('contextMenuFor_aFolder_offersNewRequestNewFolderImportRenameAndDelete_butNoTlsOrProxy', () => {
+    it('contextMenuFor_aFolder_offersNewRequestNewFolderImportRenameScopeAndDelete_butNoTlsOrProxy', () => {
       nest();
 
       expect(
@@ -656,7 +665,7 @@ describe('ApiExplorerPanel', () => {
           .contextMenuFor(rowFor('Orders'))
           .filter((item: MenuItem): boolean => item.separator !== true)
           .map((item: MenuItem): string => item.id),
-      ).toEqual(['new-request', 'new-folder', 'api-code.import-curl', 'rename', 'delete']);
+      ).toEqual(['new-request', 'new-folder', 'api-code.import-curl', 'rename', 'scope', 'delete']);
     });
 
     it('onContextAction_newFolder_opensTheDialogForThatFolder', () => {
@@ -746,6 +755,12 @@ describe('ApiExplorerPanel', () => {
       expect(notifications.toasts().map((toast: { title: string }): string => toast.title)).toEqual(
         ['Moved into Other'],
       );
+      // A new request inherits its auth, so the notice says the collection's auth now goes with it.
+      expect(
+        notifications.toasts().map((toast: { detail?: string }): string => toast.detail ?? ''),
+      ).toEqual([
+        "It is now sent with that collection's auth, headers, proxy and certificate settings.",
+      ]);
     });
 
     it('dragOverTheFolderItIsAlreadyIn_isNotOffered', () => {

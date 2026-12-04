@@ -35,6 +35,7 @@ import { ApiAddedFolder, ApiWorkspace } from '../../api-workspace/api-workspace'
 import { ApiTreeState } from '../../api-tree-state/api-tree-state';
 import { Notifications } from '@shared/angular/services/notifications/notifications';
 import { ApiTls } from '../../api-tls/api-tls';
+import { ApiScopeEditor } from '../../api-scope-editor/api-scope-editor';
 import { ApiImports } from '../../api-imports/api-imports';
 import { ApiConversions } from '../../api-conversions/api-conversions';
 import {
@@ -65,6 +66,7 @@ const ACTION_ACTIVATE: string = 'activate';
 const ACTION_EDIT_VARIABLES: string = 'edit-variables';
 const ACTION_TLS: string = 'tls';
 const ACTION_PROXY: string = 'proxy';
+const ACTION_SCOPE: string = 'scope';
 
 /**
  * A row awaiting a rename or a delete, remembered while its dialog is open.
@@ -290,6 +292,12 @@ export class ApiExplorerPanel {
    * Holds the TLS dialogs, so a collection's menu can raise its own.
    */
   private readonly tls: ApiTls = inject(ApiTls);
+
+  /**
+   * Holds the variable dialogs, so a collection's or folder's menu can open its variables, headers
+   * and auth.
+   */
+  private readonly scopes: ApiScopeEditor = inject(ApiScopeEditor);
 
   /**
    * Holds the imports and exports the toolbar's and a collection's menus start.
@@ -630,6 +638,7 @@ export class ApiExplorerPanel {
         return [
           ...this.addItems(),
           { id: ACTION_RENAME, label: 'Rename', icon: Icon.PENCIL, chord: RENAME_CHORD },
+          this.scopeItem(),
           {
             id: ACTION_TLS,
             label: $localize`:Context menu command that opens a collection's client certificates and authorities:TLS Settings…`,
@@ -650,6 +659,7 @@ export class ApiExplorerPanel {
         return [
           ...this.addItems(),
           { id: ACTION_RENAME, label: 'Rename', icon: Icon.PENCIL, chord: RENAME_CHORD },
+          this.scopeItem(),
           { id: 'api-menu.sep', label: '', separator: true },
           this.deleteItem(),
         ];
@@ -671,6 +681,18 @@ export class ApiExplorerPanel {
         return [];
     }
   };
+
+  /**
+   * Builds the command that opens a collection's or folder's variables, headers and auth.
+   * @returns Returns the command.
+   */
+  private scopeItem(): MenuItem {
+    return {
+      id: ACTION_SCOPE,
+      label: $localize`:Context menu command that opens a collection's or folder's variables, headers and auth:Variables, Headers and Auth…`,
+      icon: Icon.API_VARIABLE,
+    };
+  }
 
   /**
    * Builds the commands that add inside a collection or folder.
@@ -728,6 +750,9 @@ export class ApiExplorerPanel {
         return;
       case ACTION_PROXY:
         this.tls.editProxy(selection.row.id);
+        return;
+      case ACTION_SCOPE:
+        this.scopes.editFolder(selection.row.id);
         return;
       case ACTION_EXPORT_OPENAPI:
         void this.imports.exportCollection(selection.row.id, 'openapi');
@@ -985,7 +1010,7 @@ export class ApiExplorerPanel {
       this.selectedId.set(subject.id);
       const to: ApiFolder | undefined = this.workspace.collectionOf(into);
       if (from !== undefined && to !== undefined && from.id !== to.id) {
-        this.noticeCollectionChange(to);
+        this.noticeCollectionChange(to, this.inheritsAuth(subject));
       }
     }
     return moved;
@@ -1005,17 +1030,40 @@ export class ApiExplorerPanel {
   }
 
   /**
-   * Says that what was moved is now sent with another collection's settings. A collection's proxy and
-   * certificates are its own, so a move between collections quietly changes how a request reaches
-   * its server; a short notice keeps that from being a surprise on the next send.
-   * @param to The collection it moved into.
+   * Determines whether what was moved takes its auth from above: a request that inherits it, or a
+   * folder holding one, however deep.
+   * @param subject The request or folder.
+   * @returns Returns true when it does.
    */
-  private noticeCollectionChange(to: ApiFolder): void {
+  private inheritsAuth(subject: DragSubject): boolean {
+    if (subject.kind === 'request') {
+      return this.workspace.request(subject.id)?.auth.kind === 'inherit';
+    }
+    const inside: ReadonlySet<string> = this.workspace.folderAndDescendants(subject.id);
+    return this.workspace
+      .requests()
+      .some(
+        (request: ApiRequest): boolean =>
+          inside.has(request.parentId) && request.auth.kind === 'inherit',
+      );
+  }
+
+  /**
+   * Says that what was moved is now sent with another collection's settings. A collection's proxy,
+   * certificates and headers are its own, and so is its auth for a request that inherits it, so a
+   * move between collections quietly changes how a request reaches its server and what credentials
+   * go with it; a short notice keeps that from being a surprise on the next send.
+   * @param to The collection it moved into.
+   * @param inherits Whether what moved takes its auth from above.
+   */
+  private noticeCollectionChange(to: ApiFolder, inherits: boolean): void {
     const name: string = to.name;
     this.notifications.notify({
       severity: 'info',
       title: $localize`:Notice after moving a request or folder into another API collection; the placeholder is that collection's name:Moved into ${name}:name:`,
-      detail: $localize`:Detail of the notice after moving a request or folder into another API collection:It is now sent with that collection's proxy and certificate settings.`,
+      detail: inherits
+        ? $localize`:Detail of the notice after moving a request or folder that inherits its auth into another API collection:It is now sent with that collection's auth, headers, proxy and certificate settings.`
+        : $localize`:Detail of the notice after moving a request or folder into another API collection:It is now sent with that collection's headers, proxy and certificate settings.`,
     });
   }
 

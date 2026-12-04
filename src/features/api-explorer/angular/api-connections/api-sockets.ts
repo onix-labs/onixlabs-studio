@@ -6,7 +6,7 @@ import {
   ApiSocketUpdate,
   shownMessage,
 } from '@shared/api/api-client-streams';
-import { ApiMessageFormat, ApiRequest, ResolvedHttpRequest } from '@shared/api/api-client-types';
+import { ApiMessageFormat, ApiRequest } from '@shared/api/api-client-types';
 import { ApiHttp } from '../api-http/api-http';
 import { ApiWorkspace } from '../api-workspace/api-workspace';
 import { closeWhenGone, connectionId, keepLatest } from './api-connections';
@@ -317,7 +317,6 @@ export class ApiSockets {
       return;
     }
     const socketId: string = connectionId();
-    const resolved: ResolvedHttpRequest = { ...this.workspace.resolve(request), id: socketId };
     this.set(requestId, {
       socketId,
       status: 'connecting',
@@ -326,30 +325,36 @@ export class ApiSockets {
     });
     this.note(
       requestId,
-      $localize`:Log entry when a WebSocket starts connecting; the placeholder is the address:Connecting to ${resolved.url}:url:…`,
+      $localize`:Log entry when a WebSocket starts connecting; the placeholder is the address:Connecting to ${this.workspace.substitute(request.url, request).trim()}:url:…`,
     );
-    const allowed: boolean = await this.workspace.mayConnect(request);
+    // Prepared as a send is: its questions, its .env, its values from this computer and its
+    // collection's files are all asked about first (#1667).
+    const prepared: Awaited<ReturnType<ApiWorkspace['prepareConnection']>> =
+      await this.workspace.prepareConnection(request);
     if (
       this.stateOf(requestId)?.socketId !== socketId ||
       this.stateOf(requestId)?.status !== 'connecting'
     ) {
       return;
     }
-    const outcome: ApiSocketOpenOutcome = allowed
-      ? await this.http.openSocket(resolved).catch((error: unknown): ApiSocketOpenOutcome => ({
-          kind: 'failure',
-          id: socketId,
-          message: error instanceof Error ? error.message : String(error),
-          cancelled: false,
-          durationMs: 0,
-        }))
-      : {
-          kind: 'failure',
-          id: socketId,
-          message: $localize`:Shown when a request is not sent because its collection's certificate files were not allowed:Not sent: the collection's certificate files weren't allowed.`,
-          cancelled: false,
-          durationMs: 0,
-        };
+    const outcome: ApiSocketOpenOutcome =
+      'failure' in prepared
+        ? {
+            kind: 'failure',
+            id: socketId,
+            message: prepared.failure,
+            cancelled: prepared.cancelled,
+            durationMs: 0,
+          }
+        : await this.http
+            .openSocket({ ...prepared.resolved, id: socketId })
+            .catch((error: unknown): ApiSocketOpenOutcome => ({
+              kind: 'failure',
+              id: socketId,
+              message: error instanceof Error ? error.message : String(error),
+              cancelled: false,
+              durationMs: 0,
+            }));
     const state: SocketState | undefined = this.stateOf(requestId);
     if (state?.socketId !== socketId || state.status !== 'connecting') {
       // Abandoned while it was opening: the user's Disconnect, or the tab closing.
@@ -399,7 +404,7 @@ export class ApiSockets {
     }
     const message: ApiSocketMessage | { readonly error: string } = messageFor(
       format,
-      this.workspace.substitute(text),
+      this.workspace.substitute(text, this.workspace.request(requestId)),
     );
     if ('error' in message) {
       return message.error;

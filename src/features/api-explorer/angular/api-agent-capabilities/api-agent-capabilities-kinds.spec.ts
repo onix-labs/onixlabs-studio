@@ -100,7 +100,7 @@ describe('ApiAgentCapabilities request kinds (#1673)', () => {
       method: 'POST',
       kind: 'graphql',
       query: '{ me { id } }',
-      variables: '{}',
+      graphql_variables: '{}',
       operation_name: '',
     });
 
@@ -132,7 +132,7 @@ describe('ApiAgentCapabilities request kinds (#1673)', () => {
       url: 'https://api.test/graphql',
       kind: 'graphql',
       query: '{ me { id } }',
-      variables: '{"a":1}',
+      graphql_variables: '{"a":1}',
     });
     const id: string = created['id'] as string;
 

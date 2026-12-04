@@ -60,9 +60,37 @@ import {
   sanitizeNetworkLocations,
 } from '@shared/api/network-locations';
 import { FileWriteResult } from '@shared/api/file-channels';
-import { graphqlBody } from '../api-graphql/graphql-schema';
+import { EMPTY_OPERATION, graphqlBody } from '../api-graphql/graphql-schema';
+import {
+  type ApiDynamicVariable,
+  type ApiResolvedVariable,
+  type ApiVariableReference,
+  type ApiVariableScope,
+  type ApiVariableSources,
+  canBuildOn,
+  DOTENV_PREFIX,
+  DYNAMIC_VARIABLES,
+  environmentChain,
+  holdsSendTimeSecret,
+  promptQuestions,
+  referencesDotenv,
+  reachedVariables,
+  referencesIn,
+  resolveReference,
+  substituteVariables,
+  undefinedReferences,
+} from '@shared/api/api-variables';
 import { ApiHttp } from '../api-http/api-http';
 import { ApiTls } from '../api-tls/api-tls';
+import { ApiVariablePrompts } from '../api-variable-prompts/api-variable-prompts';
+import {
+  type ApiEffectiveAuth,
+  authTexts,
+  effectiveAuth,
+  effectiveHeaders,
+  upsertField,
+  variableLayers,
+} from './api-request-scopes';
 
 /**
  * How many times one send asks for a passphrase before reporting the failure: a wrong passphrase is
@@ -74,6 +102,32 @@ const PASSPHRASE_ATTEMPTS: number = 3;
  * The most requests remembered as allowed to skip certificate checks; the oldest are dropped first.
  */
 const MAX_ALLOWED_UNVERIFIED: number = 1000;
+
+/**
+ * The most document and host pairs remembered as allowed to receive `.env` values and global
+ * variables; the oldest are dropped first.
+ */
+const MAX_ALLOWED_SECRET_HOSTS: number = 500;
+
+/**
+ * What the agent is told when it asks to send a request only the user may send.
+ */
+const AGENT_MAY_NOT_SEND: string =
+  'Not sent: this request asks the user for a value or reads the .env file, so only the user can send it. Ask them to press Send.';
+
+/**
+ * Names the server an address reaches, for remembering what may be sent to it.
+ * @param url The address.
+ * @returns Returns its scheme, host and port, or the whole address when it doesn't parse.
+ */
+function originOf(url: string): string {
+  try {
+    const parsed: URL = new URL(url);
+    return `${parsed.protocol}//${parsed.hostname.toLowerCase()}:${effectivePort(parsed)}`;
+  } catch {
+    return url;
+  }
+}
 
 /**
  * The most collection proxies remembered as allowed; the oldest are dropped first.
@@ -137,6 +191,38 @@ function withoutQueryNames(url: string, names: readonly string[]): string {
       }
     });
   return `${url.slice(0, at)}${kept.length === 0 ? '' : `?${kept.join('&')}`}${url.slice(end)}`;
+}
+
+/**
+ * Defines what a send knows that a preview doesn't: the answers to its prompts and the values of the
+ * `.env` file.
+ */
+export interface ApiSendValues {
+  /**
+   * Gets the answers to the request's `{{?Question}}` prompts, by question.
+   */
+  readonly prompts?: ReadonlyMap<string, string>;
+
+  /**
+   * Gets the values of the `.env` file beside the document, by name.
+   */
+  readonly dotenv?: ReadonlyMap<string, string>;
+}
+
+/**
+ * Defines one reference a request makes, as its Variables tab and its hover show it.
+ */
+export interface ApiVariableUse {
+  /**
+   * Gets the reference.
+   */
+  readonly reference: ApiVariableReference;
+
+  /**
+   * Gets what it resolves to now, or undefined when it has no value yet. A dynamic or prompt
+   * reference has none until the send; a `.env` one has a masked value.
+   */
+  readonly resolved: ApiResolvedVariable | undefined;
 }
 
 /**
@@ -305,9 +391,55 @@ export class ApiWorkspace {
   private readonly tls: ApiTls = inject(ApiTls);
 
   /**
+   * Holds the questions a request's prompts ask at send time.
+   */
+  private readonly prompter: ApiVariablePrompts = inject(ApiVariablePrompts);
+
+  /**
    * Holds the structured logger.
    */
   private readonly log: Log = inject(Log);
+
+  /**
+   * Holds the global variables: kept in Studio, across launches and across every API document, and
+   * never written into a file.
+   */
+  private readonly globalsSignal: WritableSignal<readonly HttpField[]> =
+    this.remembered.acrossLaunches<readonly HttpField[]>('apiExplorer.globalVariables', []);
+
+  /**
+   * Holds the runtime variables: set by the agent (or, later, a script) for this session, winning over
+   * every other scope, and never saved.
+   */
+  private readonly runtimeSignal: WritableSignal<ReadonlyMap<string, string>> = signal<
+    ReadonlyMap<string, string>
+  >(new Map<string, string>());
+
+  /**
+   * Holds the names in the `.env` file beside the document, or null until a send has read it — a
+   * document opened from anywhere doesn't have the file beside it read before the user sends. Names
+   * only: the values are read at send time and kept no longer than the send.
+   */
+  private readonly dotenvNamesSignal: WritableSignal<readonly string[] | null> = signal<
+    readonly string[] | null
+  >(null);
+
+  /**
+   * Gets the global variables.
+   */
+  public readonly globalVariables: Signal<readonly HttpField[]> = this.globalsSignal.asReadonly();
+
+  /**
+   * Gets the runtime variables, by name.
+   */
+  public readonly runtimeVariables: Signal<ReadonlyMap<string, string>> =
+    this.runtimeSignal.asReadonly();
+
+  /**
+   * Gets the names in the `.env` file beside the document, or null until a send has read it.
+   */
+  public readonly dotenvNames: Signal<readonly string[] | null> =
+    this.dotenvNamesSignal.asReadonly();
 
   /**
    * Holds the name this workspace's allows are remembered by while it is untitled.
@@ -356,6 +488,29 @@ export class ApiWorkspace {
   private readonly outcomesSignal: WritableSignal<ReadonlyMap<string, HttpOutcome>> = signal<
     ReadonlyMap<string, HttpOutcome>
   >(new Map<string, HttpOutcome>());
+
+  /**
+   * Holds the ids of requests whose send is still gathering what it needs — its questions answered,
+   * its `.env` read — and has not yet gone out, so a cancel meanwhile can stop it going at all.
+   */
+  private readonly preparing: Set<string> = new Set<string>();
+
+  /**
+   * Holds whether the document came from a file — opened, not written in this tab — so what it says
+   * may be anyone's rather than the user's.
+   */
+  private fromFile: boolean = false;
+
+  /**
+   * Holds the requests not written by the user in this tab: created or changed by the agent,
+   * imported, or pasted.
+   */
+  private readonly distrusted: Set<string> = new Set<string>();
+
+  /**
+   * Holds the names of the variables the agent set this session, in whichever scope.
+   */
+  private readonly agentVariables: Set<string> = new Set<string>();
 
   /**
    * Holds the ids of requests currently in flight, so their tabs can show progress and offer a cancel.
@@ -526,6 +681,10 @@ export class ApiWorkspace {
     this.filePathSignal.set(path);
     this.addedSignal.set(null);
     this.dirtySignal.set(false);
+    this.fromFile = true;
+    // Its .env names are read at its first send, not on opening: a document opened from anywhere
+    // shouldn't have the file beside it read before the user has sent anything.
+    this.dotenvNamesSignal.set(null);
     this.log.info('api-explorer.workspace', 'Loaded API document', {
       path,
       collections: document.folders.length,
@@ -829,11 +988,15 @@ export class ApiWorkspace {
       params: values.params ?? [],
       headers: values.headers ?? [],
       body: values.body ?? { kind: 'none', text: '', fields: [] },
-      auth: values.auth ?? { kind: 'none' },
+      // A new request takes its collection's or folder's auth, so a token set once there reaches it.
+      auth: values.auth ?? { kind: 'inherit' },
       description: values.description ?? '',
       ...(values.kind === undefined || values.kind === 'http' ? {} : { kind: values.kind }),
       ...(values.graphql === undefined ? {} : { graphql: values.graphql }),
       ...(values.messages === undefined ? {} : { messages: values.messages }),
+      ...(values.variables === undefined || values.variables.length === 0
+        ? {}
+        : { variables: values.variables }),
     };
     this.requestsSignal.update((requests: readonly ApiRequest[]): readonly ApiRequest[] => [
       ...requests,
@@ -1101,6 +1264,16 @@ export class ApiWorkspace {
         ...imported.environments,
       ],
     );
+    // Another tool's file chose these, not the user: sending .env values or globals with an imported
+    // request, or through an imported variable, asks first (#1667).
+    for (const request of imported.requests) {
+      this.distrust(request.id);
+    }
+    for (const environment of imported.environments) {
+      for (const variable of environment.variables) {
+        this.distrustVariable(variable.name);
+      }
+    }
     const first: ApiEnvironment | undefined = imported.environments[0];
     if (first !== undefined) {
       this.activeEnvironmentIdSignal.update(
@@ -1258,56 +1431,450 @@ export class ApiWorkspace {
   }
 
   /**
-   * Substitutes `{{variable}}` references from the active environment. An unknown variable is left
-   * exactly as written rather than blanked, so a missing value shows up in the URL bar and in the
-   * response as the literal `{{token}}` instead of silently sending a malformed request.
-   * @param text The text to substitute into.
-   * @returns Returns the substituted text.
+   * Makes an environment build on another, or on none. Refused when it would make a loop.
+   * @param id The environment.
+   * @param baseId The environment it builds on, or null for none.
+   * @returns Returns true when the change was made.
    */
-  public substitute(text: string): string {
-    const environment: ApiEnvironment | null = this.activeEnvironment();
-    if (environment === null) {
-      return text;
+  public setEnvironmentBase(id: string, baseId: string | null): boolean {
+    const environments: readonly ApiEnvironment[] = this.environmentsSignal();
+    if (baseId !== null && !canBuildOn(environments, id, baseId)) {
+      return false;
     }
-    return text.replace(/\{\{\s*([\w.-]+)\s*\}\}/g, (whole: string, name: string): string => {
-      const variable: HttpField | undefined = environment.variables.find(
-        (candidate: HttpField): boolean => candidate.enabled && candidate.name === name,
-      );
-      return variable?.value ?? whole;
-    });
+    this.environmentsSignal.set(
+      environments.map((environment: ApiEnvironment): ApiEnvironment => {
+        if (environment.id !== id) {
+          return environment;
+        }
+        const rest: ApiEnvironment = { ...environment };
+        delete (rest as { baseId?: string }).baseId;
+        return baseId === null ? rest : { ...rest, baseId };
+      }),
+    );
+    this.persist();
+    return true;
   }
 
   /**
-   * Resolves a saved request into the finished form the engine performs: variables substituted,
-   * disabled rows dropped, query parameters applied to the URL, the auth scheme folded into headers
-   * or query, and the body reduced to text with a matching content type.
+   * Replaces a collection's or folder's variables.
+   * @param id The collection or folder.
+   * @param variables The variables; none removes the list from the file.
+   */
+  public setFolderVariables(id: string, variables: readonly HttpField[]): void {
+    this.updateFolder(id, 'variables', variables.length === 0 ? undefined : variables);
+  }
+
+  /**
+   * Replaces the headers a collection or folder sends with every request beneath it.
+   * @param id The collection or folder.
+   * @param headers The headers; none removes the list from the file.
+   */
+  public setFolderHeaders(id: string, headers: readonly HttpField[]): void {
+    this.updateFolder(id, 'headers', headers.length === 0 ? undefined : headers);
+  }
+
+  /**
+   * Sets the auth a collection or folder gives the requests beneath it that inherit theirs.
+   * @param id The collection or folder.
+   * @param auth The auth, or undefined (or `inherit`) to pass the question up.
+   */
+  public setFolderAuth(id: string, auth: HttpAuth | undefined): void {
+    this.updateFolder(id, 'auth', auth === undefined || auth.kind === 'inherit' ? undefined : auth);
+  }
+
+  /**
+   * Sets or removes one optional field of a collection or folder.
+   * @param id The collection or folder.
+   * @param key The field.
+   * @param value Its value, or undefined to remove it.
+   */
+  private updateFolder<K extends 'variables' | 'headers' | 'auth'>(
+    id: string,
+    key: K,
+    value: ApiFolder[K] | undefined,
+  ): void {
+    this.foldersSignal.update((folders: readonly ApiFolder[]): readonly ApiFolder[] =>
+      folders.map((folder: ApiFolder): ApiFolder => {
+        if (folder.id !== id) {
+          return folder;
+        }
+        const rest: Partial<ApiFolder> = { ...folder };
+        delete rest[key];
+        return (value === undefined ? rest : { ...rest, [key]: value }) as ApiFolder;
+      }),
+    );
+    this.persist();
+  }
+
+  /**
+   * Replaces the global variables, which every API document sees.
+   * @param variables The variables.
+   */
+  public setGlobalVariables(variables: readonly HttpField[]): void {
+    this.globalsSignal.set(variables);
+  }
+
+  /**
+   * Sets a runtime variable: it wins over every other scope, and is gone when the tab closes.
+   * @param name The variable's name.
+   * @param value Its value.
+   */
+  public setRuntimeVariable(name: string, value: string): void {
+    this.runtimeSignal.update(
+      (runtime: ReadonlyMap<string, string>): ReadonlyMap<string, string> =>
+        new Map<string, string>([...runtime, [name, value]]),
+    );
+  }
+
+  /**
+   * Forgets every runtime variable.
+   */
+  public clearRuntimeVariables(): void {
+    this.runtimeSignal.set(new Map<string, string>());
+  }
+
+  /**
+   * Sets a variable in one scope, creating it there or changing its value, as Set as Variable and the
+   * agent do.
+   * @param scope The scope.
+   * @param targetId What holds the scope: the request, the collection or folder, or the environment;
+   * ignored for the runtime and global scopes.
+   * @param variable The variable's name and value.
+   * @returns Returns true when it was set; false when there is no such request, folder or environment.
+   */
+  public defineVariable(
+    scope: ApiVariableScope,
+    targetId: string | null,
+    variable: { readonly name: string; readonly value: string },
+  ): boolean {
+    const { name, value } = variable;
+    switch (scope) {
+      case 'runtime':
+        this.setRuntimeVariable(name, value);
+        return true;
+      case 'global':
+        this.setGlobalVariables(upsertField(this.globalsSignal(), name, value, newId));
+        return true;
+      case 'request': {
+        const request: ApiRequest | undefined =
+          targetId === null ? undefined : this.request(targetId);
+        if (request !== undefined) {
+          this.updateRequest(request.id, {
+            variables: upsertField(request.variables ?? [], name, value, newId),
+          });
+        }
+        return request !== undefined;
+      }
+      case 'folder':
+      case 'collection': {
+        const folder: ApiFolder | undefined = this.foldersSignal().find(
+          (candidate: ApiFolder): boolean => candidate.id === targetId,
+        );
+        if (folder !== undefined) {
+          this.setFolderVariables(
+            folder.id,
+            upsertField(folder.variables ?? [], name, value, newId),
+          );
+        }
+        return folder !== undefined;
+      }
+      case 'environment': {
+        const environment: ApiEnvironment | undefined = this.environmentsSignal().find(
+          (candidate: ApiEnvironment): boolean => candidate.id === targetId,
+        );
+        if (environment !== undefined) {
+          this.setVariables(environment.id, upsertField(environment.variables, name, value, newId));
+        }
+        return environment !== undefined;
+      }
+    }
+  }
+
+  /**
+   * Gets the auth a request is sent with — its own, or what it inherits — and where it came from.
+   * @param request The request.
+   * @returns Returns the auth and its source.
+   */
+  public effectiveAuth(request: ApiRequest): ApiEffectiveAuth {
+    return effectiveAuth(request, this.folderPath(request.parentId));
+  }
+
+  /**
+   * Gets the headers a request is sent with: its collection's and folders', then its own.
+   * @param request The request.
+   * @returns Returns the headers, unsubstituted.
+   */
+  public effectiveHeaders(request: ApiRequest): readonly HttpField[] {
+    return effectiveHeaders(request, this.folderPath(request.parentId));
+  }
+
+  /**
+   * Gathers everything a reference can resolve against: the scopes a request sees (or, with no
+   * request, the runtime, environment and global ones), and the `.env` file and prompt answers when
+   * given.
+   * @param request The request, or undefined.
+   * @param values The answers to prompts and the `.env` values, for a send; omitted otherwise.
+   * @returns Returns the sources.
+   */
+  public variableSources(request?: ApiRequest, values: ApiSendValues = {}): ApiVariableSources {
+    return {
+      layers: variableLayers({
+        request,
+        path: request === undefined ? [] : this.folderPath(request.parentId),
+        environments: environmentChain(this.environmentsSignal(), this.activeEnvironmentIdSignal()),
+        runtime: this.runtimeSignal(),
+        globals: this.globalsSignal(),
+      }),
+      ...(values.dotenv === undefined ? {} : { dotenv: values.dotenv }),
+      ...(values.prompts === undefined ? {} : { prompts: values.prompts }),
+    };
+  }
+
+  /**
+   * Gathers what a preview resolves against: the scopes, and the `.env` file's names, whose values
+   * are masked wherever they would show.
+   * @param request The request, or undefined.
+   * @returns Returns the sources.
+   */
+  private previewSources(request?: ApiRequest): ApiVariableSources {
+    const names: readonly string[] | null = this.dotenvNamesSignal();
+    return this.variableSources(
+      request,
+      names === null
+        ? {}
+        : {
+            dotenv: new Map<string, string>(
+              names.map((name: string): [string, string] => [name, '']),
+            ),
+          },
+    );
+  }
+
+  /**
+   * Substitutes the references in a text from the scopes a request sees. An unknown variable is left
+   * exactly as written rather than blanked, so a missing value shows up in the URL bar and in the
+   * response as the literal `{{token}}` instead of silently sending a malformed request. A prompt and
+   * a `.env` reference are left as written too: they have values only at send time.
+   * @param text The text to substitute into.
+   * @param request The request the text belongs to, or undefined for the scopes every request sees.
+   * @returns Returns the substituted text.
+   */
+  public substitute(text: string, request?: ApiRequest): string {
+    return substituteVariables(text, this.variableSources(request));
+  }
+
+  /**
+   * Substitutes a text for showing: secrets masked, and dynamic and prompt references left as written.
+   * @param text The text.
+   * @param request The request the text belongs to, or undefined.
+   * @returns Returns the text as it may be shown.
+   */
+  public preview(text: string, request?: ApiRequest): string {
+    return substituteVariables(text, this.previewSources(request), { preview: true });
+  }
+
+  /**
+   * Gets every text of a request that can hold a reference, as it is sent: the address, the live
+   * parameters, the headers it inherits and its own, the body, and the auth it is sent with.
+   * @param request The request.
+   * @returns Returns the texts.
+   */
+  public requestTexts(request: ApiRequest): readonly string[] {
+    const fields: (list: readonly HttpField[]) => readonly string[] = (
+      list: readonly HttpField[],
+    ): readonly string[] =>
+      this.live(list).flatMap((field: HttpField): readonly string[] => [field.name, field.value]);
+    const kind: string = requestKindOf(request);
+    // A GraphQL request sends its operation, not its HTTP body; a WebSocket's handshake has none.
+    const body: readonly string[] =
+      kind === 'graphql'
+        ? [
+            request.graphql?.query ?? '',
+            request.graphql?.variables ?? '',
+            request.graphql?.operationName ?? '',
+          ]
+        : kind === 'websocket' || request.body.kind === 'none'
+          ? []
+          : request.body.kind === 'form' || request.body.kind === 'urlencoded'
+            ? fields(request.body.fields)
+            : [request.body.text];
+    return [
+      request.url,
+      ...fields(request.params),
+      ...fields(this.effectiveHeaders(request)),
+      ...body,
+      ...authTexts(this.effectiveAuth(request).auth),
+    ];
+  }
+
+  /**
+   * Gets the references a request makes that have no value, so they can be warned about before it is
+   * sent. A prompt never counts: it is asked for at send time.
+   * @param request The request.
+   * @returns Returns each undefined reference's name once.
+   */
+  public undefinedVariables(request: ApiRequest): readonly string[] {
+    return undefinedReferences(this.requestTexts(request), this.previewSources(request));
+  }
+
+  /**
+   * Gets the references in some texts, each with what it resolves to now and where that came from,
+   * for the Variables tab and the hover that say so. A `.env` value comes back masked by the caller;
+   * a dynamic or prompt one has no value until the send.
+   * @param texts The texts.
+   * @param request The request they belong to, or undefined.
+   * @returns Returns the references in order, once each.
+   */
+  public variableUses(texts: readonly string[], request?: ApiRequest): readonly ApiVariableUse[] {
+    const sources: ApiVariableSources = this.previewSources(request);
+    const seen: Set<string> = new Set<string>();
+    return texts
+      .flatMap((text: string): readonly ApiVariableReference[] => referencesIn(text))
+      .filter((reference: ApiVariableReference): boolean => {
+        const fresh: boolean = !seen.has(reference.name);
+        seen.add(reference.name);
+        return fresh;
+      })
+      .map((reference: ApiVariableReference): ApiVariableUse => ({
+        reference,
+        resolved:
+          reference.kind === 'dynamic' || reference.kind === 'prompt'
+            ? undefined
+            : resolveReference(sources, reference),
+      }));
+  }
+
+  /**
+   * Gets the names autocomplete offers after `{{`: every variable the request can see, the dynamic
+   * variables, and the `.env` file's names. No value comes with them, so none can show.
+   * @param request The request, or undefined.
+   * @returns Returns the names, each with where it comes from; a dynamic variable's value holds what
+   * it makes.
+   */
+  public variableNames(request?: ApiRequest): readonly ApiResolvedVariable[] {
+    const seen: Set<string> = new Set<string>();
+    const scoped: ApiResolvedVariable[] = [];
+    for (const layer of this.variableSources(request).layers) {
+      for (const variable of layer.variables) {
+        if (!seen.has(variable.name)) {
+          seen.add(variable.name);
+          scoped.push({
+            name: variable.name,
+            value: '',
+            origin: layer.scope,
+            label: layer.label,
+            secret: variable.secret === true,
+          });
+        }
+      }
+    }
+    return [
+      ...scoped,
+      ...DYNAMIC_VARIABLES.map((variable: ApiDynamicVariable): ApiResolvedVariable => ({
+        name: variable.name,
+        value: variable.description,
+        origin: 'dynamic',
+        label: '',
+        secret: false,
+      })),
+      ...(this.dotenvNamesSignal() ?? []).map((name: string): ApiResolvedVariable => ({
+        name: `${DOTENV_PREFIX}${name}`,
+        value: '',
+        origin: 'dotenv',
+        label: '',
+        secret: true,
+      })),
+    ];
+  }
+
+  /**
+   * Resolves a saved request into the finished form the engine performs: variables substituted from
+   * every scope it sees, disabled rows dropped, query parameters applied to the URL, the headers and
+   * auth it inherits from its collection and folders folded in, and the body reduced to text with a
+   * matching content type.
    * @param request The saved request to resolve.
+   * @param values The answers to its prompts and the `.env` values, which only a send has.
    * @returns Returns the resolved request.
    */
-  public resolve(request: ApiRequest): ResolvedHttpRequest {
+  public resolve(request: ApiRequest, values: ApiSendValues = {}): ResolvedHttpRequest {
+    const sources: ApiVariableSources = this.variableSources(request, values);
+    return this.build(
+      request,
+      (text: string): string => substituteVariables(text, sources),
+      newId(),
+    );
+  }
+
+  /**
+   * Resolves a request for a send twice over: as it goes out, and as it is kept in the history. The
+   * kept copy leaves every text that takes a prompt's answer or a `.env` value as written — those
+   * exist for the send alone, and the history is shown, kept across launches and opened as a request
+   * that may be saved to a file — and is otherwise exactly what went out, dynamic values included.
+   * @param request The saved request.
+   * @param values The answers to its prompts and the `.env` values.
+   * @returns Returns the request as sent and as kept.
+   */
+  private resolveForSend(
+    request: ApiRequest,
+    values: ApiSendValues,
+  ): { readonly sent: ResolvedHttpRequest; readonly kept: ResolvedHttpRequest } {
+    const sources: ApiVariableSources = this.variableSources(request, values);
+    const plain: ApiVariableSources = this.variableSources(request);
+    const made: Map<string, string> = new Map<string, string>();
+    // One boundary for both, so a form body kept is the form body sent.
+    const boundary: string = newId();
+    const sent: ResolvedHttpRequest = this.build(
+      request,
+      (text: string): string => {
+        const value: string = made.get(text) ?? substituteVariables(text, sources);
+        made.set(text, value);
+        return value;
+      },
+      boundary,
+    );
+    const kept: ResolvedHttpRequest = this.build(
+      request,
+      (text: string): string =>
+        holdsSendTimeSecret(text, plain)
+          ? substituteVariables(text, plain)
+          : (made.get(text) ?? substituteVariables(text, sources)),
+      boundary,
+    );
+    return { sent, kept };
+  }
+
+  /**
+   * Builds the finished form of a request with a given way of substituting its texts.
+   * @param request The saved request.
+   * @param sub Substitutes one text.
+   * @param boundary The boundary a multipart body is written with.
+   * @returns Returns the resolved request.
+   */
+  private build(
+    request: ApiRequest,
+    sub: (text: string) => string,
+    boundary: string,
+  ): ResolvedHttpRequest {
     const headers: Record<string, string> = {};
-    for (const field of this.live(request.headers)) {
-      headers[this.substitute(field.name)] = this.substitute(field.value);
+    for (const field of this.effectiveHeaders(request)) {
+      headers[sub(field.name)] = sub(field.value);
     }
 
     const query: [string, string][] = this.live(request.params).map(
-      (field: HttpField): [string, string] => [
-        this.substitute(field.name),
-        this.substitute(field.value),
-      ],
+      (field: HttpField): [string, string] => [sub(field.name), sub(field.value)],
     );
 
-    this.applyAuth(request.auth, headers, query);
+    this.applyAuth(this.effectiveAuth(request).auth, { headers, query }, sub);
     // A GraphQL operation goes as a POST of the JSON GraphQL over HTTP expects (#1673).
     const graphql: boolean = request.kind === 'graphql';
     const body: string | null = graphql
-      ? this.buildGraphqlBody(request, headers)
-      : this.buildBody(request.body, headers);
+      ? this.buildGraphqlBody(request, headers, sub)
+      : this.buildBody(request.body, { headers, boundary }, sub);
 
     return {
       id: request.id,
       method: graphql ? 'POST' : request.method,
-      url: this.buildUrl(this.substitute(request.url).trim(), query),
+      url: this.buildUrl(sub(request.url).trim(), query),
       headers,
       body,
       timeoutMs:
@@ -1411,53 +1978,66 @@ export class ApiWorkspace {
         cancelled: false,
         durationMs: 0,
       };
-      this.outcomesSignal.update(
-        (outcomes: ReadonlyMap<string, HttpOutcome>): ReadonlyMap<string, HttpOutcome> =>
-          new Map<string, HttpOutcome>([...outcomes, [id, refused]]),
-      );
-      return refused;
+      return this.settle(id, refused);
     }
-    const resolved: ResolvedHttpRequest = this.resolve(request);
-    if (origin === 'agent' && !this.mayAgentReach(resolved.url)) {
-      const refusal: string = networkLocationRefusal(resolved.url);
-      this.log.warn('api-explorer.workspace', 'Agent send blocked by network locations', {
-        id,
-        url: resolved.url,
-      });
-      const blocked: HttpOutcome = {
+    if (origin === 'agent' && this.onlyTheUserMaySend(request)) {
+      this.log.warn('api-explorer.workspace', 'Agent send refused: it asks or reads .env', { id });
+      return this.settle(id, {
         kind: 'failure',
-        id: request.id,
-        message: refusal,
+        id,
+        message: AGENT_MAY_NOT_SEND,
         cancelled: false,
         durationMs: 0,
-      };
-      this.outcomesSignal.update(
-        (outcomes: ReadonlyMap<string, HttpOutcome>): ReadonlyMap<string, HttpOutcome> =>
-          new Map<string, HttpOutcome>([...outcomes, [id, blocked]]),
-      );
-      return blocked;
+      });
     }
-    const at: number = Date.now();
+    // In flight from the first moment, so the tab shows it and Cancel works while its questions are
+    // asked and its .env read.
     this.inFlightSignal.update(
       (ids: ReadonlySet<string>): ReadonlySet<string> => new Set<string>([...ids, id]),
     );
+    this.preparing.add(id);
     try {
-      const outcome: HttpOutcome = (await this.allowCollection(request))
-        ? await this.attemptUnlocking(resolved, at)
-        : {
-            kind: 'failure',
-            id: request.id,
-            message: $localize`:Shown when a request is not sent because its collection's certificate files were not allowed:Not sent: the collection's certificate files weren't allowed.`,
-            cancelled: false,
-            durationMs: 0,
-          };
-      this.outcomesSignal.update(
-        (outcomes: ReadonlyMap<string, HttpOutcome>): ReadonlyMap<string, HttpOutcome> =>
-          new Map<string, HttpOutcome>([...outcomes, [id, outcome]]),
-      );
-      this.record(this.historyEntry(request, resolved, at, outcome));
-      return outcome;
+      const values: ApiSendValues | null = await this.sendValues(request);
+      if (values === null || !this.preparing.has(id)) {
+        return this.settle(id, {
+          kind: 'failure',
+          id,
+          message:
+            values === null
+              ? $localize`:Shown when a request is not sent because the questions its prompt variables ask were not answered:Not sent: the questions weren't answered.`
+              : 'Cancelled',
+          cancelled: true,
+          durationMs: 0,
+        });
+      }
+      const { sent, kept } = this.resolveForSend(request, values);
+      const secrets: { readonly allowed: boolean; readonly carried: readonly string[] } =
+        await this.allowSecrets(request, values, { url: sent.url, origin });
+      if (!secrets.allowed) {
+        return this.settle(id, {
+          kind: 'failure',
+          id,
+          message: $localize`:Shown when a request is not sent because sending its .env or global values to its host was not allowed:Not sent: sending its .env or global values there wasn't allowed.`,
+          cancelled: false,
+          durationMs: 0,
+        });
+      }
+      if (!this.preparing.has(id)) {
+        return this.settle(id, {
+          kind: 'failure',
+          id,
+          message: 'Cancelled',
+          cancelled: true,
+          durationMs: 0,
+        });
+      }
+      this.preparing.delete(id);
+      // Values allowed for this host alone don't follow a redirect to another.
+      const going: ResolvedHttpRequest =
+        secrets.carried.length === 0 ? sent : { ...sent, sameOriginRedirects: true };
+      return await this.sendResolved({ request, sent: going, kept, origin });
     } finally {
+      this.preparing.delete(id);
       this.inFlightSignal.update((ids: ReadonlySet<string>): ReadonlySet<string> => {
         const next: Set<string> = new Set<string>(ids);
         next.delete(id);
@@ -1467,36 +2047,326 @@ export class ApiWorkspace {
   }
 
   /**
+   * Determines whether only the user may send a request: one that asks a question when it is sent, or
+   * reads the `.env` file, directly or through a variable's value. An agent that could send one could
+   * put a question of its choosing in front of the user — phishing in Studio's own dialog — or have a
+   * `.env` value echoed back to it by a server of its choosing.
+   * @param request The request.
+   * @returns Returns true when the agent may not send it.
+   */
+  public onlyTheUserMaySend(request: ApiRequest): boolean {
+    const texts: readonly string[] = this.requestTexts(request);
+    const sources: ApiVariableSources = this.variableSources(request);
+    return texts.some((text: string): boolean => holdsSendTimeSecret(text, sources));
+  }
+
+  /**
+   * Makes sure the user allows a send to carry `.env` values or global variables to its host. Those
+   * live outside the document, and a document can come from anyone: a shared collection that names
+   * `{{process.env.STRIPE_KEY}}` in a query string to a host of its own would otherwise have it the
+   * first time Send is pressed, masked in the URL bar. Asked once per document and host, and
+   * remembered across launches, as a collection's proxy is.
+   *
+   * Not asked of the user's own sends from a document that didn't come from a file — everything in
+   * it was written in this tab — but always of the agent's, which a document's text can steer.
+   * @param request The request.
+   * @param values The send's `.env` values.
+   * @param target Where it goes, and who asked.
+   * @returns Returns a promise resolving true when the send may go ahead.
+   */
+  private async allowSecrets(
+    request: ApiRequest,
+    values: ApiSendValues,
+    target: { readonly url: string; readonly origin: SendOrigin },
+  ): Promise<{ readonly allowed: boolean; readonly carried: readonly string[] }> {
+    const reached: readonly ApiResolvedVariable[] = reachedVariables(
+      this.requestTexts(request),
+      this.variableSources(request, values),
+    );
+    const carried: readonly string[] = [
+      ...new Set<string>(
+        reached
+          .filter(
+            (variable: ApiResolvedVariable): boolean =>
+              variable.origin === 'dotenv' || variable.origin === 'global',
+          )
+          .map((variable: ApiResolvedVariable): string => variable.name),
+      ),
+    ].sort();
+    if (carried.length === 0 || !this.mayHaveBeenSteered(request, reached, target.origin)) {
+      return { allowed: true, carried };
+    }
+    const where: string = originOf(target.url);
+    const remembered: WritableSignal<readonly string[]> = this.allowedSecretHosts();
+    if (this.secretsAllowed(remembered(), where, carried)) {
+      return { allowed: true, carried };
+    }
+    const allowed: boolean = await this.fileSystem.confirmDestructive({
+      title: $localize`:Title of the question before a request sends .env values or global variables:Send Values from This Computer`,
+      message: $localize`:Question before a request sends .env values or global variables to a host for the first time:Send these values to ${where}:host:?`,
+      detail: `${$localize`:Detail of the question before a request sends .env values or global variables, shown above their names:The request takes them from the .env file beside this document or from your global variables, which aren't part of the document. The document chose where they go, so only allow a host you expect.`}\n\n${carried.join('\n')}`,
+      confirmLabel: $localize`:Button that lets a request send .env values or global variables to its host:Send`,
+    });
+    this.log.info('api-explorer.workspace', 'Asked to send values from this computer', {
+      where,
+      names: carried.length,
+      allowed,
+    });
+    if (allowed) {
+      remembered.set(
+        [...remembered(), this.secretKey(where, carried)].slice(-MAX_ALLOWED_SECRET_HOSTS),
+      );
+    }
+    return { allowed, carried };
+  }
+
+  /**
+   * Determines whether a send that carries values from this computer could have been steered by
+   * someone other than the user: the agent asked for it; the document came from a file; the request
+   * was written by the agent, imported or pasted; or it reaches a value the agent set. Only a send of
+   * the user's own request, in a document written in this tab, through values the user set, isn't.
+   * @param request The request.
+   * @param reached Every value its texts take, nested ones included.
+   * @param origin Who asked for the send.
+   * @returns Returns true when the user is asked first.
+   */
+  private mayHaveBeenSteered(
+    request: ApiRequest,
+    reached: readonly ApiResolvedVariable[],
+    origin: SendOrigin,
+  ): boolean {
+    return (
+      origin === 'agent' ||
+      this.fromFile ||
+      this.distrusted.has(request.id) ||
+      reached.some(
+        (variable: ApiResolvedVariable): boolean =>
+          variable.origin === 'runtime' || this.agentVariables.has(variable.name),
+      )
+    );
+  }
+
+  /**
+   * Determines whether sending some values to an origin from this document was allowed before: an
+   * answer for the same origin that covered every one of the names. A new name, or another scheme or
+   * port, is asked about again.
+   * @param remembered The answers remembered.
+   * @param where The scheme, host and port.
+   * @param names The names of the values sent.
+   * @returns Returns true when it was.
+   */
+  private secretsAllowed(
+    remembered: readonly string[],
+    where: string,
+    names: readonly string[],
+  ): boolean {
+    const prefix: string = `${this.documentKey()}#${where}#`;
+    return remembered.some((key: string): boolean => {
+      if (!key.startsWith(prefix)) {
+        return false;
+      }
+      const allowed: ReadonlySet<string> = new Set<string>(key.slice(prefix.length).split('\n'));
+      return names.every((name: string): boolean => allowed.has(name));
+    });
+  }
+
+  /**
+   * Names an answer for remembering: the document, the origin, and the names of the values sent.
+   * @param where The scheme, host and port.
+   * @param names The names, sorted.
+   * @returns Returns the key.
+   */
+  private secretKey(where: string, names: readonly string[]): string {
+    return `${this.documentKey()}#${where}#${names.join('\n')}`;
+  }
+
+  /**
+   * Marks a request as not written by the user: created or changed by the agent, imported, or pasted.
+   * Sending `.env` values or global variables with it asks first, whoever presses Send, for as long as
+   * the tab is open.
+   * @param id The request's identifier.
+   */
+  public distrust(id: string): void {
+    this.distrusted.add(id);
+  }
+
+  /**
+   * Marks a variable name as set by the agent or brought by an import, in whichever scope: a send that
+   * reaches it and carries `.env` values or global variables asks first, since someone other than the
+   * user chose where it leads.
+   * @param name The variable's name.
+   */
+  public distrustVariable(name: string): void {
+    this.agentVariables.add(name);
+  }
+
+  /**
+   * Gets the answers allowing `.env` values and global variables to be sent, remembered across
+   * launches.
+   * @returns Returns their keys, from {@link secretKey}.
+   */
+  private allowedSecretHosts(): WritableSignal<readonly string[]> {
+    return this.remembered.acrossLaunches<readonly string[]>('apiExplorer.allowedSecretHosts', []);
+  }
+
+  /**
+   * Sends a request once it is resolved, unless the agent asked for it and may not reach its address,
+   * and records the outcome against the request, and in the history as it is kept.
+   * @param send The request as saved, as it goes out, and as it is kept, and who asked.
+   * @returns Returns a promise resolving the outcome.
+   */
+  private async sendResolved(send: {
+    readonly request: ApiRequest;
+    readonly sent: ResolvedHttpRequest;
+    readonly kept: ResolvedHttpRequest;
+    readonly origin: SendOrigin;
+  }): Promise<HttpOutcome> {
+    const { request, sent: resolved, kept, origin } = send;
+    if (origin === 'agent' && !this.mayAgentReach(resolved.url)) {
+      this.log.warn('api-explorer.workspace', 'Agent send blocked by network locations', {
+        id: request.id,
+        url: resolved.url,
+      });
+      return this.settle(request.id, {
+        kind: 'failure',
+        id: request.id,
+        message: networkLocationRefusal(resolved.url),
+        cancelled: false,
+        durationMs: 0,
+      });
+    }
+    const at: number = Date.now();
+    const outcome: HttpOutcome = (await this.allowCollection(request))
+      ? await this.attemptUnlocking(resolved, at)
+      : {
+          kind: 'failure',
+          id: request.id,
+          message: $localize`:Shown when a request is not sent because its collection's certificate files were not allowed:Not sent: the collection's certificate files weren't allowed.`,
+          cancelled: false,
+          durationMs: 0,
+        };
+    this.settle(request.id, outcome);
+    this.record(this.historyEntry(request, kept, at, outcome));
+    return outcome;
+  }
+
+  /**
+   * Records a request's latest outcome, which its tab shows.
+   * @param id The request's identifier.
+   * @param outcome The outcome.
+   * @returns Returns the outcome.
+   */
+  private settle(id: string, outcome: HttpOutcome): HttpOutcome {
+    this.outcomesSignal.update(
+      (outcomes: ReadonlyMap<string, HttpOutcome>): ReadonlyMap<string, HttpOutcome> =>
+        new Map<string, HttpOutcome>([...outcomes, [id, outcome]]),
+    );
+    return outcome;
+  }
+
+  /**
+   * Gathers what only a send knows: the answers to the request's `{{?Question}}` prompts, asked now,
+   * and the values of the `.env` file beside the document, read now. Neither is kept beyond the send.
+   * @param request The request.
+   * @returns Returns a promise resolving them, or null when the user cancelled the questions.
+   */
+  private async sendValues(request: ApiRequest): Promise<ApiSendValues | null> {
+    const texts: readonly string[] = this.requestTexts(request);
+    const sources: ApiVariableSources = this.variableSources(request);
+    const path: string | null = this.filePathSignal();
+    const dotenv: ReadonlyMap<string, string> | undefined =
+      path !== null && referencesDotenv(texts, sources)
+        ? new Map<string, string>(Object.entries((await this.http.dotenv(path, true)).entries))
+        : undefined;
+    if (dotenv !== undefined && this.filePathSignal() === path) {
+      // Names only, for autocomplete and the warnings; the values go no further than this send.
+      this.dotenvNamesSignal.set([...dotenv.keys()]);
+    }
+    const questions: readonly string[] = promptQuestions(texts, sources);
+    if (questions.length === 0) {
+      return dotenv === undefined ? {} : { dotenv };
+    }
+    const prompts: ReadonlyMap<string, string> | null = await this.prompter.ask(questions);
+    if (prompts === null) {
+      this.log.info('api-explorer.workspace', 'Send cancelled at its questions', {
+        id: request.id,
+      });
+      return null;
+    }
+    return { prompts, ...(dotenv === undefined ? {} : { dotenv }) };
+  }
+
+  /**
+   * Prepares a request that is sent outside {@link send} — an event stream or a WebSocket opened from
+   * its tab, or a GraphQL schema's introspection — exactly as a send prepares one: its questions are
+   * asked and its `.env` read, its values from this computer are allowed for its host (always asked of
+   * a request the agent, an import or a file wrote, as a send asks), its collection's files and proxy
+   * are allowed, and values allowed for its host alone don't follow a redirect to another. Nothing is
+   * recorded against the request or in the history: these aren't sends of it.
+   * @param request The request, which needn't be saved; its collection is its parent's.
+   * @returns Returns a promise resolving the request to perform, under an id of its own, or why not.
+   */
+  public async prepareConnection(
+    request: ApiRequest,
+  ): Promise<
+    | { readonly resolved: ResolvedHttpRequest }
+    | { readonly failure: string; readonly cancelled: boolean }
+  > {
+    const values: ApiSendValues | null = await this.sendValues(request);
+    if (values === null) {
+      return {
+        failure: $localize`:Shown when a request is not sent because the questions its prompt variables ask were not answered:Not sent: the questions weren't answered.`,
+        cancelled: true,
+      };
+    }
+    const { sent } = this.resolveForSend(request, values);
+    const secrets: { readonly allowed: boolean; readonly carried: readonly string[] } =
+      await this.allowSecrets(request, values, { url: sent.url, origin: 'user' });
+    if (!secrets.allowed) {
+      return {
+        failure: $localize`:Shown when a request is not sent because sending its .env or global values to its host was not allowed:Not sent: sending its .env or global values there wasn't allowed.`,
+        cancelled: false,
+      };
+    }
+    if (!(await this.allowCollection(request))) {
+      return {
+        failure: $localize`:Shown when a request is not sent because its collection's certificate files were not allowed:Not sent: the collection's certificate files weren't allowed.`,
+        cancelled: false,
+      };
+    }
+    return {
+      resolved: {
+        ...sent,
+        id: newId(),
+        // Values allowed for this host alone don't follow a redirect to another.
+        ...(secrets.carried.length === 0 ? {} : { sameOriginRedirects: true }),
+      },
+    };
+  }
+
+  /**
    * Sends a request that isn't saved as it is — a GraphQL schema's introspection, made from the
-   * request it is for — with the same collection checks and passphrase prompts as a send, but leaving
-   * no outcome on any request and nothing in the history.
+   * request it is for — prepared as {@link prepareConnection} prepares one, with the passphrase
+   * prompts of a send, but leaving no outcome on any request and nothing in the history.
    * @param request The request, which needn't be saved; its collection is its parent's.
    * @returns Returns a promise resolving the outcome.
    */
   public async fetch(request: ApiRequest): Promise<HttpOutcome> {
     const at: number = Date.now();
-    const resolved: ResolvedHttpRequest = { ...this.resolve(request), id: newId() };
-    if (!(await this.allowCollection(request))) {
+    const prepared:
+      | { readonly resolved: ResolvedHttpRequest }
+      | { readonly failure: string; readonly cancelled: boolean } =
+      await this.prepareConnection(request);
+    if ('failure' in prepared) {
       return {
         kind: 'failure',
-        id: resolved.id,
-        message: $localize`:Shown when a request is not sent because its collection's certificate files were not allowed:Not sent: the collection's certificate files weren't allowed.`,
-        cancelled: false,
+        id: request.id,
+        message: prepared.failure,
+        cancelled: prepared.cancelled,
         durationMs: 0,
       };
     }
-    return this.attemptUnlocking(resolved, at);
-  }
-
-  /**
-   * Asks, as a send does, whether what a request's collection asks of this machine is allowed — its
-   * certificate files, a proxy of its own, requests that skip the certificate check — before an event
-   * stream or a WebSocket is opened from it.
-   * @param request The request.
-   * @returns Returns a promise resolving true when it may be opened.
-   */
-  public mayConnect(request: ApiRequest): Promise<boolean> {
-    return this.allowCollection(request);
+    return this.attemptUnlocking(prepared.resolved, at);
   }
 
   /**
@@ -1632,7 +2502,7 @@ export class ApiWorkspace {
    * @returns Returns its scheme, host and port, or the whole address when it doesn't parse.
    */
   private serverOf(request: ApiRequest): string {
-    const address: string = this.substitute(request.url).trim();
+    const address: string = this.substitute(request.url, request).trim();
     try {
       const url: URL = new URL(address);
       return `${url.protocol}//${url.hostname}:${effectivePort(url)}`;
@@ -1653,6 +2523,7 @@ export class ApiWorkspace {
     }
     this.carryAllowed(this.allowedUnverified(), from, to, MAX_ALLOWED_UNVERIFIED);
     this.carryAllowed(this.allowedProxies(), from, to, MAX_ALLOWED_PROXIES);
+    this.carryAllowed(this.allowedSecretHosts(), from, to, MAX_ALLOWED_SECRET_HOSTS);
   }
 
   /**
@@ -1746,6 +2617,8 @@ export class ApiWorkspace {
    * @param id The identifier of the request to abort.
    */
   public cancel(id: string): void {
+    // A send still asking its questions or reading its .env never goes out.
+    this.preparing.delete(id);
     this.http.cancel(id);
   }
 
@@ -1771,27 +2644,28 @@ export class ApiWorkspace {
 
   /**
    * Folds an auth scheme into the outgoing headers or query.
-   * @param auth The scheme to apply.
-   * @param headers The headers being built, mutated in place.
-   * @param query The query pairs being built, mutated in place.
+   * @param auth The scheme to apply; never `inherit`, which the caller has already followed up.
+   * @param into The headers and query pairs being built, mutated in place.
+   * @param sub Substitutes the references in one of the scheme's values.
    */
   private applyAuth(
     auth: HttpAuth,
-    headers: Record<string, string>,
-    query: [string, string][],
+    into: { readonly headers: Record<string, string>; readonly query: [string, string][] },
+    sub: (text: string) => string,
   ): void {
+    const { headers, query } = into;
     switch (auth.kind) {
       case 'bearer':
-        headers['Authorization'] = `Bearer ${this.substitute(auth.token)}`;
+        headers['Authorization'] = `Bearer ${sub(auth.token)}`;
         break;
       case 'basic': {
-        const pair: string = `${this.substitute(auth.username)}:${this.substitute(auth.password)}`;
+        const pair: string = `${sub(auth.username)}:${sub(auth.password)}`;
         headers['Authorization'] = `Basic ${btoa(pair)}`;
         break;
       }
       case 'api-key': {
-        const key: string = this.substitute(auth.key);
-        const value: string = this.substitute(auth.value);
+        const key: string = sub(auth.key);
+        const value: string = sub(auth.value);
         if (key === '') {
           break;
         }
@@ -1803,6 +2677,7 @@ export class ApiWorkspace {
         break;
       }
       case 'none':
+      case 'inherit':
         break;
     }
   }
@@ -1831,10 +2706,16 @@ export class ApiWorkspace {
    * set one explicitly — an explicit header always wins, because overriding it is a legitimate thing
    * to be testing.
    * @param body The body to build.
-   * @param headers The headers being built, mutated in place.
+   * @param into The headers being built, mutated in place, and the boundary a multipart body uses.
+   * @param sub Substitutes the references in a piece of the body.
    * @returns Returns the body text, or null when the request carries no body.
    */
-  private buildBody(body: HttpBody, headers: Record<string, string>): string | null {
+  private buildBody(
+    body: HttpBody,
+    into: { readonly headers: Record<string, string>; readonly boundary: string },
+    sub: (text: string) => string,
+  ): string | null {
+    const headers: Record<string, string> = into.headers;
     const has: boolean = Object.keys(headers).some(
       (name: string): boolean => name.toLowerCase() === 'content-type',
     );
@@ -1849,34 +2730,32 @@ export class ApiWorkspace {
         return null;
       case 'json':
         setType('application/json');
-        return this.substitute(body.text);
+        return sub(body.text);
       case 'xml':
         setType('application/xml');
-        return this.substitute(body.text);
+        return sub(body.text);
       case 'text':
         setType('text/plain');
-        return this.substitute(body.text);
+        return sub(body.text);
       case 'urlencoded':
         setType('application/x-www-form-urlencoded');
         return this.live(body.fields)
           .map(
             (field: HttpField): string =>
-              `${encodeURIComponent(this.substitute(field.name))}=${encodeURIComponent(
-                this.substitute(field.value),
-              )}`,
+              `${encodeURIComponent(sub(field.name))}=${encodeURIComponent(sub(field.value))}`,
           )
           .join('&');
       case 'form': {
         // Multipart is assembled here rather than with FormData because the body crosses IPC as text.
         // Text fields only: file parts need a byte channel, which the spike does not have.
-        const boundary: string = `----StudioFormBoundary${newId().replace(/-/g, '')}`;
+        const boundary: string = `----StudioFormBoundary${into.boundary.replace(/-/g, '')}`;
         setType(`multipart/form-data; boundary=${boundary}`);
         const parts: string = this.live(body.fields)
           .map(
             (field: HttpField): string =>
-              `--${boundary}\r\nContent-Disposition: form-data; name="${this.substitute(
+              `--${boundary}\r\nContent-Disposition: form-data; name="${sub(
                 field.name,
-              )}"\r\n\r\n${this.substitute(field.value)}\r\n`,
+              )}"\r\n\r\n${sub(field.value)}\r\n`,
           )
           .join('');
         return `${parts}--${boundary}--\r\n`;
@@ -1888,26 +2767,28 @@ export class ApiWorkspace {
    * Builds a GraphQL request's body, setting a JSON content type when the user has not set one.
    * @param request The request.
    * @param headers The headers being built, mutated in place.
+   * @param sub Substitutes one text, as the rest of the request is substituted.
    * @returns Returns the body text.
    */
-  private buildGraphqlBody(request: ApiRequest, headers: Record<string, string>): string {
+  private buildGraphqlBody(
+    request: ApiRequest,
+    headers: Record<string, string>,
+    sub: (text: string) => string,
+  ): string {
     if (
       !Object.keys(headers).some((name: string): boolean => name.toLowerCase() === 'content-type')
     ) {
       headers['Content-Type'] = 'application/json';
     }
-    return graphqlBody(
-      request.graphql ?? { query: '', variables: '', operationName: '' },
-      (text: string): string => this.substitute(text),
-    );
+    return graphqlBody(request.graphql ?? EMPTY_OPERATION, sub);
   }
 
   /**
-   * Builds the history entry for a send, leaving out what the request's auth put on the wire: its
-   * header, and an API key's query value in the address. Those are the credentials, and an entry is
-   * shown in the History panel, kept across launches, and opened as a request that may be saved to a
-   * file; none of them is a place for a token. The entry carries the request's auth as written
-   * instead, so Open as Sent can put it back.
+   * Builds the history entry for a send, leaving out what the request's auth put on the wire — its
+   * own or what it inherits: its header, and an API key's query value in the address. Those are the
+   * credentials, and an entry is shown in the History panel, kept across launches, and opened as a
+   * request that may be saved to a file; none of them is a place for a token. The entry carries the
+   * request's auth as written instead, so Open as Sent can put it back.
    * @param request The request as saved.
    * @param resolved The request as sent.
    * @param at When the send began, in epoch milliseconds.
@@ -1922,7 +2803,13 @@ export class ApiWorkspace {
   ): ApiHistoryEntry {
     const authHeaders: Record<string, string> = {};
     const authQuery: [string, string][] = [];
-    this.applyAuth(request.auth, authHeaders, authQuery);
+    // Only the names matter here, and they're the ones the send used.
+    this.applyAuth(
+      this.effectiveAuth(request).auth,
+      { headers: authHeaders, query: authQuery },
+      (text: string): string => this.substitute(text, request),
+    );
+
     const dropped: ReadonlySet<string> = new Set<string>(
       Object.keys(authHeaders).map((name: string): string => name.toLowerCase()),
     );

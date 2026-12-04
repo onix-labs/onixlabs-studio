@@ -61,6 +61,50 @@
   overflow-wrap: anywhere;
 }
 
+// A reference in the preview, shown as its value: underlined so it reads as something to hover for
+// where the value came from.
+.request__variable {
+  color: var(--body-foreground-color);
+  text-decoration: underline dotted;
+  cursor: help;
+}
+
+// A reference with no value, and the warning that lists them: the colour of a warning, so a missing
+// variable is seen before the send rather than after it fails.
+.request__variable--missing,
+.request__undefined,
+.request__use--missing {
+  color: var(--warning-color);
+}
+
+.request__undefined {
+  display: flex;
+  gap: 0.3rem;
+  align-items: center;
+  margin: 0;
+  font-size: 0.75rem;
+}
+
+.request__heading {
+  margin: 0.25rem 0 0;
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+// The references a request makes, one to a line, each saying its value and where it came from.
+.request__uses {
+  margin: 0;
+  padding: 0;
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 0.75rem;
+  list-style: none;
+
+  > li {
+    padding: 0.1rem 0;
+    overflow-wrap: anywhere;
+  }
+}
+
 // The active section's content: fills the request half and scrolls when a grid outgrows it.
 .request__body {
   display: flex;

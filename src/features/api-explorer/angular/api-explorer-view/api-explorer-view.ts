@@ -53,6 +53,10 @@ import { UnsavedDocument } from '@shared/angular/services/unsaved-work/unsaved-w
 import { UnsavedWorkRegistry } from '@shared/angular/services/unsaved-work/unsaved-work-registry';
 import { ApiEnvironment, ApiFolder, ApiRequest } from '@shared/api/api-client-types';
 import { ApiAgentCapabilities } from '../api-agent-capabilities/api-agent-capabilities';
+import { ApiScopeDialogs } from '../api-scope-dialogs/api-scope-dialogs';
+import { ApiScopeEditor } from '../api-scope-editor/api-scope-editor';
+import { ApiVariablePrompts } from '../api-variable-prompts/api-variable-prompts';
+
 import { API_EXPLORER_DOCK_BLUEPRINT } from '../api-explorer-dock-blueprint';
 import {
   ApiExplorerCommandHandler,
@@ -103,6 +107,10 @@ export const API_EXPLORER_TAB_SCOPE: TabScopedProviders = tabScopedProviders(():
   ApiTreeState,
   // The TLS dialogs: a collection's certificates, and the passphrase a send finds missing.
   ApiTls,
+  // The variable dialogs: a folder's variables, headers and auth, the globals, Set as Variable, and
+  // the questions a request's `{{?Question}}` asks at send time.
+  ApiScopeEditor,
+  ApiVariablePrompts,
   ApiRequestOpener,
   // Imports from other tools' files, and a collection's export to them (#1671).
   ApiImports,
@@ -160,6 +168,7 @@ export const API_EXPLORER_TAB_SCOPE: TabScopedProviders = tabScopedProviders(():
     Dropdown,
     TextField,
     ApiTlsDialogs,
+    ApiScopeDialogs,
     ApiImportDialogs,
     ApiConversionDialogs,
   ],

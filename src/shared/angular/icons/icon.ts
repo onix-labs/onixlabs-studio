@@ -1878,6 +1878,22 @@ export class Icon {
   public static readonly API_ENVIRONMENT: Icon = new Icon('ph-duotone ph-stack');
 
   /**
+   * Gets the icon of an API variable: Set as Variable, and a collection's or folder's variables,
+   * headers and auth.
+   */
+  public static readonly API_VARIABLE: Icon = new Icon('ph-duotone ph-brackets-curly');
+
+  /**
+   * Gets the icon of the button that shows what was typed into a password field.
+   */
+  public static readonly PASSWORD_SHOW: Icon = new Icon('ph ph-eye');
+
+  /**
+   * Gets the icon of the button that masks what was typed into a password field again.
+   */
+  public static readonly PASSWORD_HIDE: Icon = new Icon('ph ph-eye-slash');
+
+  /**
    * Gets the icon of the API send history.
    */
   public static readonly API_HISTORY: Icon = new Icon('ph-duotone ph-clock-counter-clockwise');

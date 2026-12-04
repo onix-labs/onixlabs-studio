@@ -1,4 +1,5 @@
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { lstat, mkdir, open, readFile, rm, writeFile, type FileHandle } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type {
   IpcMainEvent,
@@ -28,13 +29,16 @@ import {
   HttpFailure,
   HttpOutcome,
   HttpResponse,
+  isApiDocumentName,
   MAX_REDIRECT_LIMIT,
   MIN_REDIRECT_LIMIT,
   ResolvedHttpRequest,
 } from '@shared/api/api-client-types';
+import { ApiDotenv, DOTENV_FILE_NAME, MAX_DOTENV_BYTES, parseDotenv } from '@shared/api/api-dotenv';
 import { isProxyCredentialKey } from '@shared/api/api-proxy';
 import { isAbsoluteFilePath } from '@shared/api/api-tls';
 import { ContributionContext, MainContribution } from '../main-contribution';
+import { isSessionDocument } from '../../session-documents';
 import { ApiPassphrases, SecretFile, SecretStorage } from './api-client-passphrases';
 import { systemLookup } from './api-client-proxy';
 import { PassphraseNeededError, readCertificateFile } from './api-client-tls';
@@ -88,6 +92,63 @@ const MAX_STATUS_PATHS: number = 200;
  */
 function isSecretPath(value: unknown): value is string {
   return typeof value === 'string' && value.length <= MAX_PATH_LENGTH && isAbsoluteFilePath(value);
+}
+
+/**
+ * What is reported of a document with no `.env` file beside it, or one that can't be read.
+ */
+const NO_DOTENV: ApiDotenv = { found: false, entries: {} };
+
+/**
+ * How the `.env` file is opened: read-only, never through a symbolic link (where the platform can say
+ * so), and without waiting on a FIFO that has no writer.
+ */
+const DOTENV_OPEN_FLAGS: number =
+  constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
+
+/**
+ * Reads the `.env` file beside an API document. Only a file of that name in the document's own
+ * folder, only an ordinary file and never a link to one, and only up to {@link MAX_DOTENV_BYTES}: the
+ * path comes from the renderer, so it decides which document, never which file. A link is refused
+ * because a repository can commit `.env` as a link to `~/.aws/credentials`; it is checked before the
+ * file is opened, and the open itself refuses one where the platform allows, so the link cannot be
+ * swapped in between.
+ * @param documentPath The API document's absolute path.
+ * @param withValues Whether the values are wanted, or the names alone.
+ * @returns Returns a promise resolving what the file holds, or that there is none.
+ */
+export async function readDotenv(documentPath: string, withValues: boolean): Promise<ApiDotenv> {
+  let handle: FileHandle | undefined;
+  try {
+    const file: string = join(dirname(documentPath), DOTENV_FILE_NAME);
+    if ((await lstat(file)).isSymbolicLink()) {
+      return NO_DOTENV;
+    }
+    handle = await open(file, DOTENV_OPEN_FLAGS);
+    const stats: { isFile(): boolean; size: number } = await handle.stat();
+    if (!stats.isFile() || stats.size > MAX_DOTENV_BYTES) {
+      return NO_DOTENV;
+    }
+    const buffer: Buffer = Buffer.alloc(stats.size);
+    const { bytesRead } = await handle.read(buffer, 0, stats.size, 0);
+    const entries: ReadonlyMap<string, string> = parseDotenv(
+      buffer.subarray(0, bytesRead).toString('utf8'),
+    );
+    return {
+      found: true,
+      entries: Object.fromEntries(
+        [...entries].map(([name, value]: [string, string]): [string, string] => [
+          name,
+          withValues ? value : '',
+        ]),
+      ),
+    };
+  } catch {
+    // No file, or one that can't be opened: either way there is nothing to substitute from.
+    return NO_DOTENV;
+  } finally {
+    await handle?.close();
+  }
 }
 
 /**
@@ -530,6 +591,26 @@ export class ApiClientContribution implements MainContribution {
       },
     );
 
+    context.handle(
+      ApiClientChannel.Dotenv,
+      async (_event: IpcMainInvokeEvent, ...args: unknown[]): Promise<ApiDotenv> => {
+        const [path, withValues]: unknown[] = args;
+        // Only beside a document the main process itself read or wrote this session: the renderer
+        // naming a path is not enough to have the .env beside it read.
+        if (!isSecretPath(path) || !isApiDocumentName(path) || !isSessionDocument(path)) {
+          throw new Error('Not an API document opened this session');
+        }
+        const dotenv: ApiDotenv = await readDotenv(path, withValues === true);
+        // Where it was looked for and how many names it has; never a value.
+        context.log.info('Read a .env file', {
+          path,
+          found: dotenv.found,
+          names: Object.keys(dotenv.entries).length,
+        });
+        return dotenv;
+      },
+    );
+
     // The renderer sends nothing: the file is the one the user picks in main's own dialog, so a
     // renderer can't name a path for main to read.
     context.handle(
@@ -853,6 +934,8 @@ export class ApiClientContribution implements MainContribution {
       ...(request.tls === undefined ? {} : { tls: request.tls }),
       // Only a plain `false` turns HTTP/2 off: anything else the renderer sent leaves it allowed.
       allowHttp2: request.allowHttp2 !== false,
+      // Only a plain `true` holds a redirect to another origin back.
+      ...(request.sameOriginRedirects === true ? { sameOriginRedirects: true } : {}),
       proxy: request.proxy ?? { mode: 'none', address: '', bypass: '' },
       signal,
     };
@@ -887,6 +970,7 @@ export class ApiClientContribution implements MainContribution {
       timings: { firstByteMs: response.firstByteMs, totalMs },
       ...(response.unverified ? { unverified: true } : {}),
       protocol: response.protocol,
+      ...(response.heldRedirect === undefined ? {} : { heldRedirect: response.heldRedirect }),
     };
   }
 

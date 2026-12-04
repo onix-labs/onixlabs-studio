@@ -42,6 +42,15 @@
 
 @if (editor.editing(); as environment) {
   <div class="environment">
+    <app-setting-row [label]="text.base" [description]="text.baseDescription">
+      <app-dropdown
+        data-testid="environment-base"
+        [ariaLabel]="text.base"
+        [options]="baseOptions()"
+        [value]="environment.baseId ?? ''"
+        (valueChange)="chooseBase($event)"
+      />
+    </app-setting-row>
     <app-property-grid
       class="environment__variables"
       [rows]="environment.variables"
@@ -58,6 +67,11 @@
       Reference these in any request as <code>{{ variableSyntax }}</code>. An unknown variable is
       left as written rather than blanked, so a missing value is visible in the URL bar before you
       send.
+    </p>
+    <p class="environment__hint" i18n="Explains which API variables win over which">
+      When two places define the same variable, the nearer one wins: what the agent set this
+      session, then the request's own, its folders', the environment's (then the one it builds on),
+      the collection's, and last the global variables.
     </p>
   </div>
 } @else if (workspace.environments().length === 0) {

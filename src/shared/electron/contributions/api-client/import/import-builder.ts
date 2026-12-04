@@ -516,6 +516,7 @@ function authTexts(auth: HttpAuth): readonly string[] {
     case 'api-key':
       return [auth.key, auth.value];
     case 'none':
+    case 'inherit':
       return [];
   }
 }

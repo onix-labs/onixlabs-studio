@@ -52,6 +52,8 @@ function authOf(auth: HttpAuth): string {
   switch (auth.kind) {
     case 'none':
       return 'none';
+    case 'inherit':
+      return 'inherit';
     case 'bearer':
       return `bearer ${auth.token}`;
     case 'basic':

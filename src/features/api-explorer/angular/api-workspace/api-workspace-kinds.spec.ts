@@ -1,7 +1,10 @@
 import { TestBed } from '@angular/core/testing';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { FileSystem } from '@shared/angular/services/file-system/file-system';
 import { Settings } from '@shared/angular/services/settings/settings';
+import type { ApiDotenv } from '@shared/api/api-dotenv';
 import {
+  ApiDocument,
   ApiFolder,
   ApiHistoryEntry,
   ApiRequest,
@@ -9,6 +12,7 @@ import {
   ResolvedHttpRequest,
 } from '@shared/api/api-client-types';
 import { ApiHttp } from '../api-http/api-http';
+import { ApiVariablePrompts } from '../api-variable-prompts/api-variable-prompts';
 import { ApiWorkspace, newField } from './api-workspace';
 
 /**
@@ -47,18 +51,50 @@ class FakeHttp {
   public cancel(): void {
     // Nothing is in flight in the fake.
   }
+
+  /**
+   * Holds the `.env` file's values, or null for no file.
+   */
+  public dotenvEntries: Record<string, string> | null = null;
+
+  /**
+   * Reads the `.env` file.
+   * @returns Returns what it holds.
+   */
+  public dotenv(): Promise<ApiDotenv> {
+    return Promise.resolve({
+      found: this.dotenvEntries !== null,
+      entries: this.dotenvEntries ?? {},
+    });
+  }
 }
 
 describe('ApiWorkspace request kinds (#1673)', () => {
   let workspace: ApiWorkspace;
   let http: FakeHttp;
   let collection: ApiFolder;
+  let asked: string[];
+  let allow: boolean;
 
   beforeEach(() => {
     globalThis.localStorage?.clear();
     http = new FakeHttp();
+    asked = [];
+    allow = true;
     TestBed.configureTestingModule({
-      providers: [ApiWorkspace, { provide: ApiHttp, useValue: http }],
+      providers: [
+        ApiWorkspace,
+        { provide: ApiHttp, useValue: http },
+        {
+          provide: FileSystem,
+          useValue: {
+            confirmDestructive: (question: { readonly message: string }): Promise<boolean> => {
+              asked.push(question.message);
+              return Promise.resolve(allow);
+            },
+          },
+        },
+      ],
     });
     TestBed.inject(Settings).set('apiExplorer.sampleContent', false);
     workspace = TestBed.inject(ApiWorkspace);
@@ -190,5 +226,137 @@ describe('ApiWorkspace request kinds (#1673)', () => {
       .requests.find((request: ApiRequest): boolean => request.kind === 'websocket')!;
 
     expect(saved.messages).toEqual([{ id: 'm', name: 'Hi', format: 'json', text: '{}' }]);
+  });
+  describe('with variable scopes, .env and prompts (#1709)', () => {
+    /**
+     * Opens a document from a file, whose requests may have been written by anyone.
+     * @returns Returns the collection.
+     */
+    function fromFile(): ApiFolder {
+      const document: ApiDocument = {
+        kind: 'onixlabs.studio.api',
+        version: 2,
+        folders: [],
+        requests: [],
+        environments: [],
+        activeEnvironmentId: null,
+      };
+      workspace.load(document, '/work/shop.api.json');
+      return workspace.addCollection('Shop');
+    }
+
+    it('resolve_givesAGraphqlRequestTheAuthAndHeadersItInherits', () => {
+      workspace.setFolderAuth(collection.id, { kind: 'bearer', token: 't0k' });
+      workspace.setFolderHeaders(collection.id, [newField('X-Tenant', 'shop')]);
+      const request: ApiRequest = workspace.addRequest(collection.id, {
+        kind: 'graphql',
+        url: 'https://api.test/graphql',
+        auth: { kind: 'inherit' },
+        graphql: { query: '{ a }', variables: '', operationName: '' },
+      });
+
+      expect(workspace.resolve(request).headers).toMatchObject({
+        Authorization: 'Bearer t0k',
+        'X-Tenant': 'shop',
+      });
+    });
+
+    it('send_asksBeforeAGraphqlOperationCarriesADotenvValue_andKeepsItAsWrittenInTheHistory', async () => {
+      http.dotenvEntries = { KEY: 'file-secret' };
+      const shop: ApiFolder = fromFile();
+      const request: ApiRequest = workspace.addRequest(shop.id, {
+        kind: 'graphql',
+        url: 'https://api.test/graphql',
+        graphql: { query: '{ a }', variables: '{"key":"{{process.env.KEY}}"}', operationName: '' },
+      });
+
+      await workspace.send(request.id);
+
+      expect(asked.length).toBe(1);
+      expect(http.sent[0].body).toContain('file-secret');
+      expect(http.sent[0].sameOriginRedirects).toBe(true);
+      expect(workspace.history()[0].sent?.body).toContain('{{process.env.KEY}}');
+      expect(JSON.stringify(workspace.history()[0])).not.toContain('file-secret');
+    });
+
+    it('onlyTheUserMaySend_aGraphqlOperationThatReadsTheDotenvOrAsks', () => {
+      const reads: ApiRequest = workspace.addRequest(collection.id, {
+        kind: 'graphql',
+        graphql: { query: '{ a(k: "{{process.env.K}}") }', variables: '', operationName: '' },
+      });
+      const asks: ApiRequest = workspace.addRequest(collection.id, {
+        kind: 'graphql',
+        graphql: { query: '{ a }', variables: '{"c":"{{?Code}}"}', operationName: '' },
+      });
+
+      expect(workspace.onlyTheUserMaySend(reads)).toBe(true);
+      expect(workspace.onlyTheUserMaySend(asks)).toBe(true);
+    });
+
+    it('prepareConnection_asksItsQuestions_andCarriesTheAnswers', async () => {
+      vi.spyOn(TestBed.inject(ApiVariablePrompts), 'ask').mockResolvedValue(
+        new Map<string, string>([['Room', 'lobby']]),
+      );
+      const request: ApiRequest = workspace.addRequest(collection.id, {
+        kind: 'websocket',
+        url: 'wss://{{host}}/chat/{{?Room}}',
+      });
+
+      const prepared: Awaited<ReturnType<ApiWorkspace['prepareConnection']>> =
+        await workspace.prepareConnection(request);
+
+      expect('resolved' in prepared && prepared.resolved.url).toBe('wss://api.test/chat/lobby');
+      expect('resolved' in prepared && prepared.resolved.id).not.toBe(request.id);
+    });
+
+    it('prepareConnection_isRefused_whenItsQuestionsAreCancelled', async () => {
+      vi.spyOn(TestBed.inject(ApiVariablePrompts), 'ask').mockResolvedValue(null);
+      const request: ApiRequest = workspace.addRequest(collection.id, {
+        kind: 'sse',
+        url: 'https://api.test/{{?Feed}}',
+      });
+
+      expect(await workspace.prepareConnection(request)).toMatchObject({ cancelled: true });
+    });
+
+    it('prepareConnection_asksBeforeADotenvValueGoes_andHoldsRedirectsToItsOrigin', async () => {
+      http.dotenvEntries = { TOKEN: 'file-token' };
+      const shop: ApiFolder = fromFile();
+      const request: ApiRequest = workspace.addRequest(shop.id, {
+        kind: 'sse',
+        url: 'https://api.test/events',
+        headers: [newField('Authorization', 'Bearer {{process.env.TOKEN}}')],
+      });
+
+      allow = false;
+      expect(await workspace.prepareConnection(request)).toMatchObject({ cancelled: false });
+      expect(asked.length).toBe(1);
+
+      allow = true;
+      const prepared: Awaited<ReturnType<ApiWorkspace['prepareConnection']>> =
+        await workspace.prepareConnection(request);
+      expect('resolved' in prepared && prepared.resolved.headers['Authorization']).toBe(
+        'Bearer file-token',
+      );
+      expect('resolved' in prepared && prepared.resolved.sameOriginRedirects).toBe(true);
+    });
+
+    it('fetch_anIntrospection_goesThroughTheSameApproval', async () => {
+      http.dotenvEntries = { TOKEN: 'file-token' };
+      const shop: ApiFolder = fromFile();
+      const request: ApiRequest = workspace.addRequest(shop.id, {
+        kind: 'graphql',
+        url: 'https://api.test/graphql',
+        auth: { kind: 'bearer', token: '{{process.env.TOKEN}}' },
+        graphql: { query: '{ __schema { types { name } } }', variables: '', operationName: '' },
+      });
+      allow = false;
+
+      const outcome: HttpOutcome = await workspace.fetch(request);
+
+      expect(outcome.kind).toBe('failure');
+      expect(asked.length).toBe(1);
+      expect(http.sent).toEqual([]);
+    });
   });
 });

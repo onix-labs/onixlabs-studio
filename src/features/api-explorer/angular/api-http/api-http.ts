@@ -9,6 +9,7 @@ import {
   ApiStreamUpdate,
 } from '@shared/api/api-client-streams';
 import { HttpFailure, HttpOutcome, ResolvedHttpRequest } from '@shared/api/api-client-types';
+import { ApiDotenv } from '@shared/api/api-dotenv';
 import type { ApiImportOutcome } from '@shared/api/api-import-types';
 
 /**
@@ -75,6 +76,27 @@ export class ApiHttp {
   public cancel(id: string): void {
     this.log.debug('api-explorer.http', 'Cancelling request', { id });
     this.bridge?.send(ApiClientChannel.Cancel, id);
+  }
+
+  /**
+   * Reads the `.env` file beside an API document, which only the main process can do.
+   * @param documentPath The document's absolute path.
+   * @param withValues Whether the values are wanted; the names alone otherwise, which is all that
+   * autocomplete and the undefined-variable warning need.
+   * @returns Returns a promise resolving what the file holds; outside Electron, or when the read
+   * fails, that there is no file.
+   */
+  public async dotenv(documentPath: string, withValues: boolean): Promise<ApiDotenv> {
+    const none: ApiDotenv = { found: false, entries: {} };
+    try {
+      return (
+        (await this.bridge?.invoke<ApiDotenv>(ApiClientChannel.Dotenv, documentPath, withValues)) ??
+        none
+      );
+    } catch (error: unknown) {
+      this.log.error('api-explorer.http', 'Could not read the .env file', error);
+      return none;
+    }
   }
 
   /**
