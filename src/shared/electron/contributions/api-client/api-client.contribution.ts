@@ -1,14 +1,23 @@
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import type { IpcMainEvent, IpcMainInvokeEvent } from 'electron';
+import type { IpcMainEvent, IpcMainInvokeEvent, WebContents } from 'electron';
 import {
   ApiClientChannel,
   ApiPassphraseKeeping,
   ApiPassphraseStatus,
 } from '@shared/api/api-client-channels';
 import {
+  ApiSocketMessage,
+  ApiSocketOpenOutcome,
+  ApiSocketUpdate,
+  ApiStreamUpdate,
+  isEventStream,
+  ServerSentEventParser,
+} from '@shared/api/api-client-streams';
+import {
   HttpFailure,
   HttpOutcome,
+  HttpResponse,
   MAX_REDIRECT_LIMIT,
   MIN_REDIRECT_LIMIT,
   ResolvedHttpRequest,
@@ -19,7 +28,15 @@ import { ContributionContext, MainContribution } from '../main-contribution';
 import { ApiPassphrases, SecretFile, SecretStorage } from './api-client-passphrases';
 import { systemLookup } from './api-client-proxy';
 import { PassphraseNeededError, readCertificateFile } from './api-client-tls';
-import { ApiTransport, createApiTransport, TransportResponse } from './api-client-transport';
+import {
+  ApiTransport,
+  createApiTransport,
+  TransportHead,
+  TransportRequest,
+  TransportResponse,
+  UpgradedConnection,
+} from './api-client-transport';
+import { acceptFor, WebSocketSession, webSocketKey } from './api-client-websocket';
 
 /**
  * The file in the profile the encrypted passphrases are kept in.
@@ -128,6 +145,56 @@ const MAX_BODY_BYTES: number = 32 * 1024 * 1024;
 const BODYLESS_METHODS: ReadonlySet<string> = new Set<string>(['GET', 'HEAD']);
 
 /**
+ * The scheme a WebSocket's opening handshake goes by, by the scheme of its address: it is an HTTP
+ * request, so the transport's certificate checks and proxies apply to it unchanged.
+ */
+const SOCKET_SCHEMES: Readonly<Record<string, string>> = { 'ws:': 'http:', 'wss:': 'https:' };
+
+/**
+ * The headers of an opening handshake that are the engine's to set: one the user typed would break
+ * the handshake or claim an extension the engine doesn't speak.
+ */
+const HANDSHAKE_HEADERS: ReadonlySet<string> = new Set<string>([
+  'connection',
+  'upgrade',
+  'sec-websocket-key',
+  'sec-websocket-version',
+  'sec-websocket-extensions',
+]);
+
+/**
+ * Leaves out the headers the engine sets for an opening handshake.
+ * @param headers The request's headers.
+ * @returns Returns the rest.
+ */
+export function withoutHandshakeHeaders(
+  headers: Readonly<Record<string, string>>,
+): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(headers).filter(
+      ([name]: [string, string]): boolean => !HANDSHAKE_HEADERS.has(name.toLowerCase()),
+    ),
+  );
+}
+
+/**
+ * Determines whether a value the renderer sent is a WebSocket message no larger than a limit.
+ * @param value The value.
+ * @param limit The most bytes it may carry.
+ * @returns Returns true when it is one.
+ */
+export function isSocketMessage(value: unknown, limit: number): value is ApiSocketMessage {
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  const { type, data } = value as Record<string, unknown>;
+  if (type === 'text') {
+    return typeof data === 'string' && data.length <= limit;
+  }
+  return type === 'binary' && data instanceof Uint8Array && data.byteLength <= limit;
+}
+
+/**
  * The API Explorer's main-process half: it performs one resolved request and reports the outcome.
  *
  * It runs here rather than in the renderer because the renderer is a browser context — CORS would
@@ -151,6 +218,11 @@ export class ApiClientContribution implements MainContribution {
    * belongs to. A request is in flight at most once at a time, so its id is a sufficient key.
    */
   private readonly inFlight: Map<string, AbortController> = new Map<string, AbortController>();
+
+  /**
+   * The open WebSockets, keyed by the id the renderer opened them under.
+   */
+  private readonly sockets: Map<string, WebSocketSession> = new Map<string, WebSocketSession>();
 
   /**
    * Holds the passphrases of client certificates' keys and PFX files.
@@ -215,6 +287,44 @@ export class ApiClientContribution implements MainContribution {
       const id: string = args[0] as string;
       this.inFlight.get(id)?.abort();
       context.log.info('Cancelled request', { id });
+    });
+
+    context.handle(
+      ApiClientChannel.Stream,
+      (event: IpcMainInvokeEvent, ...args: unknown[]): Promise<HttpOutcome> =>
+        this.stream(args[0] as ResolvedHttpRequest, event.sender, context),
+    );
+
+    context.handle(
+      ApiClientChannel.SocketOpen,
+      (event: IpcMainInvokeEvent, ...args: unknown[]): Promise<ApiSocketOpenOutcome> =>
+        this.openSocket(args[0] as ResolvedHttpRequest, event.sender, context),
+    );
+
+    context.handle(
+      ApiClientChannel.SocketSend,
+      (_event: IpcMainInvokeEvent, ...args: unknown[]): void => {
+        const [id, message]: unknown[] = args;
+        const session: WebSocketSession | undefined =
+          typeof id === 'string' ? this.sockets.get(id) : undefined;
+        if (session === undefined) {
+          throw new Error('That WebSocket is not open');
+        }
+        if (!isSocketMessage(message, MAX_BODY_BYTES)) {
+          throw new Error('Not a WebSocket message');
+        }
+        session.send(message);
+      },
+    );
+
+    context.on(ApiClientChannel.SocketClose, (_event: IpcMainEvent, ...args: unknown[]): void => {
+      const id: unknown = args[0];
+      if (typeof id !== 'string') {
+        return;
+      }
+      // Still opening: abandon the handshake. Open: close it properly.
+      this.inFlight.get(id)?.abort();
+      this.sockets.get(id)?.close();
     });
 
     context.handle(
@@ -314,6 +424,312 @@ export class ApiClientContribution implements MainContribution {
       controller.abort();
     }
     this.inFlight.clear();
+    for (const session of this.sockets.values()) {
+      session.destroy();
+    }
+    this.sockets.clear();
+  }
+
+  /**
+   * Performs one request as a server-sent event stream: when the answer is an event stream, its head
+   * and then each event are pushed to the window that asked, as they arrive, until the server ends it,
+   * the user stops it, or it reaches the size limit. Any other answer is read and returned as a send's
+   * would be, so a 404 or an error page is shown as itself.
+   *
+   * The request's timeout covers the wait for the answer to start: an event stream is meant to stay
+   * open, and one cut off after so many seconds would be no use. Nothing reconnects: a stream that ends
+   * is reported as ended, and the user sends again.
+   * @param request The resolved request.
+   * @param sender The window that asked, which the stream's updates go to.
+   * @param context The contribution context, for logging.
+   * @returns Returns a promise resolving the outcome when the stream ends; it never rejects.
+   */
+  private async stream(
+    request: ResolvedHttpRequest,
+    sender: WebContents,
+    context: ContributionContext,
+  ): Promise<HttpOutcome> {
+    const controller: AbortController = new AbortController();
+    this.inFlight.set(request.id, controller);
+    const timeout: ReturnType<typeof setTimeout> | undefined =
+      request.timeoutMs > 0
+        ? setTimeout((): void => {
+            controller.abort(new Error(`Timed out after ${request.timeoutMs}ms`));
+          }, request.timeoutMs)
+        : undefined;
+    // Stopping an event stream is how it is meant to end, not a failure: the events stay shown.
+    let streamed: number = 0;
+    let streaming: boolean = false;
+    const started: number = performance.now();
+    const push: (update: ApiStreamUpdate) => void = (update: ApiStreamUpdate): void => {
+      if (!sender.isDestroyed()) {
+        sender.send(ApiClientChannel.StreamUpdate, request.id, update);
+      }
+    };
+    const onGone: () => void = (): void => {
+      controller.abort();
+    };
+    sender.once('destroyed', onGone);
+    try {
+      context.log.info('Opening event stream', { method: request.method, url: request.url });
+      const response: TransportResponse = await this.transport({
+        ...this.transportRequest(request, controller.signal),
+        stream: (head: TransportHead): ((chunk: Uint8Array) => void) | null => {
+          streaming = isEventStream(head.headers['content-type']);
+          push({ kind: 'head', ...head, streaming });
+          if (!streaming) {
+            return null;
+          }
+          clearTimeout(timeout);
+          const parser: ServerSentEventParser = new ServerSentEventParser();
+          const decoder: TextDecoder = new TextDecoder();
+          return (chunk: Uint8Array): void => {
+            streamed += chunk.byteLength;
+            for (const event of parser.push(decoder.decode(chunk, { stream: true }))) {
+              push({ kind: 'event', event, at: Date.now() });
+            }
+          };
+        },
+      });
+      return this.toResponse(request, response, performance.now() - started, streamed);
+    } catch (error: unknown) {
+      const aborted: boolean = error instanceof Error && error.name === 'AbortError';
+      if (streaming && aborted) {
+        context.log.info('Event stream stopped', { url: request.url });
+        return {
+          kind: 'failure',
+          id: request.id,
+          message: 'Stopped',
+          cancelled: true,
+          durationMs: performance.now() - started,
+        };
+      }
+      return this.toFailure(request, error, performance.now() - started, context);
+    } finally {
+      clearTimeout(timeout);
+      sender.off('destroyed', onGone);
+      this.inFlight.delete(request.id);
+    }
+  }
+
+  /**
+   * Opens a WebSocket: the opening handshake goes as an HTTP/1.1 upgrade through the same transport
+   * as any request — the same certificate checks, client certificates and proxies — and once the
+   * server switches protocols, its messages and its closing are pushed to the window that asked. The
+   * socket is closed when that window goes, or when Studio quits.
+   * @param request The resolved request, its address `ws:` or `wss:`.
+   * @param sender The window that asked, which the socket's updates go to.
+   * @param context The contribution context, for logging.
+   * @returns Returns a promise resolving whether the socket opened; it never rejects.
+   */
+  private async openSocket(
+    request: ResolvedHttpRequest,
+    sender: WebContents,
+    context: ContributionContext,
+  ): Promise<ApiSocketOpenOutcome> {
+    const started: number = performance.now();
+    const failure: (message: string, cancelled?: boolean) => ApiSocketOpenOutcome = (
+      message: string,
+      cancelled: boolean = false,
+    ): ApiSocketOpenOutcome => ({
+      kind: 'failure',
+      id: request.id,
+      message,
+      cancelled,
+      durationMs: performance.now() - started,
+    });
+    let address: URL;
+    try {
+      address = new URL(request.url);
+    } catch {
+      return failure(`"${request.url}" isn't an address`);
+    }
+    const scheme: string | undefined = SOCKET_SCHEMES[address.protocol];
+    if (scheme === undefined) {
+      return failure('A WebSocket address starts with ws:// or wss://');
+    }
+    address.protocol = scheme;
+    const key: string = webSocketKey();
+    const controller: AbortController = new AbortController();
+    this.inFlight.set(request.id, controller);
+    const timeout: ReturnType<typeof setTimeout> | undefined =
+      request.timeoutMs > 0
+        ? setTimeout((): void => {
+            controller.abort(new Error(`Timed out after ${request.timeoutMs}ms`));
+          }, request.timeoutMs)
+        : undefined;
+    try {
+      context.log.info('Opening WebSocket', { url: request.url });
+      const response: TransportResponse = await this.transport({
+        ...this.transportRequest(
+          {
+            ...request,
+            method: 'GET',
+            url: address.href,
+            body: null,
+            followRedirects: false,
+            headers: {
+              ...withoutHandshakeHeaders(request.headers),
+              Connection: 'Upgrade',
+              Upgrade: 'websocket',
+              'Sec-WebSocket-Version': '13',
+              'Sec-WebSocket-Key': key,
+            },
+          },
+          controller.signal,
+        ),
+        upgrade: true,
+      });
+      const upgraded: UpgradedConnection | undefined = response.upgraded;
+      if (upgraded === undefined) {
+        return failure(
+          `The server answered ${response.status} ${response.statusText} instead of opening a WebSocket`.trimEnd(),
+        );
+      }
+      if (
+        response.status !== 101 ||
+        response.headers['upgrade']?.toLowerCase() !== 'websocket' ||
+        response.headers['sec-websocket-accept'] !== acceptFor(key)
+      ) {
+        upgraded.socket.destroy();
+        return failure("The server's answer didn't open a WebSocket properly");
+      }
+      if (sender.isDestroyed()) {
+        upgraded.socket.destroy();
+        return failure('The window closed', true);
+      }
+      this.adopt(request.id, upgraded, request.maxBodyBytes ?? MAX_BODY_BYTES, sender, context);
+      return {
+        kind: 'open',
+        id: request.id,
+        headers: response.headers,
+        protocol: response.headers['sec-websocket-protocol'] ?? '',
+        unverified: response.unverified,
+        durationMs: performance.now() - started,
+      };
+    } catch (error: unknown) {
+      const outcome: HttpFailure = this.toFailure(
+        request,
+        error,
+        performance.now() - started,
+        context,
+      );
+      return failure(outcome.message, outcome.cancelled);
+    } finally {
+      clearTimeout(timeout);
+      this.inFlight.delete(request.id);
+    }
+  }
+
+  /**
+   * Takes on an open WebSocket: its messages and its close go to the window that opened it, and it is
+   * closed when that window goes.
+   * @param id The socket's id.
+   * @param upgraded The connection the server handed over.
+   * @param maxMessageBytes The largest message read.
+   * @param sender The window that opened it.
+   * @param context The contribution context, for logging.
+   */
+  private adopt(
+    id: string,
+    upgraded: UpgradedConnection,
+    maxMessageBytes: number,
+    sender: WebContents,
+    context: ContributionContext,
+  ): void {
+    const push: (update: ApiSocketUpdate) => void = (update: ApiSocketUpdate): void => {
+      if (!sender.isDestroyed()) {
+        sender.send(ApiClientChannel.SocketUpdate, id, update);
+      }
+    };
+    const onGone: () => void = (): void => {
+      this.sockets.get(id)?.destroy();
+    };
+    const session: WebSocketSession = new WebSocketSession(
+      upgraded.socket,
+      upgraded.head,
+      maxMessageBytes,
+      {
+        message: (message: ApiSocketMessage): void => {
+          push({ kind: 'message', message, at: Date.now() });
+        },
+        closed: (code: number, reason: string, error?: string): void => {
+          this.sockets.delete(id);
+          sender.off('destroyed', onGone);
+          context.log.info('WebSocket closed', { id, code });
+          push({
+            kind: 'closed',
+            code,
+            reason,
+            ...(error === undefined ? {} : { error }),
+            at: Date.now(),
+          });
+        },
+      },
+    );
+    this.sockets.set(id, session);
+    sender.once('destroyed', onGone);
+    context.log.info('WebSocket open', { id });
+  }
+
+  /**
+   * Builds what the transport is given for a resolved request: its own settings, with the engine's
+   * defaults where it says nothing, and every value bounded.
+   * @param request The resolved request.
+   * @param signal Abandons it.
+   * @returns Returns the transport's request.
+   */
+  private transportRequest(request: ResolvedHttpRequest, signal: AbortSignal): TransportRequest {
+    return {
+      method: request.method,
+      url: request.url,
+      headers: { ...request.headers },
+      body: BODYLESS_METHODS.has(request.method) ? null : request.body,
+      followRedirects: request.followRedirects,
+      maxBodyBytes: request.maxBodyBytes ?? MAX_BODY_BYTES,
+      acceptSelfSigned: request.acceptSelfSigned ?? 'never',
+      ...(request.verifyTls === undefined ? {} : { verifyTls: request.verifyTls }),
+      ...(request.maxRedirects === undefined
+        ? {}
+        : { maxRedirects: redirectLimit(request.maxRedirects) }),
+      ...(request.tls === undefined ? {} : { tls: request.tls }),
+      // Only a plain `false` turns HTTP/2 off: anything else the renderer sent leaves it allowed.
+      allowHttp2: request.allowHttp2 !== false,
+      proxy: request.proxy ?? { mode: 'none', address: '', bypass: '' },
+      signal,
+    };
+  }
+
+  /**
+   * Describes what the transport read as a response outcome.
+   * @param request The request it answers.
+   * @param response What the transport read.
+   * @param totalMs How long it took, in milliseconds.
+   * @param streamed How many bytes went to a stream instead of the body, for an event stream.
+   * @returns Returns the outcome.
+   */
+  private toResponse(
+    request: ResolvedHttpRequest,
+    response: TransportResponse,
+    totalMs: number,
+    streamed: number = 0,
+  ): HttpResponse {
+    return {
+      kind: 'response',
+      id: request.id,
+      status: response.status,
+      statusText: response.statusText,
+      headers: response.headers,
+      body: new TextDecoder().decode(response.body),
+      sizeBytes: response.sizeBytes + streamed,
+      ...(response.wireBytes === undefined ? {} : { wireBytes: response.wireBytes }),
+      truncated: response.truncated,
+      finalUrl: response.finalUrl,
+      redirected: response.redirected,
+      timings: { firstByteMs: response.firstByteMs, totalMs },
+      ...(response.unverified ? { unverified: true } : {}),
+      protocol: response.protocol,
+    };
   }
 
   /**
@@ -344,42 +760,10 @@ export class ApiClientContribution implements MainContribution {
 
     try {
       context.log.info('Sending request', { method: request.method, url: request.url });
-      const response: TransportResponse = await this.transport({
-        method: request.method,
-        url: request.url,
-        headers: { ...request.headers },
-        body: BODYLESS_METHODS.has(request.method) ? null : request.body,
-        followRedirects: request.followRedirects,
-        maxBodyBytes: request.maxBodyBytes ?? MAX_BODY_BYTES,
-        acceptSelfSigned: request.acceptSelfSigned ?? 'never',
-        ...(request.verifyTls === undefined ? {} : { verifyTls: request.verifyTls }),
-        ...(request.maxRedirects === undefined
-          ? {}
-          : { maxRedirects: redirectLimit(request.maxRedirects) }),
-        ...(request.tls === undefined ? {} : { tls: request.tls }),
-        // Only a plain `false` turns HTTP/2 off: anything else the renderer sent leaves it allowed.
-        allowHttp2: request.allowHttp2 !== false,
-        proxy: request.proxy ?? { mode: 'none', address: '', bypass: '' },
-        signal: controller.signal,
-      });
-      const totalMs: number = performance.now() - started;
-
-      return {
-        kind: 'response',
-        id: request.id,
-        status: response.status,
-        statusText: response.statusText,
-        headers: response.headers,
-        body: new TextDecoder().decode(response.body),
-        sizeBytes: response.sizeBytes,
-        ...(response.wireBytes === undefined ? {} : { wireBytes: response.wireBytes }),
-        truncated: response.truncated,
-        finalUrl: response.finalUrl,
-        redirected: response.redirected,
-        timings: { firstByteMs: response.firstByteMs, totalMs },
-        ...(response.unverified ? { unverified: true } : {}),
-        protocol: response.protocol,
-      };
+      const response: TransportResponse = await this.transport(
+        this.transportRequest(request, controller.signal),
+      );
+      return this.toResponse(request, response, performance.now() - started);
     } catch (error: unknown) {
       return this.toFailure(request, error, performance.now() - started, context);
     } finally {

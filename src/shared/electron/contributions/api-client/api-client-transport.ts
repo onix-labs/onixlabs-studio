@@ -16,7 +16,7 @@ import {
 } from 'node:http2';
 import { request as httpsRequest } from 'node:https';
 import { isIP, type Socket } from 'node:net';
-import type { Readable } from 'node:stream';
+import type { Duplex, Readable } from 'node:stream';
 import type { ConnectionOptions, PeerCertificate, TLSSocket } from 'node:tls';
 import { checkServerIdentity, connect as tlsConnect } from 'node:tls';
 import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib';
@@ -162,6 +162,66 @@ export interface TransportRequest {
    * Gets the signal that abandons the request; its reason is what the send rejects with.
    */
   readonly signal: AbortSignal;
+
+  /**
+   * Gets whether the request asks to switch protocols, as a WebSocket's opening handshake does: it
+   * goes as HTTP/1.1 only, through a tunnel when there is an HTTP proxy, and is never redirected; a
+   * `101` answer hands back the connection ({@link TransportResponse.upgraded}) instead of a body.
+   */
+  readonly upgrade?: boolean;
+
+  /**
+   * Gets what is told of the response's head before its body is read, for a request whose body is
+   * shown as it arrives (server-sent events). It returns where the body goes, chunk by decoded chunk,
+   * or null to read it as usual. A streamed body still stops at {@link maxBodyBytes}, and the
+   * response then holds no body of its own.
+   */
+  readonly stream?: (head: TransportHead) => ((chunk: Uint8Array) => void) | null;
+}
+
+/**
+ * A response's head, as a stream is told of it before its body.
+ */
+export interface TransportHead {
+  /**
+   * Gets the HTTP status code.
+   */
+  readonly status: number;
+
+  /**
+   * Gets the HTTP status text.
+   */
+  readonly statusText: string;
+
+  /**
+   * Gets the response headers.
+   */
+  readonly headers: Readonly<Record<string, string>>;
+
+  /**
+   * Gets the protocol the answering hop spoke.
+   */
+  readonly protocol: string;
+
+  /**
+   * Gets whether any HTTPS hop went without checking the server's certificate.
+   */
+  readonly unverified: boolean;
+}
+
+/**
+ * The connection a `101 Switching Protocols` answer handed over, for the protocol it switched to.
+ */
+export interface UpgradedConnection {
+  /**
+   * Gets the connection, plain or TLS, now the new protocol's.
+   */
+  readonly socket: Duplex;
+
+  /**
+   * Gets what the server sent after its answer's head, already the new protocol's.
+   */
+  readonly head: Buffer;
 }
 
 /**
@@ -229,6 +289,12 @@ export interface TransportResponse {
    * Gets the protocol the answering hop spoke: `HTTP/2`, `HTTP/1.1` or `HTTP/1.0`.
    */
   readonly protocol: string;
+
+  /**
+   * Gets the connection a `101` answer to an {@link TransportRequest.upgrade} handed over, or
+   * undefined when the server didn't switch protocols (its answer and body are then the response's).
+   */
+  readonly upgraded?: UpgradedConnection;
 }
 
 /**
@@ -370,6 +436,12 @@ interface Hop {
    * Gets whether HTTP/2 is offered, for an HTTPS hop.
    */
   readonly http2: boolean;
+
+  /**
+   * Gets whether the hop asks to switch protocols, so a plain one through an HTTP proxy goes by a
+   * tunnel: a proxy that forwards requests can't be relied on to forward an upgraded connection.
+   */
+  readonly upgrade?: boolean;
 }
 
 /**
@@ -400,6 +472,11 @@ interface HopResponse {
    * Gets the body, as it arrives.
    */
   readonly body: Readable;
+
+  /**
+   * Gets the connection a `101` answer handed over, or undefined for any other answer.
+   */
+  readonly upgraded?: UpgradedConnection;
 
   /**
    * Gets why the body ended early (HTTP/2): the server reset its stream with an error, or it ended
@@ -444,7 +521,17 @@ export function withoutProxyAuthorization(headers: OutgoingHttpHeaders): {
 }
 
 /**
- * Sends a request over whatever connection its options say, resolving when its headers arrive.
+ * The connections `101` answers handed over, by the answer, until the answer is described as a hop's.
+ */
+const UPGRADES: WeakMap<IncomingMessage, UpgradedConnection> = new WeakMap<
+  IncomingMessage,
+  UpgradedConnection
+>();
+
+/**
+ * Sends a request over whatever connection its options say, resolving when its headers arrive. A
+ * `101` answer to a request that asked to switch protocols resolves too, its connection kept for
+ * {@link fromHttp1}: without a listener for it, Node would close the connection.
  * @param secure Whether Node's HTTPS client makes the connection, for a direct HTTPS hop.
  * @param options The request's options.
  * @param body The body.
@@ -464,6 +551,10 @@ function exchange(
         send.destroy(signal.reason as Error);
       });
       send.once('response', resolve);
+      send.once('upgrade', (response: IncomingMessage, socket: Duplex, head: Buffer): void => {
+        UPGRADES.set(response, { socket, head });
+        resolve(response);
+      });
       send.once('error', reject);
       send.end(body ?? undefined);
     },
@@ -476,7 +567,10 @@ function exchange(
  * @returns Returns the hop's response.
  */
 function fromHttp1(response: IncomingMessage): HopResponse {
+  const upgraded: UpgradedConnection | undefined = UPGRADES.get(response);
+  UPGRADES.delete(response);
   return {
+    ...(upgraded === undefined ? {} : { upgraded }),
     protocol: `HTTP/${response.httpVersion}`,
     status: response.statusCode ?? 0,
     statusText: response.statusMessage ?? '',
@@ -884,7 +978,7 @@ async function sendHop(
     if (socks) {
       await socksConnect(proxySocket, endpoint, hostname, port, credentials, lookup);
       carried = proxySocket;
-    } else if (secure) {
+    } else if (secure || hop.upgrade === true) {
       carried = await openTunnel(proxySocket, endpoint, hostname, port, authorization, signal);
     } else {
       options.path = url.href;
@@ -962,13 +1056,21 @@ interface ReadBody {
 }
 
 /**
- * Reads a body up to a limit, leaving the rest unread.
+ * Reads a body up to a limit, leaving the rest unread. A body that goes to a sink is handed over as it
+ * arrives rather than kept, and stops at the limit all the same.
  * @param response The response.
  * @param limit The most bytes to read.
  * @param signal Abandons the read.
- * @returns Returns a promise resolving what was read, whether it was cut, and what arrived.
+ * @param sink Where the body goes as it arrives, or null to keep it.
+ * @returns Returns a promise resolving what was read (nothing, for a sink), whether it was cut, and
+ * what arrived.
  */
-function readBody(response: HopResponse, limit: number, signal: AbortSignal): Promise<ReadBody> {
+function readBody(
+  response: HopResponse,
+  limit: number,
+  signal: AbortSignal,
+  sink: ((chunk: Uint8Array) => void) | null = null,
+): Promise<ReadBody> {
   return new Promise<ReadBody>(
     (resolve: (read: ReadBody) => void, reject: (reason: unknown) => void): void => {
       const stream: Readable = decoded(response);
@@ -984,12 +1086,19 @@ function readBody(response: HopResponse, limit: number, signal: AbortSignal): Pr
         reject(signal.reason as Error);
       });
       stream.on('data', (chunk: Buffer): void => {
-        chunks.push(chunk);
+        const before: number = length;
         length += chunk.byteLength;
+        if (sink === null) {
+          chunks.push(chunk);
+        } else if (before < limit) {
+          sink(chunk.subarray(0, limit - before));
+        }
         // Past the limit rather than at it: a body of exactly the limit has more to say, namely that
         // it ended, and only reading on tells it from one that was cut.
         if (length > limit) {
-          resolve({ body: Buffer.concat(chunks).subarray(0, limit), truncated: true, received });
+          const body: Uint8Array =
+            sink === null ? Buffer.concat(chunks).subarray(0, limit) : new Uint8Array();
+          resolve({ body, truncated: true, received });
           // Both ends: a decompressor holds more than the network delivered, by any factor.
           stream.destroy();
           response.destroy();
@@ -1145,7 +1254,9 @@ export function createApiTransport(
             method: hop.method,
             headers: withDefaults(hop.headers),
             body: hop.body,
-            http2: request.allowHttp2 ?? true,
+            // An upgrade is HTTP/1.1's: HTTP/2 has no Upgrade.
+            http2: request.upgrade !== true && (request.allowHttp2 ?? true),
+            ...(request.upgrade === true ? { upgrade: true } : {}),
           },
           tls,
           await routesFor(url, request.proxy, system),
@@ -1157,7 +1268,12 @@ export function createApiTransport(
       unverified ||= sent.unverified;
       const status: number = response.status;
       const location: string | undefined = response.headers.location;
-      if (REDIRECT_STATUSES.has(status) && location !== undefined && request.followRedirects) {
+      if (
+        REDIRECT_STATUSES.has(status) &&
+        location !== undefined &&
+        request.followRedirects &&
+        request.upgrade !== true
+      ) {
         response.discard();
         if (hops >= maxRedirects) {
           throw new Error(`Stopped after ${maxRedirects} redirects`);
@@ -1167,14 +1283,39 @@ export function createApiTransport(
         continue;
       }
       const firstByteMs: number = performance.now() - started;
-      const read: ReadBody = await readBody(response, request.maxBodyBytes, request.signal);
+      if (response.upgraded !== undefined) {
+        return {
+          status,
+          statusText: response.statusText,
+          headers: flatHeaders(response),
+          body: new Uint8Array(),
+          sizeBytes: 0,
+          truncated: false,
+          finalUrl: hop.url,
+          redirected: wasRedirected,
+          firstByteMs,
+          unverified,
+          protocol: response.protocol,
+          upgraded: response.upgraded,
+        };
+      }
+      const headers: Record<string, string> = flatHeaders(response);
+      const sink: ((chunk: Uint8Array) => void) | null =
+        request.stream?.({
+          status,
+          statusText: response.statusText,
+          headers,
+          protocol: response.protocol,
+          unverified,
+        }) ?? null;
+      const read: ReadBody = await readBody(response, request.maxBodyBytes, request.signal, sink);
       return {
         status,
         statusText: response.statusText,
-        headers: flatHeaders(response),
+        headers,
         body: read.body,
         sizeBytes: read.body.byteLength,
-        ...(read.truncated ? {} : { wireBytes: read.received }),
+        ...(read.truncated || sink !== null ? {} : { wireBytes: read.received }),
         truncated: read.truncated,
         finalUrl: hop.url,
         redirected: wasRedirected,

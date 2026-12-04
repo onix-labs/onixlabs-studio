@@ -266,11 +266,113 @@ export type HttpAuth =
     };
 
 /**
+ * What a saved request is: an ordinary HTTP call, a GraphQL operation (sent as an HTTP POST), a
+ * server-sent event stream, or a WebSocket. Absent in a file means `http`, which is all a request was
+ * before #1673; a build that predates a kind reads such a request as plain HTTP and keeps the fields it
+ * doesn't know, so nothing is lost by opening a newer collection in an older Studio.
+ */
+export type ApiRequestKind = 'http' | 'graphql' | 'sse' | 'websocket';
+
+/**
+ * Every {@link ApiRequestKind}, in the order the kind picker offers them.
+ */
+export const API_REQUEST_KINDS: readonly ApiRequestKind[] = ['http', 'graphql', 'sse', 'websocket'];
+
+/**
+ * Determines whether a value is a request kind this build knows.
+ * @param value The value.
+ * @returns Returns true when it is one.
+ */
+export function isApiRequestKind(value: unknown): value is ApiRequestKind {
+  return typeof value === 'string' && (API_REQUEST_KINDS as readonly string[]).includes(value);
+}
+
+/**
+ * Reads what kind a request is: `http` when it says nothing, or the kind it names. A kind from a newer
+ * build is returned as written, so the caller can refuse to send what it doesn't understand rather than
+ * sending it as something else.
+ * @param request The request.
+ * @returns Returns the kind.
+ */
+export function requestKindOf(request: Pick<ApiRequest, 'kind'>): string {
+  return request.kind ?? 'http';
+}
+
+/**
+ * A GraphQL operation: the document, its variables as JSON text, and which operation in the document
+ * to run. Each may hold `{{variables}}` from the environment, substituted when the request is sent.
+ */
+export interface ApiGraphql {
+  /**
+   * Gets the GraphQL document: one or more operations and fragments.
+   */
+  readonly query: string;
+
+  /**
+   * Gets the operation's variables as JSON text, or an empty string for none.
+   */
+  readonly variables: string;
+
+  /**
+   * Gets the name of the operation to run, or an empty string to let the server pick the only one.
+   */
+  readonly operationName: string;
+}
+
+/**
+ * How a saved WebSocket message is written: plain text, JSON (sent as text), or binary written as
+ * base64.
+ */
+export type ApiMessageFormat = 'text' | 'json' | 'binary';
+
+/**
+ * A message saved on a WebSocket request, so what is sent to a socket can be kept with it and sent
+ * again.
+ */
+export interface ApiSavedMessage {
+  /**
+   * Gets the stable identifier of the message.
+   */
+  readonly id: string;
+
+  /**
+   * Gets the message's display name.
+   */
+  readonly name: string;
+
+  /**
+   * Gets how the message is written.
+   */
+  readonly format: ApiMessageFormat;
+
+  /**
+   * Gets the message as written: text or JSON, or the bytes as base64 for binary.
+   */
+  readonly text: string;
+}
+
+/**
  * A saved request as the user edits it — the unit the API Explorer stores, the well opens as a tab,
  * and the agent creates. Values may contain `{{variable}}` references; they are substituted from the
  * active environment when the request is resolved for sending, never in place.
  */
 export interface ApiRequest {
+  /**
+   * Gets what kind of request this is, or undefined for `http`. A string this build doesn't know is
+   * kept as it was read (see {@link requestKindOf}).
+   */
+  readonly kind?: ApiRequestKind;
+
+  /**
+   * Gets a GraphQL request's operation, or undefined for any other kind.
+   */
+  readonly graphql?: ApiGraphql;
+
+  /**
+   * Gets a WebSocket request's saved messages, or undefined for none.
+   */
+  readonly messages?: readonly ApiSavedMessage[];
+
   /**
    * Gets the stable identifier of the request. Also the dock panel id when it is open in the well.
    */
