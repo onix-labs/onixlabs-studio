@@ -14,9 +14,8 @@ const SCHEMA: GraphqlSchema = readIntrospection(INTROSPECTION)!;
  * @returns Returns the labels offered.
  */
 function at(marked: string): readonly string[] {
-  const offset: number = marked.indexOf('|');
-  const text: string = marked.replace('|', '');
-  return graphqlCompletions(SCHEMA, text, offset).map(
+  const [before, after]: string[] = marked.split('|');
+  return graphqlCompletions(SCHEMA, before + (after ?? ''), before.length).map(
     (completion: GraphqlCompletion): string => completion.label,
   );
 }

@@ -44,7 +44,7 @@ describe('ApiConversions request kinds (#1673)', () => {
     const code: string = conversions.codeFor(request.id, 'curl', 'keep')!;
 
     // cURL sends a body as a POST without being told.
-    expect(code).toContain("--data-raw '{\"query\":\"{ me { id } }\"}'");
+    expect(code).toContain('--data-raw \'{"query":"{ me { id } }"}\'');
     expect(code).toContain("-H 'Content-Type: application/json'");
     expect(conversions.codeFor(request.id, 'python', 'keep')).toContain('"POST"');
   });
