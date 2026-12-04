@@ -37,6 +37,27 @@
  * - an alert whose body starts with a list or other block gains a blank quote line after its marker;
  * - conventions are read once, as the editor is built: a change on disk loaded into an open editor
  *   keeps the conventions it opened with.
+ *
+ * Also still normalised, as reviewed decisions (#1660), each recorded in the round-trip golden named:
+ * - an image title in single quotes is written in double quotes (`corpus__README.md`);
+ * - a list that is loose anywhere gets a blank line between every item
+ *   (`corpus__docs__language-servers__adding-a-server.md`);
+ * - single-tilde strikethrough is written with two (`~a~` becomes `~~a~~`;
+ *   `torture__emphasis-variants`);
+ * - a code span loses the padding spaces inside its backticks (`` `` a ` b `` `` becomes
+ *   ``` ``a ` b`` ```; `torture__code-variants`);
+ * - an emoji shortcode is written as its emoji when emoji conversion is on (`:smile:` becomes 😄;
+ *   `torture__unicode`);
+ * - a list straight after another list of the same kind switches marker (`+` becomes `*`), so the
+ *   two do not merge into one (`torture__list-markers-and-spacing`);
+ * - a line break straight before inline HTML is written as a space, because some tags opening a
+ *   line would start an HTML block;
+ * - spaces at the end of a line are dropped, as the parser drops them;
+ * - bold, italic or strikethrough that could not otherwise open or close where it stands has the
+ *   letter or space beside its markers written as a character reference (`**x.**&#x79;`).
+ * Kept since #1660: the markdown in an image's alt text (`![alt *text*](a.png)`), while the alt text
+ * is unchanged.
+ *
  * A file that uses none of a convention (no lists, say) gets the editor's default for it: `*`
  * bullets, `***` dividers, backtick fences, ATX headings and LF.
  */
@@ -433,16 +454,17 @@ function flankableHandlers(
     if (handle === undefined) {
       continue;
     }
-    wrapped[type] = (
-      node: MarkedNode,
-      parent: Parents | undefined,
-      state: State,
-      info: Info,
-    ): string => {
-      const inWord: boolean =
-        WORD_CHARACTER.test(info.before.slice(-1)) || WORD_CHARACTER.test(info.after.charAt(0));
-      return handle(inWord ? asterisked(node) : node, parent, state, info);
-    };
+    // The peek goes with it: without one the serialiser learns what the node starts with by writing
+    // it whole, and the attention handler's notes for its neighbours land on the wrong node (#1660).
+    const peek: Handle | undefined = (handle as Handle & { readonly peek?: Handle }).peek;
+    wrapped[type] = Object.assign(
+      (node: MarkedNode, parent: Parents | undefined, state: State, info: Info): string => {
+        const inWord: boolean =
+          WORD_CHARACTER.test(info.before.slice(-1)) || WORD_CHARACTER.test(info.after.charAt(0));
+        return handle(inWord ? asterisked(node) : node, parent, state, info);
+      },
+      peek === undefined ? {} : { peek },
+    );
   }
   return wrapped;
 }

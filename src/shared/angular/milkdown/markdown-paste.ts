@@ -1,5 +1,12 @@
-import type { Node as ProseMirrorNode, NodeType } from '@milkdown/kit/prose/model';
-import { Plugin, PluginKey } from '@milkdown/kit/prose/state';
+import {
+  Fragment,
+  type Mark,
+  type Node as ProseMirrorNode,
+  type NodeType,
+  type ResolvedPos,
+  Slice,
+} from '@milkdown/kit/prose/model';
+import { type EditorState, Plugin, PluginKey } from '@milkdown/kit/prose/state';
 import type { EditorView } from '@milkdown/kit/prose/view';
 import { $prose } from '@milkdown/kit/utils';
 import type { $Prose } from '@milkdown/utils';
@@ -7,6 +14,46 @@ import type {
   MarkdownDefaultPaste,
   MarkdownRichPaste,
 } from '@shared/angular/services/settings/settings-registry';
+
+/**
+ * Matches a line ending of any platform.
+ */
+const LINE_ENDING: RegExp = /\r\n?|\n/;
+
+/**
+ * Holds how deep a slice of paragraphs is open at each end: one level, so its first line joins the
+ * block the caret is in and its last line the rest of that block.
+ */
+const OPEN_PARAGRAPH_DEPTH: number = 1;
+
+/**
+ * Inserts plain text at the selection, replacing it. A line break inside a
+ * paragraph or heading is not text but the end of the block, so each line after the first starts a
+ * new paragraph, as a paste of plain text does: inserted as it is, a heading would hold a line break
+ * that the save splits into a heading and a paragraph (#1660). A code block takes the text whole.
+ * @param view The editor's view.
+ * @param text The text.
+ */
+export function insertPlainText(view: EditorView, text: string): void {
+  const state: EditorState = view.state;
+  const $from: ResolvedPos = state.selection.$from;
+  const lines: string[] = text.split(LINE_ENDING);
+  const paragraph: NodeType | undefined = state.schema.nodes['paragraph'];
+  if (lines.length === 1 || $from.parent.type.spec.code === true || paragraph === undefined) {
+    view.dispatch(state.tr.insertText(text).scrollIntoView());
+    return;
+  }
+  const marks: readonly Mark[] = state.storedMarks ?? $from.marks();
+  const paragraphs: ProseMirrorNode[] = lines.map((line: string): ProseMirrorNode =>
+    paragraph.create(null, line.length === 0 ? null : state.schema.text(line, marks)),
+  );
+  const slice: Slice = new Slice(
+    Fragment.from(paragraphs),
+    OPEN_PARAGRAPH_DEPTH,
+    OPEN_PARAGRAPH_DEPTH,
+  );
+  view.dispatch(state.tr.replaceSelection(slice).scrollIntoView());
+}
 
 /**
  * Holds the elements Basic Only keeps: emphasis, links, lists and headings, plus the blocks that
@@ -107,7 +154,7 @@ export function pasteClipboardText(
     return false;
   }
   if (defaultPaste === 'plain') {
-    view.dispatch(view.state.tr.insertText(text).scrollIntoView());
+    insertPlainText(view, text);
     return true;
   }
   const codeBlock: NodeType | undefined = view.state.schema.nodes['code_block'];
