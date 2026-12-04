@@ -505,6 +505,13 @@ export interface EditTable {
    * Gets the table's name.
    */
   readonly name: string;
+
+  /**
+   * Gets whether an UPDATE changes this table's own rows only, never those of a table inheriting from
+   * it (PostgreSQL's `UPDATE ONLY`), for an engine with table inheritance. A child's row can share a
+   * parent's key, so without it one edit could change two rows.
+   */
+  readonly only?: boolean;
 }
 
 /**
@@ -1283,6 +1290,7 @@ export function parseEditRequest(value: unknown): EditRequest | null {
     typeof table['name'] !== 'string' ||
     table['name'] === '' ||
     (table['schema'] !== undefined && typeof table['schema'] !== 'string') ||
+    (table['only'] !== undefined && typeof table['only'] !== 'boolean') ||
     (database !== undefined && typeof database !== 'string') ||
     !Array.isArray(updates) ||
     !updates.every(isRowUpdate)
@@ -1295,6 +1303,7 @@ export function parseEditRequest(value: unknown): EditRequest | null {
     table: {
       ...(typeof table['schema'] === 'string' ? { schema: table['schema'] } : {}),
       name: table['name'],
+      ...(table['only'] === true ? { only: true } : {}),
     },
     updates,
     apply: value['apply'] === true,

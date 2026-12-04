@@ -300,6 +300,8 @@ describe('DatabaseAgentCapabilities', () => {
   });
 
   it('constructor_registersEveryDatabaseCapabilityOnce', () => {
+    // An exact allow-list, so no tool can slip in unnoticed — in particular none that previews or
+    // applies cell edits, which are the user's alone (#1100).
     expect([...runtime.capabilities.keys()].sort()).toEqual(
       [
         LIST_DATABASE_CONNECTIONS,
@@ -311,15 +313,6 @@ describe('DatabaseAgentCapabilities', () => {
         RUN_DATABASE_QUERY,
       ].sort(),
     );
-  });
-
-  it('constructor_givesTheAgentNoWayToEditOrApplyResultCells', () => {
-    // #1100: cell edits are the user's alone, applied from the review in the results grid.
-    expect(
-      [...runtime.capabilities.keys()].filter((name: string): boolean =>
-        /edit|apply|update_?rows|cell/i.test(name),
-      ),
-    ).toEqual([]);
   });
 
   // --- Scope ---

@@ -1173,6 +1173,11 @@ export class QueryPanel {
             text: $localize`:A status-strip note that the result's values can be changed:Editable`,
             title: $localize`:Hover text of the status-strip Editable note:Double-click a value to change it. Nothing is saved until you review the changes and apply them.`,
           });
+        } else if (this.canEditResults()) {
+          details.push({
+            text: $localize`:A status-strip note that this result's values cannot be changed, though others' can:Read-only`,
+            title: $localize`:Hover text of the status-strip Read-only note, saying which results can be edited:Only a result read from one table, once, with its whole primary key can be edited. A join, a calculated result, a temporary or attached table, and a result read inside an open transaction stay read-only.`,
+          });
         }
       }
       details.push({ text: formatElapsed(outcome.elapsedMs), title: 'How long the query took' });

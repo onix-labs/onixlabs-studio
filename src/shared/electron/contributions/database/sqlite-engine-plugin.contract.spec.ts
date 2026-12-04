@@ -309,6 +309,31 @@ describe('SQLite engine plugin contract', () => {
     expect(after.resultSets[0].rows).toEqual([['Ada']]);
   });
 
+  it('saysTheDatabaseIsBusy_ratherThanBlocking_whileAnotherConnectionWrites', TIMEOUT, async () => {
+    const session: string = await connect();
+    const writer: DatabaseSync = new DatabaseSync(file);
+    writer.exec('begin immediate');
+
+    const started: number = Date.now();
+    const outcome: EditOutcome = resultOf(
+      await client.call('edit', {
+        session,
+        table: { schema: 'main', name: 'customers' },
+        updates: [
+          { key: [{ column: 'id', value: 1 }], values: [{ column: 'name', value: 'Blocked' }] },
+        ],
+        apply: true,
+      }),
+    );
+    const waited: number = Date.now() - started;
+    writer.exec('rollback');
+    writer.close();
+
+    expect(outcome).toMatchObject({ applied: false, failed: true });
+    expect(outcome.message).toContain('The database is busy');
+    expect(waited).toBeLessThan(2_000);
+  });
+
   it('refusesAnEditTheProtocolDoesNotAllow', TIMEOUT, async () => {
     const session: string = await connect();
 

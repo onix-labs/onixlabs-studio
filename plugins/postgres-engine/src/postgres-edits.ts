@@ -120,7 +120,14 @@ export function editableFromCatalogue(
   if (primary.length === 0 || key.some((index: number): boolean => index < 0)) {
     return undefined;
   }
-  return { table: { schema: text(row[0]), name: text(row[1]) }, columns, key };
+  // An ordinary table may have children inheriting from it, whose rows can share a key; a partitioned
+  // table's rows are its partitions', so it takes no ONLY.
+  const only: boolean = text(row[2]) === 'r';
+  return {
+    table: { schema: text(row[0]), name: text(row[1]), ...(only ? { only } : {}) },
+    columns,
+    key,
+  };
 }
 
 /**

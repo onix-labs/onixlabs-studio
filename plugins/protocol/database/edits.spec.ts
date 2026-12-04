@@ -48,6 +48,14 @@ describe('updateStatements', (): void => {
     ]);
   });
 
+  it('changesATablesOwnRowsOnly_whenAskedTo', (): void => {
+    const [statement] = updateStatements(DOLLAR, { schema: 'public', name: 'parent', only: true }, [
+      { key: [{ column: 'id', value: 1 }], values: [{ column: 'v', value: 'x' }] },
+    ]);
+
+    expect(statement.text).toBe('UPDATE ONLY "public"."parent" SET "v" = $1 WHERE "id" = $2');
+  });
+
   it('quotesNamesThatAreKeywordsOrHoldQuotes', (): void => {
     const [statement] = updateStatements(DOLLAR, { name: 'or"der' }, [
       { key: [{ column: 'select', value: 1 }], values: [{ column: 'my col', value: 'x' }] },
@@ -285,6 +293,14 @@ describe('parseEditRequest', (): void => {
       updates: VALID['updates'],
       apply: false,
     });
+  });
+
+  it('keepsOnly_andRefusesItWhenItIsNotABoolean', (): void => {
+    expect(parseEditRequest({ ...VALID, table: { name: 't', only: true } })?.table).toEqual({
+      name: 't',
+      only: true,
+    });
+    expect(parseEditRequest({ ...VALID, table: { name: 't', only: 'yes' } })).toBeNull();
   });
 
   it('refusesAnUpdateWithNoKeyOrNoValues', (): void => {

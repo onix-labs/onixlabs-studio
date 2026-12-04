@@ -115,7 +115,7 @@ export class SqliteEngine implements DatabaseEngine {
       const database: DatabaseSync = new DatabaseSync(file, { readOnly });
       // A query in the runner may hold a write lock for a while; the tree waits a little for it
       // rather than failing at once.
-      database.exec('pragma busy_timeout = 3000');
+      database.exec(`pragma busy_timeout = ${TREE_BUSY_TIMEOUT_MS}`);
       return Promise.resolve(
         new SqliteSession(database, new SqliteRunner(this.runnerScript, file, readOnly)),
       );
@@ -124,6 +124,24 @@ export class SqliteEngine implements DatabaseEngine {
     }
   }
 }
+
+/**
+ * How long the plugin's own connection waits for another's lock while it reads the tree, in
+ * milliseconds.
+ */
+const TREE_BUSY_TIMEOUT_MS: number = 3000;
+
+/**
+ * How long an edit waits for another connection's write lock, in milliseconds: short, because the
+ * wait blocks the plugin.
+ */
+const EDIT_BUSY_TIMEOUT_MS: number = 250;
+
+/**
+ * What an edit says when another connection holds the database's write lock.
+ */
+const BUSY_MESSAGE: string =
+  'The database is busy: another connection is writing to it. Nothing was saved; try again in a moment.';
 
 /**
  * How SQLite writes an edit's names and placeholders: double-quoted identifiers, and numbered `?NNN`
@@ -455,17 +473,38 @@ class SqliteSession implements EngineSession {
    * @param request The edit.
    * @returns Returns a promise resolving what it came to.
    */
-  public edit(request: EditRequest): Promise<EditOutcome> {
+  public async edit(request: EditRequest): Promise<EditOutcome> {
     const statements: readonly EditStatement[] = updateStatements(
       SQLITE_DIALECT,
       request.table,
       request.updates,
     );
     if (!request.apply) {
-      return Promise.resolve({ statements, applied: false, failed: false });
+      return { statements, applied: false, failed: false };
     }
+    // Why: node:sqlite is synchronous, so a wait for another connection's write lock stops the whole
+    // plugin answering. The edit waits only briefly, taking the write lock up front, and says the
+    // database is busy rather than holding everything up for the tree's longer timeout.
+    this.database.exec(`pragma busy_timeout = ${EDIT_BUSY_TIMEOUT_MS}`);
+    let outcome: EditOutcome;
+    try {
+      outcome = await this.applyEdit(statements);
+    } finally {
+      this.database.exec(`pragma busy_timeout = ${TREE_BUSY_TIMEOUT_MS}`);
+    }
+    return outcome.failed && /database is (locked|busy)/i.test(outcome.message ?? '')
+      ? { ...outcome, message: BUSY_MESSAGE }
+      : outcome;
+  }
+
+  /**
+   * Runs an edit's statements in one transaction on the plugin's own connection.
+   * @param statements The statements.
+   * @returns Returns a promise resolving what the edit came to.
+   */
+  private applyEdit(statements: readonly EditStatement[]): Promise<EditOutcome> {
     return applyStatements(statements, {
-      begin: (): Promise<void> => this.exec('begin'),
+      begin: (): Promise<void> => this.exec('begin immediate'),
       run: (statement: EditStatement): Promise<number> => {
         const result: { changes: number | bigint } = this.database
           .prepare(statement.text)

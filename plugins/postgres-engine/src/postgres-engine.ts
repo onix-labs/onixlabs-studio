@@ -321,6 +321,14 @@ class PostgresSession implements EngineSession {
   private readonly transactions: Map<string, pg.Client> = new Map<string, pg.Client>();
 
   /**
+   * Holds the clients that work out whether a result can be edited, keyed by database: a read-only
+   * client of their own, never the one the user's statements run on. Planning a statement can fail
+   * (`EXPLAIN FETCH` is a syntax error), and a failure on a client inside a transaction would abort
+   * that transaction, so the user's own work must never be where the probe runs.
+   */
+  private readonly probes: Map<string, Promise<pg.Client>> = new Map<string, Promise<pg.Client>>();
+
+  /**
    * Holds how clients are encrypted, which Prefer settles when the first one connects.
    */
   private ssl: PostgresSettings['ssl'];
@@ -771,9 +779,13 @@ class PostgresSession implements EngineSession {
               client,
               result.fields,
             );
-            const editable: ResultEditable | undefined = this.settings.readOnly
-              ? undefined
-              : await this.editable(client, result.fields, statement.text);
+            // A result read inside the user's own open transaction stays read-only: its rows may
+            // not be committed, and an edit (on a client of its own) would wait on that
+            // transaction's locks.
+            const editable: ResultEditable | undefined =
+              this.settings.readOnly || manual
+                ? undefined
+                : await this.editable(database, result.fields, statement.text);
             resultSets.push({
               columns: result.fields.map((field: pg.FieldDef): ResultColumn => {
                 const own: readonly ResultColumnKey[] | undefined = keys.get(
@@ -1169,8 +1181,9 @@ class PostgresSession implements EngineSession {
    * Closes every client the session opened.
    */
   public async close(): Promise<void> {
-    const clients: Promise<pg.Client>[] = [...this.clients.values()];
+    const clients: Promise<pg.Client>[] = [...this.clients.values(), ...this.probes.values()];
     this.clients.clear();
+    this.probes.clear();
     await Promise.allSettled(
       [...this.transactions.keys()].map((database: string) => this.endClient(database)),
     );
@@ -1316,13 +1329,19 @@ class PostgresSession implements EngineSession {
    * the statement's plan reads that table once and nothing else, the catalogue says whether it is a
    * table an UPDATE changes and whether the result holds its whole primary key. Best effort: a plan or
    * catalogue that cannot be read leaves the result read-only.
-   * @param client The client the statement ran on.
+   *
+   * Both run on the database's probe client, never on the client the statement ran on (see
+   * {@link probes}). So a statement that only makes sense on the user's own connection — a FETCH from
+   * its cursor, a read of its temporary table — cannot be planned there and stays read-only, which is
+   * where it belongs. `EXPLAIN` without `ANALYZE` runs nothing, though planning does fold constant
+   * calls of IMMUTABLE functions; the probe client is read-only besides.
+   * @param database The database the statement ran in.
    * @param fields The result's fields.
    * @param sql The statement, planned again (never run) to count the tables it reads.
    * @returns Returns a promise resolving where the rows can be changed, or undefined.
    */
   private async editable(
-    client: pg.Client,
+    database: string,
     fields: readonly pg.FieldDef[],
     sql: string,
   ): Promise<ResultEditable | undefined> {
@@ -1331,6 +1350,7 @@ class PostgresSession implements EngineSession {
       return undefined;
     }
     try {
+      const client: pg.Client = await this.probe(database);
       const plan: pg.QueryArrayResult = await client.query({
         text: `explain (format json) ${sql}`,
         rowMode: 'array',
@@ -1348,6 +1368,34 @@ class PostgresSession implements EngineSession {
     } catch {
       return undefined;
     }
+  }
+
+  /**
+   * Gets a database's probe client, opening it read-only on first use. A client that errors is
+   * forgotten, so the next probe opens a fresh one.
+   * @param database The database.
+   * @returns Returns a promise resolving the client.
+   */
+  private probe(database: string): Promise<pg.Client> {
+    const existing: Promise<pg.Client> | undefined = this.probes.get(database);
+    if (existing !== undefined) {
+      return existing;
+    }
+    const opening: Promise<pg.Client> = (async (): Promise<pg.Client> => {
+      const client: pg.Client = await this.newClient(database);
+      client.on('error', (): void => {
+        if (this.probes.get(database) === opening) {
+          this.probes.delete(database);
+        }
+      });
+      await client.query('set default_transaction_read_only = on');
+      return client;
+    })().catch((error: unknown): never => {
+      this.probes.delete(database);
+      throw error;
+    });
+    this.probes.set(database, opening);
+    return opening;
   }
 
   /**

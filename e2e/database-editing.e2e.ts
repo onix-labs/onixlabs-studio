@@ -100,6 +100,20 @@ async function names(page: Page, session: string): Promise<readonly unknown[]> {
  * transaction or not at all.
  */
 test.describe('database cell editing', () => {
+  test('anEditNoResultOffered_isRefused', async ({ page }) => {
+    const session: string = await connect(page);
+
+    const outcome: EditOutcome = await invoke(page, 'database:edit', {
+      session,
+      table: { schema: 'main', name: 'customers' },
+      updates: [{ key: [{ column: 'id', value: 1 }], values: [{ column: 'name', value: 'x' }] }],
+      apply: true,
+    });
+
+    expect(outcome).toMatchObject({ applied: false, failed: true });
+    expect((await names(page, session))[0]).toBe('Ada');
+  });
+
   test('aKeyedResult_isEditable_andAnAppliedEditIsSaved', async ({ page }) => {
     const session: string = await connect(page);
     const read: Outcome = await invoke(page, 'database:execute', {
@@ -142,6 +156,13 @@ test.describe('database cell editing', () => {
 
   test('anEditWhoseRowIsGone_isRolledBackWhole', async ({ page }) => {
     const session: string = await connect(page);
+    // Main forwards only an edit of a result the engine offered in this session.
+    await invoke(page, 'database:execute', {
+      id: 'read',
+      session,
+      text: 'select id, name from customers',
+      firstLine: 1,
+    });
 
     const outcome: EditOutcome = await invoke(page, 'database:edit', {
       session,

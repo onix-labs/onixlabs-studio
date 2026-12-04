@@ -922,16 +922,99 @@ describe('PostgresEngine', (): void => {
     };
   }
 
+  /**
+   * Determines whether any client was asked a matching query.
+   * @param matches The test.
+   * @returns Returns true when one was.
+   */
+  function asked(matches: (call: QueryCall) => boolean): boolean {
+    return pgMock.clients.some((client: FakeClient): boolean => client.queries.some(matches));
+  }
+
   it('execute_saysWhereAResultCanBeEdited_whenItReadsOneKeyedTable', async (): Promise<void> => {
     pgMock.respond = linesResponder(['lines']);
 
     const execution: EngineExecution = await run(await open(), 'select id, name from lines');
 
     expect(execution.resultSets[0].editable).toEqual({
-      table: { schema: 'public', name: 'lines' },
+      table: { schema: 'public', name: 'lines', only: true },
       columns: ['id', 'name'],
       key: [0],
     });
+  });
+
+  it('execute_plansOnAReadOnlyClientOfItsOwn_neverTheOneTheStatementRanOn', async (): Promise<void> => {
+    pgMock.respond = linesResponder(['lines']);
+    const session: EngineSession = await open();
+
+    await run(session, 'select id, name from lines');
+    await run(session, 'select id, name from lines', 1, 'run-2');
+
+    const [own, probe] = pgMock.clients;
+    expect(own.queries.some((call: QueryCall): boolean => call.text.startsWith('explain'))).toBe(
+      false,
+    );
+    expect(probe.queries.map((call: QueryCall): string => call.text)[0]).toBe(
+      'set default_transaction_read_only = on',
+    );
+    expect(
+      probe.queries.filter((call: QueryCall): boolean => call.text.startsWith('explain')),
+    ).toHaveLength(2);
+    expect(pgMock.clients).toHaveLength(2);
+  });
+
+  it('execute_neverProbesInsideAManualTransaction_soACursorFetchCannotAbortIt', async (): Promise<void> => {
+    // A FETCH cannot be explained; probing it inside the user's transaction would abort that
+    // transaction, and their later COMMIT would roll their work back.
+    pgMock.respond = (_: FakeClient, call: QueryCall): FakeResult => {
+      if (call.text.startsWith('explain')) {
+        throw new Error('syntax error at or near "FETCH"');
+      }
+      if (call.text === 'fetch 10 from c') {
+        return {
+          rows: [[1, 'a']],
+          fields: [
+            { name: 'id', dataTypeID: 23, tableID: 700, columnID: 1 },
+            { name: 'name', dataTypeID: 25, tableID: 700, columnID: 2 },
+          ],
+          command: 'FETCH',
+          rowCount: 1,
+        };
+      }
+      return rowsResult([], []);
+    };
+    const session: EngineSession = await open();
+
+    const execution: EngineExecution = await session.execute({
+      id: 'cursor',
+      session: 's1',
+      text: 'declare c cursor for select id, name from lines;\nfetch 10 from c',
+      firstLine: 1,
+      options: { manualTransaction: true },
+    });
+
+    expect(execution.failed).toBe(false);
+    expect(execution.transactionOpen).toBe(true);
+    expect(execution.resultSets[0].editable).toBeUndefined();
+    expect(asked((call: QueryCall): boolean => call.text.startsWith('explain'))).toBe(false);
+  });
+
+  it('execute_aStatementThatCannotBePlanned_leavesItsOwnClientUntouched', async (): Promise<void> => {
+    const answer: Responder = linesResponder(['lines']);
+    pgMock.respond = (client: FakeClient, call: QueryCall): FakeResult | Promise<FakeResult> => {
+      if (call.text.startsWith('explain')) {
+        throw new Error('syntax error');
+      }
+      return answer(client, call);
+    };
+    const session: EngineSession = await open();
+
+    const execution: EngineExecution = await run(session, 'select id, name from lines');
+
+    expect(execution.resultSets[0].editable).toBeUndefined();
+    expect(
+      pgMock.clients[0].queries.some((call: QueryCall): boolean => call.text.startsWith('explain')),
+    ).toBe(false);
   });
 
   it('execute_leavesASelfJoinReadOnly_andNeverReadsItsCatalogue', async (): Promise<void> => {
@@ -940,9 +1023,7 @@ describe('PostgresEngine', (): void => {
     const execution: EngineExecution = await run(await open(), 'select id, name from lines');
 
     expect(execution.resultSets[0].editable).toBeUndefined();
-    expect(
-      pgMock.clients[0].queries.some((call: QueryCall): boolean => call.text.includes('relkind')),
-    ).toBe(false);
+    expect(asked((call: QueryCall): boolean => call.text.includes('relkind'))).toBe(false);
   });
 
   it('execute_leavesEveryResultReadOnly_onAReadOnlyConnection', async (): Promise<void> => {
@@ -954,9 +1035,7 @@ describe('PostgresEngine', (): void => {
     );
 
     expect(execution.resultSets[0].editable).toBeUndefined();
-    expect(
-      pgMock.clients[0].queries.some((call: QueryCall): boolean => call.text.startsWith('explain')),
-    ).toBe(false);
+    expect(asked((call: QueryCall): boolean => call.text.startsWith('explain'))).toBe(false);
   });
 
   it('execute_leavesTheResultReadOnly_whenItsPlanCannotBeRead', async (): Promise<void> => {

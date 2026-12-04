@@ -34,7 +34,8 @@ export interface EditDialect {
 }
 
 /**
- * Writes the UPDATE of each row update: its new values in the SET, its key in the WHERE. A key value
+ * Writes the UPDATE of each row update: its new values in the SET, its key in the WHERE, and `ONLY`
+ * before a table whose own rows alone are to change. A key value
  * that is NULL is matched with `IS NULL`, since `= NULL` matches nothing; every other value is a
  * parameter.
  * @param dialect How the engine writes names and placeholders.
@@ -47,10 +48,12 @@ export function updateStatements(
   table: EditTable,
   updates: readonly RowUpdate[],
 ): readonly EditStatement[] {
-  const target: string =
+  const name: string =
     table.schema === undefined
       ? dialect.quote(table.name)
       : `${dialect.quote(table.schema)}.${dialect.quote(table.name)}`;
+  // ONLY keeps an UPDATE to the table's own rows, never an inheriting table's with the same key.
+  const target: string = table.only === true ? `ONLY ${name}` : name;
   return updates.map((update: RowUpdate): EditStatement => {
     const parameters: EditParameter[] = [];
     const bind: (each: EditColumnValue) => string = (each: EditColumnValue): string => {

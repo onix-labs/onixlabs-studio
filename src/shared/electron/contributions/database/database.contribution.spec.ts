@@ -545,12 +545,51 @@ describe('DatabaseContribution', () => {
     };
   }
 
+  /**
+   * Runs a query whose result the engine says can be edited: `main.customers`, keyed by id.
+   * @param session The host's session id.
+   */
+  async function offerCustomers(session: string): Promise<void> {
+    sqlite.answers['execute'] = (): Promise<unknown> =>
+      Promise.resolve({
+        ok: true,
+        result: {
+          id: 'read',
+          resultSets: [
+            {
+              id: 'rs',
+              columns: [{ name: 'id' }, { name: 'name' }, { name: 'shout' }],
+              rows: [[1, 'Ada', 'ADA']],
+              totalRows: 1,
+              line: 1,
+              editable: {
+                table: { schema: 'main', name: 'customers' },
+                columns: ['id', 'name', null],
+                key: [0],
+              },
+            },
+          ],
+          messages: [],
+          elapsedMs: 1,
+          failed: false,
+          cancelled: false,
+        },
+      });
+    await fake.invoke(DatabaseChannel.Execute, {
+      id: 'read',
+      session,
+      text: 'select id, name, upper(name) from customers',
+      firstLine: 1,
+    });
+  }
+
   it('edit_forwardsACheckedRequest_toTheEngineHoldingTheSession', async () => {
     // #1100.
     sqlite.engineInfo = engineInfo(['edit']);
     const answer: EditOutcome = { statements: [], applied: true, failed: false };
     sqlite.answers['edit'] = (): Promise<unknown> => Promise.resolve({ ok: true, result: answer });
     const session: string = await connect();
+    await offerCustomers(session);
 
     const outcome: EditOutcome = await fake.invoke<EditOutcome>(DatabaseChannel.Edit, {
       ...editRequest(session, true),
@@ -599,6 +638,7 @@ describe('DatabaseContribution', () => {
     sqlite.answers['edit'] = (): Promise<unknown> =>
       Promise.resolve({ ok: false, error: 'The sqlite engine stopped.' });
     const session: string = await connect();
+    await offerCustomers(session);
 
     expect(await fake.invoke(DatabaseChannel.Edit, editRequest(session, false))).toEqual({
       statements: [],
@@ -606,6 +646,57 @@ describe('DatabaseContribution', () => {
       failed: true,
       message: 'The sqlite engine stopped.',
     });
+  });
+
+  it('edit_refusesAForgedRequest_thatNoResultOffered', async () => {
+    sqlite.engineInfo = engineInfo(['edit']);
+    sqlite.answers['edit'] = (): Promise<unknown> =>
+      Promise.resolve({ ok: true, result: { statements: [], applied: true, failed: false } });
+    const session: string = await connect();
+    const before: EditOutcome = await fake.invoke(DatabaseChannel.Edit, editRequest(session, true));
+    await offerCustomers(session);
+    const forged: readonly EditRequest[] = [
+      { ...editRequest(session, true), table: { schema: 'main', name: 'users' } },
+      { ...editRequest(session, true), database: 'other' },
+      {
+        ...editRequest(session, true),
+        updates: [
+          { key: [{ column: 'name', value: 'Ada' }], values: [{ column: 'id', value: 9 }] },
+        ],
+      },
+      {
+        ...editRequest(session, true),
+        updates: [
+          { key: [{ column: 'id', value: 1 }], values: [{ column: 'password', value: 'x' }] },
+        ],
+      },
+      {
+        ...editRequest(session, true),
+        updates: [{ key: [{ column: 'id', value: 1 }], values: [{ column: 'shout', value: 'x' }] }],
+      },
+      { ...editRequest(session, true), table: { schema: 'main', name: 'customers', only: true } },
+    ];
+
+    const outcomes: EditOutcome[] = [];
+    for (const request of forged) {
+      outcomes.push(await fake.invoke<EditOutcome>(DatabaseChannel.Edit, request));
+    }
+
+    expect(before).toMatchObject({ applied: false, failed: true });
+    expect(outcomes.every((outcome: EditOutcome): boolean => outcome.failed)).toBe(true);
+    expect(sqlite.ops()).not.toContain('edit');
+  });
+
+  it('edit_forgetsWhatASessionOffered_whenItCloses', async () => {
+    sqlite.engineInfo = engineInfo(['edit']);
+    const session: string = await connect();
+    await offerCustomers(session);
+    await fake.invoke(DatabaseChannel.Disconnect, session);
+
+    expect(await fake.invoke(DatabaseChannel.Edit, editRequest(session, true))).toMatchObject({
+      failed: true,
+    });
+    expect(sqlite.ops()).not.toContain('edit');
   });
 
   it('names_answersNone_forASessionThatIsClosed_orAPluginThatCannotBeReached', async () => {

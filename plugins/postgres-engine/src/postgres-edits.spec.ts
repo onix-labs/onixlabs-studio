@@ -80,7 +80,7 @@ describe('editableFromCatalogue', (): void => {
     const editable: ResultEditable | undefined = editableFromCatalogue(fields, LINES);
 
     expect(editable).toEqual({
-      table: { schema: 'public', name: 'lines' },
+      table: { schema: 'public', name: 'lines', only: true },
       columns: ['sku', 'line', null, 'order_id'],
       key: [3, 1],
     });
@@ -119,8 +119,8 @@ describe('editableFromCatalogue', (): void => {
     const fields: readonly TracedField[] = [{ tableID: 700, columnID: 1 }];
 
     expect(
-      editableFromCatalogue(fields, ['sales', 'orders', 'p', [1], { '1': 'id' }]),
-    ).toBeDefined();
+      editableFromCatalogue(fields, ['sales', 'orders', 'p', [1], { '1': 'id' }])?.table,
+    ).toEqual({ schema: 'sales', name: 'orders' });
   });
 });
 

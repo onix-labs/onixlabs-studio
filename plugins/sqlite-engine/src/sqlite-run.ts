@@ -126,8 +126,11 @@ function runStatement(database: DatabaseSync, statement: ScriptStatement, run: S
     }
   }
   const keys: TableKeys = new TableKeys(database);
+  // Edits are saved on the plugin's own connection, which sees neither what this connection's open
+  // transaction has not committed nor this connection's temporary tables; so a result read inside a
+  // transaction stays read-only, and editableResult refuses the temp schema.
   const editable: ResultEditable | undefined =
-    run.writable && readsOneTable(database, statement.text)
+    run.writable && !database.isTransaction && readsOneTable(database, statement.text)
       ? editableResult(columns, keys)
       : undefined;
   resultSets.push({
@@ -170,6 +173,8 @@ export interface SourceColumn {
  * its plan. SQLite traces each column to a table but not to which use of it, so in a self-join a key
  * from one copy and a value from the other look like one row; one read of one table rules that out.
  * Anything else — a join, a union, a statement that reads no table — leaves the result read-only.
+ * `EXPLAIN QUERY PLAN` only prepares the statement, but a PRAGMA's effect is applied as it is
+ * prepared, so planning one repeats an effect it has just had (an idempotent one, such as a setting).
  * @param database The open database.
  * @param sql The statement.
  * @returns Returns true when its plan reads one table once.
@@ -194,7 +199,9 @@ export function readsOneTable(database: DatabaseSync, sql: string): boolean {
 
 /**
  * Works out where a result's rows can be changed: every column SQLite traces to a table must trace to
- * the same one, and the result must hold each column of that table's primary key. A column read twice
+ * the same table of the `main` schema, and the result must hold each column of that table's primary
+ * key. A temporary table, or one in an attached database, belongs to this connection alone, and the
+ * plugin's connection that saves edits cannot see it, so such a result stays read-only. A column read twice
  * is changed through its first copy only, so one row's edit can never set it to two values.
  * @param columns The result's columns, with where SQLite traced each.
  * @param keys The reader of the tables' keys.
@@ -219,6 +226,9 @@ export function editableResult(
     return undefined;
   }
   const schema: string = first.database ?? 'main';
+  if (schema !== 'main') {
+    return undefined;
+  }
   const seen: Set<string> = new Set<string>();
   const names: readonly (string | null)[] = columns.map((column: SourceColumn): string | null => {
     const name: string | null = column.table === null ? null : column.column;

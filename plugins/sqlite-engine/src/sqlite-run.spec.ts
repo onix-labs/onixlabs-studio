@@ -251,6 +251,26 @@ describe('runScript column keys', (): void => {
     ).toBeUndefined();
   });
 
+  it('leavesATemporaryTablesResultReadOnly', (): void => {
+    // The plugin's own connection, which saves edits, cannot see this connection's temp tables.
+    database.exec('create temp table scratch (id integer primary key, note text)');
+
+    expect(editableOf('select id, note from scratch')).toBeUndefined();
+  });
+
+  it('leavesAResultReadInsideAnOpenTransactionReadOnly', (): void => {
+    const execution: EngineExecution = runScript(
+      database,
+      'select id, email from parent',
+      1,
+      { manualTransaction: true },
+      true,
+    );
+    database.exec('rollback');
+
+    expect(execution.resultSets[0].editable).toBeUndefined();
+  });
+
   it('leavesAResultReadOnly_whenTheDatabaseCannotBeWritten', (): void => {
     expect(runScript(database, 'select id from parent', 1).resultSets[0].editable).toBeUndefined();
   });
