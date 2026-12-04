@@ -140,7 +140,11 @@ export function digestAuthorization(challenge: DigestChallenge, answer: DigestAn
       ? 'auth-int'
       : undefined;
   const nc: string = answer.nc.toString(16).padStart(8, '0');
-  let ha1: string = hash(`${answer.username}:${challenge.realm}:${answer.password}`);
+  let ha1: string = digestHa1(ALGORITHMS.get(algorithm) ?? 'md5', {
+    username: answer.username,
+    realm: challenge.realm,
+    password: answer.password,
+  });
   if (algorithm.endsWith('-SESS')) {
     ha1 = hash(`${ha1}:${challenge.nonce}:${answer.cnonce}`);
   }
@@ -169,6 +173,23 @@ export function digestAuthorization(challenge: DigestChallenge, answer: DigestAn
     ...(challenge.userhash ? ['userhash=true'] : []),
   ];
   return `Digest ${parts.join(', ')}`;
+}
+
+/**
+ * Works out Digest's HA1, `H(username:realm:password)` (RFC 7616 §3.4.2). This is not storing a
+ * password: the protocol defines the response as this hash, with the algorithm the server named, and
+ * the result goes to that server in place of the password. Nothing is kept.
+ * @param hashName Node's name for the server's hash: `md5` or `sha256`.
+ * @param credentials The username, the challenge's realm, and the password.
+ * @returns Returns HA1, in lower-case hex.
+ */
+function digestHa1(
+  hashName: string,
+  credentials: { readonly username: string; readonly realm: string; readonly password: string },
+): string {
+  return createHash(hashName)
+    .update(`${credentials.username}:${credentials.realm}:${credentials.password}`)
+    .digest('hex');
 }
 
 /**

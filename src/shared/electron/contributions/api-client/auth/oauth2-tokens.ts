@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHmac, randomBytes } from 'node:crypto';
 import type { ApiOAuth2Status, ResolvedOAuth2 } from '@shared/api/api-auth-types';
 import type { ApiTransport, TransportRequest, TransportResponse } from '../api-client-transport';
 import { listenForRedirect, LOOPBACK_TIMEOUT_MS, OAuth2FlowError } from './oauth2-loopback';
@@ -525,25 +525,44 @@ function maskOf(token: string): string {
 }
 
 /**
+ * The key the names of kept tokens are made with: random, and new each time Studio starts, so a name
+ * in memory can't be matched against a guess at what it names.
+ */
+const TOKEN_NAME_KEY: Buffer = randomBytes(32);
+
+/**
  * Names the token kept for an auth: whose it is, and the endpoint, client, scope and user it is
  * for, so a change to any of them means another token rather than sending one got for something
- * else. Hashed, so the key in memory holds nothing worth reading.
+ * else. Only those fields are read: no secret or password goes into the name.
  * @param auth The auth.
- * @returns Returns the key.
+ * @returns Returns the name.
  */
 function keyOf(auth: ResolvedOAuth2): string {
-  return createHash('sha256')
-    .update(
-      JSON.stringify([
-        auth.owner,
-        auth.grant,
-        auth.authUrl,
-        auth.tokenUrl,
-        auth.clientId,
-        auth.scope,
-        auth.grant === 'password' ? auth.username : '',
-      ]),
-    )
+  return cacheKeyOf(
+    auth.owner,
+    auth.grant,
+    [auth.authUrl, auth.tokenUrl],
+    [auth.clientId, auth.scope, auth.grant === 'password' ? auth.username : ''],
+  );
+}
+
+/**
+ * Makes the name a token is kept under from what identifies it, never from a credential: an HMAC
+ * under {@link TOKEN_NAME_KEY}, so the name holds nothing worth reading.
+ * @param owner The document and the request or folder the auth is set on.
+ * @param grant The grant.
+ * @param endpoints The authorisation and token endpoints.
+ * @param identity The client's identifier, the scope, and the username of the password grant.
+ * @returns Returns the name.
+ */
+function cacheKeyOf(
+  owner: string,
+  grant: string,
+  endpoints: readonly [string, string],
+  identity: readonly [string, string, string],
+): string {
+  return createHmac('sha256', TOKEN_NAME_KEY)
+    .update(JSON.stringify([owner, grant, ...endpoints, ...identity]))
     .digest('hex');
 }
 
