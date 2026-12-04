@@ -45,8 +45,10 @@ jobs:
 
       - name: Lint
         env:
-          # Type-aware linting holds the whole program in memory, past Node's default heap.
-          NODE_OPTIONS: --max-old-space-size=6144
+          # Type-aware linting holds the whole program in memory, past Node's default heap. 6 GB
+          # stopped being enough as the codebase grew (main ran out on 2026-12-04); the runners
+          # have 16 GB, and 12 GB matches what the wiki's local lint command uses.
+          NODE_OPTIONS: --max-old-space-size=12288
         run: npm run lint
 
       - name: Build renderer (Angular)
