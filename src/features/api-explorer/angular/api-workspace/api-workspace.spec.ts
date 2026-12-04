@@ -619,7 +619,7 @@ describe('ApiWorkspace', () => {
         unknown
       >;
       expect(document['kind']).toBe('onixlabs.studio.api');
-      expect(document['version']).toBe(API_DOCUMENT_VERSION);
+      expect(document['version']).toBe(2);
       expect(document['folders']).toHaveLength(1);
     });
 
@@ -2378,6 +2378,17 @@ describe('ApiWorkspace', () => {
       await workspace.refreshTokenStatus({ requestId: saved.id });
 
       expect(http.statusAsked).toEqual([]);
+    });
+
+    it('toDocument_isVersionThree_onlyWhileAFolderSetsAnAuthAVersionTwoBuildWouldDrop', () => {
+      const saved: ApiRequest = request({ url: 'https://api.test/', auth: oauth2() });
+      const collection: ApiFolder = workspace.folderPath(saved.parentId)[0];
+      const own: number = workspace.toDocument().version;
+
+      workspace.setFolderAuth(collection.id, oauth2());
+      const onFolder: number = workspace.toDocument().version;
+
+      expect([own, onFolder]).toEqual([2, API_DOCUMENT_VERSION]);
     });
 
     it('requestTexts_includeEveryTextOfTheAuth', () => {

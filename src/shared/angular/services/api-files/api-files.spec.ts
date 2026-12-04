@@ -78,7 +78,7 @@ describe('ApiFiles', () => {
   });
 
   it('parse_aVersionOneDocument_isReadAtTheCurrentVersion', () => {
-    expect(apiFiles.parse(documentText({ version: 1 }))?.version).toBe(API_DOCUMENT_VERSION);
+    expect(apiFiles.parse(documentText({ version: 1 }))?.version).toBe(2);
   });
 
   it('parse_aCollectionsTls_keepsOnlyAbsolutePaths', () => {

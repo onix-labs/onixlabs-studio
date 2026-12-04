@@ -620,15 +620,16 @@ export class ApiClientContribution implements MainContribution {
       context.log.info('Sending request', { method: request.method, url: request.url });
       const going: TransportRequest = transportRequestOf(request, controller.signal);
       const signing: ResolvedSigning | undefined = sanitizeSigning(request.signing);
-      if (signing?.kind === 'oauth2') {
-        // Before the timeout starts: signing in through the browser takes longer than a request is
-        // given, and has a limit of its own.
-        await this.tokens.accessToken(
-          signing,
-          connectionOf(going, request.timeoutMs),
-          controller.signal,
-        );
-      }
+      // Before the timeout starts: signing in through the browser takes longer than a request is
+      // given, and has a limit of its own. Got once, and handed to the send.
+      const token: string | undefined =
+        signing?.kind === 'oauth2'
+          ? await this.tokens.accessToken(
+              signing,
+              connectionOf(going, request.timeoutMs),
+              controller.signal,
+            )
+          : undefined;
       // A timeout of zero is No Limit: only the user's cancel ends it.
       timeout =
         request.timeoutMs > 0
@@ -640,6 +641,7 @@ export class ApiClientContribution implements MainContribution {
         ...this.signingServices,
         tokens: this.tokens,
         timeoutMs: request.timeoutMs,
+        ...(token === undefined ? {} : { token }),
       });
       const totalMs: number = performance.now() - started;
 
@@ -684,6 +686,14 @@ export class ApiClientContribution implements MainContribution {
     const signing: ResolvedSigning | undefined = sanitizeSigning(request.signing);
     if (signing?.kind !== 'oauth2' || typeof request.id !== 'string') {
       throw new Error('Not an OAuth 2.0 request');
+    }
+    if (this.inFlight.has(request.id)) {
+      // The send under way is cancelled by this id: taking it over would leave that send uncancellable.
+      return {
+        ok: false,
+        message:
+          'This request is being sent, and gets a token if it needs one. Try again once it is done.',
+      };
     }
     const controller: AbortController = new AbortController();
     this.inFlight.set(request.id, controller);

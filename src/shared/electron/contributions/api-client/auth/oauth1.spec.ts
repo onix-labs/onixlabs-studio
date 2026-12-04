@@ -1,5 +1,6 @@
 import { createHmac } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
+import type { HttpOAuth1Auth } from '@shared/api/api-auth-types';
 import { oauth1Authorization, oauth1Signature, signatureBaseString } from './oauth1';
 
 describe('signatureBaseString', () => {
@@ -147,5 +148,34 @@ describe('oauth1Authorization', () => {
     expect(header).toBe(
       'OAuth oauth_consumer_key="key", oauth_nonce="n", oauth_signature_method="PLAINTEXT", oauth_timestamp="1", oauth_version="1.0", oauth_signature="secret%26"',
     );
+  });
+});
+
+describe('oauth1Authorization with PLAINTEXT (RFC 5849 §3.4.4)', () => {
+  const plaintext: Omit<HttpOAuth1Auth, 'kind'> = {
+    signatureMethod: 'PLAINTEXT',
+    consumerKey: 'key',
+    consumerSecret: 'secret',
+    token: '',
+    tokenSecret: '',
+    realm: '',
+  };
+
+  it('oauth1Authorization_plaintextInTheClear_isRefused', () => {
+    expect(() =>
+      oauth1Authorization({ method: 'GET', url: 'http://api.test/', form: [] }, plaintext, {
+        nonce: 'n',
+        timestamp: 1,
+      }),
+    ).toThrow(/only over https/);
+  });
+
+  it('oauth1Authorization_plaintextToThisMachine_isAllowed', () => {
+    expect(
+      oauth1Authorization({ method: 'GET', url: 'http://127.0.0.1:8080/', form: [] }, plaintext, {
+        nonce: 'n',
+        timestamp: 1,
+      }),
+    ).toContain('oauth_signature="secret%26"');
   });
 });

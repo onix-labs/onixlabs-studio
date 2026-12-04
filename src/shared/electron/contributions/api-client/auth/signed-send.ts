@@ -32,6 +32,13 @@ export interface SigningServices {
    * Makes a nonce; 16 random bytes in hex by default.
    */
   readonly nonce?: () => string;
+
+  /**
+   * Gets an OAuth 2.0 access token already got for this send, or undefined to ask
+   * {@link tokens}. One send asks once: a token that lives only seconds could otherwise count as
+   * expired by the second asking and start a second sign-in.
+   */
+  readonly token?: string;
 }
 
 /**
@@ -43,8 +50,8 @@ export interface SigningServices {
  * @param transport The transport.
  * @param request The request, as it would go without the signing.
  * @param signing The signing, or undefined for none.
- * @param services The tokens, the clock and the nonce.
- * @param timeoutMs How long a token endpoint has to answer, in milliseconds; zero for no limit.
+ * @param services The tokens (or a token already got), the clock, the nonce, and how long a token
+ * endpoint has to answer, in milliseconds (zero for no limit).
  * @returns Returns a promise resolving the response.
  */
 export async function sendSigned(
@@ -59,11 +66,13 @@ export async function sendSigned(
   const held: TransportRequest = { ...request, sameOriginRedirects: true };
   switch (signing.kind) {
     case 'oauth2': {
-      const token: string = await services.tokens.accessToken(
-        signing,
-        connectionOf(request, services.timeoutMs),
-        request.signal,
-      );
+      const token: string =
+        services.token ??
+        (await services.tokens.accessToken(
+          signing,
+          connectionOf(request, services.timeoutMs),
+          request.signal,
+        ));
       return transport(withHeaders(held, { authorization: `Bearer ${token}` }));
     }
     case 'aws-sigv4':

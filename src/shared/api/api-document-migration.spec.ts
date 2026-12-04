@@ -53,8 +53,28 @@ describe('migrateApiDocument', () => {
 
     const after: ApiDocument = migrateApiDocument(before);
 
-    expect(API_DOCUMENT_VERSION).toBe(2);
+    expect(API_DOCUMENT_VERSION).toBe(3);
     expect(after).toEqual({ ...before, version: 2 });
+  });
+
+  it('migrateApiDocument_withAFolderAuthAVersionTwoBuildWouldDrop_isVersionThree (#1668)', () => {
+    const after: ApiDocument = migrateApiDocument(
+      versionOne({
+        folders: [{ id: 'c1', parentId: null, name: 'Shop', auth: { kind: 'digest' } as never }],
+      }),
+    );
+
+    expect(after.version).toBe(3);
+  });
+
+  it('migrateApiDocument_aFolderAuthOfANewerBuild_isKeptAsItIs', () => {
+    const newer: object = { kind: 'hawk', id: 'x' };
+
+    const after: ApiDocument = migrateApiDocument(
+      versionOne({ folders: [{ id: 'c1', parentId: null, name: 'Shop', auth: newer as never }] }),
+    );
+
+    expect(after.folders[0].auth).toEqual(newer);
   });
 
   it.each([
@@ -305,7 +325,8 @@ describe('migrateApiDocument', () => {
                 { name: 1, value: 'x' },
                 { name: 'Kept', value: 'y' },
               ] as never,
-              auth: { kind: 'oauth9' } as never,
+              // Not an auth at all: an auth of an unknown scheme is kept (#1668).
+              auth: 'bearer' as never,
             },
           ],
           environments: [

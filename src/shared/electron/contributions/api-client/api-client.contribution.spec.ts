@@ -582,6 +582,42 @@ describe('ApiClientContribution', () => {
       expect(context.logged.join('\n')).not.toContain('the-token');
     });
 
+    it('send_withATokenThatLivesSeconds_asksTheEndpointOnce', async () => {
+      const urls: string[] = [];
+      transport = (going: TransportRequest): Promise<TransportResponse> => {
+        urls.push(going.url);
+        return Promise.resolve(
+          going.url === 'https://auth.test/token'
+            ? answer({
+                body: new TextEncoder().encode('{"access_token":"short-token","expires_in":1}'),
+              })
+            : answer(),
+        );
+      };
+
+      await send(request({ signing: oauth2(true) }));
+
+      expect(urls).toEqual(['https://auth.test/token', 'https://api.test/thing']);
+    });
+
+    it('oauth2Token_whileThatRequestIsBeingSent_leavesTheSendCancellable', async () => {
+      let release: () => void = (): void => undefined;
+      transport = (): Promise<TransportResponse> =>
+        new Promise<TransportResponse>((resolve: (value: TransportResponse) => void): void => {
+          release = (): void => resolve(answer());
+        });
+      const sending: Promise<HttpOutcome> = send(request());
+
+      const outcome: unknown = await context.handlers.get(ApiClientChannel.OAuth2Token)!(
+        {} as never,
+        request({ signing: oauth2(true) }),
+      );
+      release();
+      await sending;
+
+      expect(outcome).toMatchObject({ ok: false });
+    });
+
     it('oauth2Token_getsATokenAndReportsItsStatus_neverTheToken', async () => {
       transport = tokenOrEmpty;
 

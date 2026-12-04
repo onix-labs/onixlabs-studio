@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { AwsCredentials, awsSignatureHeaders, UNSIGNED_PAYLOAD } from './aws-sigv4';
+import {
+  AwsCredentials,
+  awsSignatureHeaders,
+  canonicalPath,
+  canonicalQuery,
+  UNSIGNED_PAYLOAD,
+} from './aws-sigv4';
 
 /**
  * The credentials, scope and time of the AWS Signature Version 4 test suite
@@ -351,5 +357,35 @@ describe('awsSignatureHeaders', () => {
     );
 
     expect(headers['authorization']).toContain('SignedHeaders=host;x-amz-date;x-custom,');
+  });
+});
+
+describe('canonicalPath', () => {
+  it.each([
+    ['S3, a space and brackets', '/b/photo%20(1).jpg', false, '/b/photo%20%281%29.jpg'],
+    ['S3, every reserved character', "/b/!'()*", false, '/b/%21%27%28%29%2A'],
+    ['S3, an encoded slash kept in its segment', '/b/a%2Fb', false, '/b/a%2Fb'],
+    ['another service, encoded once more', '/a%20b/c', true, '/a%2520b/c'],
+    ['another service, an encoded slash', '/a%2Fb', true, '/a%252Fb'],
+    ['an empty path', '', true, '/'],
+  ])('canonicalPath_%s', (_case: string, path: string, escape: boolean, expected: string) => {
+    expect(canonicalPath(path, escape)).toBe(expected);
+  });
+});
+
+describe('canonicalQuery', () => {
+  it('canonicalQuery_repeatedNames_areSortedByValue', () => {
+    expect(
+      canonicalQuery([
+        ['b', 'x'],
+        ['a', '2'],
+        ['a', '1'],
+        ['a', ''],
+      ]),
+    ).toBe('a=&a=1&a=2&b=x');
+  });
+
+  it('canonicalQuery_encodesReservedCharactersAndSpaces', () => {
+    expect(canonicalQuery([['k (1)', "!'*"]])).toBe('k%20%281%29=%21%27%2A');
   });
 });

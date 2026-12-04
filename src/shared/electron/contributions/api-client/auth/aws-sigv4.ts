@@ -1,6 +1,6 @@
 import { createHash, createHmac } from 'node:crypto';
 import type { HttpAwsSigV4Auth } from '@shared/api/api-auth-types';
-import { rfc3986 } from './percent-encoding';
+import { percentDecode, rfc3986 } from './percent-encoding';
 
 /**
  * AWS Signature Version 4, worked out where the request is sent so the signature covers the bytes
@@ -77,8 +77,9 @@ export interface AwsSigningRequest {
   readonly body: Uint8Array | null;
 
   /**
-   * Gets whether each segment of the path is percent-encoded before it is signed. Every service but
-   * S3 encodes the path it was sent once more; S3 signs it as it was sent.
+   * Gets whether each segment of the path is percent-encoded once more before it is signed, as every
+   * service but S3 does with the path it was sent. False for S3, which signs each segment decoded and
+   * then encoded once, RFC 3986's way: `/b/photo%20(1).jpg` is signed as `/b/photo%20%281%29.jpg`.
    */
   readonly escapePath: boolean;
 }
@@ -185,14 +186,17 @@ function canonicalRequest(request: AwsSigningRequest, payloadHash: string): Cano
 }
 
 /**
- * Writes the path as it is signed.
+ * Writes the path as it is signed: each segment encoded once more, or (S3) decoded and encoded once.
  * @param path The path.
- * @param escape Whether each segment is percent-encoded first.
+ * @param escape Whether each segment is encoded once more, rather than decoded first.
  * @returns Returns the canonical path; `/` for an empty one.
  */
-function canonicalPath(path: string, escape: boolean): string {
+export function canonicalPath(path: string, escape: boolean): string {
   const written: string = path === '' ? '/' : path;
-  return escape ? written.split('/').map(rfc3986).join('/') : written;
+  return written
+    .split('/')
+    .map((segment: string): string => rfc3986(escape ? segment : percentDecode(segment)))
+    .join('/');
 }
 
 /**
@@ -201,7 +205,7 @@ function canonicalPath(path: string, escape: boolean): string {
  * @param query The query's names and values, decoded.
  * @returns Returns the canonical query.
  */
-function canonicalQuery(query: readonly (readonly [string, string])[]): string {
+export function canonicalQuery(query: readonly (readonly [string, string])[]): string {
   return query
     .map(([name, value]: readonly [string, string]): [string, string] => [
       rfc3986(name),

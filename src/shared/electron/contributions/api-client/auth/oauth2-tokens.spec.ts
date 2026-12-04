@@ -332,6 +332,8 @@ describe('ApiOAuth2Tokens', () => {
     ['plain HTTP elsewhere', 'http://auth.test/token', false],
     ['plain HTTP on this machine', 'http://127.0.0.1:9000/token', true],
     ['localhost', 'http://localhost/token', true],
+    ['a name under localhost', 'http://evil.localhost/token', false],
+    ['IPv6 loopback', 'http://[::1]:9000/token', true],
     ['HTTPS', 'https://auth.test/token', true],
     ['another scheme', 'file:///etc/passwd', false],
     ['not an address', 'nonsense', false],
@@ -346,6 +348,35 @@ describe('ApiOAuth2Tokens', () => {
       token(tokensWith(endpoint), auth({ tokenUrl: 'http://auth.test/token' })),
     ).rejects.toThrow(/must start with https/);
     expect(endpoint.asked).toHaveLength(0);
+  });
+
+  it('accessToken_aTokenThatLivesSeconds_isGoodWhenItArrives', async () => {
+    const endpoint: FakeEndpoint = new FakeEndpoint();
+    endpoint.answers = [answer(200, { access_token: 'short-lived', expires_in: 5 })];
+    const clock: { now: number } = { now: 0 };
+    const tokens: ApiOAuth2Tokens = tokensWith(endpoint, clock);
+
+    await token(tokens);
+    clock.now = 4_000;
+    await token(tokens);
+
+    expect([endpoint.asked.length, tokens.status(auth()).state]).toEqual([1, 'valid']);
+  });
+
+  it('accessToken_anEmptyToken_isRefused', async () => {
+    const endpoint: FakeEndpoint = new FakeEndpoint();
+    endpoint.answers = [answer(200, { access_token: '' })];
+
+    await expect(token(tokensWith(endpoint))).rejects.toThrow(/with no token/);
+  });
+
+  it('status_ofAShortToken_showsNoneOfIt', async () => {
+    const endpoint: FakeEndpoint = new FakeEndpoint();
+    endpoint.answers = [answer(200, { access_token: 'abcd1234' })];
+    const tokens: ApiOAuth2Tokens = tokensWith(endpoint);
+    await token(tokens);
+
+    expect(tokens.status(auth()).masked).toBe('••••');
   });
 
   it('status_masksTheToken_andSaysWhenItExpires', async () => {

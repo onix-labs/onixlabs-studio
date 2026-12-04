@@ -1,6 +1,6 @@
 import {
   API_DOCUMENT_KIND,
-  API_DOCUMENT_VERSION,
+  apiDocumentVersion,
   ApiDocument,
   ApiEnvironment,
   ApiFolder,
@@ -66,8 +66,22 @@ function optionalFields<K extends string>(
  * @returns Returns an object holding the auth, or an empty object.
  */
 function optionalAuth(value: unknown): { readonly auth?: HttpAuth } {
-  const auth: HttpAuth | undefined = sanitizeAuth(value);
+  const auth: HttpAuth | undefined = sanitizeAuth(value) ?? unknownAuth(value);
   return auth === undefined ? {} : { auth };
+}
+
+/**
+ * Keeps an auth of a scheme this build doesn't know — a newer build's — whole, so saving here doesn't
+ * lose it, as a request's is kept. It is never sent: an auth this build can't apply is sent as none.
+ * @param value The auth as read.
+ * @returns Returns it, or undefined when it isn't an object naming a scheme.
+ */
+function unknownAuth(value: unknown): HttpAuth | undefined {
+  return typeof value === 'object' &&
+    value !== null &&
+    typeof (value as Record<string, unknown>)['kind'] === 'string'
+    ? (value as HttpAuth)
+    : undefined;
 }
 
 /**
@@ -250,13 +264,14 @@ function migrateRequest(request: ApiRequest): ApiRequest {
  * than this build is not passed here; the caller leaves it to the text editor, which is what an
  * older build does with a version 2 file.
  * @param document A document of this build's version or older, its shape already checked.
- * @returns Returns the document at {@link API_DOCUMENT_VERSION}.
+ * @returns Returns the document at the version it is written as (see {@link apiDocumentVersion}).
  */
 export function migrateApiDocument(document: ApiDocument): ApiDocument {
+  const folders: readonly ApiFolder[] = document.folders.map(migrateFolder);
   return {
     kind: API_DOCUMENT_KIND,
-    version: API_DOCUMENT_VERSION,
-    folders: document.folders.map(migrateFolder),
+    version: apiDocumentVersion(folders),
+    folders,
     requests: document.requests.map(migrateRequest),
     environments: document.environments.map(migrateEnvironment),
     activeEnvironmentId: document.activeEnvironmentId,

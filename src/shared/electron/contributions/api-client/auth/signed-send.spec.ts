@@ -210,6 +210,44 @@ describe('sendSigned', () => {
     );
   });
 
+  it('sendSigned_oauth2_withATokenAlreadyGot_asksForNoOther', async () => {
+    const recorder: Recorder = new Recorder();
+
+    await sendSigned(
+      recorder.transport,
+      request(),
+      {
+        kind: 'oauth2',
+        grant: 'client-credentials',
+        authUrl: '',
+        tokenUrl: 'https://auth.test/token',
+        clientId: 'c',
+        clientSecret: 's',
+        scope: '',
+        username: '',
+        password: '',
+        pkce: true,
+        clientAuth: 'basic',
+        owner: 'doc#r',
+        acquire: true,
+      },
+      {
+        tokens: new ApiOAuth2Tokens({
+          transport: recorder.transport,
+          openBrowser: (): Promise<void> => Promise.reject(new Error('no browser')),
+        }),
+        token: 'already-got',
+        timeoutMs: 1_000,
+      },
+    );
+
+    expect(
+      recorder.sent.map(
+        (sent: TransportRequest): string | undefined => sent.headers['authorization'],
+      ),
+    ).toEqual(['Bearer already-got']);
+  });
+
   it('sendSigned_oauth2_sendsTheTokenAsABearer_replacingOneTypedByHand', async () => {
     const recorder: Recorder = new Recorder();
 

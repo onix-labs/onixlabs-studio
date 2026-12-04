@@ -89,13 +89,14 @@ describe('listenForRedirect', () => {
     expect(status).toBe(404);
   });
 
-  it('listenForRedirect_aWrongState_failsTheFlow', async () => {
+  it('listenForRedirect_aWrongState_isRefused_andTheFlowGoesOnWaiting', async () => {
     const redirect: LoopbackRedirect = await listen();
 
-    const status: number | Error = await visit(`${redirect.redirectUri}?state=forged&code=abc`);
+    const forged: number | Error = await visit(`${redirect.redirectUri}?state=forged&code=evil`);
+    const missing: number | Error = await visit(`${redirect.redirectUri}?code=evil`);
+    const real: number | Error = await visit(`${redirect.redirectUri}?state=the-state&code=real`);
 
-    expect(status).toBe(400);
-    await expect(redirect.code).rejects.toThrow(/state didn't match/);
+    expect([forged, missing, real, await redirect.code]).toEqual([400, 400, 200, 'real']);
   });
 
   it('listenForRedirect_aRefusal_failsTheFlowWithTheServersWords', async () => {

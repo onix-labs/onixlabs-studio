@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto';
 import type { ApiOAuth2Status, ResolvedOAuth2 } from '@shared/api/api-auth-types';
-import { isLocalHost } from '../api-client-proxy';
 import type { ApiTransport, TransportRequest, TransportResponse } from '../api-client-transport';
 import { listenForRedirect, LOOPBACK_TIMEOUT_MS, OAuth2FlowError } from './oauth2-loopback';
 import { codeChallenge, newCodeVerifier, newState } from './oauth2-pkce';
@@ -14,7 +13,7 @@ import { codeChallenge, newCodeVerifier, newState } from './oauth2-pkce';
  */
 
 /**
- * How long before its stated expiry a token counts as expired, so one isn't sent as it runs out.
+ * The longest a token counts as expired before its stated expiry, so one isn't sent as it runs out.
  */
 const EXPIRY_MARGIN_MS: number = 30 * 1000;
 
@@ -91,6 +90,13 @@ interface KeptToken {
    * Gets when it expires, in epoch milliseconds, or undefined when the server didn't say.
    */
   readonly expiresAt?: number;
+
+  /**
+   * Gets how long before {@link expiresAt} it counts as expired, in milliseconds: the smaller of
+   * {@link EXPIRY_MARGIN_MS} and a tenth of its lifetime, so a token that lives only seconds is still
+   * good when it arrives.
+   */
+  readonly marginMs?: number;
 }
 
 /**
@@ -103,10 +109,21 @@ interface KeptToken {
 export function isAllowedEndpoint(address: string): boolean {
   try {
     const url: URL = new URL(address);
-    return url.protocol === 'https:' || (url.protocol === 'http:' && isLocalHost(url.hostname));
+    return url.protocol === 'https:' || (url.protocol === 'http:' && isLoopbackName(url.hostname));
   } catch {
     return false;
   }
+}
+
+/**
+ * Determines whether a host name is this machine by name or address: `localhost`, `::1` or
+ * `127.x.x.x`. Not `*.localhost`, which a system resolver may send elsewhere.
+ * @param hostname The URL's host name.
+ * @returns Returns true when it is.
+ */
+export function isLoopbackName(hostname: string): boolean {
+  const host: string = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  return host === 'localhost' || host === '::1' || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host);
 }
 
 /**
@@ -148,7 +165,7 @@ export class ApiOAuth2Tokens {
     }
     return {
       state: this.isFresh(kept) ? 'valid' : 'expired',
-      masked: `••••${kept.accessToken.slice(-4)}`,
+      masked: maskOf(kept.accessToken),
       ...(kept.expiresAt === undefined ? {} : { expiresAt: kept.expiresAt }),
       refreshable: kept.refreshToken !== undefined,
     };
@@ -249,7 +266,10 @@ export class ApiOAuth2Tokens {
    * @returns Returns true when it hasn't expired, or doesn't say when it does.
    */
   private isFresh(token: KeptToken): boolean {
-    return token.expiresAt === undefined || this.now() < token.expiresAt - EXPIRY_MARGIN_MS;
+    return (
+      token.expiresAt === undefined ||
+      this.now() < token.expiresAt - (token.marginMs ?? EXPIRY_MARGIN_MS)
+    );
   }
 
   /**
@@ -471,7 +491,12 @@ export class ApiOAuth2Tokens {
     const fields: Readonly<Record<string, unknown>> =
       typeof parsed === 'object' && parsed !== null ? (parsed as Record<string, unknown>) : {};
     const accessToken: unknown = fields['access_token'];
-    if (response.status < 200 || response.status >= 300 || typeof accessToken !== 'string') {
+    if (
+      response.status < 200 ||
+      response.status >= 300 ||
+      typeof accessToken !== 'string' ||
+      accessToken === ''
+    ) {
       throw new OAuth2FlowError(endpointRefusal(response, fields));
     }
     const lifetime: number = Number(fields['expires_in']);
@@ -480,10 +505,23 @@ export class ApiOAuth2Tokens {
       accessToken,
       ...(typeof refreshToken === 'string' && refreshToken !== '' ? { refreshToken } : {}),
       ...(Number.isFinite(lifetime) && lifetime > 0
-        ? { expiresAt: this.now() + lifetime * 1000 }
+        ? {
+            expiresAt: this.now() + lifetime * 1000,
+            marginMs: Math.min(EXPIRY_MARGIN_MS, lifetime * 100),
+          }
         : {}),
     };
   }
+}
+
+/**
+ * Masks a token for showing: its last four characters after a mask, or the mask alone for a token
+ * so short that four characters would be much of it.
+ * @param token The token.
+ * @returns Returns the masked token.
+ */
+function maskOf(token: string): string {
+  return token.length <= 8 ? '••••' : `••••${token.slice(-4)}`;
 }
 
 /**

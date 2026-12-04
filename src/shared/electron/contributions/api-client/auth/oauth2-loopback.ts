@@ -49,6 +49,16 @@ export interface LoopbackRedirect {
 }
 
 /**
+ * The headers of the page the browser is shown: nothing it may load, kept nowhere, and no referrer.
+ */
+const PAGE_HEADERS: Readonly<Record<string, string>> = {
+  'content-type': 'text/html; charset=utf-8',
+  'content-security-policy': "default-src 'none'",
+  'cache-control': 'no-store',
+  'referrer-policy': 'no-referrer',
+};
+
+/**
  * The page the browser is shown once it is back, whatever came of it: plain, with nothing it may load.
  * @param ok Whether the code came back.
  * @returns Returns the page.
@@ -62,8 +72,9 @@ function page(ok: boolean): string {
 
 /**
  * Starts a loopback server for one redirect. It listens on 127.0.0.1 alone, takes the first request
- * to {@link CALLBACK_PATH} and closes, whatever that request said; a request for anything else is
- * answered 404 and doesn't count. It also closes when the time runs out or the signal aborts. The code
+ * to {@link CALLBACK_PATH} that carries the state sent, and closes, whether that request brought a
+ * code or a refusal; a request for anything else, or without that state, is answered and doesn't
+ * count. It also closes when the time runs out or the signal aborts. The code
  * is never logged here or anywhere it is passed.
  * @param state The `state` the redirect must carry back.
  * @param options How long to wait, and what abandons the wait.
@@ -120,14 +131,16 @@ export async function listenForRedirect(
           response.writeHead(404, { 'content-type': 'text/plain' }).end();
           return;
         }
-        const outcome: string | Error = redirectOutcome(url.searchParams, state);
+        // A redirect without the state sent isn't the one the flow waits for: any page that can
+        // reach this port could send one, and must not be able to end the sign-in. It is answered
+        // and the server goes on waiting, until the real one, the time running out, or Cancel.
+        if (!sameState(state, url.searchParams.get('state'))) {
+          response.writeHead(400, PAGE_HEADERS).end(page(false));
+          return;
+        }
+        const outcome: string | Error = redirectOutcome(url.searchParams);
         response
-          .writeHead(typeof outcome === 'string' ? 200 : 400, {
-            'content-type': 'text/html; charset=utf-8',
-            'content-security-policy': "default-src 'none'",
-            'cache-control': 'no-store',
-            'referrer-policy': 'no-referrer',
-          })
+          .writeHead(typeof outcome === 'string' ? 200 : 400, PAGE_HEADERS)
           .end(page(typeof outcome === 'string'));
         finish(outcome);
       });
@@ -137,18 +150,11 @@ export async function listenForRedirect(
 }
 
 /**
- * Reads what the redirect brought: the code, when the state is the one sent and the server didn't
- * refuse.
+ * Reads what a redirect carrying the state sent brought: the code, unless the server refused.
  * @param params The redirect's query.
- * @param state The state sent.
  * @returns Returns the code, or why there is none.
  */
-function redirectOutcome(params: URLSearchParams, state: string): string | OAuth2FlowError {
-  if (!sameState(state, params.get('state'))) {
-    return new OAuth2FlowError(
-      "The sign-in didn't come back from the flow Studio started (its state didn't match), so it was ignored.",
-    );
-  }
+function redirectOutcome(params: URLSearchParams): string | OAuth2FlowError {
   const error: string | null = params.get('error');
   if (error !== null) {
     const description: string = (params.get('error_description') ?? '').slice(0, 300);

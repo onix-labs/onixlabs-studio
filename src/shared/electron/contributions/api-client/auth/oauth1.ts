@@ -1,5 +1,6 @@
 import { createHmac } from 'node:crypto';
 import type { HttpOAuth1Auth, OAuth1SignatureMethod } from '@shared/api/api-auth-types';
+import { isLoopbackName } from './oauth2-tokens';
 import { queryPairs, rfc3986 } from './percent-encoding';
 
 /**
@@ -96,12 +97,19 @@ export function oauth1Signature(
  * @param auth The scheme, its references substituted.
  * @param fresh The nonce and the timestamp, in seconds.
  * @returns Returns the header's value.
+ * @throws {@link Error} When PLAINTEXT would send the secrets in the clear: to anything but an
+ * `https://` address or this machine (RFC 5849 §3.4.4).
  */
 export function oauth1Authorization(
   request: OAuth1Request,
   auth: Omit<HttpOAuth1Auth, 'kind'>,
   fresh: { readonly nonce: string; readonly timestamp: number },
 ): string {
+  if (auth.signatureMethod === 'PLAINTEXT' && !isPrivateChannel(request.url)) {
+    throw new Error(
+      'OAuth 1.0 PLAINTEXT sends the secrets as they are, so Studio uses it only over https:// (or to this computer). Use HMAC-SHA1 or HMAC-SHA256, or an https:// address.',
+    );
+  }
   const oauth: [string, string][] = [
     ['oauth_consumer_key', auth.consumerKey],
     ['oauth_nonce', fresh.nonce],
@@ -122,6 +130,16 @@ export function oauth1Authorization(
     ),
   ].join(', ');
   return `OAuth ${parameters}`;
+}
+
+/**
+ * Determines whether an address keeps what is sent to it from the network: HTTPS, or this machine.
+ * @param address The address.
+ * @returns Returns true when it does.
+ */
+function isPrivateChannel(address: string): boolean {
+  const url: URL = new URL(address);
+  return url.protocol === 'https:' || isLoopbackName(url.hostname);
 }
 
 /**

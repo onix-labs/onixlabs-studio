@@ -519,8 +519,42 @@ export interface ApiDocument {
  * and auth, an environment's base, and the `inherit` auth — are optional fields on objects that every
  * build keeps whole, so they did not need a new version: a build from before them opens the file,
  * keeps them through an edit and a save, and only doesn't use them.
+ *
+ * Version 3 (#1668) is written only when a collection or folder sets an auth a version 2 build
+ * doesn't know — OAuth 2.0, Digest, AWS Signature or OAuth 1.0a — because a version 2 build drops a
+ * folder's auth it doesn't know when it saves. It leaves a version 3 file to the text editor instead.
+ * Every other document is still written as version 2, so older builds keep opening it.
  */
-export const API_DOCUMENT_VERSION: number = 2;
+export const API_DOCUMENT_VERSION: number = 3;
+
+/**
+ * The version of a document that needs nothing newer than version 2.
+ */
+const BASE_DOCUMENT_VERSION: number = 2;
+
+/**
+ * The auth schemes a version 2 build drops from a collection or folder.
+ */
+const VERSION_3_FOLDER_AUTHS: ReadonlySet<string> = new Set<string>([
+  'oauth2',
+  'digest',
+  'aws-sigv4',
+  'oauth1',
+]);
+
+/**
+ * Works out the version a document is written as: the lowest that keeps everything it holds.
+ * @param folders The document's collections and folders.
+ * @returns Returns {@link API_DOCUMENT_VERSION} when a folder's auth needs it, else version 2.
+ */
+export function apiDocumentVersion(folders: readonly ApiFolder[]): number {
+  return folders.some(
+    (folder: ApiFolder): boolean =>
+      folder.auth !== undefined && VERSION_3_FOLDER_AUTHS.has(folder.auth.kind),
+  )
+    ? API_DOCUMENT_VERSION
+    : BASE_DOCUMENT_VERSION;
+}
 
 /**
  * Determines whether a file name is an API document by its suffix. Name-based, so routing an opened

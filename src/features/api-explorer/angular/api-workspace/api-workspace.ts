@@ -16,7 +16,7 @@ import { SettingsStore } from '@shared/angular/services/settings-store/settings-
 import {
   API_DOCUMENT_KIND,
   API_DOCUMENT_SUFFIX,
-  API_DOCUMENT_VERSION,
+  apiDocumentVersion,
   ApiClientCertificate,
   ApiCollectionProxy,
   ApiCollectionTls,
@@ -791,7 +791,7 @@ export class ApiWorkspace {
   public toDocument(): ApiDocument {
     return {
       kind: API_DOCUMENT_KIND,
-      version: API_DOCUMENT_VERSION,
+      version: apiDocumentVersion(this.foldersSignal()),
       folders: this.foldersSignal(),
       requests: this.requestsSignal(),
       environments: this.environmentsSignal(),
