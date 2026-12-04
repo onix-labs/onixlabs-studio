@@ -1,31 +1,93 @@
+@let shown = view();
+<!-- Two strips, as the lane is narrow: how the cards are sorted beside the text filter, then the other
+     filters, and whether finished work is shown. -->
 <app-panel-toolbar>
+  <app-text-field
+    class="board-list__search"
+    kind="search"
+    placeholder="Number or title"
+    ariaLabel="Filter by number or title"
+    [value]="shown.text"
+    (valueChange)="setText($event)"
+    (escape)="setText('')"
+  />
+  <app-dropdown
+    class="board-list__sort"
+    ariaLabel="Sort by"
+    [options]="sortOptions"
+    [value]="shown.sort"
+    (valueChange)="setSort($event)"
+  />
+  <app-button
+    variant="none"
+    [icon]="Icon.PIN"
+    ariaLabel="Needs you first"
+    [pressed]="shown.needsYouFirst"
+    tooltip="Keep the cards waiting on you at the top and the blocked ones at the bottom"
+    (click)="toggleNeedsYouFirst()"
+  />
+</app-panel-toolbar>
+<app-panel-toolbar>
+  <app-multi-select
+    class="board-list__stages"
+    ariaLabel="Stages"
+    placeholder="All stages"
+    [options]="stageOptions()"
+    [value]="pickedStages()"
+    (valueChange)="setStages($event)"
+  />
+  <app-dropdown
+    class="board-list__worker"
+    ariaLabel="Worker"
+    [options]="workerOptions()"
+    [value]="workerValue()"
+    (valueChange)="setWorker($event)"
+  />
   <app-button
     variant="none"
     [icon]="Icon.BELL"
-    [label]="'Needs you first (' + needsYouCount() + ')'"
+    [label]="'Needs you (' + needsYouCount() + ')'"
     [tone]="needsYouCount() > 0 ? 'warning' : 'neutral'"
-    [pressed]="needsYouFirst()"
-    tooltip="Put the cards waiting on you first and the blocked ones last; off, sort by stage alone"
-    (click)="toggleNeedsYouFirst()"
+    [pressed]="shown.needsYouOnly"
+    tooltip="Show only the cards waiting on you"
+    (click)="toggleNeedsYouOnly()"
   />
   <span class="panel-toolbar__spacer"></span>
   <app-button
     variant="none"
     [icon]="Icon.ISSUE_CLOSE"
     label="Done"
-    [pressed]="showDone()"
+    [pressed]="shown.showDone"
     tooltip="Show merged and closed work"
     (click)="toggleDone()"
   />
 </app-panel-toolbar>
+
+<!-- While filtered, how many cards are left of those there are; Clear filters sits here while cards are
+     shown, and in the empty state while none are. -->
+@if (filtered()) {
+  <div class="board-list__summary">
+    <span class="board-list__count">{{ rows().length }} of {{ total() }}</span>
+    @if (rows().length > 0) {
+      <app-button variant="none" size="small" label="Clear filters" (click)="clearFilters()" />
+    }
+  </div>
+}
 
 <!-- The full board's cards, in one column: each names its stage, there being no columns to. -->
 <div class="board-list" role="list">
   @for (card of rows(); track card.issue) {
     <app-agent-board-card role="listitem" [card]="card" [showStage]="true" />
   } @empty {
-    <p class="board-list__empty">
-      The repository has no open issues, and no agent has claimed one.
-    </p>
+    @if (filtered()) {
+      <div class="board-list__none">
+        <p class="board-list__empty">No cards match the filters.</p>
+        <app-button variant="ghost" label="Clear filters" (click)="clearFilters()" />
+      </div>
+    } @else {
+      <p class="board-list__empty">
+        The repository has no open issues, and no agent has claimed one.
+      </p>
+    }
   }
 </div>

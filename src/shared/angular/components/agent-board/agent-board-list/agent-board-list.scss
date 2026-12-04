@@ -1,9 +1,33 @@
-// The board in one column fills its tab: the toolbar, then the cards, which scroll.
+// The board in one column fills its tab: the toolbars, then the cards, which scroll.
 :host {
   display: flex;
   flex-direction: column;
   block-size: 100%;
   min-block-size: 0;
+}
+
+// The text filter takes the room the sort leaves it; the sort and the other filters keep to their words,
+// so the strips fit the narrowest lane.
+.board-list__search {
+  flex: 1 1 auto;
+  min-inline-size: 6rem;
+}
+
+.board-list__stages,
+.board-list__worker {
+  flex: 0 1 auto;
+  min-inline-size: 0;
+  max-inline-size: 10rem;
+}
+
+.board-list__summary {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0 0.75rem;
+  color: var(--gray-500);
+  font-size: 0.75rem;
 }
 
 .board-list {
@@ -14,6 +38,14 @@
   min-block-size: 0;
   padding: 0.5rem;
   overflow-y: auto;
+}
+
+// Nothing matches: the message, with the way out beneath it.
+.board-list__none {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.25rem;
 }
 
 .board-list__empty {
