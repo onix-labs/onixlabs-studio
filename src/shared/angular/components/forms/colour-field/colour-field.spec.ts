@@ -102,6 +102,24 @@ describe('ColourField', () => {
     expect(picker()).toBeNull();
   });
 
+  it('render_namesTheFieldWithWhatItHolds_andSaysWhenThePickerIsOpen', () => {
+    fixture.componentRef.setInput('ariaLabel', 'Keywords in C#');
+    fixture.componentRef.setInput('unsetLabel', 'Theme');
+    fixture.detectChanges();
+    expect(button().getAttribute('aria-label')).toBe('Keywords in C#, Theme');
+    expect(button().getAttribute('aria-expanded')).toBe('false');
+
+    fixture.componentRef.setInput('value', '#ff0000');
+    fixture.detectChanges();
+    expect(button().getAttribute('aria-label')).toBe('Keywords in C#, #ff0000');
+
+    button().click();
+    fixture.detectChanges();
+    expect(button().getAttribute('aria-expanded')).toBe('true');
+    clickPicker('Cancel');
+    expect(button().getAttribute('aria-expanded')).toBe('false');
+  });
+
   it('open_whenDisabled_opensNothing', () => {
     fixture.componentRef.setInput('disabled', true);
     fixture.detectChanges();

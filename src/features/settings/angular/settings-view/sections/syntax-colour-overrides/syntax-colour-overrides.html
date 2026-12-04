@@ -46,6 +46,7 @@
         @for (cell of row.cells; track cell.category) {
           <span class="syntax-colours__label">{{ cell.label }}</span>
           <app-colour-field
+            class="syntax-colours__field"
             unsetLabel="Theme"
             i18n-unsetLabel="Shown for a colour left to the theme"
             [value]="cell.colour"
@@ -63,8 +64,6 @@
               [ariaLabel]="cell.resetLabel"
               (click)="setColour(row.language, cell.category, null)"
             />
-          } @else {
-            <span></span>
           }
         }
       </div>

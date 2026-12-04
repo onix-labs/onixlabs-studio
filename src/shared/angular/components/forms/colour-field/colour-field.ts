@@ -12,7 +12,9 @@ import {
   model,
   ModelSignal,
   Signal,
+  signal,
   viewChild,
+  WritableSignal,
 } from '@angular/core';
 import {
   ConnectedPosition,
@@ -98,6 +100,24 @@ export class ColourField {
   private overlay: OverlayRef | null = null;
 
   /**
+   * Holds whether the picker is open, which the button tells assistive technology.
+   */
+  protected readonly expanded: WritableSignal<boolean> = signal<boolean>(false);
+
+  /**
+   * Gets the field's accessible name: its label and what it holds (the colour, or the unset label), so
+   * a screen reader says the colour as well as what it is for.
+   */
+  protected readonly accessibleName: Signal<string | null> = computed((): string | null => {
+    const label: string | undefined = this.ariaLabel();
+    if (label === undefined || label === '') {
+      return null;
+    }
+    const text: string = this.text();
+    return text === '' ? label : `${label}, ${text}`;
+  });
+
+  /**
    * Gets the colour the swatch shows: the field's, else its placeholder.
    */
   protected readonly shown: Signal<string | null> = computed(
@@ -139,6 +159,7 @@ export class ColourField {
       panelClass: 'colour-picker-overlay',
     });
     this.overlay = overlay;
+    this.expanded.set(true);
     const picker: ComponentRef<ColourPicker> = overlay.attach(
       new ComponentPortal(ColourPicker, null, this.injector),
     );
@@ -169,6 +190,7 @@ export class ColourField {
     }
     this.overlay.dispose();
     this.overlay = null;
+    this.expanded.set(false);
     focus?.focus();
   }
 }

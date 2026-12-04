@@ -8,10 +8,16 @@ import { goModuleGrammar } from './monaco-go-module-language';
 import { svelteGrammar } from './monaco-svelte-language';
 import { tomlGrammar } from './monaco-toml-language';
 import {
+  ColourableLanguage,
+  joinedLanguageGrammar,
+  readMonacoGrammar,
+  SyntaxColourGroup,
+  syntaxColourGroups,
   builtInLanguageGrammar,
   canColourLanguage,
   LanguageGrammar,
   languageModifier,
+  MonacoLanguageList,
   languageSemanticLegend,
   monarchLanguageGrammar,
   parseSyntaxColourOverrides,
@@ -343,6 +349,132 @@ describe('syntax-colour-overrides', () => {
       expect(builtInLanguageGrammar('java').postfix).toBe('.java');
       expect(canColourLanguage('php', builtInLanguageGrammar('php'))).toBe(false);
       expect(canColourLanguage('plaintext', builtInLanguageGrammar('plaintext'))).toBe(false);
+    });
+  });
+
+  describe('groups', () => {
+    /**
+     * Lists languages by identifier, each named after it.
+     * @param ids The identifiers.
+     * @returns Returns the languages.
+     */
+    function languages(...ids: string[]): ColourableLanguage[] {
+      return ids.map((id: string): ColourableLanguage => ({ id, name: id.toUpperCase() }));
+    }
+
+    /**
+     * Finds the group a language is in.
+     * @param groups The groups.
+     * @param id The language.
+     * @returns Returns its group.
+     */
+    function groupOf(groups: readonly SyntaxColourGroup[], id: string): SyntaxColourGroup {
+      return groups.find((group: SyntaxColourGroup): boolean =>
+        group.members.some((member: ColourableLanguage): boolean => member.id === id),
+      )!;
+    }
+
+    it('syntaxColourGroups_gathersLanguagesSharingAPostfix_underTheOneNamedForIt', () => {
+      const groups: SyntaxColourGroup[] = syntaxColourGroups(
+        languages(
+          'c',
+          'cpp',
+          'mysql',
+          'pgsql',
+          'redshift',
+          'sql',
+          'verilog',
+          'systemverilog',
+          'go',
+        ),
+        grammarOf,
+      );
+
+      expect(groupOf(groups, 'c').id).toBe('cpp');
+      expect(
+        groupOf(groups, 'c').members.map((member: ColourableLanguage): string => member.id),
+      ).toEqual(['cpp', 'c']);
+      expect(groupOf(groups, 'pgsql').id).toBe('sql');
+      expect(groupOf(groups, 'pgsql').members.length).toBe(4);
+      // No member is named as `.sv` is, so the first by identifier keeps the colours.
+      expect(groupOf(groups, 'verilog').id).toBe('systemverilog');
+      expect(groupOf(groups, 'go').members.length).toBe(1);
+      expect(groups.length).toBe(4);
+    });
+
+    it('syntaxColourGroups_leavesOutWhatCannotBeColouredOnItsOwn', () => {
+      expect(syntaxColourGroups(languages('php', 'plaintext', 'go'), grammarOf).length).toBe(1);
+    });
+
+    it('syntaxColourOverrideRules_forAGroup_coloursEachMembersSemanticTokens', () => {
+      const tokens: string[] = syntaxColourOverrideRules(
+        { cpp: { types: RED } },
+        grammarOf,
+        (): readonly string[] => ['cpp', 'c'],
+      ).map((rule: MonacoApi.editor.ITokenThemeRule): string => rule.token);
+
+      expect(tokens).toContain('type.cpp');
+      expect(tokens).toContain(`class.${languageModifier('cpp')}`);
+      expect(tokens).toContain(`class.${languageModifier('c')}`);
+    });
+
+    it('joinedLanguageGrammar_joinsTheNamesOfEveryGrammar', () => {
+      expect(
+        joinedLanguageGrammar([
+          { postfix: '.html', words: ['a'], tokens: ['tag'] },
+          { postfix: '.html', words: ['b'], tokens: ['tag', 'keyword.svelte'] },
+        ]),
+      ).toEqual({ postfix: '.html', words: ['a', 'b'], tokens: ['tag', 'keyword.svelte'] });
+    });
+  });
+
+  describe('readMonacoGrammar', () => {
+    /**
+     * Stands in for Monaco's language list, with one language registered with the given loader.
+     * @param loader The loader.
+     * @returns Returns the list.
+     */
+    function listWith(loader: unknown): MonacoLanguageList {
+      return {
+        getLanguages: (): MonacoApi.languages.ILanguageExtensionPoint[] => [
+          { id: 'x', loader } as MonacoApi.languages.ILanguageExtensionPoint,
+        ],
+      };
+    }
+
+    it('readMonacoGrammar_readsMonacosOwnGrammar_throughItsLoader', async () => {
+      // ⛔ Monaco's real registrations: a Monaco upgrade that stops handing back the loader with each
+      // language fails here, rather than quietly colouring only the shared names.
+      const { languages } = await import('monaco-editor/editor/editor.api.js');
+      await import('monaco-editor/languages/definitions/cpp/register.js');
+
+      const grammar: LanguageGrammar | null = await readMonacoGrammar(languages, 'cpp');
+
+      expect(grammar?.postfix).toBe('.cpp');
+      expect(grammar?.words).toContain('class');
+      // Loading Monaco's editor module the first time takes a few seconds.
+    }, 60_000);
+
+    it('readMonacoGrammar_whenTheLoaderThrowsOrAnswersNothing_readsAsNull', async () => {
+      const throwing: () => never = (): never => {
+        throw new Error('boom');
+      };
+
+      expect(await readMonacoGrammar(listWith(throwing), 'x')).toBeNull();
+      expect(
+        await readMonacoGrammar(
+          listWith((): number => 7),
+          'x',
+        ),
+      ).toBeNull();
+      expect(
+        await readMonacoGrammar(
+          listWith((): Promise<never> => Promise.reject(new Error('no'))),
+          'x',
+        ),
+      ).toBeNull();
+      expect(await readMonacoGrammar(listWith(undefined), 'x')).toBeNull();
+      expect(await readMonacoGrammar(listWith(undefined), 'missing')).toBeNull();
     });
   });
 

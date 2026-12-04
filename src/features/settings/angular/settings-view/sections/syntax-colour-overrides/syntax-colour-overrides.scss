@@ -47,8 +47,14 @@
     justify-items: start;
   }
 
+  // Each kind starts a row of its own, whether or not a way back to the theme's colour follows it.
   &__label {
+    grid-column: 1;
     font-size: 12px;
+  }
+
+  &__field {
+    grid-column: 2;
   }
 
   &__empty {

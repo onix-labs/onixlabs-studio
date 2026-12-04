@@ -2,16 +2,16 @@ import { computed, Signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 
 import { Monaco } from '@shared/angular/services/monaco/monaco';
-import type { LanguageInfo } from '@shared/angular/services/monaco/monaco-languages';
 import { SyntaxThemePair } from '@shared/angular/services/monaco/monaco-themes';
 import {
   parseSyntaxColourOverrides,
+  SyntaxColourGroup,
   SyntaxColourOverrides,
 } from '@shared/angular/services/monaco/syntax-colour-overrides';
 import { resolveSyntaxTheme } from '@shared/angular/services/monaco/syntax-themes';
 import { Settings } from '@shared/angular/services/settings/settings';
 import { Theme } from '@shared/angular/services/theme/theme';
-import { SyntaxColourOverridesSection } from './syntax-colour-overrides';
+import { groupName, SyntaxColourOverridesSection } from './syntax-colour-overrides';
 
 /**
  * Stands in for Monaco, whose real load the settings row starts: the languages are fixed, the colours
@@ -40,14 +40,22 @@ class FakeMonaco {
   }));
 
   /**
-   * Gets the languages on offer.
-   * @returns Returns three languages, by name.
+   * Gets the languages on offer: three on their own, and C with C++, which share their token names.
+   * @returns Returns the groups.
    */
-  public colourableLanguages(): readonly LanguageInfo[] {
+  public syntaxColourGroups(): readonly SyntaxColourGroup[] {
     return [
-      { id: 'csharp', name: 'C#' },
-      { id: 'go', name: 'Go' },
-      { id: 'typescript', name: 'TypeScript' },
+      { id: 'csharp', postfix: '.cs', members: [{ id: 'csharp', name: 'C#' }] },
+      { id: 'go', postfix: '.go', members: [{ id: 'go', name: 'Go' }] },
+      { id: 'typescript', postfix: '.ts', members: [{ id: 'typescript', name: 'TypeScript' }] },
+      {
+        id: 'cpp',
+        postfix: '.cpp',
+        members: [
+          { id: 'cpp', name: 'C++' },
+          { id: 'c', name: 'C' },
+        ],
+      },
     ];
   }
 
@@ -129,6 +137,42 @@ describe('SyntaxColourOverridesSection', () => {
     const fields: HTMLElement[] = [...host().querySelectorAll<HTMLElement>('app-colour-field')];
     expect(fields.length).toBe(7);
     expect(fields[0].textContent?.trim()).toBe('Theme');
+  });
+
+  it('render_offersLanguagesSharingTheirColoursOnce_namedForAll', () => {
+    const options: string[] = [
+      ...host().querySelectorAll<HTMLOptionElement>(
+        '[data-testid="syntax-colours-language-picker"] option',
+      ),
+    ].map((option: HTMLOptionElement): string => `${option.value}=${option.textContent?.trim()}`);
+
+    expect(options).toContain('cpp=C and C++');
+    expect(options.some((option: string): boolean => option.startsWith('c='))).toBe(false);
+  });
+
+  it('groupName_namesTwoByBoth_andMoreByTheGroupsOwnAndTheRest', () => {
+    expect(
+      groupName({
+        id: 'sql',
+        postfix: '.sql',
+        members: [
+          { id: 'sql', name: 'SQL' },
+          { id: 'mysql', name: 'MySQL' },
+          { id: 'pgsql', name: 'PostgreSQL' },
+          { id: 'redshift', name: 'Redshift' },
+        ],
+      }),
+    ).toBe('SQL (MySQL, PostgreSQL, Redshift)');
+    expect(
+      groupName({
+        id: 'html',
+        postfix: '.html',
+        members: [
+          { id: 'html', name: 'HTML' },
+          { id: 'svelte', name: 'Svelte' },
+        ],
+      }),
+    ).toBe('HTML and Svelte');
   });
 
   it('render_offersOnlyLanguagesNotListed', async () => {

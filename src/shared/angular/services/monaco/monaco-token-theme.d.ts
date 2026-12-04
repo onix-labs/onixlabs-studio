@@ -77,3 +77,17 @@ declare module 'monaco-editor/editor/standalone/common/themes.js' {
    */
   export const vs_dark: BuiltInThemeData;
 }
+
+declare module 'monaco-editor/editor/editor.api.js' {
+  import type * as MonacoApi from 'monaco-editor';
+
+  /**
+   * Monaco's languages namespace.
+   */
+  export const languages: typeof MonacoApi.languages;
+}
+
+/**
+ * Registers Monaco's C and C++ languages, each with the loader of its grammar.
+ */
+declare module 'monaco-editor/languages/definitions/cpp/register.js';

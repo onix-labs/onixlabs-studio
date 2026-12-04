@@ -152,5 +152,20 @@ test.describe('syntax colours', () => {
     // TypeScript keeps the theme's colour.
     await setLanguage(page, 'typescript');
     await expect.poll((): Promise<string> => keywordColour(page, 'class')).toBe(typescript);
+
+    // Use the theme sends C#'s keywords back to the theme's colour.
+    const again: Locator = await openCodeAppearance(page);
+    await again
+      .locator('[data-testid="syntax-colours-language"][data-language="csharp"]')
+      .getByRole('button', { name: /^Use the theme for Keywords/ })
+      .click();
+    await expect(
+      again.locator(
+        '[data-testid="syntax-colours-language"][data-language="csharp"] app-colour-field[data-category="keywords"]',
+      ),
+    ).toContainText('Theme');
+    await backToTheCode(page);
+    await setLanguage(page, 'csharp');
+    await expect.poll((): Promise<string> => keywordColour(page, 'class')).toBe(typescript);
   });
 });

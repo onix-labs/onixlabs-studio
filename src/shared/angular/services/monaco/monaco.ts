@@ -41,11 +41,15 @@ import { defineThemes, SyntaxThemePair } from './monaco-themes';
 import { resolveSyntaxTheme } from './syntax-themes';
 import {
   builtInLanguageGrammar,
-  canColourLanguage,
+  ColourableLanguage,
+  joinedLanguageGrammar,
   LanguageGrammar,
   languageSemanticLegend,
   monarchLanguageGrammar,
   parseSyntaxColourOverrides,
+  readMonacoGrammar,
+  SyntaxColourGroup,
+  syntaxColourGroups,
   SyntaxColourOverrides,
   syntaxColourOverrideRules,
   withLanguageModifiers,
@@ -509,11 +513,41 @@ export class Monaco {
       // Read so an installed or removed plugin grammar, whose token names may differ, rebuilds them.
       this.pluginGrammars.grammars();
       const builtIn: ReadonlyMap<string, LanguageGrammar> = this.builtInGrammars();
-      return syntaxColourOverrideRules(overrides, (language: string): LanguageGrammar =>
-        this.languageGrammar(language, builtIn),
+      const groups: ReadonlyMap<string, SyntaxColourGroup> = new Map<string, SyntaxColourGroup>(
+        this.syntaxColourGroups().map((group: SyntaxColourGroup): [string, SyntaxColourGroup] => [
+          group.id,
+          group,
+        ]),
+      );
+      // A group's colours reach the names every one of its grammars gives, and each member's
+      // semantic tokens.
+      return syntaxColourOverrideRules(
+        overrides,
+        (language: string): LanguageGrammar => {
+          const group: SyntaxColourGroup | undefined = groups.get(language);
+          return group === undefined
+            ? this.languageGrammar(language, builtIn)
+            : joinedLanguageGrammar(
+                group.members.map((member: ColourableLanguage): LanguageGrammar =>
+                  this.languageGrammar(member.id, builtIn),
+                ),
+              );
+        },
+        (language: string): readonly string[] => this.membersOf(language, groups),
       );
     },
   );
+
+  /**
+   * Holds a number for each set of language rules built, so a surface can tell a new set from the
+   * last without comparing them whole.
+   */
+  private readonly ruleSetNumbers: WeakMap<object, number> = new WeakMap<object, number>();
+
+  /**
+   * Holds the number the next set of language rules built is given.
+   */
+  private nextRuleSetNumber: number = 1;
 
   /**
    * Gets what identifies the colours code is drawn in now: the syntax colour theme in force and each
@@ -522,7 +556,16 @@ export class Monaco {
   public readonly activeSyntaxColours: Signal<string> = computed((): string => {
     const rules: readonly MonacoApi.editor.ITokenThemeRule[] = this.syntaxColourRules();
     const id: string = this.activeSyntaxThemeId();
-    return rules.length === 0 ? id : `${id} ${JSON.stringify(rules)}`;
+    if (rules.length === 0) {
+      return id;
+    }
+    // The rules are rebuilt only when what they come from changes, so a new set is told by identity.
+    let number: number | undefined = this.ruleSetNumbers.get(rules);
+    if (number === undefined) {
+      number = this.nextRuleSetNumber++;
+      this.ruleSetNumbers.set(rules, number);
+    }
+    return `${id}#${number}`;
   });
 
   /**
@@ -544,7 +587,16 @@ export class Monaco {
       const languages: readonly string[] = Object.keys(this.syntaxColourOverrides());
       if (this.loadedSignal()) {
         untracked((): void => {
-          languages.forEach((language: string): void => this.readBuiltInGrammar(language));
+          const groups: ReadonlyMap<string, SyntaxColourGroup> = new Map<string, SyntaxColourGroup>(
+            this.syntaxColourGroups().map(
+              (group: SyntaxColourGroup): [string, SyntaxColourGroup] => [group.id, group],
+            ),
+          );
+          for (const language of languages) {
+            this.membersOf(language, groups).forEach((member: string): void =>
+              this.readBuiltInGrammar(member),
+            );
+          }
         });
       }
     });
@@ -894,24 +946,40 @@ export class Monaco {
   }
 
   /**
-   * Gets the languages whose code can be given colours of its own (#1003), by display name: every
-   * language a file can be given whose grammar names its tokens apart from every other language's.
-   * Reactive to the load and to installed grammars.
-   * @returns Returns the languages, sorted by display name.
+   * Gets the languages whose code can be given colours of its own (#1003), grouped by the postfix their
+   * grammars share: languages that share one can only be coloured together, so each group is offered
+   * once. Reactive to the load and to installed grammars.
+   * @returns Returns the groups.
    */
-  public colourableLanguages(): readonly LanguageInfo[] {
+  public syntaxColourGroups(): readonly SyntaxColourGroup[] {
     this.pluginGrammars.grammars();
     const builtIn: ReadonlyMap<string, LanguageGrammar> = this.builtInGrammars();
-    return this.associableLanguages().filter((language: LanguageInfo): boolean =>
-      canColourLanguage(language.id, this.languageGrammar(language.id, builtIn)),
+    return syntaxColourGroups(this.associableLanguages(), (language: string): LanguageGrammar =>
+      this.languageGrammar(language, builtIn),
+    );
+  }
+
+  /**
+   * Tells the languages colours kept under an identifier reach: its group's members, or itself.
+   * @param language The identifier the colours are kept under.
+   * @param groups The groups, by identifier.
+   * @returns Returns the languages.
+   */
+  private membersOf(
+    language: string,
+    groups: ReadonlyMap<string, SyntaxColourGroup>,
+  ): readonly string[] {
+    return (
+      groups.get(language)?.members.map((member: ColourableLanguage): string => member.id) ?? [
+        language,
+      ]
     );
   }
 
   /**
    * Reads Monaco's own grammar for a language, once, for the token names it gives; a language core
-   * colours needs none. The definition is read through the loader Monaco registered the language
-   * with, which is not part of its typed interface; when there is none, or it fails, what Studio
-   * knows of the grammar stands, and only the names every grammar shares are coloured.
+   * colours needs none. What cannot be read leaves what Studio knows of the grammar standing, and only
+   * the names every grammar shares are coloured.
    * @param language The Monaco language identifier.
    */
   private readBuiltInGrammar(language: string): void {
@@ -924,36 +992,19 @@ export class Monaco {
       return;
     }
     this.builtInGrammarReads.add(language);
-    const entry: (MonacoApi.languages.ILanguageExtensionPoint & { loader?: unknown }) | undefined =
-      monaco.languages
-        .getLanguages()
-        .find(
-          (candidate: MonacoApi.languages.ILanguageExtensionPoint): boolean =>
-            candidate.id === language,
-        );
-    if (typeof entry?.loader !== 'function') {
-      return;
-    }
-    const loader: () => Promise<unknown> = entry.loader as () => Promise<unknown>;
-    void loader()
-      .then((module: unknown): void => {
-        const definition: unknown = (module as { language?: unknown } | null)?.language;
-        if (definition === undefined) {
+    void readMonacoGrammar(monaco.languages, language).then(
+      (grammar: LanguageGrammar | null): void => {
+        if (grammar === null) {
+          this.log.debug('Monaco', `The ${language} grammar could not be read for its colours`);
           return;
         }
         const next: Map<string, LanguageGrammar> = new Map<string, LanguageGrammar>(
           this.builtInGrammars(),
         );
-        next.set(language, monarchLanguageGrammar(definition, language));
+        next.set(language, grammar);
         this.builtInGrammars.set(next);
-      })
-      .catch((error: unknown): void =>
-        this.log.warn(
-          'Monaco',
-          `Could not read the ${language} grammar for its syntax colours`,
-          error instanceof Error ? error.message : String(error),
-        ),
-      );
+      },
+    );
   }
 
   /**

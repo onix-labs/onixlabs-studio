@@ -13,11 +13,13 @@ import { ColourField } from '@shared/angular/components/forms/colour-field/colou
 import { Dropdown, DropdownOption } from '@shared/angular/components/forms/dropdown/dropdown';
 import { SettingRow } from '@shared/angular/components/forms/setting-row/setting-row';
 import { Icon } from '@shared/angular/icons/icon';
-import { LanguageInfo, Monaco } from '@shared/angular/services/monaco/monaco';
+import { Monaco } from '@shared/angular/services/monaco/monaco';
 import {
+  ColourableLanguage,
   LanguageSyntaxColours,
   SYNTAX_COLOUR_CATEGORIES,
   SyntaxColourCategory,
+  SyntaxColourGroup,
   SyntaxColourOverrides,
   themeColourOf,
   withoutSyntaxLanguage,
@@ -48,6 +50,26 @@ const CATEGORY_LABELS: Readonly<Record<SyntaxColourCategory, string>> = {
   functions: $localize`:A kind of code a language's own colour can be set for, including methods:Functions`,
   variables: $localize`:A kind of code a language's own colour can be set for, including parameters:Variables`,
 };
+
+/**
+ * Names a group of languages coloured together: a lone language by its own name, two by both ("C and
+ * C++"), more by the group's own language and the rest ("SQL (MySQL, PostgreSQL, Redshift)").
+ * @param group The group.
+ * @returns Returns the name.
+ */
+export function groupName(group: SyntaxColourGroup): string {
+  const names: string[] = group.members.map((member: ColourableLanguage): string => member.name);
+  if (names.length === 1) {
+    return names[0];
+  }
+  if (names.length === 2) {
+    const [first, second] = [...names].sort((a: string, b: string): number => a.localeCompare(b));
+    return $localize`:Two languages coloured together because they share their syntax colours, for example C and C++:${first}:first: and ${second}:second:`;
+  }
+  const [own, ...rest] = names;
+  const others: string = rest.join(', ');
+  return $localize`:A language and the others coloured together with it, for example SQL (MySQL, PostgreSQL, Redshift):${own}:language: (${others}:others:)`;
+}
 
 /**
  * One kind of code in a listed language: its colour, and the theme's beside it.
@@ -167,14 +189,16 @@ export class SyntaxColourOverridesSection {
   );
 
   /**
-   * Gets the languages whose code can have colours of its own, by identifier.
+   * Gets what can have colours of its own, by the identifier they are kept under: each language, or
+   * each group of languages whose grammars share their token names, named for all its members.
    */
   private readonly colourable: Signal<ReadonlyMap<string, string>> = computed(
     (): ReadonlyMap<string, string> =>
       new Map<string, string>(
         this.monaco
-          .colourableLanguages()
-          .map((language: LanguageInfo): [string, string] => [language.id, language.name]),
+          .syntaxColourGroups()
+          .map((group: SyntaxColourGroup): [string, string] => [group.id, groupName(group)])
+          .sort((a: [string, string], b: [string, string]): number => a[1].localeCompare(b[1])),
       ),
   );
 

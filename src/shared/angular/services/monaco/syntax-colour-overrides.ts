@@ -73,7 +73,7 @@ export interface LanguageGrammar {
   readonly postfix: string;
 
   /**
-   * Gets the words the grammar lists, each a single token-name segment.
+   * Gets the keywords the grammar lists, each a single token-name segment.
    */
   readonly words: readonly string[];
 
@@ -118,9 +118,16 @@ const CATEGORY_SEMANTIC_TYPES: Readonly<Record<SyntaxColourCategory, readonly st
  * languages can be coloured on their own (an empty postfix cannot).
  */
 const BUILT_IN_POSTFIXES: Readonly<Record<string, string>> = {
+  c: '.cpp',
   clojure: '.clj',
   csharp: '.cs',
   flow9: '.flow',
+  'freemarker2.tag-angle.interpolation-bracket': '.freemarker2',
+  'freemarker2.tag-angle.interpolation-dollar': '.freemarker2',
+  'freemarker2.tag-auto.interpolation-bracket': '.freemarker2',
+  'freemarker2.tag-auto.interpolation-dollar': '.freemarker2',
+  'freemarker2.tag-bracket.interpolation-bracket': '.freemarker2',
+  'freemarker2.tag-bracket.interpolation-dollar': '.freemarker2',
   fsharp: '.fs',
   graphql: '.gql',
   handlebars: '',
@@ -145,7 +152,21 @@ const BUILT_IN_POSTFIXES: Readonly<Record<string, string>> = {
   twig: '',
   typescript: '.ts',
   typespec: '.tsp',
+  verilog: '.sv',
 };
+
+/**
+ * Holds the grammar fields whose words Monaco's grammars name a keyword token after (`keyword.$0`),
+ * read from Monaco 0.58's grammars and Studio's own. Other lists (operators, brackets, built-in names)
+ * never become keyword token names.
+ */
+const KEYWORD_FIELDS: ReadonlySet<string> = new Set<string>([
+  'keywords',
+  'namespaceFollows',
+  'importsFollows',
+  'linedecls',
+  'tagwords',
+]);
 
 /**
  * Holds the languages that are never coloured on their own: plain text has no tokens to colour.
@@ -349,7 +370,7 @@ export function withLanguageModifiers(data: Uint32Array): Uint32Array {
 
 /**
  * Reads what a language's colours need to know of a Monarch grammar: its postfix (`.` and the
- * language identifier when it sets none, as Monaco's compiler does) and every word it lists.
+ * language identifier when it sets none, as Monaco's compiler does) and every keyword it lists.
  * @param grammar The grammar's definition, untrusted.
  * @param language The Monaco language identifier it colours.
  * @returns Returns what it says.
@@ -359,7 +380,7 @@ export function monarchLanguageGrammar(grammar: unknown, language: string): Lang
   const postfix: unknown = definition['tokenPostfix'];
   const words: Set<string> = new Set<string>();
   for (const [field, value] of Object.entries(definition)) {
-    if (field === 'tokenizer' || !Array.isArray(value)) {
+    if (!KEYWORD_FIELDS.has(field) || !Array.isArray(value)) {
       continue;
     }
     for (const word of value) {
@@ -421,6 +442,143 @@ function roleOf(token: string): SyntaxRole | undefined {
 }
 
 /**
+ * The part of Monaco's languages namespace that lists the languages it knows.
+ */
+export interface MonacoLanguageList {
+  /**
+   * Lists the languages registered.
+   * @returns Returns each language's registration.
+   */
+  getLanguages(): readonly MonacoApi.languages.ILanguageExtensionPoint[];
+}
+
+/**
+ * Reads Monaco's own grammar for a language through the loader the language was registered with.
+ *
+ * ⛔ `loader` is Monaco's own (0.58), absent from its public typings: each built-in language is
+ * registered with the definition object that carries it, and `getLanguages()` hands that object back.
+ * A Monaco upgrade that drops it is caught by `syntax-colour-overrides.spec.ts`, which reads the C++
+ * grammar this way; here, a missing loader, one that throws, or one that answers with no grammar all
+ * read as null, and the language keeps the names every grammar shares.
+ * @param languages Monaco's languages namespace.
+ * @param language The Monaco language identifier.
+ * @returns Returns what the grammar says, or null when it cannot be read.
+ */
+export async function readMonacoGrammar(
+  languages: MonacoLanguageList,
+  language: string,
+): Promise<LanguageGrammar | null> {
+  const entry: (MonacoApi.languages.ILanguageExtensionPoint & { loader?: unknown }) | undefined =
+    languages
+      .getLanguages()
+      .find(
+        (candidate: MonacoApi.languages.ILanguageExtensionPoint): boolean =>
+          candidate.id === language,
+      );
+  const loader: unknown = entry?.loader;
+  if (typeof loader !== 'function') {
+    return null;
+  }
+  try {
+    // Called inside the promise chain, so a loader that throws, or answers with no promise, is caught.
+    const module: unknown = await Promise.resolve().then((): unknown =>
+      (loader as () => unknown)(),
+    );
+    const definition: unknown = (module as { language?: unknown } | null | undefined)?.language;
+    return isRecord(definition) ? monarchLanguageGrammar(definition, language) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * A language as the settings list it: its identifier and display name.
+ */
+export interface ColourableLanguage {
+  /**
+   * Gets the Monaco language identifier.
+   */
+  readonly id: string;
+
+  /**
+   * Gets the display name.
+   */
+  readonly name: string;
+}
+
+/**
+ * Languages whose grammars end their token names in the same postfix, and so can only be coloured
+ * together: Svelte and HTML (`.html`), C and C++ (`.cpp`), MySQL, PostgreSQL, Redshift and SQL
+ * (`.sql`). Their colours are kept once, under the group's identifier.
+ */
+export interface SyntaxColourGroup {
+  /**
+   * Gets the identifier the group's colours are kept under: the member named as the postfix is (`cpp`
+   * for `.cpp`), else the first member by identifier.
+   */
+  readonly id: string;
+
+  /**
+   * Gets the postfix the members share, with its leading dot.
+   */
+  readonly postfix: string;
+
+  /**
+   * Gets the members, by display name; the group's own first.
+   */
+  readonly members: readonly ColourableLanguage[];
+}
+
+/**
+ * Gathers languages into groups by the postfix their grammars share, so each group is listed and
+ * coloured once. A language that can't be coloured on its own is left out.
+ * @param languages The languages.
+ * @param grammarOf Tells what is known of a language's grammar.
+ * @returns Returns the groups, in no set order.
+ */
+export function syntaxColourGroups(
+  languages: readonly ColourableLanguage[],
+  grammarOf: (language: string) => LanguageGrammar,
+): SyntaxColourGroup[] {
+  const byPostfix: Map<string, ColourableLanguage[]> = new Map<string, ColourableLanguage[]>();
+  for (const language of languages) {
+    const grammar: LanguageGrammar = grammarOf(language.id);
+    if (!canColourLanguage(language.id, grammar)) {
+      continue;
+    }
+    const members: ColourableLanguage[] = byPostfix.get(grammar.postfix) ?? [];
+    members.push(language);
+    byPostfix.set(grammar.postfix, members);
+  }
+  return [...byPostfix].map(([postfix, members]: [string, ColourableLanguage[]]) => {
+    const ids: string[] = members.map((member: ColourableLanguage): string => member.id).sort();
+    const id: string =
+      ids.find((candidate: string): boolean => `.${candidate}` === postfix) ?? ids[0];
+    const sorted: ColourableLanguage[] = [...members].sort(
+      (a: ColourableLanguage, b: ColourableLanguage): number =>
+        a.id === id ? -1 : b.id === id ? 1 : a.name.localeCompare(b.name),
+    );
+    return { id, postfix, members: sorted };
+  });
+}
+
+/**
+ * Joins what is known of several grammars sharing a postfix, so a group's colours reach the names each
+ * of its grammars gives.
+ * @param grammars The grammars; the first one's postfix stands.
+ * @returns Returns the joined grammar.
+ */
+export function joinedLanguageGrammar(grammars: readonly LanguageGrammar[]): LanguageGrammar {
+  const words: Set<string> = new Set<string>();
+  const tokens: Set<string> = new Set<string>();
+  for (const grammar of grammars) {
+    grammar.words.forEach((word: string): Set<string> => words.add(word));
+    grammar.tokens.forEach((token: string): Set<string> => tokens.add(token));
+  }
+  return { postfix: grammars[0]?.postfix ?? '', words: [...words], tokens: [...tokens] };
+}
+
+/**
  * Gives what is known of a Monaco grammar before its definition has been read: its postfix, and no
  * words.
  * @param language The Monaco language identifier.
@@ -446,22 +604,27 @@ export function canColourLanguage(language: string, grammar: LanguageGrammar): b
  * spread over the language's grammar token names (every name its kind's roles stand for, every name
  * of the grammar's own those roles colour, and for keywords `keyword.<word>` for each word the grammar
  * lists; each with the grammar's postfix) and over its semantic token types scoped by the language's
- * modifier. A language whose grammar sets no postfix
- * gets semantic rules only, since a grammar rule for it would colour every language. The languages
- * are taken in identifier order, so two sharing a postfix settle the same way every time.
- * @param overrides The colours by language.
- * @param grammarOf Tells what is known of a language's grammar.
+ * modifier, for every language of its group (see {@link SyntaxColourGroup}). A language whose
+ * grammar sets no postfix gets semantic rules only, since a grammar rule for it would colour every
+ * language. The languages are taken in identifier order, so colours kept under two members of one
+ * group (a hand-edited setting) settle the same way every time.
+ * @param overrides The colours by language, or by group.
+ * @param grammarOf Tells what is known of a language's grammar, or of its group's together.
+ * @param membersOf Tells the languages of a group, by its identifier; a lone language by default.
  * @returns Returns the token rules.
  */
 export function syntaxColourOverrideRules(
   overrides: SyntaxColourOverrides,
   grammarOf: (language: string) => LanguageGrammar,
+  membersOf: (language: string) => readonly string[] = (language: string): readonly string[] => [
+    language,
+  ],
 ): MonacoApi.editor.ITokenThemeRule[] {
   const rules: MonacoApi.editor.ITokenThemeRule[] = [];
   for (const language of Object.keys(overrides).sort()) {
     const colours: LanguageSyntaxColours = overrides[language];
     const grammar: LanguageGrammar = grammarOf(language);
-    const modifier: string = languageModifier(language);
+    const modifiers: readonly string[] = membersOf(language).map(languageModifier);
     for (const category of SYNTAX_COLOUR_CATEGORIES) {
       const colour: string | undefined = colours[category];
       if (colour === undefined) {
@@ -494,7 +657,9 @@ export function syntaxColourOverrideRules(
         }
       }
       for (const type of CATEGORY_SEMANTIC_TYPES[category]) {
-        tokens.add(`${type}.${modifier}`);
+        for (const modifier of modifiers) {
+          tokens.add(`${type}.${modifier}`);
+        }
       }
       const foreground: string = bareHex(colour);
       for (const token of tokens) {
