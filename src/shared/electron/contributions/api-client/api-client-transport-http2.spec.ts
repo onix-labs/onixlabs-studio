@@ -16,7 +16,7 @@ import {
 } from 'node:http2';
 import { createServer as createHttpsServer, type Server as HttpsServer } from 'node:https';
 import type { AddressInfo, Socket } from 'node:net';
-import type { TLSSocket } from 'node:tls';
+import type { PeerCertificate, TLSSocket } from 'node:tls';
 import { brotliCompressSync, gzipSync } from 'node:zlib';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { ApiProxy } from '@shared/api/api-client-types';
@@ -24,7 +24,7 @@ import { readCertificateFile } from './api-client-tls';
 import {
   createApiTransport,
   http2Headers,
-  serverIdentity,
+  identifiedAs,
   type ApiTransport,
   type ProxyServices,
   type TransportRequest,
@@ -191,13 +191,26 @@ describe('http2Headers, refusing what HTTP/1.1 would', () => {
   });
 });
 
-describe('serverIdentity', () => {
-  it('serverIdentity_isATypedHostWithoutItsPort_elseTheUrls', () => {
-    expect(serverIdentity('127.0.0.1', { Host: 'api.test:8443' })).toBe('api.test');
-    expect(serverIdentity('127.0.0.1', { host: '[::1]:443' })).toBe('::1');
-    expect(serverIdentity('api.test', {})).toBe('api.test');
-    expect(serverIdentity('api.test', { host: '  ' })).toBe('api.test');
-    expect(serverIdentity('api.test', { host: 'bad host/' })).toBe('api.test');
+describe('identifiedAs', () => {
+  it('identifiedAs_namesAServerWithoutAFinalDot_andAnAddressNotAtAll', () => {
+    expect(identifiedAs('api.test').servername).toBe('api.test');
+    expect(identifiedAs('api.test.').servername).toBe('api.test');
+    expect(identifiedAs('127.0.0.1').servername).toBe('');
+    expect(identifiedAs('::1').servername).toBe('');
+  });
+
+  it('identifiedAs_checksTheCertificateAgainstTheName_withOrWithoutAFinalDot', () => {
+    const certificate: PeerCertificate = {
+      subject: { CN: 'api.test' },
+      subjectaltname: 'DNS:api.test',
+    } as PeerCertificate;
+
+    for (const name of ['api.test', 'api.test.']) {
+      expect(identifiedAs(name).checkServerIdentity?.('ignored', certificate)).toBeUndefined();
+    }
+    expect(
+      identifiedAs('other.test').checkServerIdentity?.('api.test', certificate),
+    ).toBeInstanceOf(Error);
   });
 });
 
@@ -209,6 +222,16 @@ describe.skipIf(!hasOpenssl(openssl))('createApiTransport over HTTP/2', () => {
   let plainPort: number;
   let h2Port: number;
   let h1Port: number;
+  /**
+   * The same two servers on IPv6's loopback, an address their certificate doesn't name, or null
+   * where this machine has no IPv6 loopback.
+   */
+  let v6: {
+    readonly h2: Http2SecureServer;
+    readonly h1: HttpsServer;
+    readonly h2Port: number;
+    readonly h1Port: number;
+  } | null;
   let visits: Visit[];
   let sessions: Http2Session[];
   /**
@@ -341,9 +364,13 @@ describe.skipIf(!hasOpenssl(openssl))('createApiTransport over HTTP/2', () => {
   /**
    * Starts a listener and tracks its connections.
    * @param listener The server.
-   * @returns Returns a promise resolving its port.
+   * @param host The address to listen on.
+   * @returns Returns a promise resolving its port, or rejecting where the address can't be had.
    */
-  async function listen(listener: Http2SecureServer | HttpsServer | HttpServer): Promise<number> {
+  async function listen(
+    listener: Http2SecureServer | HttpsServer | HttpServer,
+    host: string = '127.0.0.1',
+  ): Promise<number> {
     listener.on('connection', (socket: Socket): void => {
       sockets.add(socket);
       opened.push(socket);
@@ -351,10 +378,53 @@ describe.skipIf(!hasOpenssl(openssl))('createApiTransport over HTTP/2', () => {
     listener.on('secureConnection', (socket: Socket): void => {
       sockets.add(socket);
     });
-    await new Promise<void>((resolve: () => void): void => {
-      listener.listen(0, '127.0.0.1', resolve);
+    await new Promise<void>((resolve: () => void, reject: (reason: Error) => void): void => {
+      listener.once('error', reject);
+      listener.listen(0, host, (): void => {
+        listener.off('error', reject);
+        resolve();
+      });
     });
     return (listener.address() as AddressInfo).port;
+  }
+
+  /**
+   * Makes the server that offers HTTP/2. It asks for a client certificate, but doesn't need one, so
+   * mutual TLS can be seen over HTTP/2.
+   * @param credentials Its certificate and key.
+   * @returns Returns the server, not yet listening.
+   */
+  function h2Server(credentials: {
+    readonly cert: Buffer;
+    readonly key: Buffer;
+  }): Http2SecureServer {
+    const server: Http2SecureServer = createSecureServer(
+      {
+        ...credentials,
+        ca: pkiFile(pki.ca),
+        requestCert: true,
+        rejectUnauthorized: false,
+        allowHTTP1: true,
+      },
+      (request: Http2ServerRequest, response: Http2ServerResponse): void => {
+        answer('h2', request, response);
+      },
+    );
+    server.on('session', (session: Http2Session): void => {
+      sessions.push(session);
+    });
+    return server;
+  }
+
+  /**
+   * Makes the server that speaks only HTTP/1.1.
+   * @param credentials Its certificate and key.
+   * @returns Returns the server, not yet listening.
+   */
+  function h1Server(credentials: { readonly cert: Buffer; readonly key: Buffer }): HttpsServer {
+    return createHttpsServer(credentials, (request: IncomingMessage, response: ServerResponse) => {
+      answer('h1', request, response);
+    });
   }
 
   /**
@@ -376,31 +446,28 @@ describe.skipIf(!hasOpenssl(openssl))('createApiTransport over HTTP/2', () => {
       cert: pkiFile(pki.serverCert),
       key: pkiFile(pki.serverKey),
     };
-    // Asks for a client certificate, but doesn't need one, so mutual TLS can be seen over HTTP/2.
-    h2 = createSecureServer(
-      {
-        ...credentials,
-        ca: pkiFile(pki.ca),
-        requestCert: true,
-        rejectUnauthorized: false,
-        allowHTTP1: true,
-      },
-      (request: Http2ServerRequest, response: Http2ServerResponse): void => {
-        answer('h2', request, response);
-      },
-    );
-    h2.on('session', (session: Http2Session): void => {
-      sessions.push(session);
-    });
-    h1 = createHttpsServer(credentials, (request: IncomingMessage, response: ServerResponse) => {
-      answer('h1', request, response);
-    });
+    h2 = h2Server(credentials);
+    h1 = h1Server(credentials);
     h2Port = await listen(h2);
     h1Port = await listen(h1);
     plain = createHttpServer((request: IncomingMessage, response: ServerResponse) => {
       answer('h1', request, response);
     });
     plainPort = await listen(plain);
+    const h2v6: Http2SecureServer = h2Server(credentials);
+    const h1v6: HttpsServer = h1Server(credentials);
+    try {
+      v6 = {
+        h2: h2v6,
+        h1: h1v6,
+        h2Port: await listen(h2v6, '::1'),
+        h1Port: await listen(h1v6, '::1'),
+      };
+    } catch {
+      h2v6.close();
+      h1v6.close();
+      v6 = null;
+    }
   });
 
   beforeEach(() => {
@@ -420,7 +487,7 @@ describe.skipIf(!hasOpenssl(openssl))('createApiTransport over HTTP/2', () => {
       socket.destroy();
     }
     await Promise.all(
-      [h2, h1, plain].map(
+      [h2, h1, plain, ...(v6 === null ? [] : [v6.h2, v6.h1])].map(
         (listener: Http2SecureServer | HttpsServer | HttpServer): Promise<void> =>
           new Promise<void>((resolve: () => void): void => {
             listener.close((): void => resolve());
@@ -520,8 +587,74 @@ describe.skipIf(!hasOpenssl(openssl))('createApiTransport over HTTP/2', () => {
     expect(visits).toEqual([]);
   });
 
-  it('aTypedHost_namesTheServer_andIsWhatItsCertificateIsCheckedAgainst', async () => {
-    // Overall: an address the certificate names, and a Host it names too.
+  it('aTypedHost_isSent_butTheCertificateIsCheckedAgainstTheUrlsHost', async () => {
+    // The certificate names localhost, not the Host: as curl has it, the URL's host decides.
+    for (const [port, allowHttp2] of [
+      [h2Port, true],
+      [h1Port, true],
+      [h2Port, false],
+    ] as const) {
+      visits = [];
+      const response: TransportResponse = await send({
+        url: `https://localhost:${port}/`,
+        headers: { Host: 'wrong.test' },
+        allowHttp2,
+      });
+
+      expect(response.status).toBe(200);
+      expect(visits[0].servername).toBe('localhost');
+      expect(visits[0].headers[visits[0].version === '2.0' ? ':authority' : 'host']).toBe(
+        'wrong.test',
+      );
+    }
+  });
+
+  it('aUrlHostTheCertificateDoesntName_isRefused_evenWithATypedHostItDoes', async ({ skip }) => {
+    // The certificate names localhost and 127.0.0.1, but not ::1.
+    if (v6 === null) {
+      skip('This machine has no IPv6 loopback.');
+      return;
+    }
+    for (const [port, allowHttp2] of [
+      [v6.h2Port, true],
+      [v6.h1Port, true],
+      [v6.h2Port, false],
+    ] as const) {
+      await expect(
+        send({ url: `https://[::1]:${port}/`, headers: { Host: 'localhost' }, allowHttp2 }),
+      ).rejects.toThrow(/::1|altnames/i);
+    }
+    expect(visits).toEqual([]);
+  });
+
+  it('aUrlHostTheCertificateDoesntName_unverified_isStillReachedOverHttp11', async ({ skip }) => {
+    if (v6 === null) {
+      skip('This machine has no IPv6 loopback.');
+      return;
+    }
+    const response: TransportResponse = await send({
+      url: `https://[::1]:${v6.h1Port}/`,
+      verifyTls: false,
+      allowHttp2: false,
+    });
+
+    expect(response.status).toBe(200);
+    expect(response.unverified).toBe(true);
+    expect(text(response)).toBe('hello over 1.1');
+  });
+
+  it('eachSendOverHttp11_opensItsOwnConnection', async () => {
+    for (const url of [`https://localhost:${h1Port}/`, `http://localhost:${plainPort}/`]) {
+      opened = [];
+      await send({ url, allowHttp2: false });
+      await send({ url, allowHttp2: false });
+
+      expect(opened).toHaveLength(2);
+    }
+  });
+
+  it('anAddress_sendsNoServerName_whateverHostIsTyped', async () => {
+    // An address goes with no name (SNI carries none for one), whatever Host was typed.
     for (const [port, allowHttp2] of [
       [h2Port, true],
       [h1Port, true],
@@ -535,20 +668,23 @@ describe.skipIf(!hasOpenssl(openssl))('createApiTransport over HTTP/2', () => {
       });
 
       expect(response.status).toBe(200);
-      expect(visits[0].servername).toBe('localhost');
+      expect(visits[0].servername).toBeFalsy();
     }
   });
 
-  it('aTypedHostTheCertificateDoesntName_failsVerification', async () => {
-    for (const [port, allowHttp2] of [
-      [h2Port, true],
-      [h1Port, true],
-      [h2Port, false],
-    ] as const) {
+  it('throughATunnel_aTypedHostTheCertificateNames_doesntPassAUrlHostItDoesnt', async () => {
+    const proxy: TestProxy<HttpProxyVisit> = await startHttpProxy({ forwardTo: h2Port });
+    proxies.push(proxy);
+
+    for (const allowHttp2 of [true, false]) {
       await expect(
-        send({ url: `https://localhost:${port}/`, headers: { Host: 'wrong.test' }, allowHttp2 }),
-      ).rejects.toThrow(/wrong\.test|altnames/i);
+        send(
+          { url: 'https://api.invalid/', headers: { Host: 'localhost' }, allowHttp2 },
+          { mode: 'custom', address: `http://127.0.0.1:${proxy.port}`, bypass: '' },
+        ),
+      ).rejects.toThrow(/api\.invalid|altnames/i);
     }
+    expect(visits).toEqual([]);
   });
 
   it('aHostTheCertificateDoesntName_failsVerificationOverHttp2', async () => {
@@ -586,8 +722,6 @@ describe.skipIf(!hasOpenssl(openssl))('createApiTransport over HTTP/2', () => {
     const response: TransportResponse = await send({
       method: 'POST',
       url: `https://localhost:${h2Port}/echo`,
-      // The certificate doesn't name the Host below, which the check would now go by.
-      verifyTls: false,
       headers: {
         Host: 'custom.test',
         Connection: 'keep-alive',

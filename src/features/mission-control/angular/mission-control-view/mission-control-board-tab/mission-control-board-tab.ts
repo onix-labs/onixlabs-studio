@@ -55,6 +55,12 @@ export class MissionControlBoardTab implements OnInit {
   public readonly host: InputSignal<AgentHost> = input.required<AgentHost>();
 
   /**
+   * Gets whether Mission Control is the tab in front. Every view stays mounted while hidden, so the tab
+   * being alive is not enough to mean anyone is looking at it.
+   */
+  public readonly active: InputSignal<boolean> = input<boolean>(false);
+
+  /**
    * Gets the board, or null while there is none.
    */
   protected readonly board: Signal<Board | null> = computed(
@@ -81,10 +87,11 @@ export class MissionControlBoardTab implements OnInit {
   });
 
   /**
-   * Keeps the board current while the tab shows it.
+   * Keeps the board current while the tab shows it: while it is mounted, which a lane does only for its
+   * tab in front, and Mission Control is in front.
    */
   public ngOnInit(): void {
-    const detach: (() => void) | undefined = this.host().attachBoard?.();
+    const detach: (() => void) | undefined = this.host().attachBoard?.(this.active);
     if (detach !== undefined) {
       this.destroyRef.onDestroy(detach);
     }

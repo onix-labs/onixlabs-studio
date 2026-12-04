@@ -45,7 +45,13 @@
 // field it would drop without a word.
 // 1.7 (#1693) adds an issue's optional `blockedBy`, the open issues blocking it, so a board can show
 // work waiting on other work. An addition: a 1.6 plugin sends none, and nothing reads as blocked.
-export const HOSTING_PROTOCOL_VERSION: string = '1.7';
+// 1.8 (#1679) adds a pull request's optional `closesIssues`, the issues it says it closes, and
+// `fromFork`, whether its head branch lives in another repository, so a board can link a pull request
+// to its issue when no agent named the branch, and never by a fork's branch of the same name. Both are
+// additions: a 1.7 plugin sends neither, and pull requests link by branch name alone, as before. It also
+// adds the list option `brief`, which leaves out checks and blockers for a list read only for its states;
+// a 1.7 plugin reads them anyway.
+export const HOSTING_PROTOCOL_VERSION: string = '1.8';
 
 /**
  * Names one optional capability a hosting plugin can advertise.
@@ -404,6 +410,13 @@ export interface HostingListOptions {
    * Gets the branch to list CI runs for (CI Runs Scope: Current Branch), or absent for all.
    */
   readonly branch?: string;
+
+  /**
+   * Gets whether to leave out what costs a request per item — a pull request's checks, an issue's
+   * blockers — for a list read only for its states (since protocol 1.8). A plugin that predates it
+   * reads them anyway.
+   */
+  readonly brief?: boolean;
 }
 
 /**
@@ -463,6 +476,20 @@ export interface HostedPullRequest {
    * Gets the combined state of its checks.
    */
   readonly checks: HostedCheckStatus;
+
+  /**
+   * Gets the issues of this repository its description says it closes when merged, by the host's own
+   * closing keywords — `Closes #12` on GitHub (since protocol 1.8). Absent when it names none, or from a
+   * plugin that predates it.
+   */
+  readonly closesIssues?: readonly number[];
+
+  /**
+   * Gets whether its head branch lives in another repository — a fork, or one since deleted — rather
+   * than this one (since protocol 1.8). A fork's branch can share a name with one here, so work is
+   * matched to a branch only when this is not true. Absent when the host does not say.
+   */
+  readonly fromFork?: boolean;
 }
 
 /**

@@ -23,7 +23,7 @@
       [panelHeader]="header"
       [minInlineSize]="laneMinimum"
     >
-      <app-mission-control-board-tab [host]="host" />
+      <app-mission-control-board-tab [host]="host" [active]="isActive()" />
     </ng-template>
   }
   <ng-template #header>

@@ -35,9 +35,15 @@ export interface BoardSources {
   readonly repository: string;
 
   /**
-   * Gets the repository's open issues, as its host lists them.
+   * Gets the repository's open issues, as its host lists them. Each is a card.
    */
   readonly issues: readonly HostedIssue[];
+
+  /**
+   * Gets the repository's recently updated issues of every state, read only to learn what became of
+   * claimed issues no longer among the open ones: one closed since is Closed. They add no cards.
+   */
+  readonly recentIssues?: readonly HostedIssue[];
 
   /**
    * Gets its pull requests, open and merged, as its host lists them.
@@ -59,10 +65,15 @@ export interface BoardSources {
  * Builds a repository's agent work board (#1683): a card for each open issue and each issue an agent
  * claimed, at the stage the facts and the agents' reports put it.
  *
- * Studio reads what it can see for itself from the host, by the branch an agent said its work is on: a
- * merged pull request puts the work Merged, an open one Pull Request (or Review, when its worker says it
- * is being reviewed), and an issue known to be closed is Closed. Before there is a pull request the
- * worker's own report stands: In Progress, Testing or Review. An issue nobody has claimed is Open.
+ * Studio reads what it can see for itself from the host, and those facts win over any report: a merged
+ * pull request puts the work Merged, an issue known to be closed is Closed (with a pull request or
+ * without), and an open pull request puts it at Pull Request (or Review, when its worker says it is being
+ * reviewed). Before there is a pull request the worker's own report stands: In Progress, Testing or
+ * Review. An issue nobody has claimed is Open.
+ *
+ * A card's pull request is the one proposing the branch its worker named, from this repository rather
+ * than a fork. When no worker named a branch, it is one whose description says it closes the issue
+ * (`Closes #12`), so work done without reporting still moves its card.
  *
  * A card is blocked (#1693) while any issue it waits on — by the host's "blocked by" links or its
  * worker's report, combined — is neither merged nor closed. Each card names only what it waits on
@@ -81,19 +92,27 @@ export function buildBoard(sources: BoardSources): Board {
     sources.issues.map((issue: HostedIssue): [number, HostedIssue] => [issue.number, issue]),
   );
   const numbers: readonly number[] = [...new Set<number>([...open.keys(), ...entries.keys()])];
+  // The open list is the fresher where both hold an issue; the recent one only fills in the rest.
+  const known: ReadonlyMap<number, HostedIssue> = new Map<number, HostedIssue>([
+    ...(sources.recentIssues ?? []).map((issue: HostedIssue): [number, HostedIssue] => [
+      issue.number,
+      issue,
+    ]),
+    ...open,
+  ]);
   const pullRequests: ReadonlyMap<number, HostedPullRequest | undefined> = new Map<
     number,
     HostedPullRequest | undefined
   >(
     numbers.map((issue: number): [number, HostedPullRequest | undefined] => [
       issue,
-      pullRequestOf(entries.get(issue), sources.pullRequests),
+      pullRequestOf(issue, entries.get(issue), sources.pullRequests),
     ]),
   );
   const stages: ReadonlyMap<number, BoardStage> = new Map<number, BoardStage>(
     numbers.map((issue: number): [number, BoardStage] => [
       issue,
-      stageOf(open.get(issue), entries.get(issue), pullRequests.get(issue)),
+      stageOf(known.get(issue), entries.get(issue), pullRequests.get(issue)),
     ]),
   );
   return {
@@ -102,10 +121,10 @@ export function buildBoard(sources: BoardSources): Board {
     cards: numbers.map((issue: number): BoardCard =>
       cardOf(
         issue,
-        open.get(issue),
+        known.get(issue),
         entries.get(issue),
         pullRequests.get(issue),
-        blockersOf(issue, open.get(issue), entries.get(issue), stages, open),
+        blockersOf(issue, known.get(issue), entries.get(issue), stages, open),
         sources.now,
       ),
     ),
@@ -151,7 +170,7 @@ function blockersOf(
 /**
  * Builds one card.
  * @param number The issue's number.
- * @param issue The issue, or undefined when it is no longer open.
+ * @param issue The issue, or undefined when it was not read.
  * @param entry What the agents said about it, or undefined when nobody claimed it.
  * @param pullRequest The pull request its work is in, or undefined when there is none.
  * @param blockers The issues that still hold it up.
@@ -172,6 +191,9 @@ function cardOf(
     entry?.updatedAt ?? 0,
     issue === undefined ? 0 : Date.parse(issue.updatedAt) || 0,
   );
+  // A fork's branch name alone would point at a branch this repository does not have.
+  const branch: string | undefined =
+    entry?.branch ?? (pullRequest?.fromFork === true ? undefined : pullRequest?.headRef);
   const shownPullRequest: BoardPullRequest | undefined =
     pullRequest === undefined
       ? undefined
@@ -190,7 +212,7 @@ function cardOf(
         }),
     ...(entry?.needsYou === undefined || finished ? {} : { needsYou: entry.needsYou }),
     ...(blockers.length === 0 || finished ? {} : { blockedBy: blockers }),
-    ...(entry?.branch === undefined ? {} : { branch: entry.branch }),
+    ...(branch === undefined ? {} : { branch }),
     ...(entry?.note === undefined || finished ? {} : { note: entry.note }),
     ...(shownPullRequest === undefined ? {} : { pullRequest: shownPullRequest }),
   };
@@ -198,7 +220,7 @@ function cardOf(
 
 /**
  * Works out the stage a card is at, the host's facts first and the worker's report after.
- * @param issue The issue, or undefined when it is no longer open.
+ * @param issue The issue, or undefined when it was not read.
  * @param entry What the agents said about it, or undefined when nobody claimed it.
  * @param pullRequest The pull request its work is in, or undefined when there is none.
  * @returns Returns the stage.
@@ -208,14 +230,18 @@ function stageOf(
   entry: AgentBoardEntry | undefined,
   pullRequest: HostedPullRequest | undefined,
 ): BoardStage {
-  if (pullRequest?.state === 'merged') {
+  const merged: boolean = pullRequest?.state === 'merged';
+  // A pull request found only by its saying it closes the issue does not finish an issue known to be
+  // open: the issue was reopened since, or the pull request merged into a branch that closes nothing.
+  // The work on the worker's own branch merging is the fact that finishes it.
+  if (merged && (entry?.branch !== undefined || issue?.state !== 'open')) {
     return 'merged';
   }
   // An issue not among the open ones may only not have been read yet, so only one known closed is.
   if (issue?.state === 'closed') {
     return 'closed';
   }
-  if (pullRequest !== undefined && pullRequest.state !== 'closed') {
+  if (pullRequest !== undefined && !merged && pullRequest.state !== 'closed') {
     return entry?.stage === 'review' ? 'review' : 'pull-request';
   }
   return entry?.stage ?? 'open';
@@ -232,24 +258,33 @@ const PULL_REQUEST_PREFERENCE: Readonly<Record<'open' | 'merged' | 'closed', num
 };
 
 /**
- * Finds the pull request an agent's work is in: of those proposing the branch it said it was on, an open
- * one first, else a merged one, else a closed one, and the most recent among them. Matched by branch name
- * alone, since a host does not say whose fork a pull request comes from: a fork's branch of the same
- * name can match.
+ * Finds the pull request an issue's work is in, of an open one first, else a merged one, else a closed
+ * one, and the most recent among them.
+ *
+ * Where its worker named a branch, only pull requests proposing that branch from this repository count:
+ * a fork's branch of the same name is someone else's work. A host that does not say which pull requests
+ * come from forks is taken at its branch name. Where no worker named one, an open or merged pull request
+ * saying it closes the issue counts, from a fork too, since merging it closes the issue just the same.
+ * @param issue The issue's number.
  * @param entry What the agents said about the issue, or undefined when nobody claimed it.
  * @param pullRequests The repository's pull requests.
  * @returns Returns the pull request, or undefined when there is none.
  */
 function pullRequestOf(
+  issue: number,
   entry: AgentBoardEntry | undefined,
   pullRequests: readonly HostedPullRequest[],
 ): HostedPullRequest | undefined {
   const branch: string | undefined = entry?.branch;
-  if (branch === undefined) {
-    return undefined;
-  }
+  const matches: (pullRequest: HostedPullRequest) => boolean =
+    branch === undefined
+      ? (pullRequest: HostedPullRequest): boolean =>
+          // One closed without merging closes nothing, so it says nothing of the issue's work.
+          pullRequest.closesIssues?.includes(issue) === true && pullRequest.state !== 'closed'
+      : (pullRequest: HostedPullRequest): boolean =>
+          pullRequest.headRef === branch && pullRequest.fromFork !== true;
   return pullRequests
-    .filter((pullRequest: HostedPullRequest): boolean => pullRequest.headRef === branch)
+    .filter(matches)
     .reduce<HostedPullRequest | undefined>(
       (best: HostedPullRequest | undefined, pullRequest: HostedPullRequest): HostedPullRequest => {
         if (best === undefined) {
