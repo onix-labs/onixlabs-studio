@@ -4,7 +4,7 @@ import { Plugin, PluginKey, NodeSelection, TextSelection } from '@milkdown/kit/p
 import type { EditorState, Transaction, PluginView } from '@milkdown/kit/prose/state';
 import { Decoration, DecorationSet } from '@milkdown/kit/prose/view';
 import type { EditorView } from '@milkdown/kit/prose/view';
-import type { Node as ProseMirrorNode } from '@milkdown/kit/prose/model';
+import type { Node as ProseMirrorNode, ResolvedPos, Slice } from '@milkdown/kit/prose/model';
 
 /**
  * Index of the first element in document-order arrays.
@@ -27,9 +27,16 @@ const NEXT_STEP: number = 1;
 const HALF_DIVISOR: number = 2;
 
 /**
- * Minimum number of top-level blocks required for reordering to apply.
+ * Minimum number of blocks side by side in one parent for reordering to apply, and for a block
+ * holding blocks to be dragged by its first rather than as a whole.
  */
 const MIN_BLOCKS: number = 2;
+
+/**
+ * Blocks the handle never means a part of: a list item moves with everything nested under it, and a
+ * table's rows are not blocks to reorder.
+ */
+const WHOLE_BLOCKS: ReadonlySet<string> = new Set<string>(['list_item', 'table']);
 
 /**
  * Sentinel index meaning "no source / target block".
@@ -79,6 +86,16 @@ const NO_DELETE: number = 0;
  * "ghost" appended to document.body whose left is pinned to the source block's
  * original X and whose top tracks the pointer Y — i.e. the preview moves on
  * the Y axis only, like CDK's `cdkDropList` with vertical orientation.
+ *
+ * A nested block — a list item, or a block inside a quote or an alert — reorders the same way among
+ * the blocks beside it in its own parent (#1605). Moving it out of that parent is left to Crepe's own
+ * drop line: while the pointer is above or below the parent, the gap closes and the line shows, and a
+ * drop there is ProseMirror's native move.
+ *
+ * Which block the handle means: Milkdown's handle lifts to a parent whenever the block under the
+ * pointer is that parent's first child, so the first item of a list dragged the whole list while the
+ * second dragged only itself. At drag start the plugin undoes that lift (see `meantBlock`), so the
+ * handle always means the innermost block on its line, and a list item always the item.
  */
 
 const reorderKey: PluginKey<ReorderState> = new PluginKey<ReorderState>('cdk-block-reorder');
@@ -87,19 +104,37 @@ const reorderKey: PluginKey<ReorderState> = new PluginKey<ReorderState>('cdk-blo
 interface ReorderState {
   /** Whether a block reorder drag is in progress. */
   readonly active: boolean;
-  /** Index of the dragged top-level block (in document order). */
+  /** Index of the dragged block among its parent's children (in document order). */
   readonly source: number;
-  /** Index of the top-level block before which the dragged block will land (0..n; n = end). */
+  /** Index of the sibling before which the dragged block will land (0..n; n = end). */
   readonly insertBefore: number;
 }
 
-/** Geometry snapshot captured at drag start, in document order. */
+/**
+ * Viewport extent of the dragged block's parent at drag start, outside which the move is left to
+ * Crepe's drop line.
+ */
+interface Bounds {
+  /** The parent's viewport top. */
+  readonly top: number;
+  /** The parent's viewport bottom. */
+  readonly bottom: number;
+}
+
+/**
+ * Geometry snapshot of the dragged block and its siblings (the children of its parent), captured at
+ * drag start, in document order.
+ */
 interface Metrics {
   /** The document measured; positions mean nothing against any other. */
   readonly doc: ProseMirrorNode;
-  /** Document position before each top-level node. */
+  /** Index of the dragged block among its siblings. */
+  readonly source: number;
+  /** Document position before each sibling. */
   readonly positions: number[];
-  /** DOM element for each top-level node. */
+  /** Size of each sibling, so its decoration spans it. */
+  readonly sizes: number[];
+  /** DOM element for each sibling. */
   readonly doms: HTMLElement[];
   /** Viewport top of each block at drag start. */
   readonly tops: number[];
@@ -107,8 +142,80 @@ interface Metrics {
   readonly heights: number[];
   /** Vertical advance (height + gap) of each block, used to compute target positions. */
   readonly advances: number[];
-  /** Number of top-level blocks. */
+  /** Number of siblings. */
   readonly n: number;
+  /** Document position at the end of the parent's content, where a block dropped last lands. */
+  readonly end: number;
+  /** The parent's extent, or null for the document itself, which a drag never leaves. */
+  readonly bounds: Bounds | null;
+}
+
+/**
+ * Finds the block the handle means when it selected `selection`. Milkdown's handle lifts to a parent
+ * whenever the block under the pointer is the parent's first child (its handle sits on the same line),
+ * so the first item of a list would drag the whole list and the second only itself. This undoes the
+ * lift: a block holding several blocks means its first, so the handle always means the innermost
+ * block on its line. A list item and a table are meant whole, and a block holding a single block is
+ * itself, there being nothing inside it to reorder.
+ * @param selection The block the handle selected.
+ * @returns Returns the block meant, which is `selection` itself when it needs no correcting.
+ */
+export function meantBlock(selection: NodeSelection): NodeSelection {
+  let position: number = selection.from;
+  let node: ProseMirrorNode = selection.node;
+  for (;;) {
+    const first: ProseMirrorNode | null = node.firstChild;
+    if (
+      WHOLE_BLOCKS.has(node.type.name) ||
+      node.childCount < MIN_BLOCKS ||
+      first === null ||
+      !first.isBlock ||
+      !NodeSelection.isSelectable(first)
+    ) {
+      break;
+    }
+    // The first child starts just inside its parent's opening token.
+    position += NEXT_STEP;
+    node = first;
+  }
+  return position === selection.from
+    ? selection
+    : NodeSelection.create(selection.$from.doc, position);
+}
+
+/**
+ * Nodes whose insides Crepe's block handle never reaches, so a handle over them means a block around
+ * them: a table's cells are not blocks to drag, nor is inline math.
+ */
+const HANDLE_STOPS: ReadonlySet<string> = new Set<string>(['table', 'math_inline']);
+
+/**
+ * Decides which blocks Crepe's block handle may show beside, in place of Crepe's own choice, which
+ * also refuses every block inside a quote: the quote's handle then dragged it whole, and its blocks
+ * could not be reordered the way a list's items are (#1605).
+ * @param position Where the block sits.
+ * @returns Returns true when the handle may mean the block at `position`, false to look further out.
+ */
+export function blockHandleReaches(position: ResolvedPos): boolean {
+  for (let depth: number = position.depth; depth > ZERO; depth--) {
+    if (HANDLE_STOPS.has(position.node(depth).type.name)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * ProseMirror's record of a drag in progress, as Crepe's handle writes it: the public type leaves out
+ * the node a move deletes, which ProseMirror reads all the same.
+ */
+interface HandleDragging {
+  /** The content dragged. */
+  readonly slice: Slice;
+  /** Whether the drop moves rather than copies. */
+  readonly move: boolean;
+  /** The block a move deletes from where it was. */
+  readonly node: NodeSelection;
 }
 
 const TRANSITION: string = 'transform 180ms cubic-bezier(0.2, 0, 0, 1)';
@@ -259,21 +366,30 @@ function createPlugin(declined: ReorderDeclined | undefined): Plugin<ReorderStat
   }
 
   /**
-   * Captures the geometry of every top-level block at the start of a drag.
+   * Captures the geometry of the dragged block and every block beside it in its parent at the start of
+   * a drag.
    *
    * @param view The editor view to measure.
-   * @returns The captured geometry, or null when there are too few blocks.
+   * @param selection The dragged block.
+   * @returns The captured geometry, or null when the block has no sibling to trade places with, or no
+   * element of its own.
    */
-  function collectMetrics(view: EditorView): Metrics | null {
+  function collectMetrics(view: EditorView, selection: NodeSelection): Metrics | null {
+    const $block: ResolvedPos = selection.$from;
+    const parent: ProseMirrorNode = $block.parent;
+    const start: number = $block.start();
     const positions: number[] = [];
+    const sizes: number[] = [];
     const doms: HTMLElement[] = [];
     const tops: number[] = [];
     const heights: number[] = [];
 
-    view.state.doc.forEach((node: ProseMirrorNode, offset: number): void => {
-      const dom: Node | null = view.nodeDOM(offset);
+    parent.forEach((node: ProseMirrorNode, offset: number): void => {
+      const position: number = start + offset;
+      const dom: Node | null = view.nodeDOM(position);
       if (dom instanceof HTMLElement) {
-        positions.push(offset);
+        positions.push(position);
+        sizes.push(node.nodeSize);
         doms.push(dom);
         const rect: DOMRect = dom.getBoundingClientRect();
         tops.push(rect.top);
@@ -282,7 +398,18 @@ function createPlugin(declined: ReorderDeclined | undefined): Plugin<ReorderStat
     });
 
     const n: number = positions.length;
-    if (n < MIN_BLOCKS) return null;
+    const source: number = positions.indexOf(selection.from);
+    if (n < MIN_BLOCKS || source < FIRST_INDEX) return null;
+
+    // The document itself has no element of its own to leave; any other parent's box is the edge
+    // past which the block is moved out, by Crepe.
+    let bounds: Bounds | null = null;
+    if ($block.depth > ZERO) {
+      const parentDom: Node | null = view.nodeDOM($block.before());
+      if (!(parentDom instanceof HTMLElement)) return null;
+      const rect: DOMRect = parentDom.getBoundingClientRect();
+      bounds = { top: rect.top, bottom: rect.bottom };
+    }
 
     const advances: number[] = [];
     for (let i: number = FIRST_INDEX; i < n; i++) {
@@ -297,7 +424,30 @@ function createPlugin(declined: ReorderDeclined | undefined): Plugin<ReorderStat
       }
     }
 
-    return { doc: view.state.doc, positions, doms, tops, heights, advances, n };
+    return {
+      doc: view.state.doc,
+      source,
+      positions,
+      sizes,
+      doms,
+      tops,
+      heights,
+      advances,
+      n,
+      end: start + parent.content.size,
+      bounds,
+    };
+  }
+
+  /**
+   * Determines whether the pointer has left the dragged block's parent, where the move is Crepe's.
+   *
+   * @param clientY The pointer's current viewport Y coordinate.
+   * @param m The drag-start geometry snapshot.
+   * @returns True when the pointer is above or below the parent.
+   */
+  function outsideParent(clientY: number, m: Metrics): boolean {
+    return m.bounds !== null && (clientY < m.bounds.top || clientY > m.bounds.bottom);
   }
 
   /**
@@ -394,25 +544,72 @@ function createPlugin(declined: ReorderDeclined | undefined): Plugin<ReorderStat
       );
     }
 
-    const m: Metrics | null = collectMetrics(view);
-    if (!m) return decline('the document has fewer than two blocks');
-    const source: number = m.positions.indexOf(selection.from);
-    if (source < FIRST_INDEX) {
-      return decline(
-        `the dragged ${selection.node.type.name} is nested; only top-level blocks reorder`,
-      );
+    const m: Metrics | null = collectMetrics(view, selection);
+    if (!m) {
+      return decline(`the dragged ${selection.node.type.name} has no block beside it to pass`);
     }
 
     metrics = m;
-    view.dom.closest('.milkdown')?.classList.add(REORDERING_CLASS);
-
     onDocumentDragEnd = (): void => cleanup(view, true);
     view.dom.ownerDocument.addEventListener('dragend', onDocumentDragEnd, { once: true });
-
-    view.dispatch(
-      view.state.tr.setMeta(reorderKey, { active: true, source, insertBefore: source }),
-    );
     return true;
+  }
+
+  /**
+   * Shows the reorder — the gap and the dashed slot, with Crepe's line hidden — or takes it away while
+   * the pointer is outside the dragged block's parent, leaving Crepe's line to show where it lands.
+   *
+   * @param view The editor view being dragged over.
+   * @param m The drag-start geometry snapshot.
+   * @param insertBefore The slot the pointer is over, or null to take the reorder away.
+   */
+  function preview(view: EditorView, m: Metrics, insertBefore: number | null): void {
+    const ds: ReorderState | undefined = reorderKey.getState(view.state);
+    const editor: Element | null = view.dom.closest('.milkdown');
+    if (insertBefore === null) {
+      editor?.classList.remove(REORDERING_CLASS);
+      if (ds?.active) {
+        view.dispatch(
+          view.state.tr.setMeta(reorderKey, {
+            active: false,
+            source: NO_INDEX,
+            insertBefore: NO_INDEX,
+          }),
+        );
+      }
+      return;
+    }
+    editor?.classList.add(REORDERING_CLASS);
+    if (!ds?.active || ds.insertBefore !== insertBefore) {
+      view.dispatch(
+        view.state.tr.setMeta(reorderKey, { active: true, source: m.source, insertBefore }),
+      );
+    }
+  }
+
+  /**
+   * Makes the drag Crepe's handle started carry the block the handle means (see `meantBlock`) rather
+   * than the parent Milkdown lifted to: the editor's selection, ProseMirror's record of the drag (which
+   * Crepe's drop line moves) and the dragged data.
+   *
+   * @param view The editor view whose block is dragged.
+   * @param event The native dragstart event.
+   */
+  function dragMeantBlock(view: EditorView, event: DragEvent): void {
+    const selection: EditorState['selection'] = view.state.selection;
+    if (!(selection instanceof NodeSelection)) return;
+    const meant: NodeSelection = meantBlock(selection);
+    if (meant === selection) return;
+    view.dispatch(view.state.tr.setSelection(meant));
+    const slice: Slice = meant.content();
+    const dragging: HandleDragging = { slice, move: view.dragging?.move ?? true, node: meant };
+    view.dragging = dragging;
+    if (event.dataTransfer) {
+      const { dom, text }: { dom: HTMLElement; text: string } = view.serializeForClipboard(slice);
+      event.dataTransfer.clearData();
+      event.dataTransfer.setData('text/html', dom.innerHTML);
+      event.dataTransfer.setData('text/plain', text);
+    }
   }
 
   return new Plugin<ReorderState>({
@@ -468,7 +665,15 @@ function createPlugin(declined: ReorderDeclined | undefined): Plugin<ReorderStat
         // this drag originates from the block grip.
         if (!view.dragging) return;
         if (!(view.state.selection instanceof NodeSelection)) return;
-        createGhost(view, event);
+        try {
+          if (handleDrag) {
+            dragMeantBlock(view, event);
+          }
+          createGhost(view, event);
+        } catch (error: unknown) {
+          // Thrown from a document listener, it would reach nobody; the drag stays Crepe's.
+          decline('the reorder failed as the block was picked up', error);
+        }
       };
       onDocumentDrag = (event: DragEvent): void => {
         updateGhost(event.clientY);
@@ -540,9 +745,8 @@ function createPlugin(declined: ReorderDeclined | undefined): Plugin<ReorderStat
           const isSource: boolean = i === ds.source;
           const style: string = `transition: ${TRANSITION}; transform: translateY(${delta}px);`;
           const cls: string = isSource ? 'cdk-reorder-dragged' : 'cdk-reorder-shift';
-          const node: ProseMirrorNode = state.doc.child(i);
           decorations.push(
-            Decoration.node(m.positions[i], m.positions[i] + node.nodeSize, { style, class: cls }),
+            Decoration.node(m.positions[i], m.positions[i] + m.sizes[i], { style, class: cls }),
           );
         }
 
@@ -564,11 +768,12 @@ function createPlugin(declined: ReorderDeclined | undefined): Plugin<ReorderStat
 
             updateGhost(event.clientY);
 
-            const insertBefore: number = computeInsertBefore(event.clientY, m);
-            const ds: ReorderState | undefined = reorderKey.getState(view.state);
-            if (ds && ds.active && ds.insertBefore !== insertBefore) {
-              view.dispatch(view.state.tr.setMeta(reorderKey, { ...ds, insertBefore }));
+            // Out of its parent, the block is Crepe's to move: its line shows where.
+            if (outsideParent(event.clientY, m)) {
+              preview(view, m, null);
+              return false;
             }
+            preview(view, m, computeInsertBefore(event.clientY, m));
             // Allow the drop by indicating this is a valid drop target.
             event.preventDefault();
           } catch (error: unknown) {
@@ -579,12 +784,16 @@ function createPlugin(declined: ReorderDeclined | undefined): Plugin<ReorderStat
         },
 
         drop: (view: EditorView, event: DragEvent): boolean => {
-          const ds: ReorderState | undefined = reorderKey.getState(view.state);
           const m: Metrics | null = metrics;
-          if (!ds || !ds.active || !m) return false;
+          if (!m) return false;
           if (m.doc !== view.state.doc) {
             cleanup(view, true);
             return decline('the document changed while the block was held');
+          }
+          // Dropped out of its parent: ProseMirror moves it, where Crepe's line showed.
+          if (outsideParent(event.clientY, m)) {
+            cleanup(view, true);
+            return decline('the dragged block was dropped outside the block holding it');
           }
 
           try {
@@ -594,13 +803,12 @@ function createPlugin(declined: ReorderDeclined | undefined): Plugin<ReorderStat
 
             if (
               selection instanceof NodeSelection &&
-              insertBefore !== ds.source &&
-              insertBefore !== ds.source + NEXT_STEP
+              insertBefore !== m.source &&
+              insertBefore !== m.source + NEXT_STEP
             ) {
               const node: ProseMirrorNode = selection.node;
               const from: number = selection.from;
-              const insPos: number =
-                insertBefore >= m.n ? view.state.doc.content.size : m.positions[insertBefore];
+              const insPos: number = insertBefore >= m.n ? m.end : m.positions[insertBefore];
 
               const tr: Transaction = view.state.tr;
               tr.delete(from, from + node.nodeSize);
