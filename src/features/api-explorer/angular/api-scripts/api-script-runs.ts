@@ -21,6 +21,7 @@ import {
   MAX_SCRIPT_BODY_CHARS,
 } from '@shared/api/api-scripts';
 import {
+  type ApiScopeVariable,
   type ApiVariableLayer,
   type ApiVariableSources,
   substituteVariables,
@@ -57,14 +58,22 @@ export function hasAssertions(request: ApiRequest): boolean {
 
 /**
  * Narrows a request's variable sources to the document's own scopes and the runtime: no globals, no
- * `.env` file, no prompt answers. A script sees only these, so a script from a file can't read a
- * value from this computer and carry it elsewhere; a `{{reference}}` to one stays as written.
+ * `.env` file, no prompt answers, and no secrets (#1665), whose values are in this computer's
+ * keychain. A script sees only these, so a script from a file can't read a value from this computer
+ * and carry it elsewhere; a `{{reference}}` to one stays as written.
  * @param sources The request's sources.
  * @returns Returns the narrowed sources.
  */
 export function documentSources(sources: ApiVariableSources): ApiVariableSources {
   return {
-    layers: sources.layers.filter((layer: ApiVariableLayer): boolean => layer.scope !== 'global'),
+    layers: sources.layers
+      .filter((layer: ApiVariableLayer): boolean => layer.scope !== 'global')
+      .map((layer: ApiVariableLayer): ApiVariableLayer => ({
+        ...layer,
+        variables: layer.variables.filter(
+          (variable: ApiScopeVariable): boolean => variable.secret !== true,
+        ),
+      })),
   };
 }
 

@@ -8,6 +8,8 @@ import {
   OutputEmitterRef,
   Signal,
 } from '@angular/core';
+import { NgTemplateOutlet } from '@angular/common';
+import { Button } from '@shared/angular/components/forms/button/button';
 import { Checkbox } from '@shared/angular/components/forms/checkbox/checkbox';
 import { Dropdown, DropdownOption } from '@shared/angular/components/forms/dropdown/dropdown';
 import { PasswordField } from '@shared/angular/components/forms/password-field/password-field';
@@ -15,8 +17,11 @@ import {
   TextField,
   TextFieldCompleter,
 } from '@shared/angular/components/forms/text-field/text-field';
+import { Icon } from '@shared/angular/icons/icon';
 import { type ApiAuthField, authFields } from '@shared/api/api-auth-types';
 import { HttpAuth } from '@shared/api/api-client-types';
+import { authField, authSecretFields } from '@shared/api/api-secrets';
+import { ApiSecretField } from '../api-secret-field/api-secret-field';
 import { authKindText } from '../api-variable-text/api-variable-text';
 import type { ApiTokenTarget } from '../api-workspace/api-workspace';
 import { ApiOAuth2Token } from './api-oauth2-token';
@@ -42,16 +47,42 @@ const OAUTH2_UNUSED: Readonly<Record<string, ReadonlySet<string>>> = {
 };
 
 /**
+ * Defines a field of an auth marked secret, or plain again.
+ */
+export interface ApiAuthSecretChange {
+  /**
+   * Gets the field.
+   */
+  readonly field: string;
+
+  /**
+   * Gets whether it is a secret now.
+   */
+  readonly secret: boolean;
+}
+
+/**
  * Represents the editor of an auth scheme: the picker, and the fields the chosen scheme needs.
  *
  * A request's Auth tab and a collection's or folder's settings use the same one, so a token is typed
  * the same way wherever it is set. It writes nothing itself: it reports a change of scheme and a
- * change of field, and the caller stores them where they belong. A field its scheme marks secret is
- * typed into a password field.
+ * change of field, and the caller stores them where they belong. A field its scheme marks secret (a
+ * token, a password, an API key's value, a client or signing secret) is typed into a password field,
+ * and has a button that makes it a secret: a secret field keeps what is typed into it in the
+ * keychain, under the key the caller names, and never in the document.
  */
 @Component({
   selector: 'app-api-auth-editor',
-  imports: [ApiOAuth2Token, Checkbox, Dropdown, PasswordField, TextField],
+  imports: [
+    ApiOAuth2Token,
+    ApiSecretField,
+    Button,
+    Checkbox,
+    Dropdown,
+    NgTemplateOutlet,
+    PasswordField,
+    TextField,
+  ],
   templateUrl: './api-auth-editor.html',
   styleUrl: './api-auth-editor.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -99,6 +130,32 @@ export class ApiAuthEditor {
    * token row too.
    */
   public readonly inheritsToken: InputSignal<boolean> = input<boolean>(false);
+
+  /**
+   * Gets what names the keychain entry of one of the auth's secret fields, or null where secrets
+   * can't be kept: the fields then have no secret button.
+   */
+  public readonly secretKeyOf: InputSignal<((field: string) => string) | null> = input<
+    ((field: string) => string) | null
+  >(null);
+
+  /**
+   * Emits a field marked secret, or plain again.
+   */
+  public readonly secretChange: OutputEmitterRef<ApiAuthSecretChange> =
+    output<ApiAuthSecretChange>();
+
+  /**
+   * Gets the icons the template shows.
+   */
+  protected readonly Icon: typeof Icon = Icon;
+
+  /**
+   * Gets the fields of the auth that are secrets.
+   */
+  protected readonly secretFields: Signal<readonly string[]> = computed((): readonly string[] =>
+    this.secretKeyOf() === null ? [] : authSecretFields(this.auth()),
+  );
 
   /**
    * Emits the scheme chosen in the picker.
@@ -179,6 +236,8 @@ export class ApiAuthEditor {
    * Gets the texts the template shows, marked here because a binding can't be.
    */
   protected readonly text: Readonly<Record<string, string>> = {
+    mark: $localize`:Button beside an auth field that keeps its value in the keychain rather than in the file:Make Secret`,
+    unmark: $localize`:Button beside a secret auth field that keeps its value in the file again:Make Plain`,
     scheme: $localize`:Accessible name of the auth scheme picker:Authentication scheme`,
     token: $localize`:Placeholder and accessible name of a bearer token field:Token`,
     username: $localize`:Placeholder and accessible name of a Basic auth username field:Username`,
@@ -241,8 +300,25 @@ export class ApiAuthEditor {
    * @returns Returns its value.
    */
   protected field(key: string): string {
-    const value: unknown = (this.auth() as Readonly<Record<string, unknown>>)[key];
-    return typeof value === 'string' ? value : '';
+    return authField(this.auth(), key);
+  }
+
+  /**
+   * Determines whether a field of the auth is a secret.
+   * @param key The field.
+   * @returns Returns true when it is.
+   */
+  protected isSecret(key: string): boolean {
+    return this.secretFields().includes(key);
+  }
+
+  /**
+   * Names the keychain entry of a secret field.
+   * @param key The field.
+   * @returns Returns the key; empty where secrets can't be kept, which never reaches a secret field.
+   */
+  protected secretKeyFor(key: string): string {
+    return this.secretKeyOf()?.(key) ?? '';
   }
 
   /**
@@ -251,7 +327,7 @@ export class ApiAuthEditor {
    * @returns Returns whether it is on; false when the scheme has no such switch.
    */
   protected flag(key: string): boolean {
-    return (this.auth() as Readonly<Record<string, unknown>>)[key] === true;
+    return (this.auth() as unknown as Readonly<Record<string, unknown>>)[key] === true;
   }
 
   /**

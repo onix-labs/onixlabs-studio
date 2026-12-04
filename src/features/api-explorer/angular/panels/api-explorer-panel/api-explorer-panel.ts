@@ -55,6 +55,11 @@ const ACTION_NEW_REQUEST: string = 'new-request';
 const ACTION_IMPORT_FILE: string = 'import-file';
 
 /**
+ * Identifies Forget This Document's Secrets on the more-actions menu.
+ */
+const ACTION_FORGET_SECRETS: string = 'forget-secrets';
+
+/**
  * The commands offered by a row's context menu.
  */
 const ACTION_EXPORT_OPENAPI: string = 'export-openapi';
@@ -426,6 +431,12 @@ export class ApiExplorerPanel {
     },
     { id: 'api-menu.more-sep', label: '', separator: true },
     { id: ACTION_IMPORT_FILE, label: this.text.importFile, icon: Icon.DOWNLOAD },
+    { id: 'api-menu.secrets-sep', label: '', separator: true },
+    {
+      id: ACTION_FORGET_SECRETS,
+      label: $localize`:Menu command that removes from this computer's keychain every secret the open API document keeps:Forget This Document's Secrets…`,
+      icon: Icon.SECRET,
+    },
   ]);
 
   /**
@@ -898,6 +909,9 @@ export class ApiExplorerPanel {
         return;
       case ACTION_IMPORT_FILE:
         void this.imports.importFile();
+        return;
+      case ACTION_FORGET_SECRETS:
+        void this.workspace.forgetSecrets();
         return;
     }
   }

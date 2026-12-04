@@ -7,7 +7,8 @@
   #control
   class="text-field"
   [id]="controlId"
-  [type]="kind() === 'search' ? 'search' : 'text'"
+  [type]="kind() === 'search' ? 'search' : kind() === 'secret' ? 'password' : 'text'"
+  [attr.autocomplete]="kind() === 'secret' ? 'off' : null"
   [value]="value()"
   [placeholder]="shownPlaceholder()"
   [disabled]="disabled()"

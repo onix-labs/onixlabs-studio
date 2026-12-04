@@ -10,15 +10,29 @@
   }
 }
 
-.auth-editor__check {
+// A field that may be a secret, with the button that makes it one beside it.
+.auth-editor__row {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
-  font-size: 0.8125rem;
+  gap: 0.25rem;
+
+  app-text-field,
+  app-password-field,
+  app-api-secret-field {
+    flex: 1 1 auto;
+    min-inline-size: 0;
+  }
 }
 
 .auth-editor__note {
   margin: 0;
   font-size: 0.75rem;
   color: var(--form-muted-foreground-color);
+}
+
+.auth-editor__check {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.8125rem;
 }

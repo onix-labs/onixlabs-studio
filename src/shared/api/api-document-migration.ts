@@ -21,6 +21,7 @@ import {
   type OAuth2Grant,
 } from './api-auth-types';
 import { sanitizeCollectionProxy } from './api-proxy';
+import { AUTH_SECRET_FIELDS, fillAuthSecrets, isDocumentId } from './api-secrets';
 import { ApiAssertion, sanitizeAssertions, sanitizeScript } from './api-scripts';
 import { sanitizeCollectionTls } from './api-tls';
 
@@ -148,11 +149,36 @@ export function sanitizeFields(value: unknown): readonly HttpField[] | undefined
         typeof (row as Record<string, unknown>)['name'] === 'string' &&
         typeof (row as Record<string, unknown>)['value'] === 'string',
     )
-    .map((row: Record<string, unknown>): HttpField => ({
-      ...(row as unknown as HttpField),
-      id: typeof row['id'] === 'string' ? row['id'] : crypto.randomUUID(),
-      enabled: row['enabled'] !== false,
-    }));
+    .map((row: Record<string, unknown>): HttpField => {
+      const { secret, ...rest } = row as unknown as HttpField;
+      return {
+        ...rest,
+        id: typeof row['id'] === 'string' ? row['id'] : crypto.randomUUID(),
+        enabled: row['enabled'] !== false,
+        // A secret's value is never taken from a file: one that says otherwise was written by hand,
+        // and taking it would let a file put a value into the keychain under any document's id.
+        ...(secret === true ? { secret: true, value: '' } : {}),
+      };
+    });
+}
+
+/**
+ * Cleans the secrets an auth read from a file names: only fields its scheme allows, and their values
+ * emptied, since a secret's value is never taken from a file.
+ * @param auth The auth.
+ * @returns Returns the auth.
+ */
+export function sanitizeAuthSecrets(auth: HttpAuth): HttpAuth {
+  const named: unknown = (auth as { secrets?: unknown }).secrets;
+  const rest: HttpAuth = { ...auth };
+  delete (rest as { secrets?: unknown }).secrets;
+  const allowed: readonly string[] = AUTH_SECRET_FIELDS[auth.kind] ?? [];
+  const secrets: readonly string[] = Array.isArray(named)
+    ? allowed.filter((field: string): boolean => named.includes(field))
+    : [];
+  return secrets.length === 0
+    ? rest
+    : fillAuthSecrets({ ...rest, secrets }, (): undefined => undefined);
 }
 
 /**
@@ -166,6 +192,18 @@ export function sanitizeAuth(value: unknown): HttpAuth | undefined {
     return undefined;
   }
   const auth: Record<string, unknown> = value as Record<string, unknown>;
+  const known: HttpAuth | undefined = knownAuth(auth);
+  return known === undefined
+    ? undefined
+    : sanitizeAuthSecrets({ ...known, secrets: auth['secrets'] } as HttpAuth);
+}
+
+/**
+ * Reads the fields of an auth scheme this build knows.
+ * @param auth The auth as read.
+ * @returns Returns the auth, without its secrets, or undefined when it is not one.
+ */
+function knownAuth(auth: Readonly<Record<string, unknown>>): HttpAuth | undefined {
   const text: (key: string) => string = (key: string): string =>
     typeof auth[key] === 'string' ? auth[key] : '';
   switch (auth['kind']) {
@@ -250,15 +288,17 @@ function sanitizeSigningAuth(
 
 /**
  * Reads an environment, keeping the environment it builds on only when it is named by an identifier.
- * Whether that one exists, or builds back on this one, is the resolver's to cope with.
+ * Whether that one exists, or builds back on this one, is the resolver's to cope with. Its variables
+ * are cleaned as every scope's are, so a secret's value is never taken from the file.
  * @param environment The environment as read.
  * @returns Returns the environment.
  */
 function migrateEnvironment(environment: ApiEnvironment): ApiEnvironment {
-  const { baseId, ...rest } = environment;
+  const { baseId, variables, ...rest } = environment;
+  const cleaned: ApiEnvironment = { ...rest, variables: sanitizeFields(variables) ?? [] };
   return typeof baseId === 'string' && baseId !== '' && baseId !== environment.id
-    ? { ...rest, baseId }
-    : rest;
+    ? { ...cleaned, baseId }
+    : cleaned;
 }
 
 /**
@@ -296,6 +336,7 @@ function migrateRequest(request: ApiRequest): ApiRequest {
     assertions,
     preRequestScript,
     postResponseScript,
+    auth,
     ...rest
   } = request;
   const limit: boolean =
@@ -310,7 +351,10 @@ function migrateRequest(request: ApiRequest): ApiRequest {
     method: migrateMethod(request),
     // A scheme this build knows is cleaned; one from a newer build is kept as it is, so saving here
     // doesn't lose it.
-    auth: sanitizeAuth(request.auth) ?? request.auth,
+    // A scheme from a newer build loses only the secret marks this build can't check.
+    auth:
+      sanitizeAuth(auth) ??
+      (typeof auth === 'object' && auth !== null ? sanitizeAuthSecrets(auth) : auth),
     // Read as text rather than as a kind this build knows: a newer build's must be kept as it is.
     ...(typeof kind === 'string' && (kind as string) !== '' ? { kind } : {}),
     ...(operation === undefined ? {} : { graphql: operation }),
@@ -347,6 +391,16 @@ function optionalTests(tests: {
 }
 
 /**
+ * Reads a document's own identifier, giving one to a document that has none (a file from before
+ * #1665) or one that isn't an identifier.
+ * @param id The identifier as read.
+ * @returns Returns the identifier.
+ */
+function documentId(id: unknown): string {
+  return isDocumentId(id) ? id : crypto.randomUUID();
+}
+
+/**
  * Brings a document this build can read up to the version it writes.
  *
  * Version 1 is read unchanged: version 2 only added fields, all optional — a collection's TLS and
@@ -356,7 +410,8 @@ function optionalTests(tests: {
  * their own: an older build reads such a request as plain HTTP and keeps them, and its assertions
  * and scripts (#1669). A document newer
  * than this build is not passed here; the caller leaves it to the text editor, which is what an
- * older build does with a version 2 file.
+ * older build does with a version 2 file. A document with no identifier of its own is given one, which
+ * its secrets are kept under once it is saved.
  * @param document A document of this build's version or older, its shape already checked.
  * @returns Returns the document at the version it is written as (see {@link apiDocumentVersion}).
  */
@@ -365,6 +420,7 @@ export function migrateApiDocument(document: ApiDocument): ApiDocument {
   return {
     kind: API_DOCUMENT_KIND,
     version: apiDocumentVersion(folders),
+    id: documentId(document.id),
     folders,
     requests: document.requests.map(migrateRequest),
     environments: document.environments.map(migrateEnvironment),

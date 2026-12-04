@@ -19,10 +19,11 @@ import { AppIcon } from '@shared/angular/components/icon/app-icon';
 import { isComposing } from '@shared/angular/services/keybindings/is-composing';
 
 /**
- * Names how a text field presents itself. `search` adds the leading glyph a filter box wants; `text`
+ * Names how a text field presents itself. `search` adds the leading glyph a filter box wants; `secret`
+ * masks what is typed, as a password field does, for a secret in a grid cell or a row; `text`
  * is the plain field.
  */
-export type TextFieldKind = 'text' | 'search';
+export type TextFieldKind = 'text' | 'search' | 'secret';
 
 /**
  * Names how much chrome a text field draws. `outline` is the ordinary boxed field; `none` draws no

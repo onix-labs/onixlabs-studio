@@ -54,7 +54,103 @@ describe('migrateApiDocument', () => {
     const after: ApiDocument = migrateApiDocument(before);
 
     expect(API_DOCUMENT_VERSION).toBe(3);
-    expect(after).toEqual({ ...before, version: 2 });
+    expect(after).toEqual({ ...before, version: 2, id: after.id });
+    expect(typeof after.id).toBe('string');
+  });
+
+  describe('secrets (#1665)', () => {
+    it('migrateApiDocument_keepsTheDocumentsOwnId_soMovingTheFileKeepsItsSecrets', () => {
+      expect(migrateApiDocument(versionOne({ id: 'doc-1' })).id).toBe('doc-1');
+    });
+
+    it.each([
+      ['none', undefined],
+      ['empty', ''],
+      ['not text', 42 as unknown as string],
+      ['too long', 'x'.repeat(201)],
+    ])('migrateApiDocument_givesADocumentAnId_whenItsIdIs_%s', (_case: string, id: unknown) => {
+      const after: ApiDocument = migrateApiDocument(versionOne({ id: id as string }));
+
+      expect(after.id).toMatch(/^[0-9a-f-]{36}$/);
+    });
+
+    it('migrateApiDocument_emptiesASecretRowsValue_soAFileCantPutAValueIntoTheKeychain', () => {
+      const after: ApiDocument = migrateApiDocument(
+        versionOne({
+          environments: [
+            {
+              id: 'e1',
+              name: 'Local',
+              variables: [
+                { id: 'v1', name: 'token', value: 'written', enabled: true, secret: true },
+              ],
+            },
+          ],
+        }),
+      );
+
+      expect(after.environments[0].variables[0]).toEqual({
+        id: 'v1',
+        name: 'token',
+        value: '',
+        enabled: true,
+        secret: true,
+      });
+    });
+
+    it('migrateApiDocument_dropsASecretFlagThatIsNotTrue', () => {
+      const after: ApiDocument = migrateApiDocument(
+        versionOne({
+          environments: [
+            {
+              id: 'e1',
+              name: 'Local',
+              variables: [
+                { id: 'v1', name: 'host', value: 'x', enabled: true, secret: 'yes' as never },
+              ],
+            },
+          ],
+        }),
+      );
+
+      expect('secret' in after.environments[0].variables[0]).toBe(false);
+    });
+
+    it('migrateApiDocument_keepsOnlyTheSecretsAnAuthsSchemeAllows_andEmptiesThem', () => {
+      const after: ApiDocument = migrateApiDocument(
+        versionOne({
+          folders: [
+            {
+              id: 'c1',
+              parentId: null,
+              name: 'Shop',
+              auth: {
+                kind: 'basic',
+                username: 'ann',
+                password: 'written',
+                secrets: ['password', 'username', 'nonsense'],
+              },
+            },
+          ],
+          requests: [
+            request({ auth: { kind: 'bearer', token: 'written', secrets: ['token'] } }),
+            request({
+              id: 'r2',
+              auth: { kind: 'bearer', token: 'plain', secrets: 'token' as never },
+            }),
+          ],
+        }),
+      );
+
+      expect(after.folders[0].auth).toEqual({
+        kind: 'basic',
+        username: 'ann',
+        password: '',
+        secrets: ['password'],
+      });
+      expect(after.requests[0].auth).toEqual({ kind: 'bearer', token: '', secrets: ['token'] });
+      expect(after.requests[1].auth).toEqual({ kind: 'bearer', token: 'plain' });
+    });
   });
 
   it('migrateApiDocument_withAFolderAuthAVersionTwoBuildWouldDrop_isVersionThree (#1668)', () => {
@@ -410,14 +506,14 @@ describe('migrateApiDocument', () => {
           requests: [
             request({
               variables: [
-                { id: 'v1', name: 'token', value: 'x', enabled: true, secret: true } as never,
+                { id: 'v1', name: 'token', value: 'x', enabled: true, other: 1 } as never,
               ],
             }),
           ],
         }),
       );
 
-      expect(after.requests[0].variables?.[0]).toMatchObject({ secret: true });
+      expect(after.requests[0].variables?.[0]).toMatchObject({ other: 1 });
     });
   });
 

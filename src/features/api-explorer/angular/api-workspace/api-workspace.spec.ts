@@ -67,6 +67,14 @@ class FakeHttp {
   }
 
   /**
+   * Answers a claim on a document's id as main does for an id at a path it knows (#1665).
+   * @returns Returns that the id is known there.
+   */
+  public claimDocument(): Promise<{ readonly status: 'known' }> {
+    return Promise.resolve({ status: 'known' });
+  }
+
+  /**
    * Records a cancellation.
    * @param id The request id.
    */

@@ -15,14 +15,26 @@
       }
     }
     @case ('bearer') {
-      <app-text-field
-        data-testid="auth-token"
-        [value]="field('token')"
-        [placeholder]="text['token']"
-        [ariaLabel]="text['token']"
-        [completer]="completer()"
-        (valueChange)="change('token', $event)"
-      />
+      <div class="auth-editor__row">
+        @if (isSecret('token')) {
+          <app-api-secret-field
+            data-testid="auth-token"
+            variant="outline"
+            [secretKey]="secretKeyFor('token')"
+            [ariaLabel]="text['token']"
+          />
+        } @else {
+          <app-text-field
+            data-testid="auth-token"
+            [value]="field('token')"
+            [placeholder]="text['token']"
+            [ariaLabel]="text['token']"
+            [completer]="completer()"
+            (valueChange)="change('token', $event)"
+          />
+        }
+        <ng-container *ngTemplateOutlet="secretToggle; context: { $implicit: 'token' }" />
+      </div>
     }
     @case ('basic') {
       <app-text-field
@@ -32,11 +44,24 @@
         [completer]="completer()"
         (valueChange)="change('username', $event)"
       />
-      <app-password-field
-        [value]="field('password')"
-        [placeholder]="text['password']"
-        (valueChange)="change('password', $event)"
-      />
+      <div class="auth-editor__row">
+        @if (isSecret('password')) {
+          <app-api-secret-field
+            data-testid="auth-password"
+            variant="outline"
+            [secretKey]="secretKeyFor('password')"
+            [ariaLabel]="text['password']"
+          />
+        } @else {
+          <app-password-field
+            data-testid="auth-password"
+            [value]="field('password')"
+            [placeholder]="text['password']"
+            (valueChange)="change('password', $event)"
+          />
+        }
+        <ng-container *ngTemplateOutlet="secretToggle; context: { $implicit: 'password' }" />
+      </div>
     }
     @case ('api-key') {
       <app-text-field
@@ -46,13 +71,26 @@
         [completer]="completer()"
         (valueChange)="change('key', $event)"
       />
-      <app-text-field
-        [value]="field('value')"
-        [placeholder]="text['value']"
-        [ariaLabel]="text['value']"
-        [completer]="completer()"
-        (valueChange)="change('value', $event)"
-      />
+      <div class="auth-editor__row">
+        @if (isSecret('value')) {
+          <app-api-secret-field
+            data-testid="auth-value"
+            variant="outline"
+            [secretKey]="secretKeyFor('value')"
+            [ariaLabel]="text['value']"
+          />
+        } @else {
+          <app-text-field
+            data-testid="auth-value"
+            [value]="field('value')"
+            [placeholder]="text['value']"
+            [ariaLabel]="text['value']"
+            [completer]="completer()"
+            (valueChange)="change('value', $event)"
+          />
+        }
+        <ng-container *ngTemplateOutlet="secretToggle; context: { $implicit: 'value' }" />
+      </div>
       <app-dropdown
         [options]="apiKeyInOptions"
         [value]="field('in')"
@@ -81,15 +119,27 @@
   }
 
   <!-- The schemes the main process applies draw their text fields from one list, which says which
-       are secret: a secret is typed into a password field. -->
+       are secret: a secret field is typed into a password field, and may be kept in the keychain. -->
   @for (spec of listedFields(); track spec.key) {
     @if (spec.secret) {
-      <app-password-field
-        [attr.data-testid]="'auth-' + spec.key"
-        [value]="field(spec.key)"
-        [placeholder]="fieldLabel(spec)"
-        (valueChange)="change(spec.key, $event)"
-      />
+      <div class="auth-editor__row">
+        @if (isSecret(spec.key)) {
+          <app-api-secret-field
+            [attr.data-testid]="'auth-' + spec.key"
+            variant="outline"
+            [secretKey]="secretKeyFor(spec.key)"
+            [ariaLabel]="fieldLabel(spec)"
+          />
+        } @else {
+          <app-password-field
+            [attr.data-testid]="'auth-' + spec.key"
+            [value]="field(spec.key)"
+            [placeholder]="fieldLabel(spec)"
+            (valueChange)="change(spec.key, $event)"
+          />
+        }
+        <ng-container *ngTemplateOutlet="secretToggle; context: { $implicit: spec.key }" />
+      </div>
     } @else {
       <app-text-field
         [attr.data-testid]="'auth-' + spec.key"
@@ -136,3 +186,20 @@
     }
   }
 </div>
+
+<!-- The button beside a field that may be a secret: it moves the value into this computer's keychain,
+     or back into the document. Only where the caller can name the keychain entry. -->
+<ng-template #secretToggle let-field>
+  @if (secretKeyOf() !== null) {
+    <app-button
+      variant="none"
+      size="small"
+      [attr.data-testid]="'auth-secret-' + field"
+      [icon]="isSecret(field) ? Icon.SECRET : Icon.NOT_SECRET"
+      [pressed]="isSecret(field)"
+      [ariaLabel]="isSecret(field) ? text['unmark'] : text['mark']"
+      [tooltip]="isSecret(field) ? text['unmark'] : text['mark']"
+      (click)="secretChange.emit({ field: field, secret: !isSecret(field) })"
+    />
+  }
+</ng-template>

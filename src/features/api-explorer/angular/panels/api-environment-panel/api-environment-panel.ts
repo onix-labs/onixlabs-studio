@@ -25,6 +25,8 @@ import { FileSystem } from '@shared/angular/services/file-system/file-system';
 import { ApiEnvironment, HttpField } from '@shared/api/api-client-types';
 import { canBuildOn } from '@shared/api/api-variables';
 import { ApiEnvironmentEditor } from '../../api-environment-editor/api-environment-editor';
+import { editField } from '../../api-field-edits/api-field-edits';
+import { ApiSecretField } from '../../api-secret-field/api-secret-field';
 import { ApiPrompts } from '../../api-prompts/api-prompts';
 import { ApiScopeEditor } from '../../api-scope-editor/api-scope-editor';
 import { ApiWorkspace } from '../../api-workspace/api-workspace';
@@ -60,7 +62,16 @@ const GLOBALS: string = 'environment.globals';
  */
 @Component({
   selector: 'app-api-environment-panel',
-  imports: [Button, CdkMenuTrigger, Dropdown, Menu, PanelToolbar, PropertyGrid, SettingRow],
+  imports: [
+    ApiSecretField,
+    Button,
+    CdkMenuTrigger,
+    Dropdown,
+    Menu,
+    PanelToolbar,
+    PropertyGrid,
+    SettingRow,
+  ],
   templateUrl: './api-environment-panel.html',
   styleUrl: './api-environment-panel.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -280,18 +291,7 @@ export class ApiEnvironmentPanel {
    */
   protected updateVariable(edit: PropertyGridEdit): void {
     this.writeVariables((variables: readonly HttpField[]): readonly HttpField[] =>
-      variables
-        .map((variable: HttpField): HttpField =>
-          variable.id === edit.id
-            ? {
-                ...variable,
-                ...(edit.name !== undefined ? { name: edit.name } : {}),
-                ...(edit.value !== undefined ? { value: edit.value } : {}),
-                ...(edit.enabled !== undefined ? { enabled: edit.enabled } : {}),
-              }
-            : variable,
-        )
-        .filter((variable: HttpField): boolean => variable.name !== '' || variable.value !== ''),
+      editField(variables, edit),
     );
   }
 

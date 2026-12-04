@@ -427,6 +427,21 @@ describe('ApiAgentCapabilities', () => {
     expect(JSON.stringify(workspace.toDocument())).not.toContain('session-token');
   });
 
+  it('setVariable_ofASecret_isRefused_andTheSecretIsLeftAlone (#1665)', async () => {
+    const environment: ApiEnvironment = workspace.addEnvironment('Live', [
+      { id: 'tok', name: 'token', value: '', enabled: true, secret: true },
+    ]);
+    workspace.activateEnvironment(environment.id);
+
+    const result: Record<string, unknown> = await invoke(SET_API_VARIABLE, {
+      name: 'token',
+      value: 'agent-value',
+    });
+
+    expect(result['ok']).toBe(false);
+    expect(JSON.stringify(workspace.environments())).not.toContain('agent-value');
+  });
+
   it('list_namesVariablesAndTheirScopes_butNeverAValue (#1667)', async () => {
     const collection: ApiFolder = workspace.addCollection('Shop');
     workspace.setFolderVariables(collection.id, [newField('collectionSecret', 'value-1')]);

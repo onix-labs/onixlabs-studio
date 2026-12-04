@@ -65,7 +65,9 @@ import { ApiSocketLog } from './api-socket-log/api-socket-log';
 import { ApiRequestOpener } from '../../api-request-opener/api-request-opener';
 import { ApiWorkspace } from '../../api-workspace/api-workspace';
 import { ApiTls } from '../../api-tls/api-tls';
-import { ApiAuthEditor } from '../../api-auth-editor/api-auth-editor';
+import { ApiAuthEditor, ApiAuthSecretChange } from '../../api-auth-editor/api-auth-editor';
+import { ApiSecretField } from '../../api-secret-field/api-secret-field';
+import { withAuthSecret } from '@shared/api/api-secrets';
 import { addField, editField, removeField } from '../../api-field-edits/api-field-edits';
 import { ApiScopeEditor } from '../../api-scope-editor/api-scope-editor';
 import {
@@ -245,6 +247,7 @@ let panelSequence: number = 0;
     Dropdown,
     AppIcon,
     ApiAuthEditor,
+    ApiSecretField,
     ApiTestResults,
     ApiTestsEditor,
     NgTemplateOutlet,
@@ -1196,6 +1199,34 @@ export class ApiRequestPanel {
     }
     const auth: HttpAuth = { ...request.auth, ...changes };
     this.update({ auth });
+  }
+
+  /**
+   * Names the keychain entry of one of the request's secret auth fields.
+   * @param field The field.
+   * @returns Returns the key.
+   */
+  protected readonly authSecretKey: (field: string) => string = (field: string): string =>
+    this.workspace.authSecretKey(this.panel().id, field);
+
+  /**
+   * Marks a field of the request's auth secret, or plain again.
+   * @param change The field and whether it is a secret.
+   */
+  protected setAuthSecret(change: ApiAuthSecretChange): void {
+    const request: ApiRequest | undefined = this.request();
+    if (request !== undefined) {
+      this.update({ auth: withAuthSecret(request.auth, change.field, change.secret) });
+    }
+  }
+
+  /**
+   * Names the keychain entry of one of the request's secret variables.
+   * @param rowId The variable's row identifier.
+   * @returns Returns the key.
+   */
+  protected requestSecretKey(rowId: string): string {
+    return this.workspace.variableSecretKey('request', this.panel().id, rowId);
   }
 
   /**

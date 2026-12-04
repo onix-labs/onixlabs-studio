@@ -84,15 +84,18 @@ export function requestsWithin(
 }
 
 /**
- * Finds a variable's value in the environment.
+ * Finds a variable's value in the environment. A secret has none here: its value is in the keychain,
+ * and an export never carries it.
  * @param tree The collection.
  * @param name The variable's name.
- * @returns Returns the value, or undefined when the environment has no such variable in use.
+ * @returns Returns the value, or undefined when the environment has no such variable in use, or it
+ * is a secret.
  */
 export function variableValue(tree: CollectionTree, name: string): string | undefined {
-  return tree.environment?.variables.find(
-    (variable: HttpField): boolean => variable.enabled && variable.name === name,
-  )?.value;
+  const variable: HttpField | undefined = tree.environment?.variables.find(
+    (candidate: HttpField): boolean => candidate.enabled && candidate.name === name,
+  );
+  return variable?.secret === true ? undefined : variable?.value;
 }
 
 /**

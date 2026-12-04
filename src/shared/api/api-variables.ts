@@ -66,6 +66,13 @@ export interface ApiScopeVariable {
    * Gets a value indicating whether the value is a secret, to be masked wherever it is shown.
    */
   readonly secret?: boolean;
+
+  /**
+   * Gets what the caller knows the variable by, handed back with its resolution, or undefined for
+   * nothing: the API Explorer names a secret's keychain entry with it, so a send can read the secrets
+   * it reaches and no others.
+   */
+  readonly ref?: string;
 }
 
 /**
@@ -169,6 +176,11 @@ export interface ApiResolvedVariable {
    * Gets a value indicating whether the value is a secret, to be masked wherever it is shown.
    */
   readonly secret: boolean;
+
+  /**
+   * Gets what the caller knows the variable by ({@link ApiScopeVariable.ref}), or undefined.
+   */
+  readonly ref?: string;
 }
 
 /**
@@ -228,6 +240,13 @@ export interface ApiSubstituteOptions {
    * asked a question would be no use.
    */
   readonly preview?: boolean;
+
+  /**
+   * Gets a value indicating whether a secret's reference is left as written rather than substituted:
+   * how a send is kept in History, which is shown, kept across launches and opened as a request that
+   * may be saved to a file.
+   */
+  readonly keepSecrets?: boolean;
 }
 
 /**
@@ -411,6 +430,7 @@ export function lookupVariable(
         origin: layer.scope,
         label: layer.label,
         secret: variable.secret === true,
+        ...(variable.ref === undefined ? {} : { ref: variable.ref }),
       };
     }
   }
@@ -543,6 +563,9 @@ function replacement(
   }
   const resolved: ApiResolvedVariable | undefined = resolveReference(sources, reference);
   if (resolved === undefined) {
+    return written;
+  }
+  if (resolved.secret && options.keepSecrets === true && resolved.origin !== 'dotenv') {
     return written;
   }
   if (options.preview === true && resolved.secret) {
@@ -697,6 +720,19 @@ export function reachedVariables(
  */
 export function holdsSendTimeSecret(text: string, sources: ApiVariableSources): boolean {
   return referencesDotenv([text], sources) || promptQuestions([text], sources).length > 0;
+}
+
+/**
+ * Determines whether some texts take a secret variable's value, directly or through another
+ * variable's value. A `.env` value is a secret too, but is asked about by {@link referencesDotenv}.
+ * @param texts The texts.
+ * @param sources The scopes.
+ * @returns Returns true when one does.
+ */
+export function reachesSecret(texts: readonly string[], sources: ApiVariableSources): boolean {
+  return reachedVariables(texts, sources).some(
+    (variable: ApiResolvedVariable): boolean => variable.secret && variable.origin !== 'dotenv',
+  );
 }
 
 /**

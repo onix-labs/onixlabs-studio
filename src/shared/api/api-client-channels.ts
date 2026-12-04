@@ -96,6 +96,50 @@ export enum ApiClientChannel {
   ForgetProxyPassword = 'api-client:forget-proxy-password',
 
   /**
+   * Reports, for some secrets (keys from `api-secrets.ts`), which have a value kept, and whether one
+   * is kept across launches or only until Studio quits (invoke). Resolves an
+   * {@link ApiPassphraseStatus}; never a value.
+   */
+  SecretStatus = 'api-client:secret-status',
+
+  /**
+   * Keeps a secret's value under its key (invoke); an empty value forgets it. Resolves where it is
+   * kept, as {@link SetPassphrase} does.
+   */
+  SetSecret = 'api-client:set-secret',
+
+  /**
+   * Reads the values of some secrets (invoke), which the renderer asks for only to send a request or
+   * when the user reveals one. Resolves the values kept, by key; a key with none is left out.
+   */
+  ReadSecrets = 'api-client:read-secrets',
+
+  /**
+   * Copies secrets from one key to another (invoke), for a duplicated environment or request, without
+   * the values coming to the renderer. Takes a list of `[from, to]` pairs.
+   */
+  CopySecrets = 'api-client:copy-secrets',
+
+  /**
+   * Forgets every secret a document keeps (invoke). Takes the document's own id; resolves how many
+   * were forgotten.
+   */
+  ForgetDocumentSecrets = 'api-client:forget-document-secrets',
+
+  /**
+   * Records that a document with an id was opened, or saved, at a path (invoke), and resolves an
+   * {@link ApiDocumentClaim}: whether another file still on disk shares that id, and so its secrets.
+   * Takes the id, the absolute path, and `open` or `save`.
+   */
+  ClaimDocument = 'api-client:claim-document',
+
+  /**
+   * Records that the user let a document opened at a path share the secrets of the file it has the
+   * same id as (invoke). Takes the id and the path.
+   */
+  ShareDocument = 'api-client:share-document',
+
+  /**
    * Reads the `.env` file beside an API document (invoke), for its `{{process.env.NAME}}` references.
    * Takes the document's absolute path and whether the values are wanted, and resolves an
    * `ApiDotenv`: the names alone unless the values were asked for, which is only at send time. The
@@ -157,3 +201,27 @@ export interface ApiPassphraseStatus {
    */
   readonly kept: readonly string[];
 }
+
+/**
+ * What the main process knows of where a document's id has been: new to it, at this path already, or
+ * at a path it was moved or renamed from, all of which keep their secrets; or shared with another
+ * file still on disk, which the user is asked about before the secrets are used.
+ */
+export type ApiDocumentClaim =
+  | {
+      /**
+       * Discriminates an id at a path main knows, or one it may take over.
+       */
+      readonly status: 'new' | 'known' | 'moved';
+    }
+  | {
+      /**
+       * Discriminates an id another file on disk has too.
+       */
+      readonly status: 'shared';
+
+      /**
+       * Gets the other file's name, to say which file the secrets are shared with.
+       */
+      readonly otherName: string;
+    };

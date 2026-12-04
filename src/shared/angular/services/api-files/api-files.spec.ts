@@ -63,6 +63,10 @@ describe('ApiFiles', () => {
     expect(document?.folders).toHaveLength(1);
   });
 
+  it('parse_keepsTheDocumentsOwnId_whichItsSecretsAreKeptUnder (#1665)', () => {
+    expect(apiFiles.parse(documentText({ id: 'doc-1' }))?.id).toBe('doc-1');
+  });
+
   it('parse_whenTheMonikerIsAbsent_declinesTheFile', () => {
     // Someone else's JSON that happens to be named like ours must not be loaded as a workspace.
     expect(apiFiles.parse(JSON.stringify({ folders: [], requests: [] }))).toBeNull();
