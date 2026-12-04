@@ -54,7 +54,8 @@ describe('migrateApiDocument', () => {
     const after: ApiDocument = migrateApiDocument(before);
 
     expect(API_DOCUMENT_VERSION).toBe(2);
-    expect(after).toEqual({ ...before, version: 2, id: expect.any(String) });
+    expect(after).toEqual({ ...before, version: 2, id: after.id });
+    expect(typeof after.id).toBe('string');
   });
 
   describe('secrets (#1665)', () => {

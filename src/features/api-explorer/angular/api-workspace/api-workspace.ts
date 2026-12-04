@@ -2566,7 +2566,7 @@ export class ApiWorkspace {
     if (origin === 'agent' && !this.mayAgentReach(resolved.url)) {
       this.log.warn('api-explorer.workspace', 'Agent send blocked by network locations', {
         id: request.id,
-        url: resolved.url,
+        url: kept.url,
       });
       return this.settle(request.id, {
         kind: 'failure',
