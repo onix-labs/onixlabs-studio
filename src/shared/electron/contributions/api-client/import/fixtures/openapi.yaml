@@ -1,0 +1,150 @@
+# A hand-written OpenAPI 3.0 description for the import specs.
+openapi: 3.0.3
+info:
+  title: Pet Store
+  version: 1.0.0
+servers:
+  - url: https://{region}.pets.example.com/v1/
+    description: Production
+    variables:
+      region:
+        default: eu
+        enum: [eu, us]
+  - url: http://localhost:8080/v1
+tags:
+  - name: pets
+security:
+  - bearerAuth: []
+paths:
+  /pets:
+    get:
+      tags: [pets]
+      summary: List pets
+      operationId: listPets
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - name: tag
+          in: query
+          schema:
+            type: array
+            items: { type: string }
+          example: [cat, dog]
+        - name: X-Tenant
+          in: header
+          required: true
+          schema: { type: string, example: acme }
+        - name: Accept
+          in: header
+          schema: { type: string }
+        - name: session
+          in: cookie
+          schema: { type: string }
+    post:
+      tags: [pets]
+      summary: Add a pet
+      requestBody:
+        required: true
+        content:
+          application/xml:
+            schema: { $ref: '#/components/schemas/Pet' }
+          application/json:
+            schema: { $ref: '#/components/schemas/Pet' }
+  /pets/{petId}:
+    parameters:
+      - name: petId
+        in: path
+        required: true
+        schema: { type: integer, example: 7 }
+    get:
+      tags: [pets]
+      operationId: showPet
+      description: Shows one pet.
+      security:
+        - apiKey: []
+    put:
+      tags: [pets]
+      summary: Replace a pet
+      requestBody:
+        content:
+          application/json:
+            examples:
+              rex:
+                $ref: '#/components/examples/Rex'
+  /owners/{ownerId}/photo:
+    post:
+      summary: Upload a photo
+      parameters:
+        - name: ownerId
+          in: path
+          required: true
+          schema: { type: string }
+      security: []
+      requestBody:
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                caption: { type: string, example: Smiling }
+                photo: { type: string, format: binary }
+  /health:
+    trace:
+      summary: Trace it
+    get:
+      summary: Health
+      security:
+        - oauth: [read]
+      requestBody:
+        content:
+          application/octet-stream: {}
+  /remote:
+    get:
+      summary: Remote schema
+      responses:
+        '200':
+          $ref: 'https://example.com/responses.yaml#/Ok'
+      requestBody:
+        $ref: 'common.yaml#/components/requestBodies/Remote'
+components:
+  parameters:
+    Limit:
+      name: limit
+      in: query
+      required: true
+      schema: { type: integer, default: 20 }
+  examples:
+    Rex:
+      value: { name: Rex, kind: dog }
+  schemas:
+    Pet:
+      type: object
+      required: [name]
+      properties:
+        id: { type: integer, readOnly: true }
+        name: { type: string, example: Tiddles }
+        born: { type: string, format: date }
+        tags:
+          type: array
+          items: { type: string }
+        owner: { $ref: '#/components/schemas/Owner' }
+    Owner:
+      type: object
+      properties:
+        email: { type: string, format: email }
+        pets:
+          type: array
+          items: { $ref: '#/components/schemas/Pet' }
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+    apiKey:
+      type: apiKey
+      in: header
+      name: X-Api-Key
+    oauth:
+      type: oauth2
+      flows:
+        clientCredentials:
+          tokenUrl: https://auth.example.com/token
+          scopes: { read: Read }

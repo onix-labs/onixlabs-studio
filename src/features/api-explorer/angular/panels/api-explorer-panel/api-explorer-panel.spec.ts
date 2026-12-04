@@ -18,6 +18,7 @@ import { ApiPrompts } from '../../api-prompts/api-prompts';
 import { ApiWorkspace } from '../../api-workspace/api-workspace';
 import { ApiTreeState } from '../../api-tree-state/api-tree-state';
 import { Notifications } from '@shared/angular/services/notifications/notifications';
+import { ApiImports } from '../../api-imports/api-imports';
 import { ApiExplorerPanel } from './api-explorer-panel';
 
 /**
@@ -106,6 +107,7 @@ describe('ApiExplorerPanel', () => {
         ApiWorkspace,
         ApiPrompts,
         ApiEnvironmentEditor,
+        ApiImports,
         { provide: ApiHttp, useClass: FakeHttp },
         { provide: DockReveal, useValue: { open: (id: string): number => revealed.push(id) } },
       ],
@@ -136,12 +138,30 @@ describe('ApiExplorerPanel', () => {
     expect(element.querySelectorAll('app-explorer-toolbar app-button')).toHaveLength(3);
   });
 
-  it('moreItems_offersTheFourAddCommands', () => {
+  it('moreItems_offersTheFourAddCommands_andImportFromFile', () => {
     expect(
       panel()
         .moreItems()
+        .filter((item: MenuItem): boolean => item.separator !== true)
         .map((item: MenuItem): string => item.label),
-    ).toEqual(['New Collection', 'New Folder', 'New Environment', 'New Request']);
+    ).toEqual([
+      'New Collection',
+      'New Folder',
+      'New Environment',
+      'New Request',
+      'Import from File…',
+    ]);
+  });
+
+  it('onMoreAction_importFile_startsAnImport', () => {
+    const imports: ApiImports = TestBed.inject(ApiImports);
+    const started: ReturnType<typeof vi.spyOn> = vi
+      .spyOn(imports, 'importFile')
+      .mockResolvedValue(null);
+
+    panel().onMoreAction('import-file');
+
+    expect(started).toHaveBeenCalledOnce();
   });
 
   it('moreItems_whenThereIsNoCollection_disablesNewRequestRatherThanHidingIt', () => {
@@ -279,7 +299,7 @@ describe('ApiExplorerPanel', () => {
       expect(component.contextMenuFor(rowFor('Environments'))).toEqual([]);
     });
 
-    it('contextMenuFor_aCollection_offersNewRequestNewFolderImportRenameTlsProxyAndDelete', () => {
+    it('contextMenuFor_aCollection_offersNewRequestNewFolderImportRenameTlsProxyExportsAndDelete', () => {
       const collection: ApiFolder = workspace.addCollection('Orders');
       fixture.detectChanges();
 
@@ -290,8 +310,26 @@ describe('ApiExplorerPanel', () => {
         'rename',
         'tls',
         'proxy',
+        'export-openapi',
+        'export-postman',
         'delete',
       ]);
+    });
+
+    it.each<[string, string]>([
+      ['export-openapi', 'openapi'],
+      ['export-postman', 'postman'],
+    ])('onContextAction_%s_exportsTheCollection', (itemId: string, format: string) => {
+      const collection: ApiFolder = workspace.addCollection('Orders');
+      fixture.detectChanges();
+      const imports: ApiImports = TestBed.inject(ApiImports);
+      const exported: ReturnType<typeof vi.spyOn> = vi
+        .spyOn(imports, 'exportCollection')
+        .mockResolvedValue(true);
+
+      component.onContextAction({ itemId, row: rowFor(collection.name) });
+
+      expect(exported).toHaveBeenCalledWith(collection.id, format);
     });
 
     it('contextMenuFor_delete_hasItsChord_onlyWhileDeletingAsksFirst', () => {

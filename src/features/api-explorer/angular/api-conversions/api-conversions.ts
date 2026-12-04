@@ -15,6 +15,7 @@ import { toCodeRequest } from '../api-code/code-request';
 import { CurlImport, CurlImportError, importCurl, isCurlCommand } from '../api-curl/curl-import';
 import { ApiRequestOpener } from '../api-request-opener/api-request-opener';
 import { ApiWorkspace } from '../api-workspace/api-workspace';
+import { isOnlyVariables } from '../api-variables/only-variables';
 
 /**
  * The name a request is given when it is added, which an import replaces with one of its own.
@@ -33,20 +34,13 @@ const CREDENTIAL_HEADERS: ReadonlySet<string> = new Set<string>([
 ]);
 
 /**
- * A value made only of `{{variable}}` references and spacing, which says nothing secret itself.
- * Why: the leading spacing is matched once, outside the repetition, so no two quantifiers can take
- * the same characters and a long value can't make it backtrack (a value is the file's to choose).
- */
-const ONLY_VARIABLES: RegExp = /^\s*(?:\{\{\s*[\w.-]+\s*\}\}\s*)*$/;
-
-/**
  * Replaces a value with a placeholder unless it is only variables already.
  * @param value The value.
  * @param placeholder The placeholder's name.
  * @returns Returns the value, or `{{placeholder}}`.
  */
 function placeholderFor(value: string, placeholder: string): string {
-  return ONLY_VARIABLES.test(value) ? value : `{{${placeholder}}}`;
+  return isOnlyVariables(value) ? value : `{{${placeholder}}}`;
 }
 
 /**
