@@ -959,7 +959,7 @@ export class ApiExplorerPanel {
       this.selectedId.set(subject.id);
       const to: ApiFolder | undefined = this.workspace.collectionOf(into);
       if (from !== undefined && to !== undefined && from.id !== to.id) {
-        this.noticeCollectionChange(to);
+        this.noticeCollectionChange(to, this.inheritsAuth(subject));
       }
     }
     return moved;
@@ -979,17 +979,40 @@ export class ApiExplorerPanel {
   }
 
   /**
-   * Says that what was moved is now sent with another collection's settings. A collection's proxy and
-   * certificates are its own, so a move between collections quietly changes how a request reaches
-   * its server; a short notice keeps that from being a surprise on the next send.
-   * @param to The collection it moved into.
+   * Determines whether what was moved takes its auth from above: a request that inherits it, or a
+   * folder holding one, however deep.
+   * @param subject The request or folder.
+   * @returns Returns true when it does.
    */
-  private noticeCollectionChange(to: ApiFolder): void {
+  private inheritsAuth(subject: DragSubject): boolean {
+    if (subject.kind === 'request') {
+      return this.workspace.request(subject.id)?.auth.kind === 'inherit';
+    }
+    const inside: ReadonlySet<string> = this.workspace.folderAndDescendants(subject.id);
+    return this.workspace
+      .requests()
+      .some(
+        (request: ApiRequest): boolean =>
+          inside.has(request.parentId) && request.auth.kind === 'inherit',
+      );
+  }
+
+  /**
+   * Says that what was moved is now sent with another collection's settings. A collection's proxy,
+   * certificates and headers are its own, and so is its auth for a request that inherits it, so a
+   * move between collections quietly changes how a request reaches its server and what credentials
+   * go with it; a short notice keeps that from being a surprise on the next send.
+   * @param to The collection it moved into.
+   * @param inherits Whether what moved takes its auth from above.
+   */
+  private noticeCollectionChange(to: ApiFolder, inherits: boolean): void {
     const name: string = to.name;
     this.notifications.notify({
       severity: 'info',
       title: $localize`:Notice after moving a request or folder into another API collection; the placeholder is that collection's name:Moved into ${name}:name:`,
-      detail: $localize`:Detail of the notice after moving a request or folder into another API collection:It is now sent with that collection's proxy and certificate settings.`,
+      detail: inherits
+        ? $localize`:Detail of the notice after moving a request or folder that inherits its auth into another API collection:It is now sent with that collection's auth, headers, proxy and certificate settings.`
+        : $localize`:Detail of the notice after moving a request or folder into another API collection:It is now sent with that collection's headers, proxy and certificate settings.`,
     });
   }
 

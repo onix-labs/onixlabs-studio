@@ -190,17 +190,17 @@
         Values for This Request
       </h2>
       <p class="api-explorer__dialog-message" i18n="Explains the prompt variables dialog">
-        This request asks for these each time it is sent. They aren't saved anywhere.
+        This request asks for these each time it is sent. They're used for this send only, and
+        aren't kept in the document or in History.
       </p>
       @for (question of prompts.questions() ?? []; track question) {
-        <app-text-field
+        <app-password-field
           class="api-explorer__dialog-field"
-          variant="floating"
+          [revealable]="true"
           [label]="question"
           [value]="answers().get(question) ?? ''"
           (valueChange)="answer(question, $event)"
           (enter)="sendAnswers()"
-          (escape)="prompts.reply(null)"
         />
       }
       <app-button-row class="api-explorer__dialog-actions">

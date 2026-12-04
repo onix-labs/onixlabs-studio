@@ -1,4 +1,5 @@
-import { mkdir, open, readFile, rm, writeFile, type FileHandle } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { lstat, mkdir, open, readFile, rm, writeFile, type FileHandle } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { IpcMainEvent, IpcMainInvokeEvent } from 'electron';
 import {
@@ -18,6 +19,7 @@ import { ApiDotenv, DOTENV_FILE_NAME, MAX_DOTENV_BYTES, parseDotenv } from '@sha
 import { isProxyCredentialKey } from '@shared/api/api-proxy';
 import { isAbsoluteFilePath } from '@shared/api/api-tls';
 import { ContributionContext, MainContribution } from '../main-contribution';
+import { isSessionDocument } from '../../session-documents';
 import { ApiPassphrases, SecretFile, SecretStorage } from './api-client-passphrases';
 import { systemLookup } from './api-client-proxy';
 import { PassphraseNeededError, readCertificateFile } from './api-client-tls';
@@ -70,9 +72,19 @@ function isSecretPath(value: unknown): value is string {
 const NO_DOTENV: ApiDotenv = { found: false, entries: {} };
 
 /**
+ * How the `.env` file is opened: read-only, never through a symbolic link (where the platform can say
+ * so), and without waiting on a FIFO that has no writer.
+ */
+const DOTENV_OPEN_FLAGS: number =
+  constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
+
+/**
  * Reads the `.env` file beside an API document. Only a file of that name in the document's own
- * folder, only an ordinary file, and only up to {@link MAX_DOTENV_BYTES}: the path comes from the
- * renderer, so it decides which document, never which file.
+ * folder, only an ordinary file and never a link to one, and only up to {@link MAX_DOTENV_BYTES}: the
+ * path comes from the renderer, so it decides which document, never which file. A link is refused
+ * because a repository can commit `.env` as a link to `~/.aws/credentials`; it is checked before the
+ * file is opened, and the open itself refuses one where the platform allows, so the link cannot be
+ * swapped in between.
  * @param documentPath The API document's absolute path.
  * @param withValues Whether the values are wanted, or the names alone.
  * @returns Returns a promise resolving what the file holds, or that there is none.
@@ -80,7 +92,11 @@ const NO_DOTENV: ApiDotenv = { found: false, entries: {} };
 export async function readDotenv(documentPath: string, withValues: boolean): Promise<ApiDotenv> {
   let handle: FileHandle | undefined;
   try {
-    handle = await open(join(dirname(documentPath), DOTENV_FILE_NAME), 'r');
+    const file: string = join(dirname(documentPath), DOTENV_FILE_NAME);
+    if ((await lstat(file)).isSymbolicLink()) {
+      return NO_DOTENV;
+    }
+    handle = await open(file, DOTENV_OPEN_FLAGS);
     const stats: { isFile(): boolean; size: number } = await handle.stat();
     if (!stats.isFile() || stats.size > MAX_DOTENV_BYTES) {
       return NO_DOTENV;
@@ -352,8 +368,10 @@ export class ApiClientContribution implements MainContribution {
       ApiClientChannel.Dotenv,
       async (_event: IpcMainInvokeEvent, ...args: unknown[]): Promise<ApiDotenv> => {
         const [path, withValues]: unknown[] = args;
-        if (!isSecretPath(path) || !isApiDocumentName(path)) {
-          throw new Error('Not an API document');
+        // Only beside a document the main process itself read or wrote this session: the renderer
+        // naming a path is not enough to have the .env beside it read.
+        if (!isSecretPath(path) || !isApiDocumentName(path) || !isSessionDocument(path)) {
+          throw new Error('Not an API document opened this session');
         }
         const dotenv: ApiDotenv = await readDotenv(path, withValues === true);
         // Where it was looked for and how many names it has; never a value.

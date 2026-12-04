@@ -298,6 +298,22 @@ describe('ApiAgentCapabilities', () => {
     expect(workspace.history().length).toBe(1);
   });
 
+  it.each([
+    ['asks the user', 'https://api.test/{{?Password}}'],
+    ['reads the .env file', 'https://api.test/?k={{process.env.KEY}}'],
+  ])(
+    'send_ofARequestThat_%s_isRefused_withoutAsking (#1667)',
+    async (_name: string, url: string) => {
+      const saved: ApiRequest = workspace.addRequest(workspace.addCollection('Shop').id, { url });
+
+      const result: Record<string, unknown> = await invoke(SEND_API_REQUEST, { id: saved.id });
+
+      expect(result['ok']).toBe(false);
+      expect(String(result['error'])).toContain('only the user can send it');
+      expect(workspace.history()).toEqual([]);
+    },
+  );
+
   it('send_whenTheCertificateWentUnchecked_tellsTheAgent', async () => {
     const http: FakeHttp = TestBed.inject(ApiHttp) as unknown as FakeHttp;
     http.outcome = { ...(http.outcome as HttpResponse), unverified: true };

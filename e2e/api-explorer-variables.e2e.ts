@@ -4,7 +4,13 @@ import { AddressInfo } from 'node:net';
 import * as path from 'node:path';
 import { ElectronApplication, Locator, Page } from '@playwright/test';
 import { expect, test } from './fixtures';
-import { answerOpenDialogWith, isModalWindow, modalWindow } from './helpers';
+import {
+  answerMessageBoxWith,
+  answerOpenDialogWith,
+  isModalWindow,
+  messageBoxesAsked,
+  modalWindow,
+} from './helpers';
 
 /**
  * Writes an API document with one collection holding one request, which inherits its auth.
@@ -145,7 +151,7 @@ test.describe('the API Explorer variable scopes', () => {
     await expect(sent.locator('.request__payload')).toContainText('Bearer collection-token');
   });
 
-  test('aCollectionsAuth_takesItsTokenFromTheDotenvFileBesideTheDocument', async ({
+  test('aCollectionsAuth_takesItsTokenFromTheDotenvFileBesideTheDocument_onceAllowed', async ({
     app,
     page,
     scratch,
@@ -153,10 +159,14 @@ test.describe('the API Explorer variable scopes', () => {
     const file: string = path.join(scratch, 'shop.api.json');
     fs.writeFileSync(path.join(scratch, '.env'), 'API_TOKEN=from-dotenv\n');
     writeDocument(file, url, { auth: { kind: 'bearer', token: '{{process.env.API_TOKEN}}' } });
+    await answerMessageBoxWith(app, 'Send');
     await openDocument(app, page, file);
 
     const sent: Locator = await sendWhoAmI(page);
 
     await expect(sent.locator('.request__payload')).toContainText('Bearer from-dotenv');
+    // A file's request sending a .env value is asked about first, naming where it goes.
+    const asked: readonly string[] = await messageBoxesAsked(app);
+    expect(asked).toEqual([`Send these values to ${new URL(url).host}?`]);
   });
 });

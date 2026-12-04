@@ -633,6 +633,58 @@ export function promptQuestions(
 }
 
 /**
+ * Finds every value some texts would take from the scopes and the `.env` file, following the values
+ * of the variables they reference, so a caller can see what a send would carry and from where — a
+ * global variable, say, or a `.env` value, which a file from anyone shouldn't be able to send to a
+ * host of its choosing unasked.
+ * @param texts The texts.
+ * @param sources The scopes and special values.
+ * @returns Returns each resolution once, by name, in the order first met.
+ */
+export function reachedVariables(
+  texts: readonly string[],
+  sources: ApiVariableSources,
+): readonly ApiResolvedVariable[] {
+  const reached: Map<string, ApiResolvedVariable> = new Map<string, ApiResolvedVariable>();
+  const visit: (text: string, depth: number) => void = (text: string, depth: number): void => {
+    if (depth >= MAX_DEPTH) {
+      return;
+    }
+    for (const reference of referencesIn(text)) {
+      if (
+        reference.kind === 'dynamic' ||
+        reference.kind === 'prompt' ||
+        reached.has(reference.name)
+      ) {
+        continue;
+      }
+      const resolved: ApiResolvedVariable | undefined = resolveReference(sources, reference);
+      if (resolved !== undefined) {
+        reached.set(reference.name, resolved);
+        if (resolved.origin !== 'dotenv') {
+          visit(resolved.value, depth + 1);
+        }
+      }
+    }
+  };
+  for (const text of texts) {
+    visit(text, 0);
+  }
+  return [...reached.values()];
+}
+
+/**
+ * Determines whether a text takes a value that exists only at send time and must never be written
+ * down: a prompt's answer or a `.env` value, directly or through a variable's value.
+ * @param text The text.
+ * @param sources The scopes.
+ * @returns Returns true when it does.
+ */
+export function holdsSendTimeSecret(text: string, sources: ApiVariableSources): boolean {
+  return referencesDotenv([text], sources) || promptQuestions([text], sources).length > 0;
+}
+
+/**
  * Determines whether some texts reference the `.env` file, directly or through a variable's value.
  * @param texts The texts.
  * @param sources The scopes.

@@ -58,7 +58,6 @@ import {
   sanitizeNetworkLocations,
 } from '@shared/api/network-locations';
 import { FileWriteResult } from '@shared/api/file-channels';
-import type { ApiDotenv } from '@shared/api/api-dotenv';
 import {
   type ApiDynamicVariable,
   type ApiResolvedVariable,
@@ -69,8 +68,10 @@ import {
   DOTENV_PREFIX,
   DYNAMIC_VARIABLES,
   environmentChain,
+  holdsSendTimeSecret,
   promptQuestions,
   referencesDotenv,
+  reachedVariables,
   referencesIn,
   resolveReference,
   substituteVariables,
@@ -98,6 +99,31 @@ const PASSPHRASE_ATTEMPTS: number = 3;
  * The most requests remembered as allowed to skip certificate checks; the oldest are dropped first.
  */
 const MAX_ALLOWED_UNVERIFIED: number = 1000;
+
+/**
+ * The most document and host pairs remembered as allowed to receive `.env` values and global
+ * variables; the oldest are dropped first.
+ */
+const MAX_ALLOWED_SECRET_HOSTS: number = 500;
+
+/**
+ * What the agent is told when it asks to send a request only the user may send.
+ */
+const AGENT_MAY_NOT_SEND: string =
+  'Not sent: this request asks the user for a value or reads the .env file, so only the user can send it. Ask them to press Send.';
+
+/**
+ * Names the server an address reaches, for remembering what may be sent to it.
+ * @param url The address.
+ * @returns Returns its host and port, lower-cased, or the whole address when it doesn't parse.
+ */
+function hostOf(url: string): string {
+  try {
+    return new URL(url).host.toLowerCase();
+  } catch {
+    return url;
+  }
+}
 
 /**
  * The most collection proxies remembered as allowed; the oldest are dropped first.
@@ -386,9 +412,9 @@ export class ApiWorkspace {
   >(new Map<string, string>());
 
   /**
-   * Holds the names in the `.env` file beside the document — none when there is no such file — or
-   * null while the document is untitled, and so has nowhere to look. Names only: the values are read
-   * at send time and kept no longer than the send.
+   * Holds the names in the `.env` file beside the document, or null until a send has read it — a
+   * document opened from anywhere doesn't have the file beside it read before the user sends. Names
+   * only: the values are read at send time and kept no longer than the send.
    */
   private readonly dotenvNamesSignal: WritableSignal<readonly string[] | null> = signal<
     readonly string[] | null
@@ -406,7 +432,7 @@ export class ApiWorkspace {
     this.runtimeSignal.asReadonly();
 
   /**
-   * Gets the names in the `.env` file beside the document, or null while it is untitled.
+   * Gets the names in the `.env` file beside the document, or null until a send has read it.
    */
   public readonly dotenvNames: Signal<readonly string[] | null> =
     this.dotenvNamesSignal.asReadonly();
@@ -464,6 +490,12 @@ export class ApiWorkspace {
    * its `.env` read — and has not yet gone out, so a cancel meanwhile can stop it going at all.
    */
   private readonly preparing: Set<string> = new Set<string>();
+
+  /**
+   * Holds whether the document came from a file — opened, not written in this tab — so what it says
+   * may be anyone's rather than the user's.
+   */
+  private fromFile: boolean = false;
 
   /**
    * Holds the ids of requests currently in flight, so their tabs can show progress and offer a cancel.
@@ -634,7 +666,10 @@ export class ApiWorkspace {
     this.filePathSignal.set(path);
     this.addedSignal.set(null);
     this.dirtySignal.set(false);
-    void this.refreshDotenv();
+    this.fromFile = true;
+    // Its .env names are read at its first send, not on opening: a document opened from anywhere
+    // shouldn't have the file beside it read before the user has sent anything.
+    this.dotenvNamesSignal.set(null);
     this.log.info('api-explorer.workspace', 'Loaded API document', {
       path,
       collections: document.folders.length,
@@ -725,7 +760,6 @@ export class ApiWorkspace {
     this.carryAllowedToFile(this.filePathSignal(), path);
     this.filePathSignal.set(path);
     this.dirtySignal.set(false);
-    void this.refreshDotenv();
     this.log.info('api-explorer.workspace', 'Saved API document', { path });
     return true;
   }
@@ -1670,23 +1704,6 @@ export class ApiWorkspace {
   }
 
   /**
-   * Reads the names in the `.env` file beside the document again, for autocomplete and the warnings.
-   * @returns Returns a promise resolving once they are read.
-   */
-  public async refreshDotenv(): Promise<void> {
-    const path: string | null = this.filePathSignal();
-    if (path === null) {
-      this.dotenvNamesSignal.set(null);
-      return;
-    }
-    const dotenv: ApiDotenv = await this.http.dotenv(path, false);
-    // A document saved elsewhere meanwhile has a .env of its own.
-    if (this.filePathSignal() === path) {
-      this.dotenvNamesSignal.set(Object.keys(dotenv.entries));
-    }
-  }
-
-  /**
    * Resolves a saved request into the finished form the engine performs: variables substituted from
    * every scope it sees, disabled rows dropped, query parameters applied to the URL, the headers and
    * auth it inherits from its collection and folders folded in, and the body reduced to text with a
@@ -1697,8 +1714,63 @@ export class ApiWorkspace {
    */
   public resolve(request: ApiRequest, values: ApiSendValues = {}): ResolvedHttpRequest {
     const sources: ApiVariableSources = this.variableSources(request, values);
-    const sub: (text: string) => string = (text: string): string =>
-      substituteVariables(text, sources);
+    return this.build(
+      request,
+      (text: string): string => substituteVariables(text, sources),
+      newId(),
+    );
+  }
+
+  /**
+   * Resolves a request for a send twice over: as it goes out, and as it is kept in the history. The
+   * kept copy leaves every text that takes a prompt's answer or a `.env` value as written — those
+   * exist for the send alone, and the history is shown, kept across launches and opened as a request
+   * that may be saved to a file — and is otherwise exactly what went out, dynamic values included.
+   * @param request The saved request.
+   * @param values The answers to its prompts and the `.env` values.
+   * @returns Returns the request as sent and as kept.
+   */
+  private resolveForSend(
+    request: ApiRequest,
+    values: ApiSendValues,
+  ): { readonly sent: ResolvedHttpRequest; readonly kept: ResolvedHttpRequest } {
+    const sources: ApiVariableSources = this.variableSources(request, values);
+    const plain: ApiVariableSources = this.variableSources(request);
+    const made: Map<string, string> = new Map<string, string>();
+    // One boundary for both, so a form body kept is the form body sent.
+    const boundary: string = newId();
+    const sent: ResolvedHttpRequest = this.build(
+      request,
+      (text: string): string => {
+        const value: string = made.get(text) ?? substituteVariables(text, sources);
+        made.set(text, value);
+        return value;
+      },
+      boundary,
+    );
+    const kept: ResolvedHttpRequest = this.build(
+      request,
+      (text: string): string =>
+        holdsSendTimeSecret(text, plain)
+          ? substituteVariables(text, plain)
+          : (made.get(text) ?? substituteVariables(text, sources)),
+      boundary,
+    );
+    return { sent, kept };
+  }
+
+  /**
+   * Builds the finished form of a request with a given way of substituting its texts.
+   * @param request The saved request.
+   * @param sub Substitutes one text.
+   * @param boundary The boundary a multipart body is written with.
+   * @returns Returns the resolved request.
+   */
+  private build(
+    request: ApiRequest,
+    sub: (text: string) => string,
+    boundary: string,
+  ): ResolvedHttpRequest {
     const headers: Record<string, string> = {};
     for (const field of this.effectiveHeaders(request)) {
       headers[sub(field.name)] = sub(field.value);
@@ -1709,7 +1781,7 @@ export class ApiWorkspace {
     );
 
     this.applyAuth(this.effectiveAuth(request).auth, { headers, query }, sub);
-    const body: string | null = this.buildBody(request.body, headers, sub);
+    const body: string | null = this.buildBody(request.body, { headers, boundary }, sub);
 
     return {
       id: request.id,
@@ -1806,6 +1878,16 @@ export class ApiWorkspace {
     if (request === undefined) {
       return null;
     }
+    if (origin === 'agent' && this.onlyTheUserMaySend(request)) {
+      this.log.warn('api-explorer.workspace', 'Agent send refused: it asks or reads .env', { id });
+      return this.settle(id, {
+        kind: 'failure',
+        id,
+        message: AGENT_MAY_NOT_SEND,
+        cancelled: false,
+        durationMs: 0,
+      });
+    }
     // In flight from the first moment, so the tab shows it and Cancel works while its questions are
     // asked and its .env read.
     this.inFlightSignal.update(
@@ -1826,8 +1908,27 @@ export class ApiWorkspace {
           durationMs: 0,
         });
       }
+      const { sent, kept } = this.resolveForSend(request, values);
+      if (!(await this.allowSecrets(request, values, { url: sent.url, origin }))) {
+        return this.settle(id, {
+          kind: 'failure',
+          id,
+          message: $localize`:Shown when a request is not sent because sending its .env or global values to its host was not allowed:Not sent: sending its .env or global values there wasn't allowed.`,
+          cancelled: false,
+          durationMs: 0,
+        });
+      }
+      if (!this.preparing.has(id)) {
+        return this.settle(id, {
+          kind: 'failure',
+          id,
+          message: 'Cancelled',
+          cancelled: true,
+          durationMs: 0,
+        });
+      }
       this.preparing.delete(id);
-      return await this.sendResolved(request, this.resolve(request, values), origin);
+      return await this.sendResolved({ request, sent, kept, origin });
     } finally {
       this.preparing.delete(id);
       this.inFlightSignal.update((ids: ReadonlySet<string>): ReadonlySet<string> => {
@@ -1839,18 +1940,95 @@ export class ApiWorkspace {
   }
 
   /**
+   * Determines whether only the user may send a request: one that asks a question when it is sent, or
+   * reads the `.env` file, directly or through a variable's value. An agent that could send one could
+   * put a question of its choosing in front of the user — phishing in Studio's own dialog — or have a
+   * `.env` value echoed back to it by a server of its choosing.
+   * @param request The request.
+   * @returns Returns true when the agent may not send it.
+   */
+  public onlyTheUserMaySend(request: ApiRequest): boolean {
+    const texts: readonly string[] = this.requestTexts(request);
+    const sources: ApiVariableSources = this.variableSources(request);
+    return texts.some((text: string): boolean => holdsSendTimeSecret(text, sources));
+  }
+
+  /**
+   * Makes sure the user allows a send to carry `.env` values or global variables to its host. Those
+   * live outside the document, and a document can come from anyone: a shared collection that names
+   * `{{process.env.STRIPE_KEY}}` in a query string to a host of its own would otherwise have it the
+   * first time Send is pressed, masked in the URL bar. Asked once per document and host, and
+   * remembered across launches, as a collection's proxy is.
+   *
+   * Not asked of the user's own sends from a document that didn't come from a file — everything in
+   * it was written in this tab — but always of the agent's, which a document's text can steer.
+   * @param request The request.
+   * @param values The send's `.env` values.
+   * @param target Where it goes, and who asked.
+   * @returns Returns a promise resolving true when the send may go ahead.
+   */
+  private async allowSecrets(
+    request: ApiRequest,
+    values: ApiSendValues,
+    target: { readonly url: string; readonly origin: SendOrigin },
+  ): Promise<boolean> {
+    const carried: readonly string[] = reachedVariables(
+      this.requestTexts(request),
+      this.variableSources(request, values),
+    )
+      .filter(
+        (variable: ApiResolvedVariable): boolean =>
+          variable.origin === 'dotenv' || variable.origin === 'global',
+      )
+      .map((variable: ApiResolvedVariable): string => variable.name);
+    if (carried.length === 0 || (target.origin === 'user' && !this.fromFile)) {
+      return true;
+    }
+    const host: string = hostOf(target.url);
+    const key: string = `${this.documentKey()}#${host}`;
+    const remembered: WritableSignal<readonly string[]> = this.allowedSecretHosts();
+    if (remembered().includes(key)) {
+      return true;
+    }
+    const allowed: boolean = await this.fileSystem.confirmDestructive({
+      title: $localize`:Title of the question before a request sends .env values or global variables:Send Values from This Computer`,
+      message: $localize`:Question before a request sends .env values or global variables to a host for the first time:Send these values to ${host}:host:?`,
+      detail: `${$localize`:Detail of the question before a request sends .env values or global variables, shown above their names:The request takes them from the .env file beside this document or from your global variables, which aren't part of the document. The document chose where they go, so only allow a host you expect.`}\n\n${carried.join('\n')}`,
+      confirmLabel: $localize`:Button that lets a request send .env values or global variables to its host:Send`,
+    });
+    this.log.info('api-explorer.workspace', 'Asked to send values from this computer', {
+      host,
+      names: carried.length,
+      allowed,
+    });
+    if (allowed) {
+      remembered.set([...remembered(), key].slice(-MAX_ALLOWED_SECRET_HOSTS));
+    }
+    return allowed;
+  }
+
+  /**
+   * Gets the document and host pairs allowed to receive `.env` values and global variables,
+   * remembered across launches.
+   * @returns Returns their keys: the document's, `#`, and the host.
+   */
+  private allowedSecretHosts(): WritableSignal<readonly string[]> {
+    return this.remembered.acrossLaunches<readonly string[]>('apiExplorer.allowedSecretHosts', []);
+  }
+
+  /**
    * Sends a request once it is resolved, unless the agent asked for it and may not reach its address,
-   * and records the outcome against the request and in the history.
-   * @param request The request as saved.
-   * @param resolved The request as it goes out.
-   * @param origin Who asked for the send.
+   * and records the outcome against the request, and in the history as it is kept.
+   * @param send The request as saved, as it goes out, and as it is kept, and who asked.
    * @returns Returns a promise resolving the outcome.
    */
-  private async sendResolved(
-    request: ApiRequest,
-    resolved: ResolvedHttpRequest,
-    origin: SendOrigin,
-  ): Promise<HttpOutcome> {
+  private async sendResolved(send: {
+    readonly request: ApiRequest;
+    readonly sent: ResolvedHttpRequest;
+    readonly kept: ResolvedHttpRequest;
+    readonly origin: SendOrigin;
+  }): Promise<HttpOutcome> {
+    const { request, sent: resolved, kept, origin } = send;
     if (origin === 'agent' && !this.mayAgentReach(resolved.url)) {
       this.log.warn('api-explorer.workspace', 'Agent send blocked by network locations', {
         id: request.id,
@@ -1875,7 +2053,7 @@ export class ApiWorkspace {
           durationMs: 0,
         };
     this.settle(request.id, outcome);
-    this.record(this.historyEntry(request, resolved, at, outcome));
+    this.record(this.historyEntry(request, kept, at, outcome));
     return outcome;
   }
 
@@ -1907,6 +2085,10 @@ export class ApiWorkspace {
       path !== null && referencesDotenv(texts, sources)
         ? new Map<string, string>(Object.entries((await this.http.dotenv(path, true)).entries))
         : undefined;
+    if (dotenv !== undefined && this.filePathSignal() === path) {
+      // Names only, for autocomplete and the warnings; the values go no further than this send.
+      this.dotenvNamesSignal.set([...dotenv.keys()]);
+    }
     const questions: readonly string[] = promptQuestions(texts, sources);
     if (questions.length === 0) {
       return dotenv === undefined ? {} : { dotenv };
@@ -2075,6 +2257,7 @@ export class ApiWorkspace {
     }
     this.carryAllowed(this.allowedUnverified(), from, to, MAX_ALLOWED_UNVERIFIED);
     this.carryAllowed(this.allowedProxies(), from, to, MAX_ALLOWED_PROXIES);
+    this.carryAllowed(this.allowedSecretHosts(), from, to, MAX_ALLOWED_SECRET_HOSTS);
   }
 
   /**
@@ -2257,15 +2440,16 @@ export class ApiWorkspace {
    * set one explicitly — an explicit header always wins, because overriding it is a legitimate thing
    * to be testing.
    * @param body The body to build.
-   * @param headers The headers being built, mutated in place.
+   * @param into The headers being built, mutated in place, and the boundary a multipart body uses.
    * @param sub Substitutes the references in a piece of the body.
    * @returns Returns the body text, or null when the request carries no body.
    */
   private buildBody(
     body: HttpBody,
-    headers: Record<string, string>,
+    into: { readonly headers: Record<string, string>; readonly boundary: string },
     sub: (text: string) => string,
   ): string | null {
+    const headers: Record<string, string> = into.headers;
     const has: boolean = Object.keys(headers).some(
       (name: string): boolean => name.toLowerCase() === 'content-type',
     );
@@ -2298,7 +2482,7 @@ export class ApiWorkspace {
       case 'form': {
         // Multipart is assembled here rather than with FormData because the body crosses IPC as text.
         // Text fields only: file parts need a byte channel, which the spike does not have.
-        const boundary: string = `----StudioFormBoundary${newId().replace(/-/g, '')}`;
+        const boundary: string = `----StudioFormBoundary${into.boundary.replace(/-/g, '')}`;
         setType(`multipart/form-data; boundary=${boundary}`);
         const parts: string = this.live(body.fields)
           .map(

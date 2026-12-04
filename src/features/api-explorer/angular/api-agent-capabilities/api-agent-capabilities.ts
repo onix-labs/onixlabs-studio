@@ -396,8 +396,18 @@ export class ApiAgentCapabilities {
   private async send(input: unknown): Promise<SendResult> {
     const args: Record<string, unknown> = (input ?? {}) as Record<string, unknown>;
     const id: string = this.text(args['id']);
-    if (this.workspace.request(id) === undefined) {
+    const request: ApiRequest | undefined = this.workspace.request(id);
+    if (request === undefined) {
       return { ok: false, error: `No saved request has the id ${id}.` };
+    }
+    // A request that asks the user something, or reads the .env file, is the user's to send: an agent
+    // that could would choose the question put to them, or have a .env value echoed back (#1667).
+    if (this.workspace.onlyTheUserMaySend(request)) {
+      return {
+        ok: false,
+        error:
+          'This request asks the user for a value ({{?…}}) or reads the .env file ({{process.env.…}}), so only the user can send it. Ask them to press Send; do not try to work around this.',
+      };
     }
     // The send goes through the workspace, so the agent's call lands in the response pane, the
     // history and the status strip exactly as the user's own would.

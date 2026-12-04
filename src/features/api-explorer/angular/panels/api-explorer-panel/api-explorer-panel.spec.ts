@@ -717,6 +717,12 @@ describe('ApiExplorerPanel', () => {
       expect(notifications.toasts().map((toast: { title: string }): string => toast.title)).toEqual(
         ['Moved into Other'],
       );
+      // A new request inherits its auth, so the notice says the collection's auth now goes with it.
+      expect(
+        notifications.toasts().map((toast: { detail?: string }): string => toast.detail ?? ''),
+      ).toEqual([
+        "It is now sent with that collection's auth, headers, proxy and certificate settings.",
+      ]);
     });
 
     it('dragOverTheFolderItIsAlreadyIn_isNotOffered', () => {

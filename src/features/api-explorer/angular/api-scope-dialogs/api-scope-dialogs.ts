@@ -17,6 +17,7 @@ import {
   TextFieldCompleter,
 } from '@shared/angular/components/forms/text-field/text-field';
 import { Modal } from '@shared/angular/components/modal/modal';
+import { PasswordField } from '@shared/angular/components/forms/password-field/password-field';
 import { ModalContent } from '@shared/angular/components/modal/modal-content';
 import {
   PropertyGrid,
@@ -66,6 +67,7 @@ const VARIABLE_NAME: RegExp = /^[\w.-]+$/;
     Dropdown,
     Modal,
     ModalContent,
+    PasswordField,
     PropertyGrid,
     TabList,
     TextField,

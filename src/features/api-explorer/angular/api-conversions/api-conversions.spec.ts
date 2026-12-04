@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MockInstance } from 'vitest';
 import { TestBed } from '@angular/core/testing';
 import { Notifications } from '@shared/angular/services/notifications/notifications';
-import { ApiFolder, ApiRequest } from '@shared/api/api-client-types';
+import { ApiEnvironment, ApiFolder, ApiRequest } from '@shared/api/api-client-types';
 import { ApiHttp } from '../api-http/api-http';
 import { ApiRequestOpener } from '../api-request-opener/api-request-opener';
 import { ApiTls } from '../api-tls/api-tls';
@@ -265,6 +265,39 @@ describe('ApiConversions', () => {
     ];
 
     expect(written).toEqual(["curl 'http://localhost:8080/orders'", "curl '{{base}}/orders'"]);
+  });
+
+  it('codeFor_writesTheAuthAndHeadersARequestInherits (#1667)', () => {
+    workspace.setFolderAuth(collection.id, { kind: 'bearer', token: '{{token}}' });
+    workspace.setFolderHeaders(collection.id, [newField('X-Tenant', 'shop')]);
+    const request: ApiRequest = workspace.addRequest(collection.id, { url: 'https://api.test/' });
+
+    const code: string = conversions.codeFor(request.id, 'curl', 'keep') ?? '';
+
+    expect(code).toContain('Bearer {{token}}');
+    expect(code).toContain('X-Tenant: shop');
+  });
+
+  it('codeForAgent_neverWritesADotenvPromptOrGlobalValue_norAnInheritedToken (#1667)', () => {
+    workspace.setGlobalVariables([newField('githubToken', 'ghp_global')]);
+    const environment: ApiEnvironment = workspace.addEnvironment('Dev', [
+      newField('process.env.KEY', 'looks-like-dotenv'),
+      newField('host', 'https://api.test'),
+    ]);
+    workspace.activateEnvironment(environment.id);
+    workspace.setFolderAuth(collection.id, { kind: 'bearer', token: 'inherited-literal' });
+    const request: ApiRequest = workspace.addRequest(collection.id, {
+      url: '{{host}}/?k={{process.env.KEY}}&g={{githubToken}}&q={{?Code}}',
+    });
+
+    const forAgent: string = conversions.codeForAgent(request.id, 'curl') ?? '';
+    const forUser: string = conversions.codeFor(request.id, 'curl', 'substitute') ?? '';
+
+    expect(forAgent).not.toMatch(/ghp_global|looks-like-dotenv|inherited-literal/);
+    expect(forAgent).toContain('{{token}}');
+    expect(forUser).not.toMatch(/ghp_global|looks-like-dotenv/);
+    expect(forUser).toContain('{{process.env.KEY}}');
+    expect(forUser).toContain('{{?Code}}');
   });
 
   it.each([
