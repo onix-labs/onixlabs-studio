@@ -338,6 +338,19 @@ describe('createApiTransport against a local fixture', () => {
     expect(answer.truncated).toBe(true);
   });
 
+  it('aBodyCutAtTheLimit_givesNoSizeOnTheWire_sinceOnlyPartOfItWasRead (#1664)', async () => {
+    const packed: Buffer = gzipSync('x'.repeat(5000));
+    handler = (_request: IncomingMessage, response: ServerResponse): void => {
+      response.setHeader('content-encoding', 'gzip');
+      response.setHeader('content-length', String(packed.byteLength));
+      response.end(packed);
+    };
+
+    const answer: TransportResponse = await send({ maxBodyBytes: 100 });
+
+    expect([answer.truncated, answer.sizeBytes, answer.wireBytes]).toEqual([true, 100, undefined]);
+  });
+
   it('aBodyOfExactlyTheLimit_isNotCut', async () => {
     handler = (_request: IncomingMessage, response: ServerResponse): void => {
       response.end('x'.repeat(100));

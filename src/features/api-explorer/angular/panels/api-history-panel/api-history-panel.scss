@@ -57,6 +57,11 @@
   &:hover {
     background: var(--accent-surface-background-color);
   }
+
+  &:focus-visible {
+    outline: 0.0625rem solid var(--accent-color);
+    outline-offset: -0.0625rem;
+  }
 }
 
 .history__result {

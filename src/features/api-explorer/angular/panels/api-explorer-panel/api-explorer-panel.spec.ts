@@ -16,6 +16,8 @@ import { ApiEnvironmentEditor } from '../../api-environment-editor/api-environme
 import { ApiHttp } from '../../api-http/api-http';
 import { ApiPrompts } from '../../api-prompts/api-prompts';
 import { ApiWorkspace } from '../../api-workspace/api-workspace';
+import { ApiTreeState } from '../../api-tree-state/api-tree-state';
+import { Notifications } from '@shared/angular/services/notifications/notifications';
 import { ApiExplorerPanel } from './api-explorer-panel';
 
 /**
@@ -639,6 +641,76 @@ describe('ApiExplorerPanel', () => {
       component.onContextAction({ itemId: 'new-request', row: rowFor('Refunds') });
 
       expect(workspace.requestsIn(refunds.id)).toHaveLength(2);
+    });
+
+    it('foldersPresentWhenTheTreeIsFirstShown_startFolded_soALargeFileOpensAsItsCollections', () => {
+      nest();
+      TestBed.inject(ApiTreeState).started = false;
+      const fresh: ComponentFixture<ApiExplorerPanel> = TestBed.createComponent(ApiExplorerPanel);
+      fresh.componentRef.setInput('panel', fixture.componentInstance.panel());
+      fresh.detectChanges();
+
+      const shown: readonly string[] = (fresh.componentInstance as unknown as PanelInternals)
+        .rows()
+        .map((row: TreeRow): string => (row.data as { label: string }).label);
+
+      expect(shown).toContain('Orders');
+      expect(shown).toContain('Ping');
+      expect(shown).not.toContain('Refunds');
+    });
+
+    it('aFolderFoldedByTheUser_staysFolded_whenTheDockMakesThePanelAgain', () => {
+      nest();
+      panel().onRowClick(rowFor('Orders'));
+      fixture.destroy();
+
+      const again: ComponentFixture<ApiExplorerPanel> = TestBed.createComponent(ApiExplorerPanel);
+      again.componentRef.setInput('panel', {
+        id: 'apis',
+        title: 'API Explorer',
+        icon: Icon.API_EXPLORER,
+        role: 'tool',
+        component: ApiExplorerPanel,
+      } satisfies DockPanel);
+      again.detectChanges();
+
+      const shown: readonly string[] = (again.componentInstance as unknown as PanelInternals)
+        .rows()
+        .map((row: TreeRow): string => (row.data as { label: string }).label);
+      expect(shown).toContain('Orders');
+      expect(shown).not.toContain('Refunds');
+    });
+
+    it('dragARequestIntoAnotherCollection_saysItNowTakesThatCollectionsSettings', () => {
+      const [, orders] = nest();
+      const other: ApiFolder = workspace.addCollection('Other');
+      fixture.detectChanges();
+      const drag: DragInternals = component as unknown as DragInternals;
+      const notifications: Notifications = TestBed.inject(Notifications);
+
+      drag.onDragStart(rowFor('Ping'), dragEvent());
+      drag.onDrop(rowFor('Orders'), dragEvent());
+      expect(notifications.toasts()).toHaveLength(0);
+
+      drag.onDragStart(rowFor('List orders'), dragEvent());
+      drag.onDrop(rowFor('Other'), dragEvent());
+
+      expect(workspace.requestsIn(other.id)).toHaveLength(1);
+      expect(workspace.requestsIn(orders.id)).toHaveLength(1);
+      expect(notifications.toasts().map((toast: { title: string }): string => toast.title)).toEqual(
+        ['Moved into Other'],
+      );
+    });
+
+    it('dragOverTheFolderItIsAlreadyIn_isNotOffered', () => {
+      nest();
+      const drag: DragInternals = component as unknown as DragInternals;
+      const over: DragEvent = dragEvent();
+
+      drag.onDragStart(rowFor('List orders'), dragEvent());
+      drag.onDragOver(rowFor('Orders'), over);
+
+      expect(over.defaultPrevented).toBe(false);
     });
 
     it('dragARequestOntoAFolder_movesItThere', () => {

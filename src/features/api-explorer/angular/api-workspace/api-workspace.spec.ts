@@ -6,7 +6,9 @@ import {
   ApiDocument,
   ApiEnvironment,
   ApiFolder,
+  ApiHistoryEntry,
   ApiRequest,
+  HttpAuth,
   HttpField,
   HttpOutcome,
   ResolvedHttpRequest,
@@ -1355,7 +1357,7 @@ describe('ApiWorkspace', () => {
         name: 'Create',
         method: 'POST',
         url: 'https://{{host}}/orders',
-        auth: { kind: 'bearer', token: 'secret' },
+        auth: { kind: 'bearer', token: '{{token}}' },
         body: { kind: 'json', text: '{"host":"{{host}}"}', fields: [] },
       });
       await workspace.send(saved.id);
@@ -1369,16 +1371,68 @@ describe('ApiWorkspace', () => {
         url: copy.url,
         headers: copy.headers.map((field: HttpField): string => `${field.name}: ${field.value}`),
         body: `${copy.body.kind} ${copy.body.text}`,
-        auth: copy.auth.kind,
       }).toEqual({
         parent: saved.parentId,
         name: 'Create as sent',
         method: 'POST',
         url: 'https://api.test/orders',
-        headers: ['Authorization: Bearer secret', 'Content-Type: application/json'],
+        headers: ['Content-Type: application/json'],
         body: 'json {"host":"api.test"}',
-        auth: 'none',
       });
+    });
+
+    it('addRequestAsSent_leavesTheCredentialsOut_andPutsTheOriginalAuthBack', async () => {
+      const environment: ApiEnvironment = workspace.addEnvironment('Here', [
+        newField('token', 'live-token'),
+      ]);
+      workspace.activateEnvironment(environment.id);
+      const bearer: ApiRequest = request({
+        url: 'https://api.test/a',
+        auth: { kind: 'bearer', token: '{{token}}' },
+      });
+      const keyed: ApiRequest = request({
+        url: 'https://api.test/b?page=2',
+        auth: { kind: 'api-key', key: 'api_key', value: '{{token}}', in: 'query' },
+      });
+      const header: ApiRequest = request({
+        url: 'https://api.test/c',
+        auth: { kind: 'api-key', key: 'X-Key', value: '{{token}}', in: 'header' },
+      });
+      await workspace.send(bearer.id);
+      await workspace.send(keyed.id);
+      await workspace.send(header.id);
+
+      const copies: readonly ApiRequest[] = workspace
+        .history()
+        .map((entry: ApiHistoryEntry): ApiRequest => workspace.addRequestAsSent(entry));
+
+      expect(copies.map((copy: ApiRequest): string => copy.url)).toEqual([
+        'https://api.test/c',
+        'https://api.test/b?page=2',
+        'https://api.test/a',
+      ]);
+      expect(copies.map((copy: ApiRequest): HttpAuth => copy.auth)).toEqual([
+        header.auth,
+        keyed.auth,
+        bearer.auth,
+      ]);
+      // The environment holds the token, as it did before; no request does.
+      expect(JSON.stringify(workspace.toDocument().requests)).not.toContain('live-token');
+      expect(JSON.stringify(workspace.history())).not.toContain('live-token');
+    });
+
+    it('addRequestAsSent_placesTheCopyDirectlyBeneathTheOriginal', async () => {
+      const first: ApiRequest = request({ url: 'https://api.test/1' });
+      const second: ApiRequest = workspace.addRequest(first.parentId, {
+        url: 'https://api.test/2',
+      });
+      await workspace.send(first.id);
+
+      const copy: ApiRequest = workspace.addRequestAsSent(workspace.history()[0]);
+
+      expect(
+        workspace.requestsIn(first.parentId).map((candidate: ApiRequest): string => candidate.id),
+      ).toEqual([first.id, copy.id, second.id]);
     });
 
     it('addRequestAsSent_ofARequestSinceDeleted_goesInTheFirstCollection', async () => {

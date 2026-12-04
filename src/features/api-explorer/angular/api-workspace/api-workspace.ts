@@ -108,9 +108,49 @@ export type SendOrigin = 'user' | 'agent';
 const UNTITLED_NAME: string = 'Untitled';
 
 /**
+ * Removes query parameters by name from an address, leaving every other part of it exactly as it was
+ * written — no re-encoding, which would change the address the user is shown.
+ * @param url The address.
+ * @param names The parameter names to remove, as they were before encoding.
+ * @returns Returns the address without them.
+ */
+function withoutQueryNames(url: string, names: readonly string[]): string {
+  const at: number = url.indexOf('?');
+  if (at < 0 || names.length === 0) {
+    return url;
+  }
+  const hash: number = url.indexOf('#', at);
+  const end: number = hash < 0 ? url.length : hash;
+  const removed: ReadonlySet<string> = new Set<string>(names);
+  const kept: readonly string[] = url
+    .slice(at + 1, end)
+    .split('&')
+    .filter((pair: string): boolean => {
+      const name: string = pair.split('=')[0];
+      try {
+        return !removed.has(decodeURIComponent(name.replace(/\+/g, ' ')));
+      } catch {
+        return !removed.has(name);
+      }
+    });
+  return `${url.slice(0, at)}${kept.length === 0 ? '' : `?${kept.join('&')}`}${url.slice(end)}`;
+}
+
+/**
+ * A collection or folder just added to a workspace, as the tree is told of it.
+ */
+export interface ApiAddedFolder {
+  /**
+   * Gets the identifier of the collection or folder.
+   */
+  readonly id: string;
+}
+
+/**
  * Drops what a kept history entry has no room for: a response's body, and the headers and body that
- * were sent. What was sent carries the request's credentials once its auth is folded in, and a
- * history kept across launches is no place to leave a token lying about.
+ * were sent. The auth's own header and query value are already out of the entry (see
+ * {@link ApiWorkspace.historyEntry}); the rest of what was sent stays in the session, since a header
+ * the user wrote by hand may hold a substituted secret of its own.
  * @param entry The entry.
  * @returns Returns the entry as it is kept.
  */
@@ -333,6 +373,20 @@ export class ApiWorkspace {
   private readonly dirtySignal: WritableSignal<boolean> = signal<boolean>(false);
 
   /**
+   * Holds the collection or folder most recently added in this tab, or null before any is.
+   */
+  private readonly addedSignal: WritableSignal<ApiAddedFolder | null> =
+    signal<ApiAddedFolder | null>(null);
+
+  /**
+   * Gets the collection or folder most recently added in this tab — by the user, from any surface, or
+   * by the agent — or null before any is, and again once a document is loaded. A fresh object each
+   * time, so adding is an event the tree can tell from what it has already seen; what a loaded file
+   * holds was not added, and the tree leaves its folders as they are.
+   */
+  public readonly added: Signal<ApiAddedFolder | null> = this.addedSignal.asReadonly();
+
+  /**
    * Gets the absolute path this workspace is saved to, or null while it is untitled.
    */
   public readonly filePath: Signal<string | null> = this.filePathSignal.asReadonly();
@@ -467,6 +521,7 @@ export class ApiWorkspace {
       this.settings.get('apiExplorer.keepHistory') ? this.keptHistory(path)() : [],
     );
     this.filePathSignal.set(path);
+    this.addedSignal.set(null);
     this.dirtySignal.set(false);
     this.log.info('api-explorer.workspace', 'Loaded API document', {
       path,
@@ -592,6 +647,7 @@ export class ApiWorkspace {
       folder,
     ]);
     this.persist();
+    this.addedSignal.set({ id: folder.id });
     return folder;
   }
 
@@ -611,6 +667,7 @@ export class ApiWorkspace {
       folder,
     ]);
     this.persist();
+    this.addedSignal.set({ id: folder.id });
     this.log.info('api-explorer.workspace', 'Added folder', { id: folder.id, parentId });
     return folder;
   }
@@ -786,9 +843,14 @@ export class ApiWorkspace {
 
   /**
    * Saves what a history entry sent as a request of its own: the method, the address, the headers and
-   * the body as they went out, with every variable already substituted and the auth already folded
-   * into the headers or the address. It goes beside the request it came from, so the two can be
-   * compared, or into the first collection when that request has gone.
+   * the body as they went out, with every variable already substituted. It goes directly beneath the
+   * request it came from, so the two can be compared, or into the first collection when that request
+   * has gone.
+   *
+   * The credentials are the exception. What the auth put on the wire — an `Authorization` header, an
+   * API key's header or query value — was left out of the entry when it was sent, and the copy takes
+   * the original request's auth back as it was written, `{{variables}}` and all. Otherwise saving the
+   * document would write a live token into a file that is likely to be committed.
    *
    * An entry kept from an earlier session has only its method and address: its headers and body are
    * not kept (see {@link withoutBody}), so that is all it can give back.
@@ -802,7 +864,7 @@ export class ApiWorkspace {
       origin?.parentId ?? this.foldersIn(null)[0]?.id ?? this.addCollection('My API').id;
     const headers: Readonly<Record<string, string>> = entry.sent?.headers ?? {};
     const body: string | null = entry.sent?.body ?? null;
-    return this.addRequest(parentId, {
+    const copy: ApiRequest = this.addRequest(parentId, {
       name: $localize`:Name of a request made from what a history entry sent; the placeholder is the original request's name:${entry.name}:name: as sent`,
       method: entry.method,
       url: entry.url,
@@ -810,6 +872,31 @@ export class ApiWorkspace {
         newField(name, value),
       ),
       body: { kind: sentBodyKind(headers, body), text: body ?? '', fields: [] },
+      auth: entry.sent?.auth ?? { kind: 'none' },
+    });
+    if (origin !== undefined) {
+      this.placeAfter(copy.id, origin.id);
+    }
+    return copy;
+  }
+
+  /**
+   * Moves a request to directly beneath another, so a copy sits beside what it was made from.
+   * @param id The identifier of the request to move.
+   * @param afterId The identifier of the request it goes beneath.
+   */
+  private placeAfter(id: string, afterId: string): void {
+    this.requestsSignal.update((requests: readonly ApiRequest[]): readonly ApiRequest[] => {
+      const moved: ApiRequest | undefined = requests.find(
+        (request: ApiRequest): boolean => request.id === id,
+      );
+      const rest: readonly ApiRequest[] = requests.filter(
+        (request: ApiRequest): boolean => request.id !== id,
+      );
+      const at: number = rest.findIndex((request: ApiRequest): boolean => request.id === afterId);
+      return moved === undefined || at < 0
+        ? requests
+        : [...rest.slice(0, at + 1), moved, ...rest.slice(at + 1)];
     });
   }
 
@@ -1291,16 +1378,7 @@ export class ApiWorkspace {
         (outcomes: ReadonlyMap<string, HttpOutcome>): ReadonlyMap<string, HttpOutcome> =>
           new Map<string, HttpOutcome>([...outcomes, [id, outcome]]),
       );
-      this.record({
-        id: newId(),
-        requestId: request.id,
-        name: request.name,
-        method: request.method,
-        url: resolved.url,
-        at,
-        outcome,
-        sent: { headers: resolved.headers, body: resolved.body },
-      });
+      this.record(this.historyEntry(request, resolved, at, outcome));
       return outcome;
     } finally {
       this.inFlightSignal.update((ids: ReadonlySet<string>): ReadonlySet<string> => {
@@ -1694,6 +1772,50 @@ export class ApiWorkspace {
         return `${parts}--${boundary}--\r\n`;
       }
     }
+  }
+
+  /**
+   * Builds the history entry for a send, leaving out what the request's auth put on the wire: its
+   * header, and an API key's query value in the address. Those are the credentials, and an entry is
+   * shown in the History panel, kept across launches, and opened as a request that may be saved to a
+   * file; none of them is a place for a token. The entry carries the request's auth as written
+   * instead, so Open as Sent can put it back.
+   * @param request The request as saved.
+   * @param resolved The request as sent.
+   * @param at When the send began, in epoch milliseconds.
+   * @param outcome What came back.
+   * @returns Returns the entry.
+   */
+  private historyEntry(
+    request: ApiRequest,
+    resolved: ResolvedHttpRequest,
+    at: number,
+    outcome: HttpOutcome,
+  ): ApiHistoryEntry {
+    const authHeaders: Record<string, string> = {};
+    const authQuery: [string, string][] = [];
+    this.applyAuth(request.auth, authHeaders, authQuery);
+    const dropped: ReadonlySet<string> = new Set<string>(
+      Object.keys(authHeaders).map((name: string): string => name.toLowerCase()),
+    );
+    const headers: Record<string, string> = Object.fromEntries(
+      Object.entries(resolved.headers).filter(
+        ([name]: [string, string]): boolean => !dropped.has(name.toLowerCase()),
+      ),
+    );
+    return {
+      id: newId(),
+      requestId: request.id,
+      name: request.name,
+      method: request.method,
+      url: withoutQueryNames(
+        resolved.url,
+        authQuery.map(([name]: [string, string]): string => name),
+      ),
+      at,
+      outcome,
+      sent: { headers, body: resolved.body, auth: request.auth },
+    };
   }
 
   /**

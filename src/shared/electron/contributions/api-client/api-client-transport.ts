@@ -194,10 +194,11 @@ export interface TransportResponse {
   readonly sizeBytes: number;
 
   /**
-   * Gets the body's size as it came over the wire, before any `content-encoding` was undone: what
-   * arrived, or as the server stated it when the body was cut before it had all arrived.
+   * Gets the body's size as it came over the wire, before any `content-encoding` was undone, or
+   * undefined when the body was cut at the limit: only part of it was read, so neither what arrived
+   * nor what the server stated sits honestly beside the decoded size.
    */
-  readonly wireBytes: number;
+  readonly wireBytes?: number;
 
   /**
    * Gets whether the body was cut at the limit.
@@ -1179,15 +1180,13 @@ export function createApiTransport(
       }
       const firstByteMs: number = performance.now() - started;
       const read: ReadBody = await readBody(response, request.maxBodyBytes, request.signal);
-      const stated: number = Number(response.headers['content-length']);
       return {
         status,
         statusText: response.statusText,
         headers: flatHeaders(response),
         body: read.body,
         sizeBytes: read.body.byteLength,
-        // A body cut short is still the size the server said it was; one read whole is what came.
-        wireBytes: read.truncated && Number.isFinite(stated) && stated > 0 ? stated : read.received,
+        ...(read.truncated ? {} : { wireBytes: read.received }),
         truncated: read.truncated,
         finalUrl: hop.url,
         redirected: wasRedirected,

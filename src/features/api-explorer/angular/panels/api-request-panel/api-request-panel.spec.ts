@@ -332,6 +332,17 @@ describe('ApiRequestPanel', () => {
       expect([panel.wireSizeText(plain), panel.wireSizeText(kept)]).toEqual([null, null]);
     });
 
+    it('wireSizeText_ofABodyCutAtTheLimit_saysNothing_sinceOnlyPartOfItCame', () => {
+      const cut: HttpResponse = {
+        ...jsonResponse('x'),
+        sizeBytes: 100,
+        wireBytes: 5000,
+        truncated: true,
+      };
+
+      expect(panel.wireSizeText(cut)).toBeNull();
+    });
+
     it('firstByteText_roundsTheTimeToFirstByte (#1664)', () => {
       const response: HttpResponse = {
         ...jsonResponse('{}'),

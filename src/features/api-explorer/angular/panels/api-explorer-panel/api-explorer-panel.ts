@@ -31,7 +31,9 @@ import { ApiEnvironment, ApiFolder, ApiRequest } from '@shared/api/api-client-ty
 import { ApiEnvironmentEditor } from '../../api-environment-editor/api-environment-editor';
 import { ApiPrompts } from '../../api-prompts/api-prompts';
 import { ApiRequestOpener } from '../../api-request-opener/api-request-opener';
-import { ApiWorkspace } from '../../api-workspace/api-workspace';
+import { ApiAddedFolder, ApiWorkspace } from '../../api-workspace/api-workspace';
+import { ApiTreeState } from '../../api-tree-state/api-tree-state';
+import { Notifications } from '@shared/angular/services/notifications/notifications';
 import { ApiTls } from '../../api-tls/api-tls';
 import { DELETE_CHORD, RENAME_CHORD } from '@shared/angular/services/keybindings/row-chords';
 
@@ -265,22 +267,24 @@ export class ApiExplorerPanel {
   protected readonly Icon: typeof Icon = Icon;
 
   /**
-   * Holds the ids of the expanded rows. Folders and the environments group start expanded, so the
-   * tree opens showing what is in it rather than needing to be unfolded first.
+   * Holds how the tree is unfolded, kept with the tab so a panel made again folds as it was left.
    */
-  private readonly expanded: WritableSignal<ReadonlySet<string>> = signal<ReadonlySet<string>>(
-    new Set<string>([ENVIRONMENTS_ROW]),
-  );
+  private readonly treeState: ApiTreeState = inject(ApiTreeState);
+
+  /**
+   * Holds the notices, which say when a move puts a request under another collection's settings.
+   */
+  private readonly notifications: Notifications = inject(Notifications);
+
+  /**
+   * Holds the ids of the expanded rows.
+   */
+  private readonly expanded: WritableSignal<ReadonlySet<string>> = this.treeState.expanded;
 
   /**
    * Holds the id of the selected row.
    */
   protected readonly selectedId: WritableSignal<string | null> = signal<string | null>(null);
-
-  /**
-   * Holds the folders this panel has already seen, so that only genuinely new ones are unfolded.
-   */
-  private readonly seenFolders: Set<string> = new Set<string>();
 
   /**
    * Holds what is being dragged, or null when nothing is.
@@ -293,23 +297,36 @@ export class ApiExplorerPanel {
   protected readonly dropTargetId: WritableSignal<string | null> = signal<string | null>(null);
 
   /**
-   * Unfolds a collection or folder the moment it appears, wherever it was added from — this panel's
-   * menus, the ribbon's New group, or the agent — together with the folders it is inside, and
-   * selects it. The alternative is a folder that arrives folded shut somewhere out of sight, which
-   * reads as nothing having happened.
+   * Opens the tree, the first time it is shown in a tab, with the environments and the collections
+   * unfolded and the folders inside them folded — a file of forty folders opens as a list of its
+   * collections, not as everything at once. From then on the folds are the user's, and survive the
+   * dock making the panel again.
+   *
+   * A collection or folder added in this tab — from this panel's menus, the ribbon's New group, or
+   * the agent — is unfolded the moment it appears, with the folders it is inside, and selected. The
+   * alternative is a folder that arrives folded shut somewhere out of sight, which reads as nothing
+   * having happened.
    */
   public constructor() {
+    if (!this.treeState.started) {
+      this.treeState.started = true;
+      this.treeState.handled = this.workspace.added();
+      this.expanded.set(
+        new Set<string>([
+          ENVIRONMENTS_ROW,
+          ...this.workspace.foldersIn(null).map((folder: ApiFolder): string => folder.id),
+        ]),
+      );
+    }
     effect((): void => {
-      const folders: readonly ApiFolder[] = this.workspace.folders();
+      const added: ApiAddedFolder | null = this.workspace.added();
       untracked((): void => {
-        for (const folder of folders) {
-          if (this.seenFolders.has(folder.id)) {
-            continue;
-          }
-          this.seenFolders.add(folder.id);
-          this.reveal(folder.id);
-          this.selectedId.set(folder.id);
+        if (added === null || added === this.treeState.handled) {
+          return;
         }
+        this.treeState.handled = added;
+        this.reveal(added.id);
+        this.selectedId.set(added.id);
       });
     });
   }
@@ -890,6 +907,7 @@ export class ApiExplorerPanel {
    * @returns Returns true when it moved.
    */
   protected move(subject: DragSubject, into: string): boolean {
+    const from: ApiFolder | undefined = this.collectionOfSubject(subject);
     const moved: boolean =
       subject.kind === 'request'
         ? this.workspace.moveRequest(subject.id, into)
@@ -897,8 +915,40 @@ export class ApiExplorerPanel {
     if (moved) {
       this.reveal(into);
       this.selectedId.set(subject.id);
+      const to: ApiFolder | undefined = this.workspace.collectionOf(into);
+      if (from !== undefined && to !== undefined && from.id !== to.id) {
+        this.noticeCollectionChange(to);
+      }
     }
     return moved;
+  }
+
+  /**
+   * Finds the collection a request or folder is in.
+   * @param subject The request or folder.
+   * @returns Returns the collection, or undefined when the chain is broken.
+   */
+  private collectionOfSubject(subject: DragSubject): ApiFolder | undefined {
+    if (subject.kind === 'folder') {
+      return this.workspace.collectionOf(subject.id);
+    }
+    const parent: string | undefined = this.workspace.request(subject.id)?.parentId;
+    return parent === undefined ? undefined : this.workspace.collectionOf(parent);
+  }
+
+  /**
+   * Says that what was moved is now sent with another collection's settings. A collection's proxy and
+   * certificates are its own, so a move between collections quietly changes how a request reaches
+   * its server; a short notice keeps that from being a surprise on the next send.
+   * @param to The collection it moved into.
+   */
+  private noticeCollectionChange(to: ApiFolder): void {
+    const name: string = to.name;
+    this.notifications.notify({
+      severity: 'info',
+      title: $localize`:Notice after moving a request or folder into another API collection; the placeholder is that collection's name:Moved into ${name}:name:`,
+      detail: $localize`:Detail of the notice after moving a request or folder into another API collection:It is now sent with that collection's proxy and certificate settings.`,
+    });
   }
 
   /**
@@ -916,8 +966,8 @@ export class ApiExplorerPanel {
   }
 
   /**
-   * Determines whether what is being dragged can go into a folder: not a folder into itself or one
-   * beneath it.
+   * Determines whether what is being dragged can go into a folder: not where it already is, which
+   * would move nothing, and not a folder into itself or one beneath it.
    * @param into The identifier of the collection or folder.
    * @returns Returns true when it can.
    */
@@ -926,7 +976,14 @@ export class ApiExplorerPanel {
     if (subject === null) {
       return false;
     }
-    return subject.kind === 'request' || !this.workspace.folderAndDescendants(subject.id).has(into);
+    if (subject.kind === 'request') {
+      // Dropping where it already is would move nothing.
+      return this.workspace.request(subject.id)?.parentId !== into;
+    }
+    return (
+      this.workspace.folderPath(subject.id).at(-2)?.id !== into &&
+      !this.workspace.folderAndDescendants(subject.id).has(into)
+    );
   }
 
   /**

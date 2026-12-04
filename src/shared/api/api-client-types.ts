@@ -725,7 +725,7 @@ export interface ApiHistoryEntry {
   readonly method: HttpMethod;
 
   /**
-   * Gets the resolved URL that was sent.
+   * Gets the resolved URL that was sent, less an API key the auth put in its query.
    */
   readonly url: string;
 
@@ -741,18 +741,20 @@ export interface ApiHistoryEntry {
 
   /**
    * Gets the headers and body that went out, after substitution, or undefined for an entry kept from
-   * an earlier session: they carry the request's credentials, so they are held for the session only.
+   * an earlier session: a header written by hand may hold a substituted secret, so they are held for
+   * the session only.
    */
   readonly sent?: ApiSentRequest;
 }
 
 /**
  * What a send put on the wire besides its method and address: the headers and the body, with every
- * variable substituted and the auth folded in.
+ * variable substituted — except the credentials. What the auth added is left out, and the request's
+ * auth is carried as it was written instead, so a token is never copied into a saved document.
  */
 export interface ApiSentRequest {
   /**
-   * Gets the headers that were sent.
+   * Gets the headers that were sent, less the one the auth added.
    */
   readonly headers: Readonly<Record<string, string>>;
 
@@ -760,4 +762,9 @@ export interface ApiSentRequest {
    * Gets the body that was sent, or null when there was none.
    */
   readonly body: string | null;
+
+  /**
+   * Gets the request's auth as it was written, its `{{variables}}` unsubstituted.
+   */
+  readonly auth: HttpAuth;
 }

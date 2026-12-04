@@ -70,6 +70,7 @@ import { FIND_HOST } from '@shared/angular/services/find-router/find-host';
 import { ApiFind } from '../api-find/api-find';
 import { ApiEnvironmentEditor } from '../api-environment-editor/api-environment-editor';
 import { ApiPrompts } from '../api-prompts/api-prompts';
+import { ApiTreeState } from '../api-tree-state/api-tree-state';
 import { ApiHttp } from '../api-http/api-http';
 import { ApiRequestOpener } from '../api-request-opener/api-request-opener';
 import { ApiWorkspace } from '../api-workspace/api-workspace';
@@ -87,6 +88,8 @@ export const API_EXPLORER_TAB_SCOPE: TabScopedProviders = tabScopedProviders(():
   ApiPrompts,
   // Which environment the Environment panel edits, which needn't be the active one (#1664).
   ApiEnvironmentEditor,
+  // How the explorer tree is unfolded, which outlives the dock making its panel again.
+  ApiTreeState,
   // The TLS dialogs: a collection's certificates, and the passphrase a send finds missing.
   ApiTls,
   ApiRequestOpener,
@@ -343,7 +346,8 @@ export class ApiExplorerView implements OnInit, OnDestroy, ApiExplorerCommandHan
     });
 
     // Register the accelerators while active, so Cmd/Ctrl+S saves this document exactly as the
-    // ribbon's Save does, and the next environment is a chord away wherever focus is. Bound only while active, so background tabs do not intercept the chord.
+    // ribbon's Save does, and the next environment is a chord away wherever focus is. Bound only
+    // while active, so background tabs do not intercept the chord.
     effect((): void => {
       const tabId: string = this.tabId();
       if (this.isCurrent()) {

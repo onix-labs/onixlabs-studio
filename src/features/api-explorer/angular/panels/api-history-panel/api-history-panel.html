@@ -28,9 +28,18 @@
     @for (entry of entries(); track entry.id) {
       <li class="history__row">
         <!-- The row reopens the saved request as it is now; the button beside it opens what was
-             actually sent, which is the one to reach for when the request has changed since. -->
+             actually sent, which is the one to reach for when the request has changed since. The row
+             is a structural list row, as a tree's is, not a control: it reads the shared tokens and
+             takes the keys a button would. -->
         <div class="history__head">
-          <button type="button" class="history__button" (click)="reopen(entry)">
+          <div
+            class="history__button"
+            role="button"
+            tabindex="0"
+            (click)="reopen(entry)"
+            (keydown.enter)="reopen(entry)"
+            (keydown.space)="$event.preventDefault(); reopen(entry)"
+          >
             <span class="history__result" [attr.data-tone]="tone(entry)">{{ result(entry) }}</span>
             <span class="history__method">{{ entry.method }}</span>
             <span class="history__name">{{ entry.name }}</span>
@@ -39,7 +48,7 @@
             }
             <span class="history__meta">{{ duration(entry) }} ms</span>
             <span class="history__meta">{{ entry.at | date: 'HH:mm:ss' }}</span>
-          </button>
+          </div>
           <app-button
             class="history__as-sent"
             variant="none"

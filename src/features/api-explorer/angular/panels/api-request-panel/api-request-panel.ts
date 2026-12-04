@@ -647,13 +647,13 @@ export class ApiRequestPanel {
   /**
    * Words the size the response's body came over the wire at, for the summary beside its decoded size.
    * @param response The response.
-   * @returns Returns the text, such as `340 B on the wire`, or null when the body wasn't compressed —
-   * or the response is from history kept before the size on the wire was recorded — and there is
-   * nothing to add.
+   * @returns Returns the text, such as `340 B on the wire`, or null when the body wasn't compressed,
+   * was cut at the size limit (only part of it came), or is from history kept before the size on the
+   * wire was recorded — when there is nothing true to add.
    */
   protected wireSizeText(response: HttpResponse): string | null {
     const wire: number | undefined = response.wireBytes;
-    if (wire === undefined || wire === response.sizeBytes) {
+    if (wire === undefined || wire === response.sizeBytes || response.truncated === true) {
       return null;
     }
     const size: string = this.formatSize(wire);
