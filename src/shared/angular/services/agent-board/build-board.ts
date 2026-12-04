@@ -1,4 +1,5 @@
 import type { AgentBoardEntry } from '@shared/api/agent-board-channels';
+import type { BoardColumnConfig, BoardConfigRead } from '@shared/api/board-config';
 import type {
   HostedCheckStatus,
   HostedIssue,
@@ -9,6 +10,7 @@ import {
   Board,
   BoardCard,
   BoardChecks,
+  BoardColumn,
   BoardLabel,
   BoardPullRequest,
   BoardStage,
@@ -59,6 +61,11 @@ export interface BoardSources {
    * Gets the time now, in milliseconds since the epoch, which ages are counted to.
    */
   readonly now: number;
+
+  /**
+   * Gets what was read of the team's board settings (#1680), or undefined for Studio's defaults.
+   */
+  readonly settings?: BoardConfigRead;
 }
 
 /**
@@ -117,7 +124,7 @@ export function buildBoard(sources: BoardSources): Board {
   );
   return {
     repository: sources.repository,
-    columns: DEFAULT_BOARD_COLUMNS,
+    ...boardSettingsOf(sources.settings),
     cards: numbers.map((issue: number): BoardCard =>
       cardOf(
         issue,
@@ -128,6 +135,30 @@ export function buildBoard(sources: BoardSources): Board {
         sources.now,
       ),
     ),
+  };
+}
+
+/**
+ * Works out a board's columns and limit from the team's settings (#1680): its own columns where it named
+ * them, else one per stage; and the problem with the settings, if any, which leaves Studio's defaults.
+ * @param settings What was read of the team's settings, or undefined for none.
+ * @returns Returns the board's columns, and its limit and problem where there are any.
+ */
+export function boardSettingsOf(
+  settings: BoardConfigRead | undefined,
+): Pick<Board, 'columns' | 'agentLimit' | 'settingsProblem'> {
+  const columns: readonly BoardColumnConfig[] | undefined = settings?.config.columns;
+  const agentLimit: number | undefined = settings?.config.maxAgents;
+  return {
+    columns:
+      columns === undefined
+        ? DEFAULT_BOARD_COLUMNS
+        : columns.map((column: BoardColumnConfig): BoardColumn => ({
+            title: column.name,
+            stages: column.stages,
+          })),
+    ...(agentLimit === undefined ? {} : { agentLimit }),
+    ...(settings?.problem === undefined ? {} : { settingsProblem: settings.problem }),
   };
 }
 
@@ -197,10 +228,15 @@ function cardOf(
   const shownPullRequest: BoardPullRequest | undefined =
     pullRequest === undefined
       ? undefined
-      : { number: pullRequest.number, checks: CHECKS[pullRequest.checks] };
+      : {
+          number: pullRequest.number,
+          checks: CHECKS[pullRequest.checks],
+          ...(pullRequest.url ? { url: pullRequest.url } : {}),
+        };
   return {
     issue: number,
     title: issue?.title ?? `Issue #${number}`,
+    ...(issue?.url ? { url: issue.url } : {}),
     labels: (issue?.labels ?? []).map(labelOf),
     stage,
     updated: ageOf(moved, now),
@@ -214,6 +250,7 @@ function cardOf(
     ...(blockers.length === 0 || finished ? {} : { blockedBy: blockers }),
     ...(branch === undefined ? {} : { branch }),
     ...(entry?.note === undefined || finished ? {} : { note: entry.note }),
+    ...(entry?.conversation === undefined || finished ? {} : { conversation: entry.conversation }),
     ...(shownPullRequest === undefined ? {} : { pullRequest: shownPullRequest }),
   };
 }

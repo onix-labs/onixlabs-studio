@@ -21,4 +21,11 @@ export enum StudioChannel {
    * Writes a workspace root's per-developer `workspace.user.json` (invoke).
    */
   SaveUser = 'studio:save-user',
+
+  /**
+   * Reads a workspace root's committed board settings, `board.json` (#1680), checked against their
+   * schema: a {@link import('./board-config').BoardConfigRead}, or null for a root that is not open
+   * (invoke).
+   */
+  LoadBoard = 'studio:load-board',
 }

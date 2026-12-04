@@ -1,7 +1,7 @@
 import type { AgentBoardEntry } from '@shared/api/agent-board-channels';
 import type { HostedIssue, HostedPullRequest } from '@shared/api/hosting-protocol';
-import { Board, BoardCard } from './agent-board';
-import { buildBoard } from './build-board';
+import { Board, BoardCard, DEFAULT_BOARD_COLUMNS } from './agent-board';
+import { boardSettingsOf, buildBoard } from './build-board';
 
 const NOW: number = Date.parse('2026-12-02T12:00:00Z');
 
@@ -491,5 +491,102 @@ describe('buildBoard (#1683)', () => {
       expect(card?.stage).toBe('merged');
       expect(card?.blockedBy).toBeUndefined();
     });
+  });
+});
+
+describe('the team’s board settings (#1680)', () => {
+  /**
+   * Builds a board with the given settings.
+   * @param settings The settings read, or undefined for none.
+   * @returns Returns the board.
+   */
+  function boardWith(settings: Parameters<typeof boardSettingsOf>[0]): Board {
+    return buildBoard({
+      repository: 'onix-labs/studio',
+      issues: [issueOf(1)],
+      pullRequests: [],
+      entries: [],
+      now: NOW,
+      ...(settings === undefined ? {} : { settings }),
+    });
+  }
+
+  it('withoutSettings_hasAColumnPerStage_andNoLimit', () => {
+    const board: Board = boardWith(undefined);
+
+    expect(board.columns).toBe(DEFAULT_BOARD_COLUMNS);
+    expect(board.columns.map((column): string => column.title)).toEqual([
+      'Open',
+      'In Progress',
+      'Testing',
+      'Pull Request',
+      'Review',
+      'Merged',
+      'Closed',
+    ]);
+    expect(board.agentLimit).toBeUndefined();
+    expect(board.settingsProblem).toBeUndefined();
+  });
+
+  it('withTheTeamsColumns_hasThem_eachHoldingItsStages', () => {
+    const board: Board = boardWith({
+      config: {
+        columns: [
+          { name: 'Waiting', stages: ['open'] },
+          { name: 'Doing', stages: ['in-progress', 'testing', 'pull-request', 'review'] },
+          { name: 'Done', stages: ['merged', 'closed'] },
+        ],
+        maxAgents: 3,
+      },
+    });
+
+    expect(board.columns).toEqual([
+      { title: 'Waiting', stages: ['open'] },
+      { title: 'Doing', stages: ['in-progress', 'testing', 'pull-request', 'review'] },
+      { title: 'Done', stages: ['merged', 'closed'] },
+    ]);
+    expect(board.agentLimit).toBe(3);
+  });
+
+  it('withAProblem_hasStudiosColumns_andSaysWhatIsWrong', () => {
+    const board: Board = boardWith({ config: {}, problem: 'It is not valid JSON.' });
+
+    expect(board.columns).toBe(DEFAULT_BOARD_COLUMNS);
+    expect(board.settingsProblem).toBe('It is not valid JSON.');
+  });
+});
+
+describe('what a card opens (#1680)', () => {
+  it('aCard_carriesItsIssuesAndPullRequestsAddresses_andTheReportingConversation', () => {
+    const card: BoardCard | undefined = cardOf(5, {
+      issues: [{ ...issueOf(5), url: 'https://github.com/onix-labs/studio/issues/5' }],
+      pullRequests: [
+        pullRequestOf(9, 'feat/five', 'open', {
+          url: 'https://github.com/onix-labs/studio/pull/9',
+        }),
+      ],
+      entries: [entryOf(5, { branch: 'feat/five', conversation: 'session-1' })],
+    });
+
+    expect(card?.url).toBe('https://github.com/onix-labs/studio/issues/5');
+    expect(card?.pullRequest?.url).toBe('https://github.com/onix-labs/studio/pull/9');
+    expect(card?.conversation).toBe('session-1');
+  });
+
+  it('aCardWithoutAddresses_carriesNone', () => {
+    const card: BoardCard | undefined = cardOf(5, { entries: [entryOf(5)] });
+
+    expect(card?.url).toBeUndefined();
+    expect(card?.conversation).toBeUndefined();
+  });
+
+  it('finishedWork_offersNoConversation', () => {
+    const card: BoardCard | undefined = cardOf(5, {
+      pullRequests: [pullRequestOf(9, 'feat/five', 'merged')],
+      entries: [entryOf(5, { branch: 'feat/five', conversation: 'session-1' })],
+    });
+
+    expect(card?.stage).toBe('merged');
+    expect(card?.conversation).toBeUndefined();
   });
 });
