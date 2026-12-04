@@ -35,6 +35,9 @@ import { Diagnostic, Diagnostics } from '@shared/angular/services/diagnostics/di
 import { DockPanel } from '@shared/angular/services/dock-layout/dock-panel';
 import {
   ApiRequest,
+  ApiRequestKind,
+  isApiRequestKind,
+  requestKindOf,
   HttpAuth,
   HttpBody,
   HttpBodyKind,
@@ -47,7 +50,14 @@ import {
 import { SplitDivider } from '@shared/angular/components/split-panel/split-divider/split-divider';
 import { SplitPane } from '@shared/angular/components/split-panel/split-pane/split-pane';
 import { SplitPanel } from '@shared/angular/components/split-panel/split-panel/split-panel';
+import { ApiEventStreams } from '../../api-connections/api-event-streams';
+import { ApiSockets } from '../../api-connections/api-sockets';
 import { ApiFind } from '../../api-find/api-find';
+import { ApiEventLog } from './api-event-log/api-event-log';
+import { ApiGraphqlEditor, EMPTY_GRAPHQL } from './api-graphql-editor/api-graphql-editor';
+import { ApiGraphqlSchemaView } from './api-graphql-schema-view/api-graphql-schema-view';
+import { ApiSocketComposer } from './api-socket-composer/api-socket-composer';
+import { ApiSocketLog } from './api-socket-log/api-socket-log';
 import { ApiRequestOpener } from '../../api-request-opener/api-request-opener';
 import { ApiWorkspace } from '../../api-workspace/api-workspace';
 import { ApiTls } from '../../api-tls/api-tls';
@@ -58,7 +68,17 @@ import { indentJson } from './indent-json';
 /**
  * The editor sections of a request, in the order the tab strip offers them.
  */
-type RequestSection = 'params' | 'auth' | 'headers' | 'body' | 'tests' | 'settings';
+type RequestSection =
+  | 'params'
+  | 'auth'
+  | 'headers'
+  | 'body'
+  | 'tests'
+  | 'settings'
+  | 'query'
+  | 'variables'
+  | 'schema'
+  | 'messages';
 
 /**
  * The sections shown in the tab strip, with the label each carries.
@@ -71,6 +91,27 @@ const SECTIONS: readonly { readonly id: RequestSection; readonly label: string }
   { id: 'tests', label: 'Tests' },
   { id: 'settings', label: 'Settings' },
 ];
+
+/**
+ * The sections only the newer request kinds have (#1673), with their labels.
+ */
+const KIND_SECTIONS: Readonly<Record<'query' | 'variables' | 'schema' | 'messages', string>> = {
+  query: $localize`:Tab of a GraphQL request holding its query:Query`,
+  variables: $localize`:Tab of a GraphQL request holding its variables:Variables`,
+  schema: $localize`:Tab of a GraphQL request showing the endpoint's schema:Schema`,
+  messages: $localize`:Tab of a WebSocket request holding the messages to send:Messages`,
+};
+
+/**
+ * The sections each request kind offers, in order: a GraphQL request's operation comes first, and a
+ * WebSocket's messages.
+ */
+const SECTIONS_BY_KIND: Readonly<Record<ApiRequestKind, readonly RequestSection[]>> = {
+  http: ['params', 'auth', 'headers', 'body', 'tests', 'settings'],
+  graphql: ['query', 'variables', 'schema', 'auth', 'headers', 'settings'],
+  sse: ['params', 'auth', 'headers', 'body', 'settings'],
+  websocket: ['messages', 'params', 'auth', 'headers', 'settings'],
+};
 
 /**
  * Names the request's three name/value lists, so one set of grid handlers serves all of them.
@@ -119,6 +160,11 @@ let panelSequence: number = 0;
 @Component({
   selector: 'app-api-request-panel',
   imports: [
+    ApiEventLog,
+    ApiGraphqlEditor,
+    ApiGraphqlSchemaView,
+    ApiSocketComposer,
+    ApiSocketLog,
     Button,
     TabList,
     CodeField,
@@ -204,20 +250,101 @@ export class ApiRequestPanel {
   private publish: ((diagnostics: readonly Diagnostic[]) => void) | null = null;
 
   /**
-   * Holds the sections offered by the tab strip.
+   * Holds the tab's event streams.
    */
-  protected readonly sectionTabs: readonly TabListTab[] = SECTIONS.map(
-    (item: { readonly id: RequestSection; readonly label: string }): TabListTab => ({
-      value: item.id,
-      label: item.label,
-    }),
-  );
+  private readonly streams: ApiEventStreams = inject(ApiEventStreams);
 
   /**
-   * Holds the section currently shown.
+   * Holds the tab's WebSockets.
+   */
+  private readonly sockets: ApiSockets = inject(ApiSockets);
+
+  /**
+   * Holds the section last chosen, remembered across requests and launches.
    */
   protected readonly section: WritableSignal<RequestSection> =
     this.remembered.acrossLaunches<RequestSection>('apiExplorer.requestSection', 'params');
+
+  /**
+   * Gets the request's kind: one this build knows, or null for a newer build's.
+   */
+  protected readonly kind: Signal<ApiRequestKind | null> = computed((): ApiRequestKind | null => {
+    const request: ApiRequest | undefined = this.request();
+    const kind: string = request === undefined ? 'http' : requestKindOf(request);
+    return isApiRequestKind(kind) ? kind : null;
+  });
+
+  /**
+   * Gets the sections the request's kind offers, for the tab strip.
+   */
+  protected readonly sectionTabs: Signal<readonly TabListTab[]> = computed(
+    (): readonly TabListTab[] =>
+      SECTIONS_BY_KIND[this.kind() ?? 'http'].map((id: RequestSection): TabListTab => ({
+        value: id,
+        label:
+          SECTIONS.find(
+            (item: { readonly id: RequestSection; readonly label: string }): boolean =>
+              item.id === id,
+          )?.label ?? KIND_SECTIONS[id as keyof typeof KIND_SECTIONS],
+      })),
+  );
+
+  /**
+   * Gets the section shown: the one last chosen when the request's kind has it, else the kind's first.
+   */
+  protected readonly shownSection: Signal<RequestSection> = computed((): RequestSection => {
+    const offered: readonly RequestSection[] = SECTIONS_BY_KIND[this.kind() ?? 'http'];
+    return offered.includes(this.section()) ? this.section() : offered[0];
+  });
+
+  /**
+   * Gets the request kinds offered by the kind picker.
+   */
+  protected readonly kindOptions: readonly DropdownOption[] = [
+    { value: 'http', label: 'HTTP' },
+    { value: 'graphql', label: 'GraphQL' },
+    {
+      value: 'sse',
+      label: $localize`:A request kind that reads server-sent events:Event Stream`,
+    },
+    { value: 'websocket', label: 'WebSocket' },
+  ];
+
+  /**
+   * Gets the texts of the newer request kinds, marked here because a binding can't be.
+   */
+  protected readonly kindText: Readonly<
+    Record<
+      | 'kind'
+      | 'start'
+      | 'stop'
+      | 'startTitle'
+      | 'stopTitle'
+      | 'connect'
+      | 'disconnect'
+      | 'connectTitle'
+      | 'disconnectTitle'
+      | 'variables'
+      | 'unknown'
+      | 'socketHint'
+      | 'streamHint',
+      string
+    >
+  > = {
+    kind: $localize`:Accessible name of the picker of what kind a request is:Request kind`,
+    start: $localize`:Button that starts reading an event stream:Start`,
+    stop: $localize`:Button that stops an event stream:Stop`,
+    startTitle: $localize`:Tooltip of the button that starts an event stream:Open the stream and show its events as they arrive`,
+    stopTitle: $localize`:Tooltip of the button that stops an event stream:Stop the stream; Studio doesn't reconnect on its own`,
+    connect: $localize`:Button that opens a WebSocket:Connect`,
+    disconnect: $localize`:Button that closes a WebSocket:Disconnect`,
+    connectTitle: $localize`:Tooltip of the button that opens a WebSocket:Open the WebSocket`,
+    disconnectTitle: $localize`:Tooltip of the button that closes a WebSocket:Close the WebSocket`,
+    variables: $localize`:Accessible name of a GraphQL request's variables editor:GraphQL variables`,
+    unknown: $localize`:Shown for a request of a kind made by a newer Studio:This request is of a kind this version of Studio can't open. It is kept as it is when the file is saved.`,
+    socketHint: $localize`:Shown under a WebSocket request's address:The address starts with ws:// or wss://. Headers, auth and query parameters go with the opening handshake.`,
+    streamHint: $localize`:Shown under an event-stream request's address:Events show as they arrive. The timeout covers only the wait for the stream to begin, and a stream that ends isn't reconnected.`,
+  };
 
   /**
    * Holds whether the response is shown as headers rather than as its body.
@@ -390,9 +517,53 @@ export class ApiRequestPanel {
   /**
    * Gets whether this request is currently in flight.
    */
-  protected readonly sending: Signal<boolean> = computed((): boolean =>
-    this.workspace.inFlight().has(this.panel().id),
-  );
+  protected readonly sending: Signal<boolean> = computed((): boolean => {
+    const id: string = this.panel().id;
+    switch (this.kind()) {
+      case 'sse':
+        return this.streams.stateOf(id)?.running === true;
+      case 'websocket': {
+        const status: string | undefined = this.sockets.stateOf(id)?.status;
+        return status === 'connecting' || status === 'open';
+      }
+      default:
+        return this.workspace.inFlight().has(id);
+    }
+  });
+
+  /**
+   * Gets what the tool strip's button says and does for the request's kind: send or cancel, start or
+   * stop a stream, connect or disconnect a socket.
+   */
+  protected readonly action: Signal<{
+    readonly label: string;
+    readonly tooltip: string;
+    readonly icon: Icon;
+  }> = computed((): { readonly label: string; readonly tooltip: string; readonly icon: Icon } => {
+    const busy: boolean = this.sending();
+    switch (this.kind()) {
+      case 'sse':
+        return busy
+          ? { label: this.kindText.stop, tooltip: this.kindText.stopTitle, icon: Icon.STOP }
+          : { label: this.kindText.start, tooltip: this.kindText.startTitle, icon: Icon.PLAY };
+      case 'websocket':
+        return busy
+          ? {
+              label: this.kindText.disconnect,
+              tooltip: this.kindText.disconnectTitle,
+              icon: Icon.STOP,
+            }
+          : {
+              label: this.kindText.connect,
+              tooltip: this.kindText.connectTitle,
+              icon: Icon.PLAY,
+            };
+      default:
+        return busy
+          ? { label: 'Cancel', tooltip: 'Cancel this request', icon: Icon.STOP }
+          : { label: 'Send', tooltip: 'Send this request', icon: Icon.SEND };
+    }
+  });
 
   /**
    * Gets the latest outcome for this request, or null when it has not been sent this session.
@@ -408,9 +579,17 @@ export class ApiRequestPanel {
    * Gets whether the response pane is shown: once the request has been sent this session, or is in
    * flight. Until then the request has the whole panel, and the pane opens with the first send.
    */
-  protected readonly responseVisible: Signal<boolean> = computed(
-    (): boolean => this.sending() || this.outcome() !== null,
-  );
+  protected readonly responseVisible: Signal<boolean> = computed((): boolean => {
+    const id: string = this.panel().id;
+    switch (this.kind()) {
+      case 'sse':
+        return this.streams.stateOf(id) !== undefined;
+      case 'websocket':
+        return this.sockets.stateOf(id) !== undefined;
+      default:
+        return this.sending() || this.outcome() !== null;
+    }
+  });
 
   /**
    * Gets the latest response, or null when the request has not been sent or did not produce one.
@@ -480,11 +659,58 @@ export class ApiRequestPanel {
    */
   protected send(): void {
     const id: string = this.panel().id;
-    if (this.sending()) {
-      this.workspace.cancel(id);
+    const busy: boolean = this.sending();
+    switch (this.kind()) {
+      case 'sse':
+        if (busy) {
+          this.streams.stop(id);
+        } else {
+          void this.streams.start(id);
+        }
+        return;
+      case 'websocket':
+        if (busy) {
+          this.sockets.disconnect(id);
+        } else {
+          void this.sockets.connect(id);
+        }
+        return;
+      case null:
+        return;
+      default:
+        if (busy) {
+          this.workspace.cancel(id);
+        } else {
+          void this.workspace.send(id);
+        }
+    }
+  }
+
+  /**
+   * Changes what kind the request is, keeping what was written under every kind, so switching back
+   * loses nothing. A GraphQL request starts with an empty operation.
+   * @param value The kind picked.
+   */
+  protected setKind(value: string): void {
+    const request: ApiRequest | undefined = this.request();
+    if (request === undefined || !isApiRequestKind(value) || value === this.kind()) {
       return;
     }
-    void this.workspace.send(id);
+    this.update({
+      kind: value === 'http' ? undefined : value,
+      ...(value === 'graphql' && request.graphql === undefined ? { graphql: EMPTY_GRAPHQL } : {}),
+    });
+  }
+
+  /**
+   * Changes a GraphQL request's variables.
+   * @param variables The variables, as JSON text.
+   */
+  protected setGraphqlVariables(variables: string): void {
+    const request: ApiRequest | undefined = this.request();
+    if (request !== undefined) {
+      this.update({ graphql: { ...(request.graphql ?? EMPTY_GRAPHQL), variables } });
+    }
   }
 
   /**

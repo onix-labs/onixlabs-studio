@@ -1,0 +1,50 @@
+@if (state(); as state) {
+  <div class="log__summary">
+    <span class="log__state" data-testid="socket-state" [attr.data-status]="state.status">
+      @if (state.status === 'connecting') {
+        <app-icon [icon]="Icon.SPINNER" />
+      }
+      {{ status() }}
+    </span>
+    @if (state.protocol) {
+      <span class="log__count">{{ state.protocol }}</span>
+    }
+    @if (state.unverified) {
+      <span class="log__count" [title]="text.unverifiedTitle">
+        <app-icon [icon]="Icon.WARNING" />
+        {{ text.unverified }}
+      </span>
+    }
+    <span class="log__count">{{ countText() }}</span>
+    <app-button
+      class="log__clear"
+      size="small"
+      [icon]="Icon.CLEAR"
+      [label]="text.clear"
+      (click)="clear()"
+    />
+  </div>
+
+  <ol class="log__entries" [attr.aria-label]="text.log" data-testid="socket-log">
+    @for (entry of state.log; track entry.index) {
+      <li class="log__entry" [attr.data-direction]="entry.direction">
+        <span class="log__time">{{ entry.at | date: 'HH:mm:ss.SSS' }}</span>
+        @if (entry.direction === 'note') {
+          <span class="log__id">{{ entry.text }}</span>
+        } @else {
+          <span class="log__event">
+            <app-icon [icon]="entry.direction === 'sent' ? Icon.ARROW_UP : Icon.ARROW_DOWN" />
+            {{ directionText(entry) }}
+          </span>
+          <span class="log__id">{{ entry.bytes }} B</span>
+          @if (entry.binary) {
+            <span class="log__id">{{ text.binary }}</span>
+          }
+          <pre class="log__data">{{ entry.text }}</pre>
+        }
+      </li>
+    } @empty {
+      <li class="log__hint">{{ text.empty }}</li>
+    }
+  </ol>
+}

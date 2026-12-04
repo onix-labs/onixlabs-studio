@@ -27,7 +27,7 @@ import {
 } from '@shared/angular/components/tree-view/tree-view';
 import { Icon } from '@shared/angular/icons/icon';
 import { DockPanel } from '@shared/angular/services/dock-layout/dock-panel';
-import { ApiEnvironment, ApiFolder, ApiRequest } from '@shared/api/api-client-types';
+import { ApiEnvironment, ApiFolder, ApiRequest, requestKindOf } from '@shared/api/api-client-types';
 import { ApiEnvironmentEditor } from '../../api-environment-editor/api-environment-editor';
 import { ApiPrompts } from '../../api-prompts/api-prompts';
 import { ApiRequestOpener } from '../../api-request-opener/api-request-opener';
@@ -88,6 +88,26 @@ interface RowTarget {
  */
 function matches(label: string, query: string): boolean {
   return label.toLowerCase().includes(query);
+}
+
+/**
+ * The badge a request's row wears instead of its method, for the kinds whose method isn't the point.
+ */
+const KIND_BADGES: Readonly<Record<string, string>> = {
+  graphql: 'GQL',
+  sse: 'SSE',
+  websocket: 'WS',
+};
+
+/**
+ * Picks the badge a request's row wears: its method for HTTP, else its kind's (#1673), and `?` for a
+ * kind a newer build made.
+ * @param request The request.
+ * @returns Returns the badge.
+ */
+function requestBadge(request: ApiRequest): string {
+  const kind: string = requestKindOf(request);
+  return kind === 'http' ? request.method : (KIND_BADGES[kind] ?? '?');
 }
 
 /**
@@ -505,7 +525,11 @@ export class ApiExplorerPanel {
       depth,
       expandable: false,
       expanded: false,
-      data: { kind: 'request', label: request.name, method: request.method } satisfies ApiRow,
+      data: {
+        kind: 'request',
+        label: request.name,
+        method: requestBadge(request),
+      } satisfies ApiRow,
     };
   }
 

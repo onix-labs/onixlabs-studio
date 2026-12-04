@@ -33,6 +33,8 @@ import {
   HttpField,
   HttpMethod,
   HttpOutcome,
+  isApiRequestKind,
+  requestKindOf,
   ResolvedHttpRequest,
   ResolvedTls,
 } from '@shared/api/api-client-types';
@@ -58,6 +60,7 @@ import {
   sanitizeNetworkLocations,
 } from '@shared/api/network-locations';
 import { FileWriteResult } from '@shared/api/file-channels';
+import { graphqlBody } from '../api-graphql/graphql-schema';
 import { ApiHttp } from '../api-http/api-http';
 import { ApiTls } from '../api-tls/api-tls';
 
@@ -828,6 +831,9 @@ export class ApiWorkspace {
       body: values.body ?? { kind: 'none', text: '', fields: [] },
       auth: values.auth ?? { kind: 'none' },
       description: values.description ?? '',
+      ...(values.kind === undefined || values.kind === 'http' ? {} : { kind: values.kind }),
+      ...(values.graphql === undefined ? {} : { graphql: values.graphql }),
+      ...(values.messages === undefined ? {} : { messages: values.messages }),
     };
     this.requestsSignal.update((requests: readonly ApiRequest[]): readonly ApiRequest[] => [
       ...requests,
@@ -1244,11 +1250,15 @@ export class ApiWorkspace {
     );
 
     this.applyAuth(request.auth, headers, query);
-    const body: string | null = this.buildBody(request.body, headers);
+    // A GraphQL operation goes as a POST of the JSON GraphQL over HTTP expects (#1673).
+    const graphql: boolean = request.kind === 'graphql';
+    const body: string | null = graphql
+      ? this.buildGraphqlBody(request, headers)
+      : this.buildBody(request.body, headers);
 
     return {
       id: request.id,
-      method: request.method,
+      method: graphql ? 'POST' : request.method,
       url: this.buildUrl(this.substitute(request.url).trim(), query),
       headers,
       body,
@@ -1340,6 +1350,25 @@ export class ApiWorkspace {
     if (request === undefined) {
       return null;
     }
+    const kind: string = requestKindOf(request);
+    if (kind !== 'http' && kind !== 'graphql') {
+      // An event stream or a WebSocket is opened from its tab, and a kind from a newer build isn't
+      // sent as something it isn't.
+      const refused: HttpOutcome = {
+        kind: 'failure',
+        id: request.id,
+        message: isApiRequestKind(kind)
+          ? $localize`:Shown when a send is asked of an event-stream or WebSocket request, which is opened from its own tab instead:This request is opened from its tab, not sent.`
+          : $localize`:Shown when a request is of a kind made by a newer Studio:This request is of a kind this version of Studio can't send.`,
+        cancelled: false,
+        durationMs: 0,
+      };
+      this.outcomesSignal.update(
+        (outcomes: ReadonlyMap<string, HttpOutcome>): ReadonlyMap<string, HttpOutcome> =>
+          new Map<string, HttpOutcome>([...outcomes, [id, refused]]),
+      );
+      return refused;
+    }
     const resolved: ResolvedHttpRequest = this.resolve(request);
     if (origin === 'agent' && !this.mayAgentReach(resolved.url)) {
       const refusal: string = networkLocationRefusal(resolved.url);
@@ -1387,6 +1416,39 @@ export class ApiWorkspace {
         return next;
       });
     }
+  }
+
+  /**
+   * Sends a request that isn't saved as it is — a GraphQL schema's introspection, made from the
+   * request it is for — with the same collection checks and passphrase prompts as a send, but leaving
+   * no outcome on any request and nothing in the history.
+   * @param request The request, which needn't be saved; its collection is its parent's.
+   * @returns Returns a promise resolving the outcome.
+   */
+  public async fetch(request: ApiRequest): Promise<HttpOutcome> {
+    const at: number = Date.now();
+    const resolved: ResolvedHttpRequest = { ...this.resolve(request), id: newId() };
+    if (!(await this.allowCollection(request))) {
+      return {
+        kind: 'failure',
+        id: resolved.id,
+        message: $localize`:Shown when a request is not sent because its collection's certificate files were not allowed:Not sent: the collection's certificate files weren't allowed.`,
+        cancelled: false,
+        durationMs: 0,
+      };
+    }
+    return this.attemptUnlocking(resolved, at);
+  }
+
+  /**
+   * Asks, as a send does, whether what a request's collection asks of this machine is allowed — its
+   * certificate files, a proxy of its own, requests that skip the certificate check — before an event
+   * stream or a WebSocket is opened from it.
+   * @param request The request.
+   * @returns Returns a promise resolving true when it may be opened.
+   */
+  public mayConnect(request: ApiRequest): Promise<boolean> {
+    return this.allowCollection(request);
   }
 
   /**
@@ -1775,6 +1837,24 @@ export class ApiWorkspace {
   }
 
   /**
+   * Builds a GraphQL request's body, setting a JSON content type when the user has not set one.
+   * @param request The request.
+   * @param headers The headers being built, mutated in place.
+   * @returns Returns the body text.
+   */
+  private buildGraphqlBody(request: ApiRequest, headers: Record<string, string>): string {
+    if (
+      !Object.keys(headers).some((name: string): boolean => name.toLowerCase() === 'content-type')
+    ) {
+      headers['Content-Type'] = 'application/json';
+    }
+    return graphqlBody(
+      request.graphql ?? { query: '', variables: '', operationName: '' },
+      (text: string): string => this.substitute(text),
+    );
+  }
+
+  /**
    * Builds the history entry for a send, leaving out what the request's auth put on the wire: its
    * header, and an API key's query value in the address. Those are the credentials, and an entry is
    * shown in the History panel, kept across launches, and opened as a request that may be saved to a
@@ -1807,7 +1887,8 @@ export class ApiWorkspace {
       id: newId(),
       requestId: request.id,
       name: request.name,
-      method: request.method,
+      // As sent: a GraphQL request goes as a POST whatever its saved method.
+      method: resolved.method,
       url: withoutQueryNames(
         resolved.url,
         authQuery.map(([name]: [string, string]): string => name),

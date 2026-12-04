@@ -57,6 +57,13 @@
   &[data-method='DELETE'] {
     color: var(--error-color);
   }
+
+  // The newer request kinds (#1673) read as kinds, not as a method.
+  &[data-method='GQL'],
+  &[data-method='SSE'],
+  &[data-method='WS'] {
+    color: var(--accent-color);
+  }
 }
 
 // The marker on whichever environment is currently resolving variables.

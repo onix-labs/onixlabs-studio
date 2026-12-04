@@ -1,0 +1,51 @@
+@if (state(); as state) {
+  <div class="log__summary">
+    @if (state.head; as head) {
+      <span class="log__status" [attr.data-tone]="head.status < 300 ? 'ok' : 'error'">
+        {{ head.status }} {{ head.statusText }}
+      </span>
+    }
+    <span
+      class="log__state"
+      data-testid="stream-state"
+      [attr.data-running]="state.running"
+      [title]="state.running ? '' : text.noReconnect"
+    >
+      @if (state.running) {
+        <app-icon [icon]="Icon.SPINNER" />
+      }
+      {{ status() }}
+    </span>
+    <span class="log__count" data-testid="stream-count">{{ countText() }}</span>
+    <app-button
+      class="log__clear"
+      size="small"
+      [icon]="Icon.CLEAR"
+      [label]="text.clear"
+      (click)="clear()"
+    />
+  </div>
+
+  @if (otherBody(); as body) {
+    <p class="log__hint">{{ text.notEventStream }}</p>
+    <pre class="log__body">{{ body }}</pre>
+  } @else {
+    <ol class="log__entries" [attr.aria-label]="text.events" data-testid="stream-events">
+      @for (event of state.events; track event.index) {
+        <li class="log__entry">
+          <span class="log__time">{{ event.at | date: 'HH:mm:ss.SSS' }}</span>
+          <span class="log__event">{{ event.event }}</span>
+          @if (event.id !== '') {
+            <span class="log__id">id {{ event.id }}</span>
+          }
+          @if (event.retry !== undefined) {
+            <span class="log__id">retry {{ event.retry }} ms</span>
+          }
+          <pre class="log__data">{{ event.data }}</pre>
+        </li>
+      } @empty {
+        <li class="log__hint">{{ text.noEvents }}</li>
+      }
+    </ol>
+  }
+}

@@ -989,9 +989,21 @@ export async function createApiTools(context: AgentRunContext): Promise<ToolSet>
         'Save a new request in the API Explorer and open it in the API well. Reference environment values as {{name}} rather than hard-coding hosts or tokens.',
       inputSchema: z.object({
         name: z.string().min(1).describe('The display name of the request.'),
+        kind: z
+          .enum(['http', 'graphql', 'sse', 'websocket'])
+          .optional()
+          .describe(
+            'What kind of request: http (the default), graphql (sent as a POST of the query), sse (a server-sent event stream) or websocket (a ws:// or wss:// address). The user opens sse and websocket requests; you cannot send them.',
+          ),
+        query: z.string().optional().describe("A graphql request's query document."),
+        variables: z.string().optional().describe("A graphql request's variables, as JSON text."),
+        operation_name: z
+          .string()
+          .optional()
+          .describe("Which operation of a graphql request's document to run."),
         method: z
           .enum(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'])
-          .describe('The HTTP method.'),
+          .describe('The HTTP method (a graphql request is always sent as POST).'),
         url: z.string().min(1).describe('The request URL; may contain {{variables}}.'),
         description: z
           .string()
@@ -1016,6 +1028,18 @@ export async function createApiTools(context: AgentRunContext): Promise<ToolSet>
       inputSchema: z.object({
         id: z.string().min(1).describe('The id of the request to change.'),
         name: z.string().optional().describe('A new display name.'),
+        kind: z
+          .enum(['http', 'graphql', 'sse', 'websocket'])
+          .optional()
+          .describe(
+            'What kind of request: http (the default), graphql (sent as a POST of the query), sse (a server-sent event stream) or websocket (a ws:// or wss:// address). The user opens sse and websocket requests; you cannot send them.',
+          ),
+        query: z.string().optional().describe("A graphql request's query document."),
+        variables: z.string().optional().describe("A graphql request's variables, as JSON text."),
+        operation_name: z
+          .string()
+          .optional()
+          .describe("Which operation of a graphql request's document to run."),
         method: z
           .enum(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'])
           .optional()
