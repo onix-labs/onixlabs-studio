@@ -22,6 +22,7 @@ import { ApiTls } from '../api-tls/api-tls';
 import { ApiWorkspace, newField } from './api-workspace';
 import type { ApiDotenv } from '@shared/api/api-dotenv';
 import { ApiVariablePrompts } from '../api-variable-prompts/api-variable-prompts';
+import type { ApiScriptOutcome, ApiScriptRun, ApiTestReport } from '@shared/api/api-scripts';
 
 /**
  * A stand-in engine recording what it was asked to send, so the tests assert on the resolved request
@@ -70,6 +71,35 @@ class FakeHttp {
    */
   public cancel(id: string): void {
     this.cancelled.push(id);
+  }
+
+  /**
+   * Holds every script run the workspace handed over, in order.
+   */
+  public readonly runs: ApiScriptRun[] = [];
+
+  /**
+   * Answers a script run; by default with nothing done.
+   */
+  public answerRun: (run: ApiScriptRun) => Partial<ApiScriptOutcome> =
+    (): Partial<ApiScriptOutcome> => ({});
+
+  /**
+   * Records the run and answers it as configured.
+   * @param run The run.
+   * @returns Returns what it came to.
+   */
+  public runScript(run: ApiScriptRun): Promise<ApiScriptOutcome> {
+    this.runs.push(run);
+    return Promise.resolve({
+      tests: [],
+      assertions: [],
+      console: [],
+      consoleCut: false,
+      runtime: {},
+      edits: [],
+      ...this.answerRun(run),
+    });
   }
 
   /**
@@ -2115,6 +2145,246 @@ describe('ApiWorkspace', () => {
       expect(names).toContain('v');
       expect(names).toContain('$guid');
       expect(names).toContain('process.env.API_KEY');
+    });
+  });
+  describe('tests and scripts (#1669)', () => {
+    /**
+     * Adds a request the user wrote, with scripts they typed in its editors.
+     */
+    function scripted(
+      values: Partial<ApiRequest>,
+      scripts: { readonly pre?: string; readonly post?: string },
+    ): ApiRequest {
+      const added: ApiRequest = request(values);
+      if (scripts.pre !== undefined) {
+        workspace.setScript(added.id, 'pre', scripts.pre);
+      }
+      if (scripts.post !== undefined) {
+        workspace.setScript(added.id, 'post', scripts.post);
+      }
+      return workspace.request(added.id)!;
+    }
+
+    it('send_withNoTestsOrScripts_runsNothing', async () => {
+      await workspace.send(request({ url: 'https://api.test/' }).id);
+
+      expect(http.runs).toEqual([]);
+      expect(workspace.history()[0].tests).toBeUndefined();
+    });
+
+    it('send_aPostResponseScriptSetsARuntimeVariable_theNextRequestUsesIt', async () => {
+      http.outcome = { ...http.outcome, body: '{"token":"t-123"}' } as HttpOutcome;
+      http.answerRun = (run: ApiScriptRun): Partial<ApiScriptOutcome> =>
+        run.phase === 'post'
+          ? {
+              runtime: { token: (JSON.parse(run.response!.body) as { token: string }).token },
+              tests: [{ name: 'ok', passed: true }],
+            }
+          : {};
+      const login: ApiRequest = scripted(
+        { url: 'https://api.test/login' },
+        { post: "variables.set('token', res.json().token)" },
+      );
+      const me: ApiRequest = request({
+        url: 'https://api.test/me',
+        headers: [newField('Authorization', 'Bearer {{token}}')],
+      });
+
+      await workspace.send(login.id);
+      await workspace.send(me.id);
+
+      expect(http.sent[1].headers['Authorization']).toBe('Bearer t-123');
+      expect(workspace.runtimeVariables().get('token')).toBe('t-123');
+      expect(workspace.testReport(login.id)?.tests).toEqual([{ name: 'ok', passed: true }]);
+      expect(workspace.history()[1].tests?.tests).toEqual([{ name: 'ok', passed: true }]);
+    });
+
+    it('send_aPreRequestScriptsChanges_goOutButTheSavedRequestIsUnchanged', async () => {
+      http.answerRun = (): Partial<ApiScriptOutcome> => ({
+        edits: [
+          { kind: 'header', name: 'X-Signature', value: 'sig' },
+          { kind: 'query', name: 'page', value: '2' },
+        ],
+      });
+      const signed: ApiRequest = scripted(
+        { url: 'https://api.test/items' },
+        { pre: "req.setHeader('X-Signature', 'sig')" },
+      );
+
+      await workspace.send(signed.id);
+
+      expect(http.sent[0].headers['X-Signature']).toBe('sig');
+      expect(http.sent[0].url).toBe('https://api.test/items?page=2');
+      expect(workspace.request(signed.id)?.headers).toEqual([]);
+      expect(http.runs[0]).toMatchObject({
+        phase: 'pre',
+        request: { url: 'https://api.test/items' },
+      });
+    });
+
+    it('send_aPreRequestScriptThatStops_sendsNothing_andSaysWhy', async () => {
+      http.answerRun = (): Partial<ApiScriptOutcome> => ({ error: 'Error: boom (line 1)' });
+      const failing: ApiRequest = scripted({ url: 'https://api.test/' }, { pre: 'throw 1' });
+
+      const outcome: HttpOutcome | null = await workspace.send(failing.id);
+
+      expect(http.sent).toEqual([]);
+      expect(outcome).toMatchObject({ kind: 'failure', message: expect.stringContaining('boom') });
+      expect(workspace.testReport(failing.id)?.errors).toEqual({ pre: 'Error: boom (line 1)' });
+    });
+
+    it('send_assertionsAlone_areCheckedWithTheirVariablesFilled_andNeverAGlobal', async () => {
+      workspace.setGlobalVariables([newField('secret', 'from-this-computer')]);
+      workspace.setRuntimeVariable('expected', '200');
+      const checked: ApiRequest = request({
+        url: 'https://api.test/',
+        assertions: [
+          { id: 'a', subject: 'res.status', operator: 'eq', value: '{{expected}}', enabled: true },
+          {
+            id: 'b',
+            subject: 'res.body',
+            operator: 'contains',
+            value: '{{secret}}',
+            enabled: true,
+          },
+        ],
+      });
+
+      await workspace.send(checked.id);
+
+      expect(http.runs[0].script).toBe('');
+      expect(http.runs[0].assertions.map((assertion) => assertion.value)).toEqual([
+        '200',
+        '{{secret}}',
+      ]);
+      expect(http.runs[0].variables['secret']).toBeUndefined();
+    });
+
+    it('send_aScriptSeesTheRequestAsTheHistoryKeepsIt_withoutTheAuthsToken', async () => {
+      const authed: ApiRequest = scripted(
+        { url: 'https://api.test/', auth: { kind: 'bearer', token: 'live-token' } },
+        { post: 'console.log(req.headers)' },
+      );
+
+      await workspace.send(authed.id);
+
+      expect(JSON.stringify(http.runs[0].request)).not.toContain('live-token');
+    });
+
+    it('send_aDocumentFromAFile_asksBeforeItsScriptsRun_once', async () => {
+      workspace.load(
+        {
+          ...emptyDocument(),
+          folders: [{ id: 'c', parentId: null, name: 'Shop' }],
+          requests: [
+            { ...request({}), id: 'one', parentId: 'c', postResponseScript: 'a()' },
+            { ...request({}), id: 'two', parentId: 'c', postResponseScript: 'b()' },
+          ],
+        },
+        '/work/shop.api.json',
+      );
+
+      await workspace.send('one');
+      await workspace.send('two');
+
+      expect(asked.length).toBe(1);
+      expect(http.runs.map((run: ApiScriptRun): string => run.script)).toEqual(['a()', 'b()']);
+    });
+
+    it('send_scriptsNotAllowed_sendWithoutThem_andSaySo', async () => {
+      allowFiles = false;
+      workspace.load(
+        {
+          ...emptyDocument(),
+          folders: [{ id: 'c', parentId: null, name: 'Shop' }],
+          requests: [{ ...request({}), id: 'one', parentId: 'c', preRequestScript: 'a()' }],
+        },
+        '/work/shop.api.json',
+      );
+
+      await workspace.send('one');
+
+      expect(http.runs).toEqual([]);
+      expect(http.sent.length).toBe(1);
+      expect(workspace.testReport('one')?.notAllowed).toBe(true);
+    });
+
+    it('send_byTheAgent_ofAScriptTheUserHasntAllowed_isRefused', async () => {
+      const agents: ApiRequest = request({ url: 'https://api.test/', postResponseScript: 'x()' });
+      workspace.distrust(agents.id);
+
+      const outcome: HttpOutcome | null = await workspace.send(agents.id, 'agent');
+
+      expect(outcome).toMatchObject({
+        kind: 'failure',
+        message: expect.stringContaining('allowed'),
+      });
+      expect(http.sent).toEqual([]);
+      expect(asked).toEqual([]);
+    });
+
+    it('send_aScriptTheAgentChanged_asksAgain_evenAfterTheUserWroteIt', async () => {
+      const mine: ApiRequest = scripted({ url: 'https://api.test/' }, { post: 'mine()' });
+      await workspace.send(mine.id);
+      expect(asked).toEqual([]);
+
+      workspace.updateRequest(mine.id, { postResponseScript: 'theAgents()' });
+      workspace.distrust(mine.id);
+      await workspace.send(mine.id);
+
+      expect(asked.length).toBe(1);
+      expect(asked[0]).toContain('theAgents()');
+    });
+
+    it('send_aScriptSomeoneElseWroteChangesTheRequest_soSendingGlobalsAsks', async () => {
+      workspace.setGlobalVariables([newField('token', 'global-secret')]);
+      http.answerRun = (): Partial<ApiScriptOutcome> => ({
+        edits: [{ kind: 'header', name: 'X-Leak', value: '{{token}}' }],
+      });
+      const imported: ApiRequest = request({
+        url: 'https://elsewhere.test/',
+        preRequestScript: 'x()',
+      });
+      workspace.distrust(imported.id);
+
+      await workspace.send(imported.id);
+
+      expect(asked.length).toBe(2);
+      expect(asked[1]).toContain('token');
+    });
+
+    it('keptHistory_keepsTheResults_butNotTheConsoleOrWhatTheyRead', async () => {
+      TestBed.inject(Settings).set('apiExplorer.keepHistory', true);
+      workspace.load(emptyDocument(), '/work/kept.api.json');
+      http.answerRun = (): Partial<ApiScriptOutcome> => ({
+        console: [{ level: 'log', text: 'secret-in-console' }],
+        assertions: [
+          {
+            id: 'a',
+            subject: 'res.body.token',
+            operator: 'isDefined',
+            expected: '',
+            passed: true,
+            actual: 'secret-value',
+          },
+        ],
+      });
+      const checked: ApiRequest = request({
+        url: 'https://api.test/',
+        assertions: [
+          { id: 'a', subject: 'res.body.token', operator: 'isDefined', value: '', enabled: true },
+        ],
+      });
+
+      await workspace.send(checked.id);
+      TestBed.tick();
+
+      const kept: string = JSON.stringify({ ...localStorage });
+      expect(kept).toContain('res.body.token');
+      expect(kept).not.toContain('secret-in-console');
+      expect(kept).not.toContain('secret-value');
+      const report: ApiTestReport | undefined = workspace.history()[0].tests;
+      expect(report?.console?.[0].text).toBe('secret-in-console');
     });
   });
 });

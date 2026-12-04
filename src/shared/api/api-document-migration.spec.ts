@@ -268,4 +268,61 @@ describe('migrateApiDocument', () => {
       expect(after.requests[0].variables?.[0]).toMatchObject({ secret: true });
     });
   });
+
+  describe('tests and scripts (#1669)', () => {
+    it('migrateApiDocument_keepsAssertionsAndScripts_thatAreWhatTheyClaim', () => {
+      const after: ApiDocument = migrateApiDocument(
+        versionOne({
+          requests: [
+            request({
+              assertions: [
+                { id: 'a', subject: 'res.status', operator: 'eq', value: '200', enabled: true },
+              ],
+              preRequestScript: 'pre()',
+              postResponseScript: 'post()',
+            }),
+          ],
+        }),
+      );
+
+      expect(after.requests[0]).toMatchObject({
+        assertions: [
+          { id: 'a', subject: 'res.status', operator: 'eq', value: '200', enabled: true },
+        ],
+        preRequestScript: 'pre()',
+        postResponseScript: 'post()',
+      });
+    });
+
+    it('migrateApiDocument_dropsWhatIsNot', () => {
+      const after: ApiDocument = migrateApiDocument(
+        versionOne({
+          requests: [
+            request({
+              assertions: [
+                { subject: 'res.status', operator: 'explode', value: '1' },
+                { subject: 7, operator: 'eq' },
+                'nonsense',
+                { subject: 'res.body.id', operator: 'isDefined' },
+              ] as never,
+              preRequestScript: 42 as never,
+              postResponseScript: 'x'.repeat(300_000),
+            }),
+          ],
+        }),
+      );
+
+      expect(after.requests[0].assertions).toEqual([
+        {
+          id: expect.any(String),
+          subject: 'res.body.id',
+          operator: 'isDefined',
+          value: '',
+          enabled: true,
+        },
+      ]);
+      expect('preRequestScript' in after.requests[0]).toBe(false);
+      expect('postResponseScript' in after.requests[0]).toBe(false);
+    });
+  });
 });
