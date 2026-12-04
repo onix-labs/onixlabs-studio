@@ -32,6 +32,7 @@ import { PersonaLearningConnection } from './sections/persona-learning-connectio
 import { PersonalDictionary } from './sections/personal-dictionary/personal-dictionary';
 import { FileNestingRules } from './sections/file-nesting-rules/file-nesting-rules';
 import { FileAssociations } from './sections/file-associations/file-associations';
+import { SyntaxColourOverridesSection } from './sections/syntax-colour-overrides/syntax-colour-overrides';
 import { PollingFolders } from './sections/polling-folders/polling-folders';
 import { ApiCertificatesSettings } from './sections/api-certificates/api-certificates';
 import { ApiProxyPassword } from './sections/api-proxy-password/api-proxy-password';
@@ -342,6 +343,7 @@ interface SettingsTreeData {
     PersonalDictionary,
     FileNestingRules,
     FileAssociations,
+    SyntaxColourOverridesSection,
     PollingFolders,
     ApiCertificatesSettings,
     ApiProxyPassword,

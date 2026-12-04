@@ -88,11 +88,14 @@ export interface SyntaxThemePair {
  * @param accentSelection Whether the editor selection uses the accent colour (#314) rather than the
  * neutral grey default.
  * @param syntax The syntax themes chosen for light and dark mode.
+ * @param languageRules The token rules for each language's own colours (#1003), which follow either
+ * mode's theme, so a language's colour wins over the theme's for that language alone.
  */
 export function defineThemes(
   monaco: typeof MonacoApi | undefined,
   accentSelection: boolean,
   syntax: SyntaxThemePair,
+  languageRules: readonly MonacoApi.editor.ITokenThemeRule[] = [],
 ): void {
   if (monaco === undefined) {
     return;
@@ -112,8 +115,14 @@ export function defineThemes(
   const lightSelection: string = accent ?? gray200;
 
   // The token colours are the chosen syntax themes' (#1003); everything else here is Studio's chrome.
-  const darkRules: MonacoApi.editor.ITokenThemeRule[] = syntaxThemeRules(syntax.dark);
-  const lightRules: MonacoApi.editor.ITokenThemeRule[] = syntaxThemeRules(syntax.light);
+  const darkRules: MonacoApi.editor.ITokenThemeRule[] = [
+    ...syntaxThemeRules(syntax.dark),
+    ...languageRules,
+  ];
+  const lightRules: MonacoApi.editor.ITokenThemeRule[] = [
+    ...syntaxThemeRules(syntax.light),
+    ...languageRules,
+  ];
   // Inlay hints (#1145) — parameter names and inferred types set into the code — read as a muted
   // aside on a faint pill, never as code.
   const darkHints: Record<string, string> = {
