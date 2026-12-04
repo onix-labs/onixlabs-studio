@@ -185,6 +185,64 @@ describe('ApiConversions', () => {
     ]).toEqual([false, collection.id, 'POST', 'json', [added?.id]]);
   });
 
+  it('confirmImport_fromAFoldersMenu_addsTheRequestInThatFolder', () => {
+    const folder: ApiFolder | null = workspace.addFolder(collection.id, 'Orders v2');
+    conversions.promptImport(folder?.id);
+    conversions.importText.set('curl https://api.test/orders');
+
+    conversions.confirmImport();
+
+    expect(workspace.requests().at(-1)?.parentId).toBe(folder?.id);
+  });
+
+  it('confirmImport_whenItsFolderHasGone_addsToTheFirstCollection', () => {
+    conversions.promptImport('gone');
+    conversions.importText.set('curl https://api.test/orders');
+
+    conversions.confirmImport();
+
+    expect(workspace.requests().at(-1)?.parentId).toBe(collection.id);
+  });
+
+  it('historyAsCurl_writesWhatWasSent_withTheAuthAsWritten_notTheCredentialThatWentOut', () => {
+    const command: string = conversions.historyAsCurl({
+      id: 'h1',
+      requestId: null,
+      name: 'Orders',
+      method: 'POST',
+      url: 'https://api.test/orders',
+      at: 0,
+      outcome: { kind: 'failure', id: 'h1', message: '', cancelled: false, durationMs: 0 },
+      sent: {
+        headers: { 'Content-Type': 'application/json', 'X-Trace': 'a:b' },
+        body: '{"a":1}',
+        auth: { kind: 'bearer', token: '{{token}}' },
+      },
+    });
+
+    expect(command).toBe(
+      "curl 'https://api.test/orders' \\\n" +
+        "  -H 'Content-Type: application/json' \\\n" +
+        "  -H 'X-Trace: a:b' \\\n" +
+        "  -H 'Authorization: Bearer {{token}}' \\\n" +
+        `  --data-raw '{"a":1}'`,
+    );
+  });
+
+  it('historyAsCurl_anEntryFromAnEarlierSession_hasItsMethodAndAddress', () => {
+    const command: string = conversions.historyAsCurl({
+      id: 'h1',
+      requestId: null,
+      name: 'Orders',
+      method: 'DELETE',
+      url: 'https://api.test/orders/1',
+      at: 0,
+      outcome: { kind: 'failure', id: 'h1', message: '', cancelled: false, durationMs: 0 },
+    });
+
+    expect(command).toBe("curl -X DELETE 'https://api.test/orders/1'");
+  });
+
   it('confirmImport_whenTheCommandCannotBeRead_saysWhyAndStaysOpen', () => {
     conversions.promptImport();
     conversions.importText.set('curl -s');

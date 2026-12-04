@@ -11,5 +11,12 @@ export const TERMINAL_KEYBINDINGS: KeybindingCatalogueEntry = {
   bindings: [
     { id: 'terminal.clear', description: 'Clear the terminal', chord: 'Mod+Shift+K' },
     { id: 'terminal.new', description: 'Open a new terminal', chord: 'Mod+Shift+T' },
+    // ⌘F on a Mac, where ⌘ never reaches the shell; Ctrl+F elsewhere is the shell's own key.
+    {
+      id: 'terminal.find',
+      description: 'Find in the terminal',
+      chord: 'Mod+Shift+F',
+      macChord: 'Mod+F',
+    },
   ],
 };

@@ -49,14 +49,14 @@ describe('featureContributions', () => {
   );
 
   it(
-    'apiExplorerCarriesItsSaveKeybindings',
+    'apiExplorerCarriesItsKeybindings',
     async () => {
       const module: { descriptor: FeatureDescriptor } =
         await import('@features/api-explorer/angular/api-explorer.feature');
       const ids: string[] = (module.descriptor.keybindings?.bindings ?? []).map(
         (binding: CatalogueBinding): string => binding.id,
       );
-      expect(ids).toEqual(['api.save', 'api.saveAs']);
+      expect(ids).toEqual(['api.save', 'api.saveAs', 'api.cycleEnvironment']);
     },
     LOAD_EVERY_FEATURE_TIMEOUT,
   );

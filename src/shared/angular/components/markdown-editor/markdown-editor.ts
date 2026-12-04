@@ -53,6 +53,7 @@ import {
 import { fileToDataUrl } from '@shared/angular/milkdown/media-source';
 import { sanitizeHtmlBlock } from '@shared/angular/milkdown/html-block-sanitizer';
 import { FileSystem } from '@shared/angular/services/file-system/file-system';
+import { Keybindings } from '@shared/angular/services/keybindings/keybindings';
 import { Log } from '@shared/angular/services/log/log';
 import { Shell } from '@shared/angular/services/shell/shell';
 import { Milkdown } from '@shared/angular/services/milkdown/milkdown';
@@ -94,6 +95,13 @@ const INITIAL_MERMAID_ID: number = 0;
  * Delay in milliseconds for deferring an action to the next event-loop tick.
  */
 const NEXT_TICK_DELAY: number = 0;
+
+/**
+ * Names the platform's save chord (⌘S, Ctrl+S), which a pane with no {@link MarkdownEditor.saveCommand}
+ * keeps to itself rather than let it save the document behind it. Not a shortcut of its own: nothing
+ * runs on it.
+ */
+const UNHOSTED_SAVE_CHORD: string = 'Mod+S';
 
 /**
  * Represents the shared markdown-editor pane: a single Milkdown Crepe (ProseMirror) WYSIWYG editor
@@ -167,6 +175,11 @@ export class MarkdownEditor implements AfterViewInit, OnChanges, OnDestroy {
   private readonly log: Log = inject(Log);
 
   /**
+   * Holds the keybinding registry, which decides whether a key press is the save chord.
+   */
+  private readonly keybindings: Keybindings = inject(Keybindings);
+
+  /**
    * Holds a reference to the editor container element Crepe mounts into.
    */
   private readonly editorContainer: Signal<ElementRef<HTMLDivElement>> =
@@ -218,6 +231,15 @@ export class MarkdownEditor implements AfterViewInit, OnChanges, OnDestroy {
   public readonly baseDirectory: InputSignal<string> = input<string>('');
 
   /**
+   * Gets the catalogued command whose chord saves the document from inside the editor (#1036), or
+   * undefined for a host that saves nothing from here (a form field, the agent composer), whose save
+   * chord is left to the window.
+   */
+  public readonly saveCommand: InputSignal<string | undefined> = input<string | undefined>(
+    undefined,
+  );
+
+  /**
    * Emits once the Crepe editor instance has been created and its listeners are wired. Re-emits each
    * time the editor is rebuilt or loads new external content, so the host derives its state again.
    */
@@ -237,7 +259,8 @@ export class MarkdownEditor implements AfterViewInit, OnChanges, OnDestroy {
   public readonly stateChange: OutputEmitterRef<EditorState> = output<EditorState>();
 
   /**
-   * Emits when the editor's save shortcut (Cmd/Ctrl+S) is pressed, so the host can save the document.
+   * Emits when the {@link saveCommand}'s chord (⌘S, Ctrl+S, unless the user has changed it) is pressed,
+   * so the host can save the document.
    */
   public readonly saveRequested: OutputEmitterRef<void> = output<void>();
 
@@ -963,22 +986,27 @@ export class MarkdownEditor implements AfterViewInit, OnChanges, OnDestroy {
   }
 
   /**
-   * Handles keydown events within the editor, requesting a save on Cmd/Ctrl+S and suppressing the
-   * browser's own save action.
+   * Handles keydown events within the editor, requesting a save on the {@link saveCommand}'s chord,
+   * as the keybinding registry resolves it, and suppressing the browser's own save action.
    * @param event The keydown event.
    */
   private handleKeydown(event: KeyboardEvent): void {
-    const isSaveChord: boolean =
-      (event.metaKey || event.ctrlKey) &&
-      !event.altKey &&
-      !event.shiftKey &&
-      event.key.toLowerCase() === 's';
-    if (!isSaveChord) {
+    const command: string | undefined = this.saveCommand();
+    if (command === undefined) {
+      // A host that saves nothing from here (a form field, the composer's prompt editor) still keeps
+      // ⌘S / Ctrl+S to itself, as the pane always did, so it never saves the document behind it.
+      if (this.keybindings.chordFromEvent(event) === UNHOSTED_SAVE_CHORD) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+      return;
+    }
+    if (!this.keybindings.matches(event, command)) {
       return;
     }
     event.preventDefault();
     // Stop the handled chord here so it does not also reach the application keybinding router on
-    // window (which would save a second time). The editor owns Cmd/Ctrl+S; the host saves via
+    // window (which would save a second time). The editor owns its save chord; the host saves via
     // saveRequested.
     event.stopPropagation();
     this.log.debug('MarkdownEditor', 'Save shortcut pressed');

@@ -33,11 +33,18 @@
   padding-block-end: 0.25rem;
 }
 
-.history__button {
+.history__head {
   display: flex;
   align-items: center;
+  padding-inline-end: 0.25rem;
+}
+
+.history__button {
+  display: flex;
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  align-items: center;
   gap: 0.5rem;
-  inline-size: 100%;
   padding: 0.2rem 0.5rem;
   font: inherit;
   font-size: 0.75rem;
@@ -49,6 +56,11 @@
 
   &:hover {
     background: var(--accent-surface-background-color);
+  }
+
+  &:focus-visible {
+    outline: 0.0625rem solid var(--accent-color);
+    outline-offset: -0.0625rem;
   }
 }
 

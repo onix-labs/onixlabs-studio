@@ -153,7 +153,7 @@ import {
 } from './studio-tools';
 import { personaAppendix, skillsAppendix, withSystemPromptExtra } from './prompt-layers';
 import { createPersonaTools } from './persona-tools';
-import { createBoardTools } from './board-tools';
+import { boardPromptAppendix, createBoardTools } from './board-tools';
 import { createHostingTools, hostingPromptAppendix } from './hosting-tools';
 import { createSkillTools } from './skill-tools';
 import {
@@ -976,7 +976,8 @@ export async function createApiTools(context: AgentRunContext): Promise<ToolSet>
   const { z } = await import('zod');
   const readTools: ToolSet = {
     [LIST_API_REQUESTS]: tool({
-      description: "List the API Explorer's collections, saved requests and environments.",
+      description:
+        "List the API Explorer's collections, the folders inside them, saved requests and environments.",
       inputSchema: z.object({}),
       execute: (): Promise<string> => listApiRequests(context),
     }),
@@ -1936,7 +1937,11 @@ export function promptForSurface(
   // The hosting tools' guidance rides with the rest of Studio's, and only where they are offered —
   // both are derived from `offeredHostingTools`, so they cannot disagree (#852).
   const hosting: string = hostingPromptAppendix(context);
-  const withHosting: string = hosting.length === 0 ? studio : `${studio}\n\n${hosting}`;
+  // The board's guidance follows the hosting tools', and only where its writes are offered (#1679).
+  const board: string = boardPromptAppendix(context);
+  const withHosting: string = [studio, hosting, board]
+    .filter((part: string): boolean => part.length > 0)
+    .join('\n\n');
   // The user's layers come last, and in this order: the skills listing and the persona's guidance
   // describe tools the model holds, so they belong with Studio's tool guidance; the standing text (the
   // persona's core) is the user's own voice and reads as such only once everything Studio has to say

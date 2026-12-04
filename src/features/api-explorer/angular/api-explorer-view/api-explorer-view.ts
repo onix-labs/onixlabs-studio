@@ -22,6 +22,7 @@ import {
   GLOBAL_CONVERSATION_CONTEXT,
 } from '@shared/angular/services/agent-conversations/agent-conversation-context';
 import { Button } from '@shared/angular/components/forms/button/button';
+import { Dropdown } from '@shared/angular/components/forms/dropdown/dropdown';
 import { ButtonRow } from '@shared/angular/components/forms/button-row/button-row';
 import { TextField } from '@shared/angular/components/forms/text-field/text-field';
 import { Modal } from '@shared/angular/components/modal/modal';
@@ -67,7 +68,9 @@ import {
 } from '@shared/angular/services/agent-hosts/agent-host-registration';
 import { FIND_HOST } from '@shared/angular/services/find-router/find-host';
 import { ApiFind } from '../api-find/api-find';
+import { ApiEnvironmentEditor } from '../api-environment-editor/api-environment-editor';
 import { ApiPrompts } from '../api-prompts/api-prompts';
+import { ApiTreeState } from '../api-tree-state/api-tree-state';
 import { ApiHttp } from '../api-http/api-http';
 import { ApiRequestOpener } from '../api-request-opener/api-request-opener';
 import { ApiWorkspace } from '../api-workspace/api-workspace';
@@ -85,6 +88,10 @@ export const API_EXPLORER_TAB_SCOPE: TabScopedProviders = tabScopedProviders(():
   ApiHttp,
   ApiWorkspace,
   ApiPrompts,
+  // Which environment the Environment panel edits, which needn't be the active one (#1664).
+  ApiEnvironmentEditor,
+  // How the explorer tree is unfolded, which outlives the dock making its panel again.
+  ApiTreeState,
   // The TLS dialogs: a collection's certificates, and the passphrase a send finds missing.
   ApiTls,
   ApiRequestOpener,
@@ -139,6 +146,7 @@ export const API_EXPLORER_TAB_SCOPE: TabScopedProviders = tabScopedProviders(():
     ModalContent,
     Button,
     ButtonRow,
+    Dropdown,
     TextField,
     ApiTlsDialogs,
     ApiConversionDialogs,
@@ -261,6 +269,17 @@ export class ApiExplorerView implements OnInit, OnDestroy, ApiExplorerCommandHan
   protected readonly variableSyntax: string = '{{name}}';
 
   /**
+   * Gets the texts of the new-folder dialog, marked here because a binding can't be.
+   */
+  protected readonly folderText: Readonly<Record<'title' | 'message' | 'parent' | 'name', string>> =
+    {
+      title: $localize`:Title of the dialog that names a new folder in an API collection:New Folder`,
+      message: $localize`:Explains what a folder in an API collection is for:A folder groups related requests inside a collection. Drag requests into it from the tree.`,
+      parent: $localize`:Label of the list that picks the collection or folder a new folder goes in:Inside`,
+      name: $localize`:Label of the field a new folder's name is typed into:Folder Name`,
+    };
+
+  /**
    * Registers this tab's live agent with Mission Control and the requests inbox for the tab's whole
    * life, service-only — the docked agent panel mounts lazily on first show, so registration cannot be
    * left to its chat. Finalised in {@link ngOnInit} once the tab id is readable.
@@ -336,8 +355,9 @@ export class ApiExplorerView implements OnInit, OnDestroy, ApiExplorerCommandHan
       });
     });
 
-    // Register the save accelerators while active, so Cmd/Ctrl+S saves this document exactly as the
-    // ribbon's Save does. Bound only while active, so background tabs do not intercept the chord.
+    // Register the accelerators while active, so Cmd/Ctrl+S saves this document exactly as the
+    // ribbon's Save does, and the next environment is a chord away wherever focus is. Bound only
+    // while active, so background tabs do not intercept the chord.
     effect((): void => {
       const tabId: string = this.tabId();
       if (this.isCurrent()) {
@@ -345,6 +365,7 @@ export class ApiExplorerView implements OnInit, OnDestroy, ApiExplorerCommandHan
           this.keybindings.register(tabId, [
             { id: 'api.save', command: (): void => this.saveDocument() },
             { id: 'api.saveAs', command: (): void => this.saveDocumentAs() },
+            { id: 'api.cycleEnvironment', command: (): void => this.cycleEnvironment() },
           ]),
         );
       } else {
@@ -473,9 +494,7 @@ export class ApiExplorerView implements OnInit, OnDestroy, ApiExplorerCommandHan
    * Adds a request to the first collection and opens it in the well.
    */
   public newRequest(): void {
-    const collection: ApiFolder | undefined = this.workspace
-      .folders()
-      .find((folder: ApiFolder): boolean => folder.parentId === null);
+    const collection: ApiFolder | undefined = this.workspace.foldersIn(null)[0];
     const parent: ApiFolder = collection ?? this.workspace.addCollection('My API');
     this.opener.open(this.workspace.addRequest(parent.id, { url: '{{base_url}}/' }).id);
   }
@@ -485,6 +504,20 @@ export class ApiExplorerView implements OnInit, OnDestroy, ApiExplorerCommandHan
    */
   public newCollection(): void {
     this.prompts.promptCollection();
+  }
+
+  /**
+   * Opens the dialog that names a new folder, in the first collection; the dialog lets the user pick
+   * another. With no collection yet there is nothing for a folder to go in, so the collection dialog
+   * opens instead: a collection is the top-level folder.
+   */
+  public newFolder(): void {
+    const collection: ApiFolder | undefined = this.workspace.foldersIn(null)[0];
+    if (collection === undefined) {
+      this.prompts.promptCollection();
+      return;
+    }
+    this.prompts.promptFolder(collection.id);
   }
 
   /**

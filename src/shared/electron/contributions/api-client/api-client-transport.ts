@@ -189,9 +189,16 @@ export interface TransportResponse {
   readonly body: Uint8Array;
 
   /**
-   * Gets the body's size: as the server stated it, else as read.
+   * Gets the body's size once decoded: the bytes of {@link body}.
    */
   readonly sizeBytes: number;
+
+  /**
+   * Gets the body's size as it came over the wire, before any `content-encoding` was undone, or
+   * undefined when the body was cut at the limit: only part of it was read, so neither what arrived
+   * nor what the server stated sits honestly beside the decoded size.
+   */
+  readonly wireBytes?: number;
 
   /**
    * Gets whether the body was cut at the limit.
@@ -561,37 +568,20 @@ function refuseRepeatedHost(headers: OutgoingHttpHeaders): void {
 }
 
 /**
- * Finds the name a server's certificate is checked against, as Node's HTTPS client does: the host of
- * a `Host` header the user typed, else the URL's.
- * @param hostname The URL's host name, without brackets.
- * @param headers The hop's headers.
- * @returns Returns the name, without a port or brackets.
- */
-export function serverIdentity(hostname: string, headers: OutgoingHttpHeaders): string {
-  const typed: OutgoingHttpHeaders[string] = Object.entries(headers).find(
-    ([name]: [string, OutgoingHttpHeaders[string]]): boolean => name.toLowerCase() === 'host',
-  )?.[1];
-  if (typeof typed !== 'string' || typed.trim() === '') {
-    return hostname;
-  }
-  try {
-    return new URL(`https://${typed.trim()}`).hostname.replace(/^\[|\]$/g, '');
-  } catch {
-    return hostname;
-  }
-}
-
-/**
  * Builds the TLS options that name a server and check its certificate against that name, wherever
- * the connection goes: through a tunnel, Node would otherwise check it against the proxy's name.
- * @param identity The name.
+ * the connection goes: through a tunnel, Node would otherwise check it against the proxy's name, and
+ * directly, against a Host header the user typed.
+ * @param identity The URL's host name, without brackets: a name, or an IP address, which is sent
+ * with no server name (SNI has none for an address).
  * @returns Returns the options.
  */
-function identifiedAs(
+export function identifiedAs(
   identity: string,
 ): Pick<ConnectionOptions, 'servername' | 'checkServerIdentity'> {
   return {
-    ...(isIP(identity) === 0 ? { servername: identity } : {}),
+    // An empty name, rather than none, stops Node's HTTPS client sending the host of a typed Host
+    // header instead. A fully qualified name's final dot isn't part of the name SNI carries.
+    servername: isIP(identity) === 0 ? identity.replace(/\.$/, '') : '',
     checkServerIdentity: (_host: string, certificate: PeerCertificate): Error | undefined =>
       checkServerIdentity(identity, certificate),
   };
@@ -831,25 +821,30 @@ async function sendHop(
   // landing between redirect hops, or before the send began, would be.
   signal.throwIfAborted();
   refuseRepeatedHost(stripped.headers);
-  // Through a tunnel the server is the URL's host, whatever the proxy is called.
+  // The server is the URL's host, as curl has it, whichever way the connection goes: not the proxy,
+  // and not a Host header the user typed, which is still sent but doesn't pick the certificate. (A
+  // shared collection could otherwise set the Host of another site whose certificate is valid.)
   const target: Pick<ConnectionOptions, 'servername' | 'checkServerIdentity'> =
     identifiedAs(hostname);
   const negotiated: boolean = secure && hop.http2;
   if (route === null) {
-    // Directly, a Host the user typed names the server, as Node's HTTPS client has it name it.
     return negotiated
       ? exchangeNegotiated(
-          {
-            ...(tls as ConnectionOptions),
-            host: hostname,
-            port,
-            ...identifiedAs(serverIdentity(hostname, stripped.headers)),
-          },
+          { ...(tls as ConnectionOptions), host: hostname, port, ...target },
           hop,
           options,
           signal,
         )
-      : fromHttp1(await exchange(secure, options, hop.body, signal));
+      : fromHttp1(
+          await exchange(
+            secure,
+            // No agent, so no pool: Node's own keeps connections alive for the next send, and each
+            // send is to open its own, as it does over HTTP/2 and through a proxy.
+            { ...options, agent: false, ...(secure ? target : {}) },
+            hop.body,
+            signal,
+          ),
+        );
   }
   const { endpoint } = route;
   const label: string = formatProxyAddress(endpoint);
@@ -947,22 +942,35 @@ function decoded(response: HopResponse): Readable {
 }
 
 /**
+ * What reading a response's body found.
+ */
+interface ReadBody {
+  /**
+   * Gets the body, decoded, up to the limit.
+   */
+  readonly body: Uint8Array;
+
+  /**
+   * Gets whether the body was cut at the limit.
+   */
+  readonly truncated: boolean;
+
+  /**
+   * Gets how many bytes arrived over the wire, before decoding.
+   */
+  readonly received: number;
+}
+
+/**
  * Reads a body up to a limit, leaving the rest unread.
  * @param response The response.
  * @param limit The most bytes to read.
  * @param signal Abandons the read.
- * @returns Returns a promise resolving what was read and whether it was cut.
+ * @returns Returns a promise resolving what was read, whether it was cut, and what arrived.
  */
-function readBody(
-  response: HopResponse,
-  limit: number,
-  signal: AbortSignal,
-): Promise<{ readonly body: Uint8Array; readonly truncated: boolean }> {
-  return new Promise<{ readonly body: Uint8Array; readonly truncated: boolean }>(
-    (
-      resolve: (read: { readonly body: Uint8Array; readonly truncated: boolean }) => void,
-      reject: (reason: unknown) => void,
-    ): void => {
+function readBody(response: HopResponse, limit: number, signal: AbortSignal): Promise<ReadBody> {
+  return new Promise<ReadBody>(
+    (resolve: (read: ReadBody) => void, reject: (reason: unknown) => void): void => {
       const stream: Readable = decoded(response);
       const chunks: Buffer[] = [];
       let length: number = 0;
@@ -981,7 +989,7 @@ function readBody(
         // Past the limit rather than at it: a body of exactly the limit has more to say, namely that
         // it ended, and only reading on tells it from one that was cut.
         if (length > limit) {
-          resolve({ body: Buffer.concat(chunks).subarray(0, limit), truncated: true });
+          resolve({ body: Buffer.concat(chunks).subarray(0, limit), truncated: true, received });
           // Both ends: a decompressor holds more than the network delivered, by any factor.
           stream.destroy();
           response.destroy();
@@ -993,7 +1001,7 @@ function readBody(
         // told from a finish, and passes for one.
         const cut: Error | null = response.cutShort(received);
         if (cut === null) {
-          resolve({ body: Buffer.concat(chunks), truncated: false });
+          resolve({ body: Buffer.concat(chunks), truncated: false, received });
         } else {
           reject(cut);
         }
@@ -1159,18 +1167,14 @@ export function createApiTransport(
         continue;
       }
       const firstByteMs: number = performance.now() - started;
-      const read: { readonly body: Uint8Array; readonly truncated: boolean } = await readBody(
-        response,
-        request.maxBodyBytes,
-        request.signal,
-      );
-      const stated: number = Number(response.headers['content-length']);
+      const read: ReadBody = await readBody(response, request.maxBodyBytes, request.signal);
       return {
         status,
         statusText: response.statusText,
         headers: flatHeaders(response),
         body: read.body,
-        sizeBytes: Number.isFinite(stated) && stated > 0 ? stated : read.body.byteLength,
+        sizeBytes: read.body.byteLength,
+        ...(read.truncated ? {} : { wireBytes: read.received }),
         truncated: read.truncated,
         finalUrl: hop.url,
         redirected: wasRedirected,

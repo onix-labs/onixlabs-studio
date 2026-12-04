@@ -37,6 +37,13 @@ export enum DatabaseChannel {
   Explain = 'database:explain',
 
   /**
+   * Previews or applies cell edits to a table's rows by their primary keys (invoke, protocol 1.6). The
+   * request is checked here before it goes on, and an engine without the `edit` capability answers
+   * that it cannot. Only the results grid's Apply sends one that applies; no agent tool does.
+   */
+  Edit = 'database:edit',
+
+  /**
    * Closes a session (invoke).
    */
   Disconnect = 'database:disconnect',

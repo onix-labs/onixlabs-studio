@@ -58,12 +58,22 @@ export interface AgentBoardPatch {
    * waits on any.
    */
   readonly blockedBy?: readonly number[] | null;
+
+  /**
+   * Gets the identifier of the agent session reporting, which replaces the one before (#1680).
+   */
+  readonly conversation?: string;
 }
 
 /**
  * The most issues one entry may say it waits on.
  */
 const BLOCKER_LIMIT: number = 20;
+
+/**
+ * The longest an agent session's identifier may be: Studio's are UUIDs, so anything longer is not one.
+ */
+const CONVERSATION_LIMIT: number = 100;
 
 /**
  * Hears that a repository's board changed.
@@ -307,6 +317,9 @@ function applyPatch(entry: AgentBoardEntry, patch: AgentBoardPatch, now: number)
   if (patch.note !== undefined) {
     next.note = clip(patch.note);
   }
+  if (patch.conversation !== undefined) {
+    next.conversation = conversationOf(patch.conversation);
+  }
   if (patch.needsYou === null) {
     delete next.needsYou;
   } else if (patch.needsYou !== undefined) {
@@ -319,7 +332,7 @@ function applyPatch(entry: AgentBoardEntry, patch: AgentBoardPatch, now: number)
     // than read as a clearing: only null clears.
     next.blockedBy = blockersOf(patch.blockedBy, entry.issue) ?? next.blockedBy;
   }
-  for (const key of ['branch', 'note', 'needsYou', 'blockedBy'] as const) {
+  for (const key of ['branch', 'note', 'needsYou', 'blockedBy', 'conversation'] as const) {
     if (next[key] === undefined) {
       delete next[key];
     }
@@ -389,7 +402,8 @@ function readEntry(value: unknown): AgentBoardEntry | null {
   if (!isRecord(value)) {
     return null;
   }
-  const { issue, stage, worker, branch, note, needsYou, blockedBy, updatedAt } = value;
+  const { issue, stage, worker, branch, note, needsYou, blockedBy, conversation, updatedAt } =
+    value;
   const reported: ReportedStage | undefined = REPORTED_STAGES.find(
     (candidate: ReportedStage): boolean => candidate === stage,
   );
@@ -412,7 +426,20 @@ function readEntry(value: unknown): AgentBoardEntry | null {
     ...(typeof note === 'string' ? { note } : {}),
     ...(typeof needsYou === 'string' ? { needsYou } : {}),
     ...readBlockers(blockedBy, issue),
+    ...(typeof conversation === 'string' && conversationOf(conversation) !== undefined
+      ? { conversation }
+      : {}),
   };
+}
+
+/**
+ * Keeps an agent session's identifier only when it could be one: short, and nothing but letters, digits
+ * and dashes, since it is matched against Studio's open conversations and nothing else.
+ * @param value The identifier.
+ * @returns Returns it, or undefined when it is not one.
+ */
+function conversationOf(value: string): string | undefined {
+  return value.length <= CONVERSATION_LIMIT && /^[A-Za-z0-9-]+$/.test(value) ? value : undefined;
 }
 
 /**

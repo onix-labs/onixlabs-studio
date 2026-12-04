@@ -5,6 +5,7 @@ import { RememberedState } from '@shared/angular/services/remembered-state/remem
 import {
   ApiEnvironment,
   ApiFolder,
+  ApiHistoryEntry,
   ApiRequest,
   HttpAuth,
   HttpField,
@@ -133,6 +134,12 @@ export class ApiConversions {
   private readonly importErrorSignal: WritableSignal<string | null> = signal<string | null>(null);
 
   /**
+   * Holds the identifier of the collection or folder the Import cURL dialog adds to, or undefined
+   * for the first collection.
+   */
+  private importFolderId: string | undefined;
+
+  /**
    * Holds the identifier of the request the Generate Code dialog is showing, or null when it is
    * closed.
    */
@@ -216,8 +223,11 @@ export class ApiConversions {
 
   /**
    * Opens the Import cURL dialog on an empty command.
+   * @param folderId The identifier of the collection or folder the request goes in, when it was
+   * opened from one's menu; otherwise the first collection.
    */
-  public promptImport(): void {
+  public promptImport(folderId?: string): void {
+    this.importFolderId = folderId;
     this.importText.set('');
     this.importErrorSignal.set(null);
     this.importOpenSignal.set(true);
@@ -236,7 +246,7 @@ export class ApiConversions {
    */
   public confirmImport(): void {
     try {
-      const imported: ImportedRequest = this.importCommand(this.importText());
+      const imported: ImportedRequest = this.importCommand(this.importText(), this.importFolderId);
       this.importOpenSignal.set(false);
       this.opener.open(imported.request.id);
       this.reportIgnored(imported.ignored);
@@ -246,16 +256,19 @@ export class ApiConversions {
   }
 
   /**
-   * Imports a cURL command as a new request in a collection.
+   * Imports a cURL command as a new request in a collection or folder.
    * @param command The command.
-   * @param collectionId The identifier of the collection to add it to, or undefined for the first
-   * collection (made when there is none).
+   * @param folderId The identifier of the collection or folder to add it to, or undefined — or one
+   * that has since gone — for the first collection (made when there is none).
    * @returns Returns the saved request and what the command had that was not used.
    * @throws {@link CurlImportError} When the command cannot become a request.
    */
-  public importCommand(command: string, collectionId?: string): ImportedRequest {
+  public importCommand(command: string, folderId?: string): ImportedRequest {
     const imported: CurlImport = importCurl(command);
-    const parent: string = collectionId ?? this.firstCollection().id;
+    const named: ApiFolder | undefined = this.workspace
+      .folders()
+      .find((folder: ApiFolder): boolean => folder.id === folderId);
+    const parent: string = (named ?? this.firstCollection()).id;
     const added: ApiRequest = this.workspace.addRequest(parent, imported.request);
     // addRequest keeps only what a new request starts with; the settings an option set come after.
     // A `-k` is deliberately not recorded as the user's own choice, as turning verification off in
@@ -315,6 +328,47 @@ export class ApiConversions {
     if (command !== undefined) {
       await this.copy(command);
     }
+  }
+
+  /**
+   * Writes what a history entry sent as a cURL command: its method, address, headers and body as they
+   * went out, but the auth as it was written, `{{variables}}` kept — the same credential-free record
+   * Open as Sent makes a request from, so a token that went out is not put on the clipboard. An entry
+   * kept from an earlier session has only its method and address.
+   * @param entry The history entry.
+   * @returns Returns the command.
+   */
+  public historyAsCurl(entry: ApiHistoryEntry): string {
+    const body: string | null = entry.sent?.body ?? null;
+    const request: ApiRequest = {
+      id: entry.id,
+      parentId: '',
+      name: entry.name,
+      method: entry.method,
+      url: entry.url,
+      params: [],
+      headers: Object.entries(entry.sent?.headers ?? {}).map(
+        ([name, value]: [string, string]): HttpField => ({
+          id: name,
+          name,
+          value,
+          enabled: true,
+        }),
+      ),
+      body: { kind: body === null ? 'none' : 'text', text: body ?? '', fields: [] },
+      auth: entry.sent?.auth ?? { kind: 'none' },
+      description: '',
+    };
+    return this.write(request, CODE_LANGUAGES[0], 'keep');
+  }
+
+  /**
+   * Copies what a history entry sent to the clipboard as a cURL command, credentials left out.
+   * @param entry The history entry.
+   * @returns Returns a promise that settles once it is copied, or the failure is reported.
+   */
+  public async copyHistoryAsCurl(entry: ApiHistoryEntry): Promise<void> {
+    await this.copy(this.historyAsCurl(entry));
   }
 
   /**

@@ -2,7 +2,15 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { Locator, Page } from '@playwright/test';
 import { expect, test } from './fixtures';
-import { documentTab, explorerRow, MOD, openFolderFromWelcome } from './helpers';
+import {
+  documentTab,
+  explorerRow,
+  MOD,
+  modalWindow,
+  openFolderFromWelcome,
+  openTabFromWelcome,
+  ribbonButton,
+} from './helpers';
 
 /**
  * A file in conventions other than the editor's defaults: front matter, `-` bullets, a `---`
@@ -114,5 +122,40 @@ test.describe('markdown fidelity', () => {
       'data-value',
       '<img src="pic.png" width="240">',
     );
+  });
+
+  test('oneRowTable_fromTheTableDialog_savesAsAHeaderOnlyTable (#1660)', async ({
+    app,
+    page,
+    scratch,
+  }) => {
+    // The Table dialog is the markdown tab's; a file in a workspace has the tool strip instead.
+    await openTabFromWelcome(app, page, 'New Markdown File', 'app-markdown-view');
+    const editor: Locator = page.locator('app-markdown-view .ProseMirror[contenteditable="true"]');
+    await editor.click();
+    await page.keyboard.type('Before');
+
+    await (await ribbonButton(page, 'Table')).click();
+    const dialog: Page = await modalWindow(app);
+    await dialog.getByRole('spinbutton', { name: 'Rows' }).fill('1');
+    await dialog.getByRole('spinbutton', { name: 'Columns' }).fill('2');
+    await dialog.getByRole('button', { name: 'Insert', exact: true }).click();
+    await expect(editor.locator('table tr')).toHaveCount(1);
+    await editor.locator('th').first().click();
+    await page.keyboard.type('Name');
+    await expect(editor.locator('th').first()).toHaveText('Name');
+
+    const file: string = path.join(scratch, 'TABLE.md');
+    await app.evaluate(({ dialog: native }, target: string): void => {
+      (native as unknown as { showSaveDialog: unknown }).showSaveDialog = (): Promise<unknown> =>
+        Promise.resolve({ canceled: false, filePath: target });
+    }, file);
+    await page.keyboard.press(`${MOD}+s`);
+    await expect.poll((): boolean => fs.existsSync(file)).toBe(true);
+
+    // GFM reads a header row and its delimiter row as a whole table.
+    await expect
+      .poll((): string => fs.readFileSync(file, 'utf8'))
+      .toMatch(/^Before\n\n\| Name \| +\|\n\| :-+ \| :-+ \|\n/);
   });
 });

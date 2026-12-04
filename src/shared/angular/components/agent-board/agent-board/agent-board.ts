@@ -1,15 +1,21 @@
+import { CdkContextMenuTrigger } from '@angular/cdk/menu';
 import {
   ChangeDetectionStrategy,
   Component,
   computed,
   input,
   InputSignal,
+  output,
+  OutputEmitterRef,
   Signal,
   signal,
   WritableSignal,
 } from '@angular/core';
+import { Alert } from '@shared/angular/components/alert/alert';
 import { Button } from '@shared/angular/components/forms/button/button';
 import { Chip } from '@shared/angular/components/chip/chip';
+import { Menu, MenuChoice, MenuItem } from '@shared/angular/components/menu/menu';
+import { MenuSubject } from '@shared/angular/components/menu/menu-subject';
 import { PanelToolbar } from '@shared/angular/components/panel-toolbar/panel-toolbar';
 import { Icon } from '@shared/angular/icons/icon';
 import {
@@ -38,6 +44,21 @@ interface DrawnColumn {
 }
 
 /**
+ * Describes a command chosen from a card's menu (#1680).
+ */
+export interface BoardCardChoice {
+  /**
+   * Gets the chosen command's identifier.
+   */
+  readonly id: string;
+
+  /**
+   * Gets the card it was chosen on.
+   */
+  readonly card: BoardCard;
+}
+
+/**
  * The full agent work board (#1680): a column for each of a team's columns, holding the cards of the
  * stages it groups, beneath a toolbar saying where the board is kept, how many agents are at work, and
  * how many cards wait on the user — which narrows the board to them. Its Standup button (#1693) shows,
@@ -45,7 +66,16 @@ interface DrawnColumn {
  */
 @Component({
   selector: 'app-agent-board',
-  imports: [AgentBoardCard, Button, Chip, PanelToolbar],
+  imports: [
+    AgentBoardCard,
+    Alert,
+    Button,
+    CdkContextMenuTrigger,
+    Chip,
+    Menu,
+    MenuSubject,
+    PanelToolbar,
+  ],
   templateUrl: './agent-board.html',
   styleUrl: './agent-board.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -65,6 +95,31 @@ export class AgentBoard {
    * Gets the clock the standup's "yesterday" is counted back from; a test fixes it.
    */
   public readonly clock: InputSignal<() => number> = input<() => number>(Date.now);
+
+  /**
+   * Gets what a card's menu offers (#1680), or null for cards with no menu. The surface showing the board
+   * knows what can be opened from it — an issue, a pull request, a worktree, a conversation — and acts
+   * on the choice, which comes back through {@link cardChosen}.
+   */
+  public readonly cardMenu: InputSignal<((card: BoardCard) => readonly MenuItem[]) | null> = input<
+    ((card: BoardCard) => readonly MenuItem[]) | null
+  >(null);
+
+  /**
+   * Emits a command chosen from a card's menu, with the card.
+   */
+  public readonly cardChosen: OutputEmitterRef<BoardCardChoice> = output<BoardCardChoice>();
+
+  /**
+   * Builds a card's menu for the menu, from the card it opened on. Bound as a value, so `this` stays
+   * this component when the menu calls it.
+   */
+  protected readonly menuItemsFor: (data: unknown) => readonly MenuItem[] = (
+    data: unknown,
+  ): readonly MenuItem[] => {
+    const build: ((card: BoardCard) => readonly MenuItem[]) | null = this.cardMenu();
+    return build === null || data === undefined || data === null ? [] : build(data as BoardCard);
+  };
 
   /**
    * Gets the name each stage is shown by, exposed for the template.
@@ -118,6 +173,38 @@ export class AgentBoard {
         ),
       })),
   );
+
+  /**
+   * Gets whether more agents are working than the team allows.
+   */
+  protected readonly overLimit: Signal<boolean> = computed((): boolean => {
+    const limit: number | undefined = this.board().agentLimit;
+    return limit !== undefined && this.working() > limit;
+  });
+
+  /**
+   * Gets the issues of the cards that have a menu — one is offered, and it has something on it —
+   * worked out once each time the board or what the menus offer changes, rather than on every check.
+   */
+  protected readonly withMenu: Signal<ReadonlySet<number>> = computed((): ReadonlySet<number> =>
+    this.cardMenu() === null
+      ? new Set<number>()
+      : new Set<number>(
+          this.board()
+            .cards.filter((card: BoardCard): boolean => this.menuItemsFor(card).length > 0)
+            .map((card: BoardCard): number => card.issue),
+        ),
+  );
+
+  /**
+   * Passes on a command chosen from a card's menu, with the card.
+   * @param choice The command, and the card the menu opened on.
+   */
+  protected onCardChoice(choice: MenuChoice): void {
+    if (choice.data !== undefined && choice.data !== null) {
+      this.cardChosen.emit({ id: choice.id, card: choice.data as BoardCard });
+    }
+  }
 
   /**
    * Reads the issues a card waits on.

@@ -1189,7 +1189,8 @@ export async function writeBinaryAssembly(
 export const API_PROMPT_APPENDIX: string = [
   'You are running inside ONIXLabs Studio, docked to an API Explorer tab, and you can act on its',
   'collections directly:',
-  `- "${LIST_API_REQUESTS}" lists the collections, saved requests and environments already there.`,
+  `- "${LIST_API_REQUESTS}" lists the collections (with the folders inside them, however deep), saved`,
+  '  requests and environments already there.',
   `- "${CREATE_API_REQUEST}" saves a new request and opens it in the API well for the user to see.`,
   `- "${UPDATE_API_REQUEST}" changes a saved request; anything you do not name is left alone.`,
   `- "${SEND_API_REQUEST}" sends a saved request and returns its status, headers and body, the`,

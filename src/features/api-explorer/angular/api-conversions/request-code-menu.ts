@@ -18,6 +18,23 @@ const COPY_CURL_VARIABLES: string = 'api-code.copy-curl-variables';
 const GENERATE_CODE: string = 'api-code.generate';
 
 /**
+ * A collection's or folder's Import cURL, which imports into it.
+ */
+const IMPORT_CURL: string = 'api-code.import-curl';
+
+/**
+ * Builds a collection's or folder's Import cURL item, which adds the imported request inside it.
+ * @returns Returns the item.
+ */
+export function folderImportItem(): MenuItem {
+  return {
+    id: IMPORT_CURL,
+    label: $localize`:Menu command that imports a cURL command as a new request:Import cURL…`,
+    icon: Icon.TERMINAL,
+  };
+}
+
+/**
  * Builds a request menu's code items: Copy as cURL, either way round for variables, and Generate
  * Code. Kept apart from the tree's own menu so the tree carries one line for them.
  * @returns Returns the items, after a separator.
@@ -44,10 +61,12 @@ export function requestCodeItems(): readonly MenuItem[] {
 }
 
 /**
- * Runs a request menu's code item, when the chosen item is one.
+ * Runs a tree menu's code item — a request's Copy as cURL and Generate Code, or a folder's Import
+ * cURL — when the chosen item is one.
  * @param conversions The conversions to run it with.
  * @param itemId The chosen item's identifier.
- * @param requestId The identifier of the request the menu is for.
+ * @param requestId The identifier of the row the menu is for: a request, or for Import cURL a
+ * collection or folder.
  * @returns Returns true when the item was a code item.
  */
 export function runRequestCodeItem(
@@ -64,6 +83,9 @@ export function runRequestCodeItem(
       return true;
     case GENERATE_CODE:
       conversions.openCode(requestId);
+      return true;
+    case IMPORT_CURL:
+      conversions.promptImport(requestId);
       return true;
     default:
       return false;

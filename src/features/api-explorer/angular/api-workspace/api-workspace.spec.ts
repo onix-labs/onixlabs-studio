@@ -6,7 +6,9 @@ import {
   ApiDocument,
   ApiEnvironment,
   ApiFolder,
+  ApiHistoryEntry,
   ApiRequest,
+  HttpAuth,
   HttpField,
   HttpOutcome,
   ResolvedHttpRequest,
@@ -1206,6 +1208,256 @@ describe('ApiWorkspace', () => {
 
       expect(JSON.stringify(workspace.toDocument())).toContain('"username":"ann"');
       expect(JSON.stringify(workspace.toDocument())).not.toContain('password');
+    });
+  });
+
+  describe('nested folders (#1664)', () => {
+    /**
+     * Builds a collection with a folder in it and a folder in that.
+     * @returns Returns the three, outermost first.
+     */
+    function nest(): readonly [ApiFolder, ApiFolder, ApiFolder] {
+      const collection: ApiFolder = workspace.addCollection('Shop');
+      const orders: ApiFolder = workspace.addFolder(collection.id, 'Orders')!;
+      const refunds: ApiFolder = workspace.addFolder(orders.id, 'Refunds')!;
+      return [collection, orders, refunds];
+    }
+
+    it('addFolder_putsTheFolderInsideItsParent_andMarksTheDocumentDirty', () => {
+      const collection: ApiFolder = workspace.addCollection('Shop');
+      workspace.load(workspace.toDocument(), '/work/shop.api.json');
+
+      const folder: ApiFolder | null = workspace.addFolder(collection.id, 'Orders');
+
+      expect(workspace.foldersIn(collection.id)).toEqual([folder]);
+      expect(workspace.dirty()).toBe(true);
+    });
+
+    it('addFolder_toAnUnknownParent_addsNothing', () => {
+      const before: number = workspace.folders().length;
+
+      expect(workspace.addFolder('nowhere', 'Orders')).toBeNull();
+      expect(workspace.folders()).toHaveLength(before);
+    });
+
+    it('folderPath_namesAFolderFromItsCollectionDown', () => {
+      const [collection, orders, refunds] = nest();
+
+      expect(workspace.folderPath(refunds.id)).toEqual([collection, orders, refunds]);
+    });
+
+    it('folderPath_ofAFolderThatIsItsOwnAncestor_isEmpty', () => {
+      workspace.load(
+        {
+          ...workspace.toDocument(),
+          folders: [
+            { id: 'a', parentId: 'b', name: 'A' },
+            { id: 'b', parentId: 'a', name: 'B' },
+          ],
+        },
+        '/work/loop.api.json',
+      );
+
+      expect(workspace.folderPath('a')).toEqual([]);
+      expect([...workspace.folderAndDescendants('a')].sort()).toEqual(['a', 'b']);
+    });
+
+    it('moveRequest_movesItIntoTheFolder_lastThere', () => {
+      const [collection, orders] = nest();
+      const first: ApiRequest = workspace.addRequest(orders.id, { name: 'List' });
+      const moved: ApiRequest = workspace.addRequest(collection.id, { name: 'Refund' });
+
+      expect(workspace.moveRequest(moved.id, orders.id)).toBe(true);
+      expect(
+        workspace.requestsIn(orders.id).map((candidate: ApiRequest): string => candidate.id),
+      ).toEqual([first.id, moved.id]);
+    });
+
+    it('moveRequest_intoAFolderOfAnotherCollection_isSentWithThatCollectionsProxy', () => {
+      const [, orders] = nest();
+      const other: ApiFolder = workspace.addCollection('Other');
+      workspace.setCollectionProxy(other.id, { mode: 'none' });
+      const inner: ApiFolder = workspace.addFolder(other.id, 'Inner')!;
+      const moved: ApiRequest = workspace.addRequest(orders.id, { url: 'https://api.test' });
+
+      workspace.moveRequest(moved.id, inner.id);
+
+      expect(workspace.resolve(workspace.request(moved.id)!).proxy?.mode).toBe('none');
+    });
+
+    it('moveRequest_toAnUnknownFolder_leavesItWhereItWas', () => {
+      const [collection] = nest();
+      const saved: ApiRequest = workspace.addRequest(collection.id, {});
+
+      expect(workspace.moveRequest(saved.id, 'nowhere')).toBe(false);
+      expect(workspace.request(saved.id)?.parentId).toBe(collection.id);
+    });
+
+    it('moveFolder_movesItWithEverythingInside', () => {
+      const [collection, orders, refunds] = nest();
+      const inside: ApiRequest = workspace.addRequest(refunds.id, {});
+
+      expect(workspace.moveFolder(refunds.id, collection.id)).toBe(true);
+      expect(workspace.foldersIn(collection.id)).toContainEqual({
+        ...refunds,
+        parentId: collection.id,
+      });
+      expect(workspace.foldersIn(orders.id)).toEqual([]);
+      expect(workspace.request(inside.id)?.parentId).toBe(refunds.id);
+    });
+
+    it('moveFolder_intoItselfOrBeneathItself_isRefused', () => {
+      const [, orders, refunds] = nest();
+
+      expect(workspace.moveFolder(orders.id, orders.id)).toBe(false);
+      expect(workspace.moveFolder(orders.id, refunds.id)).toBe(false);
+      expect(
+        workspace.folderPath(refunds.id).map((folder: ApiFolder): string => folder.name),
+      ).toEqual(['Shop', 'Orders', 'Refunds']);
+    });
+
+    it('moveFolder_aCollection_isRefused_soItKeepsItsTlsAndProxy', () => {
+      const [collection] = nest();
+      const other: ApiFolder = workspace.addCollection('Other');
+
+      expect(workspace.moveFolder(collection.id, other.id)).toBe(false);
+      expect(workspace.foldersIn(null)).toContainEqual(collection);
+    });
+
+    it('removeFolder_removesEveryFolderAndRequestBeneathIt', () => {
+      const [collection, orders, refunds] = nest();
+      const kept: ApiRequest = workspace.addRequest(collection.id, {});
+      const gone: ApiRequest = workspace.addRequest(refunds.id, {});
+
+      workspace.removeFolder(orders.id);
+
+      expect(workspace.folderAndDescendants(collection.id)).toEqual(
+        new Set<string>([collection.id]),
+      );
+      expect(workspace.requestsIn(collection.id)).toEqual([kept]);
+      expect(workspace.request(gone.id)).toBeUndefined();
+    });
+
+    it('resolve_aRequestInANestedFolder_isSentWithItsCollectionsProxy', () => {
+      const [collection, , refunds] = nest();
+      workspace.setCollectionProxy(collection.id, { mode: 'none' });
+      const deep: ApiRequest = workspace.addRequest(refunds.id, { url: 'https://api.test' });
+
+      expect(workspace.resolve(deep).proxy?.mode).toBe('none');
+    });
+  });
+
+  describe('opening what was sent (#1664)', () => {
+    it('addRequestAsSent_savesTheMethodAddressHeadersAndBodyAsTheyWentOut', async () => {
+      const environment: ApiEnvironment = workspace.addEnvironment('Here', [
+        newField('host', 'api.test'),
+      ]);
+      workspace.activateEnvironment(environment.id);
+      const saved: ApiRequest = request({
+        name: 'Create',
+        method: 'POST',
+        url: 'https://{{host}}/orders',
+        auth: { kind: 'bearer', token: '{{token}}' },
+        body: { kind: 'json', text: '{"host":"{{host}}"}', fields: [] },
+      });
+      await workspace.send(saved.id);
+
+      const copy: ApiRequest = workspace.addRequestAsSent(workspace.history()[0]);
+
+      expect({
+        parent: copy.parentId,
+        name: copy.name,
+        method: copy.method,
+        url: copy.url,
+        headers: copy.headers.map((field: HttpField): string => `${field.name}: ${field.value}`),
+        body: `${copy.body.kind} ${copy.body.text}`,
+      }).toEqual({
+        parent: saved.parentId,
+        name: 'Create as sent',
+        method: 'POST',
+        url: 'https://api.test/orders',
+        headers: ['Content-Type: application/json'],
+        body: 'json {"host":"api.test"}',
+      });
+    });
+
+    it('addRequestAsSent_leavesTheCredentialsOut_andPutsTheOriginalAuthBack', async () => {
+      const environment: ApiEnvironment = workspace.addEnvironment('Here', [
+        newField('token', 'live-token'),
+      ]);
+      workspace.activateEnvironment(environment.id);
+      const bearer: ApiRequest = request({
+        url: 'https://api.test/a',
+        auth: { kind: 'bearer', token: '{{token}}' },
+      });
+      const keyed: ApiRequest = request({
+        url: 'https://api.test/b?page=2',
+        auth: { kind: 'api-key', key: 'api_key', value: '{{token}}', in: 'query' },
+      });
+      const header: ApiRequest = request({
+        url: 'https://api.test/c',
+        auth: { kind: 'api-key', key: 'X-Key', value: '{{token}}', in: 'header' },
+      });
+      await workspace.send(bearer.id);
+      await workspace.send(keyed.id);
+      await workspace.send(header.id);
+
+      const copies: readonly ApiRequest[] = workspace
+        .history()
+        .map((entry: ApiHistoryEntry): ApiRequest => workspace.addRequestAsSent(entry));
+
+      expect(copies.map((copy: ApiRequest): string => copy.url)).toEqual([
+        'https://api.test/c',
+        'https://api.test/b?page=2',
+        'https://api.test/a',
+      ]);
+      expect(copies.map((copy: ApiRequest): HttpAuth => copy.auth)).toEqual([
+        header.auth,
+        keyed.auth,
+        bearer.auth,
+      ]);
+      // The environment holds the token, as it did before; no request does.
+      expect(JSON.stringify(workspace.toDocument().requests)).not.toContain('live-token');
+      expect(JSON.stringify(workspace.history())).not.toContain('live-token');
+    });
+
+    it('addRequestAsSent_placesTheCopyDirectlyBeneathTheOriginal', async () => {
+      const first: ApiRequest = request({ url: 'https://api.test/1' });
+      const second: ApiRequest = workspace.addRequest(first.parentId, {
+        url: 'https://api.test/2',
+      });
+      await workspace.send(first.id);
+
+      const copy: ApiRequest = workspace.addRequestAsSent(workspace.history()[0]);
+
+      expect(
+        workspace.requestsIn(first.parentId).map((candidate: ApiRequest): string => candidate.id),
+      ).toEqual([first.id, copy.id, second.id]);
+    });
+
+    it('addRequestAsSent_ofARequestSinceDeleted_goesInTheFirstCollection', async () => {
+      const saved: ApiRequest = request({ url: 'https://api.test' });
+      await workspace.send(saved.id);
+      workspace.removeRequest(saved.id);
+
+      const copy: ApiRequest = workspace.addRequestAsSent(workspace.history()[0]);
+
+      expect(copy.parentId).toBe(workspace.foldersIn(null)[0].id);
+    });
+
+    it('history_keptAcrossLaunches_holdsNothingThatWasSent_soNoTokenIsWrittenDown', async () => {
+      TestBed.inject(Settings).set('apiExplorer.keepHistory', true);
+      workspace.load(workspace.toDocument(), '/work/kept.api.json');
+      const saved: ApiRequest = request({
+        url: 'https://api.test',
+        auth: { kind: 'bearer', token: 'secret' },
+      });
+
+      await workspace.send(saved.id);
+      workspace.load(workspace.toDocument(), '/work/kept.api.json');
+
+      expect(workspace.history()[0].sent).toBeUndefined();
+      expect(JSON.stringify(workspace.history())).not.toContain('secret');
     });
   });
 });

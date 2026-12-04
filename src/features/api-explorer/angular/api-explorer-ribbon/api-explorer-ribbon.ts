@@ -20,7 +20,7 @@ const VARIANT_SAVE_AS: string = 'save-as';
 
 /**
  * The contextual ribbon shown while an API Explorer tab is active: save the collection, and add to
- * the tree. Its actions drive the active view through the {@link ApiExplorerCommands} registry.
+ * the tree. Its API menu also carries Next Environment, whose chord is in the keybinding catalogue. Its actions drive the active view through the {@link ApiExplorerCommands} registry.
  *
  * The File group is deliberately the code editor's, down to the Save-As item hanging off the Save
  * button: an API document is a file like any other, and this is where a user reaches for it. What is
@@ -43,6 +43,11 @@ const VARIANT_SAVE_AS: string = 'save-as';
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class ApiExplorerRibbon {
+  /**
+   * Gets the New group's Folder label, marked here because a binding can't be.
+   */
+  protected readonly folderLabel: string = $localize`:Ribbon button that names and adds a folder inside a collection:Folder`;
+
   /**
    * Gets the icon set, exposed for the template.
    */
@@ -102,9 +107,20 @@ export class ApiExplorerRibbon {
             run: (): void => this.onNewCollection(),
           },
           {
+            id: 'api.newFolder',
+            label: $localize`:API menu command that names and adds a folder inside a collection:New Folder`,
+            run: (): void => this.onNewFolder(),
+          },
+          {
             id: 'api.newEnvironment',
             label: 'New Environment',
             run: (): void => this.onNewEnvironment(),
+          },
+          {
+            id: 'api.cycleEnvironment',
+            label: $localize`:API menu command that makes the next environment the one requests are sent with:Next Environment`,
+            binding: 'api.cycleEnvironment',
+            run: (): void => this.commands.cycleEnvironment(),
           },
         ],
       },
@@ -142,6 +158,13 @@ export class ApiExplorerRibbon {
    */
   protected onNewCollection(): void {
     this.commands.newCollection();
+  }
+
+  /**
+   * Names and adds a folder.
+   */
+  protected onNewFolder(): void {
+    this.commands.newFolder();
   }
 
   /**

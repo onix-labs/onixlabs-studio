@@ -230,19 +230,12 @@ function stepArbitrary(): fc.Arbitrary<FuzzStep> {
       weight: 3,
       arbitrary: fc
         .tuple(fc.constantFrom(...TEXT_COMMANDS), fc.constantFrom(...MARKDOWN_SAMPLES))
-        // Raw text of one line only: raw text across lines is a known fault, pinned in the
-        // regressions below.
-        .filter(
-          ([name, text]: [TextCommand, string]): boolean =>
-            name !== 'insertText' || !text.includes('\n'),
-        )
         .map(([name, text]: [TextCommand, string]): FuzzStep => ({ kind: 'text', name, text })),
     },
     {
       weight: 1,
       arbitrary: fc
-        // From two rows: a one-row table is a known fault, pinned in the regressions below.
-        .tuple(fc.integer({ min: 2, max: 4 }), fc.integer({ min: 1, max: 4 }))
+        .tuple(fc.integer({ min: 1, max: 4 }), fc.integer({ min: 1, max: 4 }))
         .map(([rows, columns]: [number, number]): FuzzStep => ({ kind: 'table', rows, columns })),
     },
     {
@@ -786,41 +779,38 @@ describe('markdown commands, fuzzed (#1609)', () => {
     await drainMilkdownTimers();
   });
 
-  // Faults the fuzz found (filed as #1660), each stored as its shrunk run. Every one is marked as
-  // failing, so the fix that mends it turns it red: change it to `it` with the fix, and widen the
-  // generator where its comment says so.
+  // Faults the fuzz found, each stored as its shrunk run. They were pinned as failing until #1660
+  // mended them, and the generator now offers what they need: one-row tables, raw text across lines.
   describe('regressions', () => {
-    // The table modal offers one row (the header alone), and inserting it leaves a table with no
-    // body row, which the schema forbids: the document no longer validates. Seed 1609.
-    it.fails('insertTable_ofOneRow_keepsTheDocumentValid (#1660 finding 2)', async () => {
+    // The table modal offers one row (the header alone), and inserting it left a table with no
+    // body row, which the schema forbade: the document no longer validated. Seed 1609.
+    it('insertTable_ofOneRow_keepsTheDocumentValid (#1660 finding 2)', async () => {
       await run([{ kind: 'table', rows: 1, columns: 1 }]);
     });
 
-    // Raw text (the Insert Text command, which the emoji picker uses) goes in as it comes, line
-    // breaks and all: across lines in a heading, the save splits the heading, and the bold around it
-    // reopens as literal asterisks. Seed 1609.
-    it.fails('insertText_acrossLinesInABoldHeading_survivesASave (#1660 finding 3)', async () => {
+    // Raw text (the Insert Text command, which the emoji picker uses) went in as it came, line
+    // breaks and all: across lines in a heading, the save split the heading, and the bold around it
+    // reopened as literal asterisks. Each line after the first is now a paragraph. Seed 1609.
+    it('insertText_acrossLinesInABoldHeading_survivesASave (#1660 finding 3)', async () => {
       await run([
         { kind: 'command', name: 'toggleBold' },
         { kind: 'text', name: 'insertText', text: '| a | b |\n| - | - |\n| 1 | 2 |' },
       ]);
     });
 
-    // Bold or struck-through text that ends in punctuation, or in a subscript's closing tag, saves
+    // Bold or struck-through text that ends in punctuation, or in a subscript's closing tag, saved
     // with its closing delimiter straight before a letter ("~~...~~Title", "**x<sub>sub</sub>**Title").
-    // Markdown cannot close a run there, so the reopened text shows the delimiters as literal
-    // characters. Seeds 3 and 1 under STUDIO_FUZZ_RUNS=4.
-    it.fails(
-      'strikethrough_endingInPunctuationBeforeALetter_survivesASave (#1660 finding 4)',
-      async () => {
-        await run([
-          { kind: 'command', name: 'toggleStrikethrough' },
-          { kind: 'type', text: '...' },
-        ]);
-      },
-    );
+    // Markdown cannot close a run there, so the reopened text showed the delimiters as literal
+    // characters; the letter is now written as a character reference. Seeds 3 and 1 under
+    // STUDIO_FUZZ_RUNS=4.
+    it('strikethrough_endingInPunctuationBeforeALetter_survivesASave (#1660 finding 4)', async () => {
+      await run([
+        { kind: 'command', name: 'toggleStrikethrough' },
+        { kind: 'type', text: '...' },
+      ]);
+    });
 
-    it.fails('bold_endingInSubscriptBeforeALetter_survivesASave (#1660 finding 4)', async () => {
+    it('bold_endingInSubscriptBeforeALetter_survivesASave (#1660 finding 4)', async () => {
       await run([
         { kind: 'command', name: 'toggleBold' },
         { kind: 'type', text: 'x' },
@@ -828,13 +818,31 @@ describe('markdown commands, fuzzed (#1609)', () => {
       ]);
     });
 
-    // Turning a tip alert into a note alert saves a note whose "[!NOTE]" marker reopens as text.
-    // Seed 2 under STUDIO_FUZZ_RUNS=4.
-    it.fails('blockType_alertToAnotherAlert_survivesASave (#1660 finding 5)', async () => {
+    // Turning a tip alert into a note alert wrapped a note inside the tip, whose "[!NOTE]" marker
+    // reopened as text; it now changes the alert's type. Seed 2 under STUDIO_FUZZ_RUNS=4.
+    it('blockType_alertToAnotherAlert_survivesASave (#1660 finding 5)', async () => {
       await run([
         { kind: 'blockType', blockType: 'alert-tip' },
         { kind: 'blockType', blockType: 'alert-note' },
       ]);
+    });
+
+    // Found by longer runs once #1660's faults were mended, and not mended yet. Each is marked as
+    // failing, so the fix that mends it turns it red: change it to `it` with the fix.
+
+    // Superscript then subscript typed at the start of a heading: the save loses the subscript's
+    // text. Seed 1 under STUDIO_FUZZ_RUNS=4.
+    it.fails('superscriptThenSubscript_inAHeading_survivesASave', async () => {
+      await run([
+        { kind: 'type', text: '^sup^' },
+        { kind: 'type', text: '~sub~' },
+      ]);
+    });
+
+    // A footnote inserted at the start of the heading: the save loses the footnote's text. Seed
+    // 1609 under STUDIO_FUZZ_RUNS=4.
+    it.fails('insertMarkdown_aFootnoteInAHeading_survivesASave', async () => {
+      await run([{ kind: 'text', name: 'insertMarkdown', text: 'text[^1]\n\n[^1]: a note' }]);
     });
   });
 

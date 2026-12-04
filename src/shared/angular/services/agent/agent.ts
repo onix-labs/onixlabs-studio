@@ -914,6 +914,18 @@ export class Agent {
   private agentSessionId: string = crypto.randomUUID();
 
   /**
+   * Holds {@link agentSessionId} as a signal, so a surface following the session sees it change.
+   */
+  private readonly agentSessionState: WritableSignal<string> = signal<string>(this.agentSessionId);
+
+  /**
+   * Gets the identifier of this conversation's live agent session, which changes with the conversation
+   * (New chat, restore, fork). The agent work board matches it to the session that reported a card
+   * (#1680), to offer that conversation while it is open.
+   */
+  public readonly agentSession: Signal<string> = this.agentSessionState.asReadonly();
+
+  /**
    * Tracks the counter that makes queued-message identifiers unique.
    */
   private queueSequence: number = 0;
@@ -1894,6 +1906,7 @@ export class Agent {
     );
     this.runtime.closeSession(this.agentSessionId);
     this.agentSessionId = crypto.randomUUID();
+    this.agentSessionState.set(this.agentSessionId);
     this.sessionRequestId = null;
     // A fresh session carries no compaction seed of its own; drop any that a prior compaction left
     // unconsumed so it never leaks into an unrelated conversation (New chat, restore, fork).

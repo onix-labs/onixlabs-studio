@@ -239,30 +239,18 @@ export class ApiAgentCapabilities {
   }
 
   /**
-   * Lists the collections, their requests, and the environments.
+   * Lists the collections — each with its folders, as deep as they go, and its requests — and the
+   * environments.
    * @returns Returns the {@link ListResult}.
    */
   private list(): ListResult {
     const activeId: string | null = this.workspace.activeEnvironmentId();
+    const seen: Set<string> = new Set<string>();
     return {
       available: true,
       collections: this.workspace
-        .folders()
-        .filter((folder: ApiFolder): boolean => folder.parentId === null)
-        .map((folder: ApiFolder): unknown => ({
-          id: folder.id,
-          name: folder.name,
-          requests: this.workspace
-            .requests()
-            .filter((request: ApiRequest): boolean => request.parentId === folder.id)
-            .map((request: ApiRequest): unknown => ({
-              id: request.id,
-              name: request.name,
-              method: request.method,
-              url: request.url,
-              description: request.description,
-            })),
-        })),
+        .foldersIn(null)
+        .map((folder: ApiFolder): unknown => this.listFolder(folder, seen)),
       environments: this.workspace.environments().map((environment: ApiEnvironment): unknown => ({
         id: environment.id,
         name: environment.name,
@@ -273,6 +261,34 @@ export class ApiAgentCapabilities {
             name: variable.name,
             value: variable.value,
           })),
+      })),
+    };
+  }
+
+  /**
+   * Lists a collection or folder: its requests, and the folders inside it listed the same way.
+   *
+   * Without walking the folders, a request filed in one was invisible to the agent, which would then
+   * create a duplicate of it in the collection's root (#1664).
+   * @param folder The collection or folder.
+   * @param seen The folders already listed, so a file that names a folder its own ancestor ends.
+   * @returns Returns the listing.
+   */
+  private listFolder(folder: ApiFolder, seen: Set<string>): unknown {
+    seen.add(folder.id);
+    return {
+      id: folder.id,
+      name: folder.name,
+      folders: this.workspace
+        .foldersIn(folder.id)
+        .filter((child: ApiFolder): boolean => !seen.has(child.id))
+        .map((child: ApiFolder): unknown => this.listFolder(child, seen)),
+      requests: this.workspace.requestsIn(folder.id).map((request: ApiRequest): unknown => ({
+        id: request.id,
+        name: request.name,
+        method: request.method,
+        url: request.url,
+        description: request.description,
       })),
     };
   }

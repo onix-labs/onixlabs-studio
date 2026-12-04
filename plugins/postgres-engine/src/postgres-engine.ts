@@ -7,6 +7,10 @@ import {
   DatabaseNode,
   DatabaseNodeAction,
   DatabaseValue,
+  EditOutcome,
+  EditParameter,
+  EditRequest,
+  EditStatement,
   ExecuteRequest,
   ExplainOutcome,
   NamesScope,
@@ -16,10 +20,12 @@ import {
   ResultColumn,
   ResultColumnKey,
   ResultColumnKeyKind,
+  ResultEditable,
   TransactionAction,
   TransactionOutcome,
   TreeOptions,
 } from '../../protocol/database/protocol';
+import { applyStatements, updateStatements } from '../../protocol/database/edits';
 import { countNewlines, splitStatements } from '../../protocol/database/statements';
 import {
   bigintValue,
@@ -35,6 +41,14 @@ import {
   quoteIdentifier,
   text,
 } from '../../protocol/database/engine';
+import {
+  EDITABLE_TABLE_SQL,
+  editableFromCatalogue,
+  POSTGRES_DIALECT,
+  postgresBinding,
+  relationReads,
+  singleTable,
+} from './postgres-edits';
 import { postgresPlanTree } from './postgres-plan';
 
 /**
@@ -54,6 +68,34 @@ const INT8_OID: number = 20;
  * never fills.
  */
 const EXPLAIN_LOCK_TIMEOUT: string = "set lock_timeout = '30s'";
+
+/**
+ * Bounds how long an edit waits for a row another transaction has locked: an edit is a few single-row
+ * updates, so a long wait means a transaction holding the row, and the edit fails and rolls back
+ * rather than leaving Apply spinning.
+ */
+const EDIT_LOCK_TIMEOUT: string = "set lock_timeout = '10s'";
+
+/**
+ * How a probe client is set up: read-only, and quick to give up on a lock or a slow plan, so working out
+ * whether a result can be edited never holds a run up.
+ */
+const PROBE_SETTINGS: string =
+  "set default_transaction_read_only = on; set lock_timeout = '1s'; set statement_timeout = '2s'";
+
+/**
+ * The longest a run waits to learn whether a result can be edited, in milliseconds: a little more than
+ * the probe's own statement timeout, for a probe whose connection itself is stuck.
+ */
+const PROBE_WAIT_MS: number = 2_500;
+
+/**
+ * A query sent with the extended query protocol, which carries exactly one statement. `pg` honours
+ * `queryMode` though its types do not name it.
+ */
+interface ExtendedQueryConfig extends pg.QueryArrayConfig {
+  readonly queryMode: 'extended';
+}
 
 /**
  * The type oid of `text[]`, whose parser reads an array's items as the server wrote them.
@@ -161,6 +203,7 @@ export class PostgresEngine implements DatabaseEngine {
       'completion',
       'transactions',
       'explain',
+      'edit',
     ],
     connectionFields: [
       {
@@ -297,6 +340,14 @@ class PostgresSession implements EngineSession {
    * so a statement that aborts the transaction does not take the tree's reads down with it.
    */
   private readonly transactions: Map<string, pg.Client> = new Map<string, pg.Client>();
+
+  /**
+   * Holds the clients that work out whether a result can be edited, keyed by database: a read-only
+   * client of their own, never the one the user's statements run on. Planning a statement can fail
+   * (`EXPLAIN FETCH` is a syntax error), and a failure on a client inside a transaction would abort
+   * that transaction, so the user's own work must never be where the probe runs.
+   */
+  private readonly probes: Map<string, Promise<pg.Client>> = new Map<string, Promise<pg.Client>>();
 
   /**
    * Holds how clients are encrypted, which Prefer settles when the first one connects.
@@ -749,6 +800,13 @@ class PostgresSession implements EngineSession {
               client,
               result.fields,
             );
+            // A result read inside the user's own open transaction stays read-only: its rows may
+            // not be committed, and an edit (on a client of its own) would wait on that
+            // transaction's locks.
+            const editable: ResultEditable | undefined =
+              this.settings.readOnly || manual
+                ? undefined
+                : await this.editable(client, database, result.fields, statement.text);
             resultSets.push({
               columns: result.fields.map((field: pg.FieldDef): ResultColumn => {
                 const own: readonly ResultColumnKey[] | undefined = keys.get(
@@ -762,6 +820,7 @@ class PostgresSession implements EngineSession {
               }),
               rows,
               line: statement.line,
+              ...(editable === undefined ? {} : { editable }),
             });
             messages.push({
               severity: result.rows.length > rows.length ? 'warning' : 'info',
@@ -947,6 +1006,55 @@ class PostgresSession implements EngineSession {
   }
 
   /**
+   * Answers the UPDATEs an edit would run, or runs them in one transaction over a short-lived client
+   * of its own, so neither the tree's client nor an open manual transaction is touched. Lock waits are
+   * bounded, so a row another transaction holds fails the edit rather than hanging it.
+   * @param request The edit.
+   * @returns Returns a promise resolving what it came to.
+   */
+  public async edit(request: EditRequest): Promise<EditOutcome> {
+    const statements: readonly EditStatement[] = updateStatements(
+      POSTGRES_DIALECT,
+      request.table,
+      request.updates,
+    );
+    if (!request.apply) {
+      return { statements, applied: false, failed: false };
+    }
+    let client: pg.Client;
+    try {
+      client = await this.newClient(request.database ?? this.settings.database);
+    } catch (error: unknown) {
+      return { statements, applied: false, failed: true, message: describeError(error) };
+    }
+    try {
+      return await applyStatements(statements, {
+        begin: async (): Promise<void> => {
+          await client.query(EDIT_LOCK_TIMEOUT);
+          await client.query('begin');
+        },
+        run: async (statement: EditStatement): Promise<number> => {
+          const result: pg.QueryResult = await client.query({
+            text: statement.text,
+            values: statement.parameters.map((parameter: EditParameter) =>
+              postgresBinding(parameter.value),
+            ),
+          });
+          return result.rowCount ?? 0;
+        },
+        commit: async (): Promise<void> => {
+          await client.query('commit');
+        },
+        rollback: async (): Promise<void> => {
+          await client.query('rollback');
+        },
+      });
+    } finally {
+      await client.end().catch((): void => undefined);
+    }
+  }
+
+  /**
    * Cancels a running execution by asking the server to cancel its backend, over a short-lived
    * connection of its own — the way `psql` handles Ctrl+C.
    * @param id The execution's identifier.
@@ -1094,8 +1202,9 @@ class PostgresSession implements EngineSession {
    * Closes every client the session opened.
    */
   public async close(): Promise<void> {
-    const clients: Promise<pg.Client>[] = [...this.clients.values()];
+    const clients: Promise<pg.Client>[] = [...this.clients.values(), ...this.probes.values()];
     this.clients.clear();
+    this.probes.clear();
     await Promise.allSettled(
       [...this.transactions.keys()].map((database: string) => this.endClient(database)),
     );
@@ -1234,6 +1343,139 @@ class PostgresSession implements EngineSession {
       );
     }
     return keys;
+  }
+
+  /**
+   * Works out where a result's rows can be changed: when its columns were all read from one table, and
+   * the statement's plan reads that table once and nothing else, the catalogue says whether it is a
+   * table an UPDATE changes and whether the result holds its whole primary key. Best effort: anything
+   * that cannot be read in time leaves the result read-only.
+   *
+   * A result read inside a transaction the user opened — by typing BEGIN, with Studio's transactions
+   * automatic — stays read-only: its rows may not be committed, and the user's locks would hold an
+   * edit up. Otherwise the plan and catalogue are read on the database's probe client, never on the
+   * client the statement ran on (see {@link probes}), and the run never waits on them longer than
+   * {@link PROBE_WAIT_MS}: a probe stuck on a lock is dropped and the result left read-only.
+   * @param client The client the statement ran on.
+   * @param database The database the statement ran in.
+   * @param fields The result's fields.
+   * @param sql The statement, planned again (never run) to count the tables it reads.
+   * @returns Returns a promise resolving where the rows can be changed, or undefined.
+   */
+  private async editable(
+    client: pg.Client,
+    database: string,
+    fields: readonly pg.FieldDef[],
+    sql: string,
+  ): Promise<ResultEditable | undefined> {
+    const table: number | undefined = singleTable(fields);
+    // 'I' is idle outside a transaction; 'T' and 'E' are inside one, healthy or failed.
+    if (table === undefined || client.getTransactionStatus() !== 'I') {
+      return undefined;
+    }
+    let timer: NodeJS.Timeout | undefined;
+    const late: Promise<'late'> = new Promise<'late'>((resolve: (value: 'late') => void): void => {
+      timer = setTimeout((): void => resolve('late'), PROBE_WAIT_MS);
+    });
+    const answer: ResultEditable | undefined | 'late' = await Promise.race([
+      this.probeEditable(database, table, fields, sql),
+      late,
+    ]);
+    clearTimeout(timer);
+    if (answer === 'late') {
+      this.dropProbe(database);
+      return undefined;
+    }
+    return answer;
+  }
+
+  /**
+   * Reads, on the probe client, whether a result read from one table can be edited. `EXPLAIN` without
+   * `ANALYZE` runs nothing, though planning does fold constant calls of IMMUTABLE functions; the probe
+   * client is read-only besides, and the statement is sent with the extended query protocol, which
+   * takes exactly one statement, so text the splitter got wrong cannot run a second one.
+   * @param database The database.
+   * @param table The table's oid.
+   * @param fields The result's fields.
+   * @param sql The statement.
+   * @returns Returns a promise resolving where the rows can be changed, or undefined; it never rejects.
+   */
+  private async probeEditable(
+    database: string,
+    table: number,
+    fields: readonly pg.FieldDef[],
+    sql: string,
+  ): Promise<ResultEditable | undefined> {
+    try {
+      const client: pg.Client = await this.probe(database);
+      const explain: ExtendedQueryConfig = {
+        text: `explain (format json) ${sql}`,
+        rowMode: 'array',
+        queryMode: 'extended',
+      };
+      const plan: pg.QueryArrayResult = await client.query(explain);
+      const cell: unknown = plan.rows[0]?.[0];
+      if (relationReads(typeof cell === 'string' ? JSON.parse(cell) : cell) !== 1) {
+        return undefined;
+      }
+      const result: pg.QueryArrayResult = await client.query({
+        text: EDITABLE_TABLE_SQL,
+        values: [table],
+        rowMode: 'array',
+      });
+      return editableFromCatalogue(fields, result.rows[0]);
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * Gets a database's probe client, opening it on first use: read-only, and with short lock and
+   * statement timeouts, so a probe that meets a lock (the user's own, from a transaction they opened)
+   * fails quickly rather than queueing every later probe behind it. A client that errors is forgotten,
+   * so the next probe opens a fresh one.
+   * @param database The database.
+   * @returns Returns a promise resolving the client.
+   */
+  private probe(database: string): Promise<pg.Client> {
+    const existing: Promise<pg.Client> | undefined = this.probes.get(database);
+    if (existing !== undefined) {
+      return existing;
+    }
+    const opening: Promise<pg.Client> = (async (): Promise<pg.Client> => {
+      const client: pg.Client = await this.newClient(database);
+      client.on('error', (): void => {
+        if (this.probes.get(database) === opening) {
+          this.probes.delete(database);
+        }
+      });
+      try {
+        await client.query(PROBE_SETTINGS);
+      } catch (error: unknown) {
+        await client.end().catch((): void => undefined);
+        throw error;
+      }
+      return client;
+    })().catch((error: unknown): never => {
+      this.probes.delete(database);
+      throw error;
+    });
+    this.probes.set(database, opening);
+    return opening;
+  }
+
+  /**
+   * Forgets a database's probe client and closes it, when a probe has taken too long: whatever it is
+   * stuck on, the next probe starts on a fresh client rather than queueing behind it.
+   * @param database The database.
+   */
+  private dropProbe(database: string): void {
+    const opening: Promise<pg.Client> | undefined = this.probes.get(database);
+    this.probes.delete(database);
+    void opening?.then(
+      (client: pg.Client): Promise<void> => client.end().catch((): void => undefined),
+      (): void => undefined,
+    );
   }
 
   /**

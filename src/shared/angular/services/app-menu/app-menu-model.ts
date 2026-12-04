@@ -24,8 +24,9 @@ export interface MenuEntry {
 
   /**
    * Gets a fixed accelerator shown against the entry, in Electron's notation. Only for a chord the
-   * user cannot change — one an embedded editor owns (Monaco's Find, Milkdown's Bold), or a native
-   * editing role. A command the user can rebind names its {@link binding} instead.
+   * user cannot change: a native editing role (Undo, Cut, Copy, Paste). Every other command names its
+   * {@link binding} instead (#1036), even one an embedded editor also serves (Monaco's Find,
+   * Milkdown's Bold), so the menu follows the shortcut set in Settings.
    */
   readonly accelerator?: string;
 
@@ -35,6 +36,16 @@ export interface MenuEntry {
    * {@link accelerator}.
    */
   readonly binding?: string;
+
+  /**
+   * Gets a value indicating whether the {@link binding}'s chord is served by the tab's embedded editor
+   * while it has focus (Monaco's Find and Format Document, Milkdown's Bold, the markdown pane's Save),
+   * so the window's key listener must not run the entry ({@link AppMenu.dispatchChord}). The menu still
+   * shows the chord, and the native macOS bar binds it as it always did; but on Windows and Linux a
+   * press in a terminal or composer docked beside the editor never reaches the document, which is what
+   * the fixed accelerators these entries had before #1036 did.
+   */
+  readonly servedInEditor?: boolean;
 
   /**
    * Gets whether the entry can be chosen. Defaults to enabled. A command that does not apply right now

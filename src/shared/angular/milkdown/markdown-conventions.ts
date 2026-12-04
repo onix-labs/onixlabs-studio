@@ -37,6 +37,27 @@
  * - an alert whose body starts with a list or other block gains a blank quote line after its marker;
  * - conventions are read once, as the editor is built: a change on disk loaded into an open editor
  *   keeps the conventions it opened with.
+ *
+ * Also still normalised, as reviewed decisions (#1660), each recorded in the round-trip golden named:
+ * - an image title in single quotes is written in double quotes (`corpus__README.md`);
+ * - a list that is loose anywhere gets a blank line between every item
+ *   (`corpus__docs__language-servers__adding-a-server.md`);
+ * - single-tilde strikethrough is written with two (`~a~` becomes `~~a~~`;
+ *   `torture__emphasis-variants`);
+ * - a code span loses the padding spaces inside its backticks (`` `` a ` b `` `` becomes
+ *   ``` ``a ` b`` ```; `torture__code-variants`);
+ * - an emoji shortcode is written as its emoji when emoji conversion is on (`:smile:` becomes 😄;
+ *   `torture__unicode`);
+ * - a list straight after another list of the same kind switches marker (`+` becomes `*`), so the
+ *   two do not merge into one (`torture__list-markers-and-spacing`);
+ * - a line break straight before inline HTML is written as a space, because some tags opening a
+ *   line would start an HTML block;
+ * - spaces at the end of a line are dropped, as the parser drops them;
+ * - bold, italic or strikethrough that could not otherwise open or close where it stands has the
+ *   letter or space beside its markers written as a character reference (`**x.**&#x79;`).
+ * Kept since #1660: the markdown in an image's alt text (`![alt *text*](a.png)`), while the alt text
+ * is unchanged.
+ *
  * A file that uses none of a convention (no lists, say) gets the editor's default for it: `*`
  * bullets, `***` dividers, backtick fences, ATX headings and LF.
  */
@@ -433,18 +454,56 @@ function flankableHandlers(
     if (handle === undefined) {
       continue;
     }
-    wrapped[type] = (
-      node: MarkedNode,
-      parent: Parents | undefined,
-      state: State,
-      info: Info,
-    ): string => {
-      const inWord: boolean =
-        WORD_CHARACTER.test(info.before.slice(-1)) || WORD_CHARACTER.test(info.after.charAt(0));
-      return handle(inWord ? asterisked(node) : node, parent, state, info);
-    };
+    // The peek goes with it: without one the serialiser learns what the node starts with by writing
+    // it whole, and the attention handler's notes for its neighbours land on the wrong node (#1660).
+    const peek: Handle | undefined = (handle as Handle & { readonly peek?: Handle }).peek;
+    wrapped[type] = Object.assign(
+      (node: MarkedNode, parent: Parents | undefined, state: State, info: Info): string => {
+        const inWord: boolean =
+          WORD_CHARACTER.test(info.before.slice(-1)) || WORD_CHARACTER.test(info.after.charAt(0));
+        return handle(inWord ? asterisked(node) : node, parent, state, info);
+      },
+      peek === undefined
+        ? {}
+        : {
+            // A peek is told nothing of the text around the node, so its siblings are read instead.
+            peek: (
+              node: MarkedNode,
+              parent: Parents | undefined,
+              state: State,
+              info: Info,
+            ): string =>
+              peek(isInWord(node, parent) ? asterisked(node) : node, parent, state, info),
+          },
+    );
   }
   return wrapped;
+}
+
+/**
+ * Tells whether text sits straight against a word on either side, read from the text of its
+ * neighbours in its parent.
+ * @param node The node.
+ * @param parent Its parent.
+ * @returns Returns true when a letter or digit touches it.
+ */
+function isInWord(node: MarkedNode, parent: Parents | undefined): boolean {
+  const siblings: readonly unknown[] = parent?.children ?? [];
+  const index: number = siblings.indexOf(node);
+  if (index === -1) {
+    return false;
+  }
+  const textOf: (sibling: unknown) => string = (sibling: unknown): string =>
+    typeof sibling === 'object' &&
+    sibling !== null &&
+    (sibling as { type?: unknown }).type === 'text' &&
+    typeof (sibling as { value?: unknown }).value === 'string'
+      ? (sibling as { value: string }).value
+      : '';
+  return (
+    WORD_CHARACTER.test(textOf(siblings[index - 1]).slice(-1)) ||
+    WORD_CHARACTER.test(textOf(siblings[index + 1]).charAt(0))
+  );
 }
 
 /**

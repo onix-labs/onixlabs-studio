@@ -16,6 +16,15 @@
   font-size: 0.8rem;
 }
 
+// More agents at work than the team allows: said in the warning colour, never enforced here.
+.board__agents--over {
+  color: var(--warning-color);
+}
+
+.board__settings-problem {
+  margin: 0.5rem 0.5rem 0;
+}
+
 .board__columns {
   display: flex;
   flex: 1 1 auto;

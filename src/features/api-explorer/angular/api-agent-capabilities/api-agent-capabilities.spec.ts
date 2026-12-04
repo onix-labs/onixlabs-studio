@@ -13,6 +13,7 @@ import {
 } from '@shared/api/ai-types';
 import {
   ApiEnvironment,
+  ApiFolder,
   ApiRequest,
   HttpOutcome,
   HttpResponse,
@@ -173,6 +174,32 @@ describe('ApiAgentCapabilities', () => {
     expect(
       environments.some((environment: { active: boolean }): boolean => environment.active),
     ).toBe(true);
+  });
+
+  it('list_walksTheFoldersInsideACollection_soARequestInOneIsListed (#1664)', async () => {
+    const collection: ApiFolder = workspace.addCollection('Shop');
+    const orders: ApiFolder = workspace.addFolder(collection.id, 'Orders')!;
+    const refunds: ApiFolder = workspace.addFolder(orders.id, 'Refunds')!;
+    const deep: ApiRequest = workspace.addRequest(refunds.id, { name: 'Refund order' });
+
+    const result: Record<string, unknown> = await invoke(LIST_API_REQUESTS);
+
+    /**
+     * Defines a folder as the listing reports it.
+     */
+    interface Listed {
+      readonly name: string;
+      readonly folders: readonly Listed[];
+      readonly requests: readonly { readonly id: string }[];
+    }
+    const shop: Listed = (result['collections'] as Listed[]).find(
+      (listed: Listed): boolean => listed.name === 'Shop',
+    )!;
+    expect(shop.folders.map((listed: Listed): string => listed.name)).toEqual(['Orders']);
+    expect(shop.folders[0].folders[0].name).toBe('Refunds');
+    expect(
+      shop.folders[0].folders[0].requests.map((listed: { id: string }): string => listed.id),
+    ).toEqual([deep.id]);
   });
 
   it('create_savesTheRequestAndOpensItSoTheUserSeesIt', async () => {
