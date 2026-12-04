@@ -8,6 +8,7 @@ import { installRenameCommands } from './monaco-rename-commands';
 import { CODE_ACTION_CONTRIBUTION, installQuickFixCommands } from './monaco-quick-fix-commands';
 import { installHoverCommands } from './monaco-hover-commands';
 import { EDITOR_KEYBINDINGS, EditorKeybinding } from './monaco-keybindings';
+import { installEditingCommands, MONACO_EDITING_COMMANDS } from './monaco-editing-commands';
 import {
   IDLE_PARAMETER_HINTS_PRESENTER,
   IDLE_SUGGEST_PRESENTER,
@@ -520,6 +521,7 @@ function installAll(isMac: boolean): Installation {
       readOnlyEdit: ignore,
       confirmUnusualLineTerminators: (): Promise<boolean> => Promise.resolve(false),
     }),
+    ...installEditingCommands(monaco),
   ];
   return { rules, registered, bindings };
 }
@@ -761,8 +763,12 @@ describe('Monaco widget guard (#1024)', () => {
       expect(bindings.map((binding: EditorKeybinding): string => binding.id).sort()).toEqual(
         [...editorIds].sort(),
       );
+      // Monaco's own editing commands keep their command and take only their chord from the registry.
       for (const binding of bindings) {
-        expect(registered, binding.id).toContain(binding.command);
+        expect(
+          registered.has(binding.command) || MONACO_EDITING_COMMANDS.includes(binding.command),
+          binding.id,
+        ).toBe(true);
       }
       // Find and the go-to commands keep Monaco's own find for code fences in markdown.
       for (const id of [
@@ -782,6 +788,16 @@ describe('Monaco widget guard (#1024)', () => {
           bindings.some((binding: EditorKeybinding): boolean => binding.command === rule.command),
       );
       expect(studioChords).toEqual([]);
+    }
+  });
+
+  it('monacosEditingCommandsTheRegistryBinds_areStillBoundByMonacoByDefault_andRemoved (#1036)', () => {
+    // A Monaco upgrade that renamed one would leave the registry binding a command that is no more.
+    const removed: Set<string> = removedByStudio(false);
+
+    for (const command of MONACO_EDITING_COMMANDS) {
+      expect(chords.bound.has(command), command).toBe(true);
+      expect(removed.has(command), command).toBe(true);
     }
   });
 
