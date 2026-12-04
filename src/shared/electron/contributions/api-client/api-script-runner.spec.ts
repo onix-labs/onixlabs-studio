@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { ApiScriptOutcome, ApiScriptRun } from '@shared/api/api-scripts';
-import { createWorkerRunner, ScriptRunner } from './api-script-runner';
+import { Worker } from 'node:worker_threads';
+import {
+  createWorkerRunner,
+  ScriptRunner,
+  ScriptWorkerOptions,
+  scriptWorkerPath,
+} from './api-script-runner';
 
 /**
  * The smallest valid WebAssembly module, standing in for QuickJS.
@@ -26,11 +32,18 @@ const RUN: ApiScriptRun = {
  */
 function runner(code: string, hardLimitMs: number = 5000): ScriptRunner {
   return createWorkerRunner({
-    code: (): string => code,
+    start: (options: ScriptWorkerOptions): Worker => new Worker(code, { ...options, eval: true }),
     module: (): Promise<WebAssembly.Module> => WebAssembly.compile(EMPTY_WASM),
     hardLimitMs,
   });
 }
+
+describe('scriptWorkerPath', () => {
+  it('pointsBesideTheMainBundle_andOutOfTheAsar', () => {
+    expect(scriptWorkerPath().endsWith('api-script-worker.js')).toBe(true);
+    expect(scriptWorkerPath()).not.toMatch(/app\.asar[\\/]/);
+  });
+});
 
 describe('createWorkerRunner', () => {
   it('run_handsTheWorkerTheRunAndTheModule_andResolvesWhatItSendsBack', async () => {
@@ -74,7 +87,7 @@ describe('createWorkerRunner', () => {
 
   it('run_whenQuickJsCantBeLoaded_saysSo', async () => {
     const failing: ScriptRunner = createWorkerRunner({
-      code: (): string => '',
+      start: (options: ScriptWorkerOptions): Worker => new Worker('', { ...options, eval: true }),
       module: (): Promise<WebAssembly.Module> => Promise.reject(new Error('no wasm')),
     });
 

@@ -1,0 +1,31 @@
+<!-- The operation's name and the schema's state above the document, which takes the rest. -->
+<div class="graphql__bar">
+  <app-text-field
+    class="graphql__operation"
+    [value]="graphql().operationName"
+    [placeholder]="text.operation"
+    [ariaLabel]="text.operation"
+    (valueChange)="change({ operationName: $event })"
+  />
+  <app-button
+    [icon]="Icon.REFRESH"
+    [label]="text.fetch"
+    [tooltip]="text.fetchTitle"
+    [loading]="state()?.kind === 'fetching'"
+    (click)="fetchSchema()"
+  />
+  <span
+    class="graphql__status"
+    data-testid="graphql-schema-status"
+    [attr.data-state]="state()?.kind ?? 'none'"
+    >{{ status() }}</span
+  >
+</div>
+<app-code-field
+  (editorCreated)="onEditor($event)"
+  [value]="graphql().query"
+  language="graphql"
+  [fill]="true"
+  [ariaLabel]="text.query"
+  (valueChange)="change({ query: $event })"
+/>

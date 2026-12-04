@@ -2311,6 +2311,62 @@ describe('ApiWorkspace', () => {
       expect(seen).toContain('document-value');
     });
 
+    it('send_aGraphqlRequest_runsItsScripts_andAPreRequestScriptSeesItsOperation (#1673)', async () => {
+      http.answerRun = (run: ApiScriptRun): Partial<ApiScriptOutcome> =>
+        run.phase === 'pre'
+          ? {
+              edits: [
+                { kind: 'header', name: 'X-Signature', value: 'sig' },
+                { kind: 'body', value: 'not the operation' },
+                { kind: 'method', value: 'GET' },
+              ],
+            }
+          : { tests: [{ name: 'ok', passed: true }] };
+      const graphql: ApiRequest = scripted(
+        {
+          kind: 'graphql',
+          url: 'https://api.test/graphql',
+          graphql: { query: '{ me { id } }', variables: '', operationName: '' },
+        },
+        { pre: 'sign()', post: 'check()' },
+      );
+
+      await workspace.send(graphql.id);
+
+      expect(http.runs[0].request).toMatchObject({ method: 'POST' });
+      expect(http.runs[0].request.body).toContain('{ me { id } }');
+      expect(http.sent[0].headers['X-Signature']).toBe('sig');
+      expect(http.sent[0].method).toBe('POST');
+      expect(http.sent[0].body).toContain('{ me { id } }');
+      expect(workspace.testReport(graphql.id)?.tests).toEqual([{ name: 'ok', passed: true }]);
+    });
+
+    it('prepareConnection_anEventStream_runsItsPreRequestScript', async () => {
+      http.answerRun = (): Partial<ApiScriptOutcome> => ({
+        edits: [{ kind: 'header', name: 'X-Signature', value: 'sig' }],
+      });
+      const stream: ApiRequest = scripted(
+        { kind: 'sse', url: 'https://api.test/events' },
+        { pre: 'sign()' },
+      );
+
+      const prepared: Awaited<ReturnType<ApiWorkspace['prepareConnection']>> =
+        await workspace.prepareConnection(stream);
+
+      expect('resolved' in prepared ? prepared.resolved.headers['X-Signature'] : '').toBe('sig');
+    });
+
+    it('prepareConnection_aWebSocket_runsNoScript', async () => {
+      const socket: ApiRequest = scripted(
+        { kind: 'websocket', url: 'wss://api.test/socket' },
+        { pre: 'sign()' },
+      );
+
+      await workspace.prepareConnection(socket);
+
+      expect(http.runs).toEqual([]);
+    });
+
     it('send_aDocumentFromAFile_asksBeforeItsScriptsRun_once', async () => {
       workspace.load(
         {

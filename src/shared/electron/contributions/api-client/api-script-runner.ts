@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { Worker } from 'node:worker_threads';
+import { join, sep } from 'node:path';
+import { Worker, type WorkerOptions } from 'node:worker_threads';
 import type { ApiScriptOutcome, ApiScriptRun } from '@shared/api/api-scripts';
 import { SCRIPT_TIME_LIMIT_MS } from '@shared/api/api-scripts';
 
@@ -50,13 +50,18 @@ export interface ScriptWorkerData {
 }
 
 /**
- * Defines where a worker runner gets the worker's code and QuickJS from.
+ * Defines what options a script worker is started with: what it is handed, and its heap limit.
+ */
+export type ScriptWorkerOptions = Pick<WorkerOptions, 'workerData' | 'resourceLimits'>;
+
+/**
+ * Defines where a worker runner gets its workers and QuickJS from.
  */
 export interface ScriptWorkerSources {
   /**
-   * Reads the worker's code, as JavaScript text.
+   * Starts a worker running the script worker's code.
    */
-  readonly code: () => string;
+  readonly start: (options: ScriptWorkerOptions) => Worker;
 
   /**
    * Compiles QuickJS.
@@ -103,24 +108,19 @@ function stopped(error: string): ApiScriptOutcome {
  * Makes the runner the API client uses: each run on a worker thread of its own, so the main thread
  * never waits on a script, ended outright if it outlives {@link HARD_LIMIT_MS}.
  *
- * The worker's code is read here and started with `eval` rather than from its path, because a
- * worker can't be started from a file inside the app's asar archive; the code carries QuickJS's
- * JavaScript in it, and QuickJS's WebAssembly is compiled here, once, and handed to each worker.
- * @param sources Where the worker's code and QuickJS come from.
+ * QuickJS's WebAssembly is compiled here, once, and handed to each worker.
+ * @param sources How a worker is started, and where QuickJS comes from.
  * @returns Returns the runner.
  */
 export function createWorkerRunner(sources: ScriptWorkerSources): ScriptRunner {
-  let code: string | undefined;
   let module: Promise<CompiledQuickJs> | undefined;
   const limit: number = sources.hardLimitMs ?? HARD_LIMIT_MS;
   return async (run: ApiScriptRun): Promise<ApiScriptOutcome> => {
     let worker: Worker;
     try {
-      code ??= sources.code();
       module ??= sources.module();
       const data: ScriptWorkerData = { run, module: await module };
-      worker = new Worker(code, {
-        eval: true,
+      worker = sources.start({
         workerData: data,
         resourceLimits: { maxOldGenerationSizeMb: WORKER_HEAP_MB },
       });
@@ -168,13 +168,27 @@ function settle(worker: Worker, limit: number): Promise<ApiScriptOutcome> {
 }
 
 /**
- * Makes the runner the packaged application uses: the worker's code from beside the main bundle, and
- * QuickJS's WebAssembly from its package.
+ * Finds the worker's bundle beside the main bundle. In a packaged build that is inside the app's asar
+ * archive, which a worker can't be started from, so electron-builder unpacks this one file
+ * (`asarUnpack` in electron-builder.yml) and it is started from the unpacked copy. It needs nothing
+ * else from the archive: QuickJS's JavaScript is bundled into it, and its WebAssembly is handed over.
+ * @returns Returns the path.
+ */
+export function scriptWorkerPath(): string {
+  return join(__dirname, 'api-script-worker.js').replace(
+    `${sep}app.asar${sep}`,
+    `${sep}app.asar.unpacked${sep}`,
+  );
+}
+
+/**
+ * Makes the runner the application uses: the worker from {@link scriptWorkerPath}, and QuickJS's
+ * WebAssembly from its package.
  * @returns Returns the runner.
  */
 export function defaultScriptRunner(): ScriptRunner {
   return createWorkerRunner({
-    code: (): string => readFileSync(join(__dirname, 'api-script-worker.js'), 'utf8'),
+    start: (options: ScriptWorkerOptions): Worker => new Worker(scriptWorkerPath(), options),
     module: (): Promise<CompiledQuickJs> =>
       WEB_ASSEMBLY.compile(
         readFileSync(require.resolve('@jitl/quickjs-wasmfile-release-sync/wasm')),

@@ -1,6 +1,7 @@
 import type { ApiRequest, HttpAuth, HttpBody, HttpField } from '@shared/api/api-client-types';
 import { isOnlyVariables } from '../api-variables/only-variables';
 import {
+  asHttpTree,
   CollectionTree,
   named,
   requestAuth,
@@ -370,13 +371,15 @@ function operationOf(
  * @param tree The collection, and the environment its server variables are read from.
  * @returns Returns the description and what had to be left out of it.
  */
-export function toOpenApi(tree: CollectionTree): OpenApiExport {
+export function toOpenApi(collection: CollectionTree): OpenApiExport {
+  // WebSockets can't be described; they are reported with the requests left out.
+  const { tree, left } = asHttpTree(collection);
   const paths: Record<string, Record<string, Json>> = {};
   const servers: string[] = [];
   const serverVariables: Record<string, Readonly<Record<string, string>>> = {};
   const schemes: Record<string, Json> = {};
   const tags: string[] = [];
-  const skipped: string[] = [];
+  const skipped: string[] = [...left];
   const taken: Set<string> = new Set<string>();
   for (const { request, folders } of requestsWithin(tree)) {
     const address: Address = addressOf(tree, request.url);

@@ -5,7 +5,9 @@ import {
   HttpField,
   HttpMethod,
   HttpResponse,
+  requestKindOf,
 } from '@shared/api/api-client-types';
+import { asHttpRequest } from '../api-graphql/as-http-request';
 import {
   ApiAssertion,
   ApiAssertionResult,
@@ -107,13 +109,15 @@ function liveRecord(fields: readonly HttpField[]): Readonly<Record<string, strin
  * @returns Returns the script's view of it.
  */
 export function preRequestView(request: ApiRequest): ApiScriptRequest {
-  const kind: string = request.body.kind;
+  // A GraphQL request is seen as the JSON POST it goes out as, so a script can sign its operation.
+  const http: ApiRequest = asHttpRequest(request) ?? request;
+  const kind: string = http.body.kind;
   return {
-    method: request.method,
-    url: request.url,
-    headers: liveRecord(request.headers),
-    query: liveRecord(request.params),
-    body: kind === 'none' || kind === 'form' || kind === 'urlencoded' ? null : request.body.text,
+    method: http.method,
+    url: http.url,
+    headers: liveRecord(http.headers),
+    query: liveRecord(http.params),
+    body: kind === 'none' || kind === 'form' || kind === 'urlencoded' ? null : http.body.text,
   };
 }
 
@@ -190,7 +194,8 @@ function setRow(
 
 /**
  * Applies the changes a pre-request script made to a copy of its request: the copy is what is sent,
- * and the saved request is left as it was.
+ * and the saved request is left as it was. A GraphQL request's method and body are its operation's,
+ * so changes to them are left out.
  * @param request The request.
  * @param edits The changes, in order.
  * @param newId Mints an identifier for an added row.
@@ -202,6 +207,7 @@ export function applyEdits(
   newId: () => string,
 ): ApiRequest {
   let changed: ApiRequest = request;
+  const graphql: boolean = requestKindOf(request) === 'graphql';
   for (const edit of edits) {
     switch (edit.kind) {
       case 'url':
@@ -209,7 +215,8 @@ export function applyEdits(
         break;
       case 'method': {
         const method: string = edit.value.toUpperCase();
-        if ((HTTP_METHODS as readonly string[]).includes(method)) {
+        // A GraphQL request is always a POST of its operation; its method and body aren't a script's.
+        if (!graphql && (HTTP_METHODS as readonly string[]).includes(method)) {
           changed = { ...changed, method: method as HttpMethod };
         }
         break;
@@ -227,6 +234,9 @@ export function applyEdits(
         };
         break;
       case 'body': {
+        if (graphql) {
+          break;
+        }
         const kind: ApiRequest['body']['kind'] = changed.body.kind;
         changed = {
           ...changed,

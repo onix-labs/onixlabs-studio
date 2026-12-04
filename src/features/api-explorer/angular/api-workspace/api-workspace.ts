@@ -27,12 +27,15 @@ import {
   ApiHistoryEntry,
   ApiProxy,
   ApiRequest,
+  ApiSavedMessage,
   HttpAuth,
   HttpBody,
   HttpBodyKind,
   HttpField,
   HttpMethod,
   HttpOutcome,
+  isApiRequestKind,
+  requestKindOf,
   ResolvedHttpRequest,
   ResolvedTls,
 } from '@shared/api/api-client-types';
@@ -58,6 +61,7 @@ import {
   sanitizeNetworkLocations,
 } from '@shared/api/network-locations';
 import { FileWriteResult } from '@shared/api/file-channels';
+import { EMPTY_OPERATION, graphqlBody } from '../api-graphql/graphql-schema';
 import {
   type ApiDynamicVariable,
   type ApiResolvedVariable,
@@ -1015,6 +1019,9 @@ export class ApiWorkspace {
       // A new request takes its collection's or folder's auth, so a token set once there reaches it.
       auth: values.auth ?? { kind: 'inherit' },
       description: values.description ?? '',
+      ...(values.kind === undefined || values.kind === 'http' ? {} : { kind: values.kind }),
+      ...(values.graphql === undefined ? {} : { graphql: values.graphql }),
+      ...(values.messages === undefined ? {} : { messages: values.messages }),
       ...(values.variables === undefined || values.variables.length === 0
         ? {}
         : { variables: values.variables }),
@@ -1738,12 +1745,23 @@ export class ApiWorkspace {
       list: readonly HttpField[],
     ): readonly string[] =>
       this.live(list).flatMap((field: HttpField): readonly string[] => [field.name, field.value]);
+    const kind: string = requestKindOf(request);
+    // A GraphQL request sends its operation, not its HTTP body. A WebSocket's handshake has none,
+    // but its saved messages go over the socket, so the approvals and refusals name what they carry.
     const body: readonly string[] =
-      request.body.kind === 'none'
-        ? []
-        : request.body.kind === 'form' || request.body.kind === 'urlencoded'
-          ? fields(request.body.fields)
-          : [request.body.text];
+      kind === 'graphql'
+        ? [
+            request.graphql?.query ?? '',
+            request.graphql?.variables ?? '',
+            request.graphql?.operationName ?? '',
+          ]
+        : kind === 'websocket'
+          ? (request.messages ?? []).map((message: ApiSavedMessage): string => message.text)
+          : request.body.kind === 'none'
+            ? []
+            : request.body.kind === 'form' || request.body.kind === 'urlencoded'
+              ? fields(request.body.fields)
+              : [request.body.text];
     return [
       request.url,
       ...fields(request.params),
@@ -1952,13 +1970,16 @@ export class ApiWorkspace {
     );
 
     this.applyAuth(this.effectiveAuth(request).auth, { headers, query }, sub);
-    const body: string | null = this.buildBody(request.body, { headers, boundary }, sub);
+    // A GraphQL operation goes as a POST of the JSON GraphQL over HTTP expects (#1673).
+    const graphql: boolean = request.kind === 'graphql';
+    const body: string | null = graphql
+      ? this.buildGraphqlBody(request, headers, sub)
+      : this.buildBody(request.body, { headers, boundary }, sub);
 
     return {
       id: request.id,
-      method: request.method,
+      method: graphql ? 'POST' : request.method,
       url: this.buildUrl(sub(request.url).trim(), query),
-
       headers,
       body,
       timeoutMs:
@@ -2048,6 +2069,21 @@ export class ApiWorkspace {
     const request: ApiRequest | undefined = this.request(id);
     if (request === undefined) {
       return null;
+    }
+    const kind: string = requestKindOf(request);
+    if (kind !== 'http' && kind !== 'graphql') {
+      // An event stream or a WebSocket is opened from its tab, and a kind from a newer build isn't
+      // sent as something it isn't.
+      const refused: HttpOutcome = {
+        kind: 'failure',
+        id: request.id,
+        message: isApiRequestKind(kind)
+          ? $localize`:Shown when a send is asked of an event-stream or WebSocket request, which is opened from its own tab instead:This request is opened from its tab, not sent.`
+          : $localize`:Shown when a request is of a kind made by a newer Studio:This request is of a kind this version of Studio can't send.`,
+        cancelled: false,
+        durationMs: 0,
+      };
+      return this.settle(id, refused);
     }
     if (origin === 'agent' && this.onlyTheUserMaySend(request)) {
       this.log.warn('api-explorer.workspace', 'Agent send refused: it asks or reads .env', { id });
@@ -2315,15 +2351,17 @@ export class ApiWorkspace {
    * @param request The request.
    * @param values The send's `.env` values.
    * @param target Where it goes, who asked, and whether a script someone else wrote changed it.
+   * @param texts The texts that go out; the request's unless a WebSocket message is being sent.
    * @returns Returns a promise resolving true when the send may go ahead.
    */
   private async allowSecrets(
     request: ApiRequest,
     values: ApiSendValues,
-    target: { readonly url: string; readonly origin: SendOrigin; readonly steered: boolean },
+    target: { readonly url: string; readonly origin: SendOrigin; readonly steered?: boolean },
+    texts: readonly string[] = this.requestTexts(request),
   ): Promise<{ readonly allowed: boolean; readonly carried: readonly string[] }> {
     const reached: readonly ApiResolvedVariable[] = reachedVariables(
-      this.requestTexts(request),
+      texts,
       this.variableSources(request, values),
     );
     const carried: readonly string[] = [
@@ -2338,7 +2376,7 @@ export class ApiWorkspace {
     ].sort();
     if (
       carried.length === 0 ||
-      (!target.steered && !this.mayHaveBeenSteered(request, reached, target.origin))
+      (target.steered !== true && !this.mayHaveBeenSteered(request, reached, target.origin))
     ) {
       return { allowed: true, carried };
     }
@@ -2533,10 +2571,14 @@ export class ApiWorkspace {
    * Gathers what only a send knows: the answers to the request's `{{?Question}}` prompts, asked now,
    * and the values of the `.env` file beside the document, read now. Neither is kept beyond the send.
    * @param request The request.
+   * @param texts The texts that go out; the request's unless only its handshake or one WebSocket
+   * message is.
    * @returns Returns a promise resolving them, or null when the user cancelled the questions.
    */
-  private async sendValues(request: ApiRequest): Promise<ApiSendValues | null> {
-    const texts: readonly string[] = this.requestTexts(request);
+  private async sendValues(
+    request: ApiRequest,
+    texts: readonly string[] = this.requestTexts(request),
+  ): Promise<ApiSendValues | null> {
     const sources: ApiVariableSources = this.variableSources(request);
     const path: string | null = this.filePathSignal();
     const dotenv: ReadonlyMap<string, string> | undefined =
@@ -2559,6 +2601,170 @@ export class ApiWorkspace {
       return null;
     }
     return { prompts, ...(dotenv === undefined ? {} : { dotenv }) };
+  }
+
+  /**
+   * Prepares a request that is sent outside {@link send} — an event stream or a WebSocket opened from
+   * its tab, or a GraphQL schema's introspection — exactly as a send prepares one: its questions are
+   * asked and its `.env` read, its values from this computer are allowed for its host (always asked of
+   * a request the agent, an import or a file wrote, as a send asks), its collection's files and proxy
+   * are allowed, and values allowed for its host alone don't follow a redirect to another. Nothing is
+   * recorded against the request or in the history: these aren't sends of it. An event stream's
+   * pre-request script runs first, if it may.
+   * @param original The request, which needn't be saved; its collection is its parent's.
+   * @returns Returns a promise resolving the request to perform, under an id of its own, or why not.
+   */
+  public async prepareConnection(
+    original: ApiRequest,
+  ): Promise<
+    | { readonly resolved: ResolvedHttpRequest }
+    | { readonly failure: string; readonly cancelled: boolean }
+  > {
+    // A WebSocket's saved messages ask their questions when each is sent, not when it connects; the
+    // approval below still names the values they carry, so one answer covers the connection.
+    // An event stream runs its pre-request script as it opens, as a send does; a WebSocket runs none
+    // (#1669): there is no one request and response for a script to see.
+    const scripted: { readonly request: ApiRequest } | { readonly failure: string } =
+      requestKindOf(original) === 'sse'
+        ? await this.preparedByScript(original)
+        : { request: original };
+    if ('failure' in scripted) {
+      return { failure: scripted.failure, cancelled: false };
+    }
+    const request: ApiRequest = scripted.request;
+    const handshake: readonly string[] =
+      requestKindOf(request) === 'websocket'
+        ? this.requestTexts({ ...request, messages: [] })
+        : this.requestTexts(request);
+    const values: ApiSendValues | null = await this.sendValues(request, handshake);
+    if (values === null) {
+      return {
+        failure: $localize`:Shown when a request is not sent because the questions its prompt variables ask were not answered:Not sent: the questions weren't answered.`,
+        cancelled: true,
+      };
+    }
+    const { sent } = this.resolveForSend(request, values);
+    const secrets: { readonly allowed: boolean; readonly carried: readonly string[] } =
+      await this.allowSecrets(request, values, {
+        url: sent.url,
+        origin: 'user',
+        steered: request !== original && !this.scripts.isOwn(original, 'pre'),
+      });
+    if (!secrets.allowed) {
+      return {
+        failure: $localize`:Shown when a request is not sent because sending its .env or global values to its host was not allowed:Not sent: sending its .env or global values there wasn't allowed.`,
+        cancelled: false,
+      };
+    }
+    if (!(await this.allowCollection(request))) {
+      return {
+        failure: $localize`:Shown when a request is not sent because its collection's certificate files were not allowed:Not sent: the collection's certificate files weren't allowed.`,
+        cancelled: false,
+      };
+    }
+    return {
+      resolved: {
+        ...sent,
+        id: newId(),
+        // Values allowed for this host alone don't follow a redirect to another.
+        ...(secrets.carried.length === 0 ? {} : { sameOriginRedirects: true }),
+      },
+    };
+  }
+
+  /**
+   * Runs a request's pre-request script outside a send — as an event stream opens — once the user
+   * may run it, and records what it came to against the request.
+   * @param request The request.
+   * @returns Returns a promise resolving the request as the script left it, or why it may not go.
+   */
+  private async preparedByScript(
+    request: ApiRequest,
+  ): Promise<{ readonly request: ApiRequest } | { readonly failure: string }> {
+    const gate: ApiScriptGate = await this.scripts.gate(
+      request,
+      this.scriptDocument(request),
+      'user',
+    );
+    const prepared: { readonly request: ApiRequest; readonly pre: ApiScriptOutcome | null } =
+      await this.runPreRequest(request, gate);
+    const report: ApiTestReport | undefined = testReport({
+      pre: prepared.pre,
+      post: null,
+      notAllowed: gate === 'declined',
+      unread: gate === 'unread',
+    });
+    if (report !== undefined) {
+      this.scripts.setReport(request.id, report);
+    }
+    if (prepared.pre?.error !== undefined) {
+      const reason: string = prepared.pre.error;
+      return {
+        failure: $localize`:Shown when a request is not sent because its pre-request script stopped; the placeholder says why:Not sent: the pre-request script stopped. ${reason}:reason:`,
+      };
+    }
+    return { request: prepared.request };
+  }
+
+  /**
+   * Prepares one message to go out on a request's open WebSocket, as a send is prepared: its questions
+   * asked, the `.env` read, and the `.env` values or global variables it carries allowed for the
+   * socket's host — asked of a document, request or variable someone other than the user wrote,
+   * whether the message was saved or typed. An answer given when the socket connected, or for an
+   * earlier message, covers the same names again.
+   * @param request The WebSocket request.
+   * @param text The message, as written.
+   * @param url The socket's address, after variables.
+   * @returns Returns a promise resolving the message's text to send, or why it may not go.
+   */
+  public async prepareMessage(
+    request: ApiRequest,
+    text: string,
+    url: string,
+  ): Promise<{ readonly text: string } | { readonly failure: string }> {
+    const values: ApiSendValues | null = await this.sendValues(request, [text]);
+    if (values === null) {
+      return {
+        failure: $localize`:Shown when a request is not sent because the questions its prompt variables ask were not answered:Not sent: the questions weren't answered.`,
+      };
+    }
+    const secrets: { readonly allowed: boolean } = await this.allowSecrets(
+      request,
+      values,
+      { url, origin: 'user' },
+      [text],
+    );
+    if (!secrets.allowed) {
+      return {
+        failure: $localize`:Shown when a request is not sent because sending its .env or global values to its host was not allowed:Not sent: sending its .env or global values there wasn't allowed.`,
+      };
+    }
+    return { text: substituteVariables(text, this.variableSources(request, values)) };
+  }
+
+  /**
+   * Sends a request that isn't saved as it is — a GraphQL schema's introspection, made from the
+   * request it is for — prepared as {@link prepareConnection} prepares one, with the passphrase
+   * prompts of a send, but leaving no outcome on any request and nothing in the history.
+   * @param request The request, which needn't be saved; its collection is its parent's.
+   * @returns Returns a promise resolving the outcome.
+   */
+  public async fetch(request: ApiRequest): Promise<HttpOutcome> {
+    const at: number = Date.now();
+    const prepared:
+      | { readonly resolved: ResolvedHttpRequest }
+      | { readonly failure: string; readonly cancelled: boolean } =
+      await this.prepareConnection(request);
+    if ('failure' in prepared) {
+      return {
+        kind: 'failure',
+        id: request.id,
+        message: prepared.failure,
+        cancelled: prepared.cancelled,
+        durationMs: 0,
+      };
+    }
+    return this.attemptUnlocking(prepared.resolved, at);
   }
 
   /**
@@ -2957,6 +3163,26 @@ export class ApiWorkspace {
   }
 
   /**
+   * Builds a GraphQL request's body, setting a JSON content type when the user has not set one.
+   * @param request The request.
+   * @param headers The headers being built, mutated in place.
+   * @param sub Substitutes one text, as the rest of the request is substituted.
+   * @returns Returns the body text.
+   */
+  private buildGraphqlBody(
+    request: ApiRequest,
+    headers: Record<string, string>,
+    sub: (text: string) => string,
+  ): string {
+    if (
+      !Object.keys(headers).some((name: string): boolean => name.toLowerCase() === 'content-type')
+    ) {
+      headers['Content-Type'] = 'application/json';
+    }
+    return graphqlBody(request.graphql ?? EMPTY_OPERATION, sub);
+  }
+
+  /**
    * Builds the history entry for a send, leaving out what the request's auth put on the wire — its
    * own or what it inherits: its header, and an API key's query value in the address. Those are the
    * credentials, and an entry is shown in the History panel, kept across launches, and opened as a
@@ -2995,7 +3221,8 @@ export class ApiWorkspace {
       id: newId(),
       requestId: request.id,
       name: request.name,
-      method: request.method,
+      // As sent: a GraphQL request goes as a POST whatever its saved method.
+      method: resolved.method,
       url: withoutQueryNames(
         resolved.url,
         authQuery.map(([name]: [string, string]): string => name),

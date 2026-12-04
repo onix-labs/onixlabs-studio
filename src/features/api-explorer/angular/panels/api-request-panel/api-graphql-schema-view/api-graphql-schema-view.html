@@ -1,0 +1,52 @@
+@if (state(); as state) {
+  @if (state.kind === 'ready') {
+    <app-text-field
+      class="schema__filter"
+      [value]="filter()"
+      [placeholder]="text.filter"
+      [ariaLabel]="text.filter"
+      (valueChange)="filter.set($event)"
+    />
+    <div
+      class="schema__types"
+      role="list"
+      [attr.aria-label]="text.types"
+      data-testid="graphql-schema"
+    >
+      @for (type of types(); track type.name) {
+        <section class="schema__type" role="listitem">
+          <h4 class="schema__type-name" [title]="type.description">
+            {{ type.name }} <span class="schema__kind">{{ type.kind.toLowerCase() }}</span>
+          </h4>
+          @for (field of type.fields; track field.name) {
+            <div class="schema__member" [title]="field.description">
+              <span class="schema__name">{{ field.name }}</span><span class="schema__args">{{
+                argumentsText(field)
+              }}</span
+              >: <span class="schema__ref">{{ field.type }}</span>
+            </div>
+          }
+          @for (field of type.inputFields; track field.name) {
+            <div class="schema__member" [title]="field.description">
+              <span class="schema__name">{{ field.name }}</span>:
+              <span class="schema__ref">{{ field.type }}</span>
+            </div>
+          }
+          @if (type.enumValues.length > 0) {
+            <div class="schema__member">{{ type.enumValues.join(' | ') }}</div>
+          }
+        </section>
+      } @empty {
+        <p class="schema__hint">{{ text.noMatch }}</p>
+      }
+    </div>
+  } @else if (state.kind === 'failed') {
+    <p class="schema__hint schema__hint--error">{{ state.message }}</p>
+    <app-button [icon]="Icon.REFRESH" [label]="text.fetch" (click)="fetchSchema()" />
+  } @else {
+    <app-button [icon]="Icon.REFRESH" [label]="text.fetch" [loading]="true" />
+  }
+} @else {
+  <p class="schema__hint">{{ text.empty }}</p>
+  <app-button [icon]="Icon.REFRESH" [label]="text.fetch" (click)="fetchSchema()" />
+}
