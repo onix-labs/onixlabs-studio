@@ -1208,6 +1208,12 @@ export const API_PROMPT_APPENDIX: string = [
   '{{$isoTimestamp}} and {{$randomInt}} make a fresh value at each send; {{?Question}} asks the user',
   'when the request is sent. A request that uses {{?…}} or {{process.env.…}} can only be sent by the',
   'user: ask them to press Send.',
+  'A request can carry assertions (subject, operator, value: checked against each response), a',
+  'pre-request script and a post-response script. A post-response script can chain requests: call',
+  "variables.set('token', res.json().token) and the next request uses {{token}}. Scripts run in a",
+  'sandbox (no require, no network, 1 second, 32 MB; sendRequest is not available). A script you',
+  'write or change does not run until the user allows it; until then your send of that request is',
+  'refused, so ask them to press Send once.',
   'When the user asks about an API, set it up rather than only explaining it: list what is there,',
   'then create the requests you are describing so they can press Send. Write what an endpoint does,',
   "what it expects and what it returns into the request's description, so the explanation lives with",
@@ -1304,6 +1310,7 @@ export async function sendApiRequest(context: AgentRunContext, id: string): Prom
     headers?: Record<string, string>;
     body?: string;
     truncated?: boolean;
+    tests?: { passed?: number; total?: number; failures?: readonly string[] };
   } = result ?? {};
   if (sent.ok !== true) {
     logger.debug('StudioTools', `send_api_request failed: ${sent.error ?? 'unknown reason'}`);
@@ -1314,6 +1321,14 @@ export async function sendApiRequest(context: AgentRunContext, id: string): Prom
     `${sent.status ?? 0} ${sent.statusText ?? ''} in ${Math.round(sent.durationMs ?? 0)} ms`,
     `Headers:\n${JSON.stringify(sent.headers ?? {}, null, 2)}`,
     `Body${sent.truncated === true ? ' (truncated)' : ''}:\n${sent.body ?? ''}`,
+    ...(sent.tests === undefined
+      ? []
+      : [
+          [
+            `Tests: ${sent.tests.passed ?? 0}/${sent.tests.total ?? 0} passed`,
+            ...(sent.tests.failures ?? []).map((failure: string): string => `- ${failure}`),
+          ].join('\n'),
+        ]),
   ].join('\n\n');
 }
 

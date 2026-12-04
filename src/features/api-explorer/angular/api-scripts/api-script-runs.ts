@@ -279,16 +279,14 @@ export function testReport(runs: {
  */
 export function keptReport(report: ApiTestReport): ApiTestReport {
   return {
-    assertions: report.assertions.map(
-      (result: ApiAssertionResult): ApiAssertionResult => ({
-        id: result.id,
-        subject: result.subject,
-        operator: result.operator,
-        expected: result.expected,
-        passed: result.passed,
-        ...(result.message === undefined ? {} : { message: result.message }),
-      }),
-    ),
+    assertions: report.assertions.map((result: ApiAssertionResult): ApiAssertionResult => ({
+      id: result.id,
+      subject: result.subject,
+      operator: result.operator,
+      expected: result.expected,
+      passed: result.passed,
+      ...(result.message === undefined ? {} : { message: result.message }),
+    })),
     tests: report.tests,
     ...(report.errors === undefined ? {} : { errors: report.errors }),
     ...(report.notAllowed === true ? { notAllowed: true } : {}),

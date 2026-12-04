@@ -206,11 +206,41 @@
             }
 
             @case ('tests') {
-              <p class="request__hint">
-                Assertions against the response are not in this spike. The seam is the outcome the
-                engine already returns — status, headers, body and timings — so a test script would
-                run over that rather than over the socket.
-              </p>
+              <app-api-tests-editor
+                [assertions]="request.assertions ?? []"
+                [results]="report()?.assertions ?? []"
+                [completer]="completer"
+                (assertionsChange)="update({ assertions: $event })"
+              />
+            }
+
+            @case ('scripts') {
+              <div class="request__form request__scripts">
+                <h3 class="request__heading">{{ scriptText.pre }}</h3>
+                <p class="request__hint">{{ scriptText.preHint }}</p>
+                <app-code-field
+                  data-testid="pre-request-script"
+                  language="javascript"
+                  [value]="request.preRequestScript ?? ''"
+                  [minRows]="4"
+                  [maxRows]="14"
+                  [ariaLabel]="scriptText.pre"
+                  (valueChange)="setScript('pre', $event)"
+                />
+                <h3 class="request__heading">{{ scriptText.post }}</h3>
+                <p class="request__hint">{{ scriptText.postHint }}</p>
+                <app-code-field
+                  data-testid="post-response-script"
+                  language="javascript"
+                  [value]="request.postResponseScript ?? ''"
+                  [minRows]="4"
+                  [maxRows]="14"
+                  [ariaLabel]="scriptText.post"
+                  (valueChange)="setScript('post', $event)"
+                />
+                <p class="request__hint">{{ scriptText.api }}</p>
+                <p class="request__hint">{{ scriptText.sandbox }}</p>
+              </div>
             }
 
             @case ('settings') {
@@ -310,6 +340,9 @@
               <app-icon [icon]="outcome.cancelled ? Icon.STOP : Icon.WARNING" />
               {{ outcome.cancelled ? 'Cancelled' : outcome.message }}
             </p>
+            @if (report(); as report) {
+              <app-api-test-results [report]="report" />
+            }
           } @else if (response(); as response) {
             <div class="request__summary">
               <span class="request__status" [attr.data-tone]="statusTone(response.status)">
@@ -378,16 +411,30 @@
                   >cut at the size limit</span
                 >
               }
+              @if (report(); as report) {
+                <app-button
+                  class="request__tests-toggle"
+                  variant="none"
+                  size="small"
+                  data-testid="show-test-results"
+                  [icon]="reportPassed() ? Icon.TEST_PASSED : Icon.TEST_FAILED"
+                  [label]="reportLabel()"
+                  [pressed]="showTests()"
+                  (click)="showTests.set(!showTests())"
+                />
+              }
               <button
                 type="button"
                 class="request__toggle"
-                (click)="showResponseHeaders.set(!showResponseHeaders())"
+                (click)="showTests.set(false); showResponseHeaders.set(!showResponseHeaders())"
               >
                 {{ showResponseHeaders() ? 'Body' : 'Headers' }}
               </button>
             </div>
 
-            @if (showResponseHeaders()) {
+            @if (showTests() && report(); as report) {
+              <app-api-test-results [report]="report" />
+            } @else if (showResponseHeaders()) {
               <dl class="request__headers">
                 @for (entry of headerEntries(response); track entry[0]) {
                   <dt>{{ entry[0] }}</dt>

@@ -75,6 +75,10 @@ import {
   referencesIn,
 } from '@shared/api/api-variables';
 import { ApiConversions } from '../../api-conversions/api-conversions';
+import { ApiTestsEditor } from '../../api-tests-editor/api-tests-editor';
+import { ApiTestResults } from '../../api-test-results/api-test-results';
+import { reportCounts } from '../../api-scripts/api-script-runs';
+import type { ApiScriptPhase, ApiTestReport } from '@shared/api/api-scripts';
 import { diagnosticsForBody } from './api-body-diagnostics';
 import { languageForBodyKind, languageForContentType } from './api-body-language';
 import { indentJson } from './indent-json';
@@ -82,7 +86,8 @@ import { indentJson } from './indent-json';
 /**
  * The editor sections of a request, in the order the tab strip offers them.
  */
-type RequestSection = 'params' | 'auth' | 'headers' | 'body' | 'variables' | 'tests' | 'settings';
+type RequestSection =
+  'params' | 'auth' | 'headers' | 'body' | 'variables' | 'tests' | 'scripts' | 'settings';
 
 /**
  * One piece of the URL as the preview beneath the URL bar shows it: text as typed, or a reference
@@ -118,6 +123,10 @@ const SECTIONS: readonly { readonly id: RequestSection; readonly label: string }
     label: $localize`:Tab of a request listing its own variables and the ones it uses:Variables`,
   },
   { id: 'tests', label: 'Tests' },
+  {
+    id: 'scripts',
+    label: $localize`:Tab of a request holding its pre-request and post-response scripts:Scripts`,
+  },
   { id: 'settings', label: 'Settings' },
 ];
 
@@ -175,6 +184,8 @@ let panelSequence: number = 0;
     Dropdown,
     AppIcon,
     ApiAuthEditor,
+    ApiTestResults,
+    ApiTestsEditor,
     NgTemplateOutlet,
     PanelToolbar,
     PropertyGrid,
@@ -286,6 +297,56 @@ export class ApiRequestPanel {
       ', ',
     )}:dynamic: make a new value each time the request is sent, ${'{{?Question}}'}:prompt: asks you for a value when it is sent and keeps it nowhere, and ${'{{process.env.NAME}}'}:dotenv: reads NAME from the .env file beside this document.`,
   };
+
+  /**
+   * Gets the texts of the Scripts tab, marked here because a binding can't be.
+   */
+  protected readonly scriptText: Readonly<
+    Record<'pre' | 'preHint' | 'post' | 'postHint' | 'api' | 'sandbox', string>
+  > = {
+    pre: $localize`:Heading of a request's pre-request script:Pre-request Script`,
+    preHint: $localize`:Says what a pre-request script can do:Runs before the request is sent. It can change the request with req.setHeader, req.setQuery, req.setBody, req.setUrl and req.setMethod.`,
+    post: $localize`:Heading of a request's post-response script:Post-response Script`,
+    postHint: $localize`:Says what a post-response script can do; test, expect and res are code and are not translated:Runs after the response arrives. Write tests as test('name', () => expect(res.status).to.equal(200)).`,
+    api: $localize`:Lists what both kinds of request script can use; the names are code and are not translated:Both can use variables.get, variables.set (for this session, so the next request can use it), variables.replaceIn, console.log, and crypto.sha256, crypto.hmac, crypto.randomUUID, crypto.base64Encode and crypto.base64Decode.`,
+    sandbox: $localize`:Says how request scripts are confined:Scripts run in a sandbox with no access to your files, other programs or the network, and stop after 1 second or 32 MB. A script from a file, the agent, an import or a paste asks before it first runs.`,
+  };
+
+  /**
+   * Holds whether the response pane shows the latest send's results rather than the response.
+   */
+  protected readonly showTests: WritableSignal<boolean> = signal<boolean>(false);
+
+  /**
+   * Gets the results of this request's latest send, or undefined when it had nothing to run.
+   */
+  protected readonly report: Signal<ApiTestReport | undefined> = computed(
+    (): ApiTestReport | undefined => this.workspace.testReport(this.panel().id),
+  );
+
+  /**
+   * Gets whether everything the latest send checked passed and no script stopped.
+   */
+  protected readonly reportPassed: Signal<boolean> = computed((): boolean => {
+    const report: ApiTestReport | undefined = this.report();
+    if (report === undefined) {
+      return false;
+    }
+    const { passed, total } = reportCounts(report);
+    return passed === total && report.errors === undefined && report.notAllowed !== true;
+  });
+
+  /**
+   * Gets the label of the button that shows the results: how many checks passed.
+   */
+  protected readonly reportLabel: Signal<string> = computed((): string => {
+    const report: ApiTestReport | undefined = this.report();
+    if (report === undefined) {
+      return '';
+    }
+    const { passed, total } = reportCounts(report);
+    return $localize`:Button showing a request's test results; the placeholders are how many passed and how many there were:Tests ${passed}:passed:/${total}:total:`;
+  });
 
   /**
    * Holds the conversions, which turn a cURL command pasted into the URL field into the request.
@@ -656,6 +717,15 @@ export class ApiRequestPanel {
    */
   protected update(changes: Partial<ApiRequest>): void {
     this.workspace.updateRequest(this.panel().id, changes);
+  }
+
+  /**
+   * Stores a script the user typed in its editor, which makes it theirs: it runs without asking.
+   * @param phase When the script runs.
+   * @param script The script.
+   */
+  protected setScript(phase: ApiScriptPhase, script: string): void {
+    this.workspace.setScript(this.panel().id, phase, script);
   }
 
   /**

@@ -119,3 +119,12 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+// How the send's assertions and tests came out, coloured as its status is.
+.history__tests {
+  color: var(--success-color);
+
+  &[data-passed='false'] {
+    color: var(--error-color);
+  }
+}

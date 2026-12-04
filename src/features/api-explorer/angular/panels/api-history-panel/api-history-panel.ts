@@ -16,6 +16,7 @@ import { PanelToolbar } from '@shared/angular/components/panel-toolbar/panel-too
 import { Icon } from '@shared/angular/icons/icon';
 import { DockPanel } from '@shared/angular/services/dock-layout/dock-panel';
 import { ApiHistoryEntry } from '@shared/api/api-client-types';
+import { reportCounts } from '../../api-scripts/api-script-runs';
 import { ApiConversions } from '../../api-conversions/api-conversions';
 import { ApiRequestOpener } from '../../api-request-opener/api-request-opener';
 import { ApiWorkspace } from '../../api-workspace/api-workspace';
@@ -175,5 +176,33 @@ export class ApiHistoryPanel {
     return entry.outcome.kind === 'response'
       ? Math.round(entry.outcome.timings.totalMs)
       : Math.round(entry.outcome.durationMs);
+  }
+
+  /**
+   * Says how an entry's assertions and tests came out, as `3/4 passed`.
+   * @param entry The history entry.
+   * @returns Returns the text, or null when the send checked nothing.
+   */
+  protected testsText(entry: ApiHistoryEntry): string | null {
+    if (entry.tests === undefined) {
+      return null;
+    }
+    const { passed, total } = reportCounts(entry.tests);
+    return total === 0
+      ? null
+      : $localize`:How many of a send's assertions and tests passed, in the history:${passed}:passed:/${total}:total: passed`;
+  }
+
+  /**
+   * Determines whether everything an entry checked passed.
+   * @param entry The history entry.
+   * @returns Returns true when it did.
+   */
+  protected testsPassed(entry: ApiHistoryEntry): boolean {
+    if (entry.tests === undefined) {
+      return true;
+    }
+    const { passed, total } = reportCounts(entry.tests);
+    return passed === total && entry.tests.errors === undefined;
   }
 }

@@ -1,4 +1,6 @@
 import type { ToolSet } from 'ai';
+import type { ZodType } from 'zod';
+import { API_ASSERTION_OPERATORS } from '@shared/api/api-scripts';
 import {
   ASK_USER,
   CREATE_DATABASE_QUERY,
@@ -964,6 +966,49 @@ export async function createRunConfigurationTools(context: AgentRunContext): Pro
 }
 
 /**
+ * Builds the fields a request's tests and scripts take in the create and update tools (#1669). A
+ * script the agent writes never runs until the user allows it, which the descriptions say, so the
+ * model doesn't promise a result it can't have.
+ * @param z The schema builder.
+ * @returns Returns the fields.
+ */
+function apiTestsSchema(z: typeof import('zod').z): Readonly<Record<string, ZodType>> {
+  return {
+    assertions: z
+      .array(
+        z.object({
+          subject: z
+            .string()
+            .describe(
+              'What is checked: res.status, res.responseTime, res.body, res.body.<path> (such as res.body.items[0].id) or res.headers.<name>.',
+            ),
+          operator: z.enum([...API_ASSERTION_OPERATORS] as [string, ...string[]]),
+          value: z
+            .string()
+            .optional()
+            .describe(
+              'What it is compared with; may hold {{variables}}. Not needed by isDefined, isUndefined, isJson or isEmpty; a regular expression for matches.',
+            ),
+        }),
+      )
+      .optional()
+      .describe('Replacement assertions, checked against the response after each send.'),
+    pre_request_script: z
+      .string()
+      .optional()
+      .describe(
+        'JavaScript run before the send. It can call req.setHeader, req.setQuery, req.setBody, req.setUrl and req.setMethod, variables.get/set/replaceIn, and crypto.sha256/hmac/randomUUID/base64Encode. It runs only once the user allows it.',
+      ),
+    post_response_script: z
+      .string()
+      .optional()
+      .describe(
+        "JavaScript run after the response: test('name', () => expect(res.status).to.equal(200)) with a chai-style expect, res.json(), and variables.set(name, value) to hand a value (a token) to the next request as {{name}}. It runs only once the user allows it.",
+      ),
+  };
+}
+
+/**
  * Builds the API Explorer tools for an API-surface run: reading the collections, creating and
  * changing saved requests, sending one, and setting an environment variable. The handlers are the
  * same provider-agnostic ones the Claude path uses — only the tool-definition dialect differs — so
@@ -1028,6 +1073,7 @@ export async function createApiTools(context: AgentRunContext): Promise<ToolSet>
           .enum(['none', 'json', 'text', 'xml'])
           .optional()
           .describe('How the body is carried.'),
+        ...apiTestsSchema(z),
       }),
       execute: (args: Record<string, unknown>): Promise<string> => createApiRequest(context, args),
     }),
@@ -1049,6 +1095,7 @@ export async function createApiTools(context: AgentRunContext): Promise<ToolSet>
           .enum(['none', 'json', 'text', 'xml'])
           .optional()
           .describe('How the body is carried.'),
+        ...apiTestsSchema(z),
       }),
       execute: (args: { id: string } & Record<string, unknown>): Promise<string> =>
         updateApiRequest(context, args.id, args),
