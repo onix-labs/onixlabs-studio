@@ -1,4 +1,5 @@
 import type { ApiRequest, HttpAuth, HttpBody, HttpField } from '@shared/api/api-client-types';
+import { isOnlyVariables } from '../api-variables/only-variables';
 import { CollectionTree, named, requestsWithin, variableValue } from './collection-tree';
 
 /**
@@ -48,11 +49,6 @@ const CREDENTIAL_NAME: RegExp =
   /api[_-]?key|token|secret|passw|session|signature|^sig$|^auth(?:orization)?$|^auth[_-]|credential|cookie/i;
 
 /**
- * A value made only of `{{variable}}` references, which says nothing secret itself.
- */
-const ONLY_VARIABLES: RegExp = /^(?:\s*\{\{\s*[\w.-]+\s*\}\}\s*)+$/;
-
-/**
  * Determines whether a parameter's name marks its value as a credential: a header that carries
  * one, a name that looks like one, or the name the request's API key is sent under.
  * @param name The parameter's name.
@@ -77,7 +73,7 @@ function isCredential(name: string, auth: HttpAuth): boolean {
  * @returns Returns the `example` to spread into the parameter, or nothing.
  */
 function exampleOf(row: HttpField, auth: HttpAuth): Readonly<Record<string, Json>> {
-  if (isCredential(row.name, auth) && !ONLY_VARIABLES.test(row.value)) {
+  if (isCredential(row.name, auth) && !isOnlyVariables(row.value)) {
     return {};
   }
   return { example: row.value };

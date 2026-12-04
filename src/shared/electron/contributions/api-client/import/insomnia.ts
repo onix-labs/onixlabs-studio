@@ -76,14 +76,15 @@ export function insomniaText(text: string): string {
 }
 
 /**
- * Lists the template tags in a text.
+ * Lists the template tags in a text, by the name that opens each. Only the opening is matched:
+ * looking for each tag's close would read on to the end of the text at every unclosed `{%`.
  * @param text The text.
  * @returns Returns each tag's name, once.
  */
 function templateTags(text: string): readonly string[] {
   return [
     ...new Set(
-      [...text.matchAll(/\{%\s*([\w-]+)[^%]*%\}/g)].map(
+      [...text.matchAll(/\{%[ \t]*([\w-]+)/g)].map(
         (match: RegExpMatchArray): string => `{% ${match[1]} %}`,
       ),
     ),

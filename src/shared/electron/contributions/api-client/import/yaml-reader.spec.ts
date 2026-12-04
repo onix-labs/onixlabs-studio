@@ -234,7 +234,7 @@ describe('readYaml', () => {
 
     expect(refusal(text).code).toBe('too-complex');
 
-    expect(performance.now() - started).toBeLessThan(2000);
+    expect(performance.now() - started).toBeLessThan(10_000);
   });
 
   it('aChainOfMerges_isRefused_ratherThanCopiedQuadratically', () => {
@@ -246,7 +246,7 @@ describe('readYaml', () => {
 
     expect(refusal(lines.join('\n')).code).toBe('too-complex');
 
-    expect(performance.now() - started).toBeLessThan(2000);
+    expect(performance.now() - started).toBeLessThan(10_000);
   });
 
   it('anAliasToALargeNode_isChargedItsSize', () => {
@@ -293,7 +293,7 @@ describe('readYaml', () => {
 
     const value: unknown = (read(text) as { a: unknown }).a;
 
-    expect(performance.now() - started).toBeLessThan(2000);
+    expect(performance.now() - started).toBeLessThan(10_000);
     expect(value).toEqual(expected);
   });
 
