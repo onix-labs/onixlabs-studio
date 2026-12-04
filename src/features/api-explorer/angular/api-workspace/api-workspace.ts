@@ -1231,6 +1231,64 @@ export class ApiWorkspace {
   }
 
   /**
+   * Adds what an import made — its collections, folders, requests and environments — after what the
+   * workspace already holds. Nothing already here is replaced, even where a name is the same: an
+   * import adds, and the user tidies.
+   *
+   * An imported environment becomes the active one only when none is, as one added by hand does, so
+   * importing doesn't change where requests the user already has are sent.
+   * @param imported What the import made, with identifiers of its own.
+   * @returns Returns the first collection added, or null when the import made none (an environment
+   * file).
+   */
+  public addImported(
+    imported: Pick<ApiDocument, 'folders' | 'requests' | 'environments'>,
+  ): ApiFolder | null {
+    this.foldersSignal.update((folders: readonly ApiFolder[]): readonly ApiFolder[] => [
+      ...folders,
+      ...imported.folders,
+    ]);
+    this.requestsSignal.update((requests: readonly ApiRequest[]): readonly ApiRequest[] => [
+      ...requests,
+      ...imported.requests,
+    ]);
+    this.environmentsSignal.update(
+      (environments: readonly ApiEnvironment[]): readonly ApiEnvironment[] => [
+        ...environments,
+        ...imported.environments,
+      ],
+    );
+    // Another tool's file chose these, not the user: sending .env values or globals with an imported
+    // request, or through an imported variable, asks first (#1667).
+    for (const request of imported.requests) {
+      this.distrust(request.id);
+    }
+    for (const environment of imported.environments) {
+      for (const variable of environment.variables) {
+        this.distrustVariable(variable.name);
+      }
+    }
+    const first: ApiEnvironment | undefined = imported.environments[0];
+    if (first !== undefined) {
+      this.activeEnvironmentIdSignal.update(
+        (active: string | null): string | null => active ?? first.id,
+      );
+    }
+    const collection: ApiFolder | null =
+      imported.folders.find((folder: ApiFolder): boolean => folder.parentId === null) ?? null;
+    if (collection !== null) {
+      this.addedSignal.set({ id: collection.id });
+    }
+    this.persist();
+    this.log.info('api-explorer.workspace', 'Added an import', {
+      folders: imported.folders.length,
+      requests: imported.requests.length,
+      environments: imported.environments.length,
+    });
+    return collection;
+  }
+
+  /**
    * Adds an environment.
    * @param name The environment name.
    * @param variables The environment's initial variables.
@@ -2101,8 +2159,9 @@ export class ApiWorkspace {
   }
 
   /**
-   * Marks a variable name as set by the agent, in whichever scope: a send that reaches it and carries
-   * `.env` values or global variables asks first, since the agent chose where it leads.
+   * Marks a variable name as set by the agent or brought by an import, in whichever scope: a send that
+   * reaches it and carries `.env` values or global variables asks first, since someone other than the
+   * user chose where it leads.
    * @param name The variable's name.
    */
   public distrustVariable(name: string): void {

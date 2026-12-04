@@ -1,0 +1,76 @@
+<!-- What an import brought in, and everything it left out or changed: nothing is dropped unsaid. -->
+<app-modal
+  [open]="imports.report() !== null"
+  [width]="44"
+  [frameless]="true"
+  [ariaLabel]="text.label"
+  (dismiss)="imports.closeReport()"
+>
+  <ng-template appModalContent>
+    @if (imports.report(); as report) {
+      <div data-testid="import-report">
+        <h2
+          class="api-explorer__dialog-title"
+          i18n="Title of the API import report, naming what was imported"
+        >
+          Imported {{ report.name }}
+        </h2>
+        <p class="api-explorer__dialog-message" i18n="Says what kind of file an API import read">
+          From a {{ report.format }}.
+        </p>
+        <dl class="api-import__counts">
+          <div>
+            <dt i18n="Label of how many collections an API import made">Collections</dt>
+            <dd>{{ report.counts.collections }}</dd>
+          </div>
+          <div>
+            <dt i18n="Label of how many folders an API import made">Folders</dt>
+            <dd>{{ report.counts.folders }}</dd>
+          </div>
+          <div>
+            <dt i18n="Label of how many requests an API import made">Requests</dt>
+            <dd>{{ report.counts.requests }}</dd>
+          </div>
+          <div>
+            <dt i18n="Label of how many environments an API import made">Environments</dt>
+            <dd>{{ report.counts.environments }}</dd>
+          </div>
+          <div>
+            <dt i18n="Label of how many variables an API import made">Variables</dt>
+            <dd>{{ report.counts.variables }}</dd>
+          </div>
+        </dl>
+        @if (report.lines.length === 0) {
+          <p class="api-explorer__dialog-message" i18n="Says an API import left nothing out">
+            Everything came across.
+          </p>
+        } @else {
+          <h3 class="api-import__heading" i18n="Heading of what an API import left out or changed">
+            Left Out or Changed
+          </h3>
+          <ul class="api-import__lines" data-testid="import-report-lines">
+            @for (line of report.lines; track $index) {
+              <li class="api-import__line">
+                <span>{{ line.text }}</span>
+                @if (line.where !== '') {
+                  <span class="api-import__where">{{ line.where }}</span>
+                }
+              </li>
+            }
+          </ul>
+          @if (report.more > 0) {
+            <p
+              class="api-explorer__dialog-message"
+              i18n="Says how many more things an API import left out than are listed"
+            >
+              And {{ report.more }} more.
+            </p>
+          }
+        }
+        <app-button-row class="api-explorer__dialog-actions">
+          <app-button variant="solid" [label]="text.close" (click)="imports.closeReport()" />
+        </app-button-row>
+      </div>
+    }
+  </ng-template>
+</app-modal>

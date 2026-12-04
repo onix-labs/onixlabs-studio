@@ -1,0 +1,53 @@
+@use '../api-dialog';
+
+// How much came across: a row of label and number pairs, wrapping on a narrow dialog.
+.api-import__counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1.25rem;
+  margin: 0 0 1rem;
+
+  div {
+    display: flex;
+    gap: 0.4rem;
+  }
+
+  dt {
+    color: var(--body-foreground-muted-color, var(--body-foreground-color));
+  }
+
+  dd {
+    margin: 0;
+    font-weight: 600;
+    color: var(--body-foreground-color);
+  }
+}
+
+.api-import__heading {
+  margin: 0 0 0.5rem;
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: var(--body-foreground-color);
+}
+
+// What was left out: one line each, with where it was beneath it. A long report scrolls inside the
+// dialog rather than pushing Close off the screen.
+.api-import__lines {
+  max-block-size: 18rem;
+  overflow-y: auto;
+  margin: 0 0 1rem;
+  padding: 0 0 0 1.1rem;
+  line-height: 1.45;
+  color: var(--body-foreground-color);
+}
+
+.api-import__line {
+  margin-block-end: 0.4rem;
+}
+
+.api-import__where {
+  display: block;
+  font-size: 0.85rem;
+  color: var(--body-foreground-muted-color, var(--body-foreground-color));
+  overflow-wrap: anywhere;
+}

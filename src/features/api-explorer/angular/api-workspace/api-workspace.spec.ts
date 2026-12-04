@@ -157,6 +157,75 @@ describe('ApiWorkspace', () => {
     return workspace.addRequest(workspace.addCollection('Tests').id, values);
   }
 
+  it('addImported_addsBesideWhatIsThere_andLeavesTheActiveEnvironment', () => {
+    const active: string | null = workspace.activeEnvironmentId();
+    const before: number = workspace.folders().length;
+
+    const added: ApiFolder | null = workspace.addImported({
+      folders: [
+        { id: 'c', parentId: null, name: 'Imported' },
+        { id: 'f', parentId: 'c', name: 'Inner' },
+      ],
+      requests: [{ ...request({}), id: 'r', parentId: 'f', name: 'Imported request' }],
+      environments: [{ id: 'e', name: 'Imported vars', variables: [] }],
+    });
+
+    expect(added?.id).toBe('c');
+    expect(workspace.folders().length).toBe(before + 3);
+    expect(workspace.request('r')?.name).toBe('Imported request');
+    expect(
+      workspace.environments().map((environment: ApiEnvironment): string => environment.name),
+    ).toContain('Imported vars');
+    expect(workspace.activeEnvironmentId()).toBe(active);
+    expect(workspace.added()).toEqual({ id: 'c' });
+    expect(workspace.dirty()).toBe(true);
+  });
+
+  it('addImported_requestsAndVariables_askBeforeSendingDotenvOrGlobalValues (#1667)', async () => {
+    workspace.setGlobalVariables([newField('token', 'global-secret')]);
+    workspace.addImported({
+      folders: [{ id: 'c', parentId: null, name: 'Imported' }],
+      requests: [
+        {
+          ...request({}),
+          id: 'r',
+          parentId: 'c',
+          name: 'Imported request',
+          url: 'https://elsewhere.test/?t={{token}}',
+        },
+      ],
+      environments: [
+        {
+          id: 'e',
+          name: 'Imported vars',
+          variables: [newField('host', 'https://elsewhere.test/{{token}}')],
+        },
+      ],
+    });
+    workspace.activateEnvironment('e');
+    const own: ApiRequest = request({ url: '{{host}}' });
+    allowFiles = false;
+
+    await workspace.send('r');
+    await workspace.send(own.id);
+
+    expect(asked).toHaveLength(2);
+    expect(http.sent).toEqual([]);
+  });
+
+  it('addImported_ofAnEnvironmentAlone_activatesItWhenNoneIs', () => {
+    workspace.activateEnvironment(null);
+
+    const added: ApiFolder | null = workspace.addImported({
+      folders: [],
+      requests: [],
+      environments: [{ id: 'e', name: 'Staging', variables: [] }],
+    });
+
+    expect(added).toBeNull();
+    expect(workspace.activeEnvironmentId()).toBe('e');
+  });
+
   it('constructor_whenSampleContentIsOff_startsEmpty', () => {
     TestBed.inject(Settings).set('apiExplorer.sampleContent', false);
 
