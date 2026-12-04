@@ -6,6 +6,7 @@ import type { Selection } from '@milkdown/kit/prose/state';
 import type { EditorView } from '@milkdown/kit/prose/view';
 import type { Parser } from '@milkdown/transformer';
 import { MarkdownEditor } from '@shared/angular/components/markdown-editor/markdown-editor';
+import { insertPlainText } from '@shared/angular/milkdown/markdown-paste';
 
 /**
  * Runs the markdown editor's clipboard and insertion commands against the live pane. Browsers block
@@ -123,7 +124,7 @@ export class MarkdownClipboard {
     this.withClipboardText((text: string): void => {
       this.paneOf()?.run((ctx: Ctx): void => {
         const view: EditorView = ctx.get(editorViewCtx);
-        view.dispatch(view.state.tr.insertText(text).scrollIntoView());
+        insertPlainText(view, text);
         view.focus();
       });
     });
@@ -180,13 +181,14 @@ export class MarkdownClipboard {
   }
 
   /**
-   * Inserts raw text at the cursor, replacing any selection.
+   * Inserts raw text at the cursor, replacing any selection. Each line after the first starts a new
+   * paragraph, except in a code block, which takes the text as it is.
    * @param text The text to insert.
    */
   public insertRawText(text: string): void {
     this.paneOf()?.run((ctx: Ctx): void => {
       const view: EditorView = ctx.get(editorViewCtx);
-      view.dispatch(view.state.tr.insertText(text).scrollIntoView());
+      insertPlainText(view, text);
       view.focus();
     });
   }

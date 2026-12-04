@@ -75,7 +75,7 @@ describe('KeyboardSettingsSection', () => {
 
     keybindings = TestBed.inject(Keybindings);
     fixture = TestBed.createComponent(KeyboardSettingsSection);
-    fixture.componentRef.setInput('view', 'Code Editor');
+    fixture.componentRef.setInput('views', ['Code Editor']);
     await fixture.whenStable();
   });
 
@@ -94,8 +94,26 @@ describe('KeyboardSettingsSection', () => {
     );
   });
 
+  it('pageOfSeveralViews_listsEachUnderItsOwnHeading (#1036)', async (): Promise<void> => {
+    fixture.componentRef.setInput('views', ['Code Editor', 'Terminal']);
+    await fixture.whenStable();
+
+    const element: HTMLElement = fixture.nativeElement as HTMLElement;
+    const headings: string[] = Array.from(element.querySelectorAll('.keyboard__view')).map(
+      (heading: Element): string => heading.textContent?.trim() ?? '',
+    );
+    expect(headings).toEqual(['Code Editor', 'Terminal']);
+    expect(element.querySelectorAll('.keyboard__row').length).toBe(3);
+  });
+
+  it('pageOfOneView_hasNoHeading', (): void => {
+    const element: HTMLElement = fixture.nativeElement as HTMLElement;
+
+    expect(element.querySelector('.keyboard__view')).toBeNull();
+  });
+
   it('appWidePage_listsTheApplicationCommands', async (): Promise<void> => {
-    fixture.componentRef.setInput('view', null);
+    fixture.componentRef.setInput('views', null);
     await fixture.whenStable();
 
     const element: HTMLElement = fixture.nativeElement as HTMLElement;
@@ -110,7 +128,7 @@ describe('KeyboardSettingsSection', () => {
     const element: HTMLElement = fixture.nativeElement as HTMLElement;
     expect(element.textContent).toContain('over an Application shortcut, this one wins');
 
-    fixture.componentRef.setInput('view', null);
+    fixture.componentRef.setInput('views', null);
     await fixture.whenStable();
     expect(element.textContent).toContain("A tab's own shortcut uses this key combination too");
   });

@@ -11,7 +11,7 @@ import {
 } from '@angular/core';
 import type * as MonacoApi from 'monaco-editor';
 import { Keybindings } from '@shared/angular/services/keybindings/keybindings';
-import { EditorKeybinding, toMonacoKeybinding } from './monaco-keybindings';
+import { EditorKeybinding, EditorKeybindingBinder } from './monaco-keybindings';
 import {
   CurrentLineHighlightStyle,
   FoldingProvider,
@@ -44,6 +44,8 @@ import { editorSuggestOptions, wordSuggestionsOption } from './editor-suggest-op
 import { editorTypingOptions } from './editor-typing-options';
 import { registerAsmLanguage } from './monaco-asm-language';
 import { registerCsharpLanguage } from './monaco-csharp-language';
+import { registerCssLanguage } from './monaco-css-language';
+import { registerLessLanguage } from './monaco-less-language';
 import { registerScssLanguage } from './monaco-scss-language';
 import { registerCypherLanguage } from './monaco-cypher-language';
 import { registerGoModuleLanguages } from './monaco-go-module-language';
@@ -57,6 +59,7 @@ import type { ContributedGrammar } from '@shared/api/plugin-channels';
 import { registerDocCommentRules } from './monaco-doc-comment-rules';
 import { registerBraceFolding } from './monaco-folding';
 import { installFindCommands } from './monaco-find-commands';
+import { installEditingCommands } from './monaco-editing-commands';
 import { installGoToCommands } from './monaco-goto-commands';
 import {
   installNavigationCommands,
@@ -430,15 +433,12 @@ export class Monaco {
   private readonly keybindings: Keybindings = inject(Keybindings);
 
   /**
-   * Holds, per Monaco instance, Studio's editor commands and the rules currently binding them, so the
-   * rules can be replaced when a chord changes. Each instance has its own keybinding service.
+   * Holds, per Monaco instance, the binder of Studio's editor commands, so their rules can be replaced
+   * when a chord changes. Each instance has its own keybinding service.
    */
-  private readonly editorKeybindings: Map<
+  private readonly editorKeybindings: Map<typeof MonacoApi, EditorKeybindingBinder> = new Map<
     typeof MonacoApi,
-    { readonly bindings: readonly EditorKeybinding[]; rules: MonacoApi.IDisposable | null }
-  > = new Map<
-    typeof MonacoApi,
-    { readonly bindings: readonly EditorKeybinding[]; rules: MonacoApi.IDisposable | null }
+    EditorKeybindingBinder
   >();
 
   /**
@@ -502,8 +502,8 @@ export class Monaco {
     effect((): void => {
       this.keybindings.resolvedCatalogue();
       untracked((): void => {
-        for (const monaco of this.editorKeybindings.keys()) {
-          this.applyEditorKeybindings(monaco);
+        for (const binder of this.editorKeybindings.values()) {
+          binder.apply();
         }
       });
     });
@@ -521,35 +521,13 @@ export class Monaco {
     if (monaco === undefined) {
       return;
     }
-    this.editorKeybindings.set(monaco, { bindings, rules: null });
-    this.applyEditorKeybindings(monaco);
-  }
-
-  /**
-   * Replaces an instance's rules for Studio's editor commands with ones made from the chords now in
-   * effect. The old rules are disposed rather than overridden with removals: a removal would stay in
-   * Monaco's registry, and would silently remove the same chord if the user later bound it back.
-   * @param monaco The Monaco instance.
-   */
-  private applyEditorKeybindings(monaco: typeof MonacoApi): void {
-    const record:
-      | { readonly bindings: readonly EditorKeybinding[]; rules: MonacoApi.IDisposable | null }
-      | undefined = this.editorKeybindings.get(monaco);
-    if (record === undefined) {
-      return;
-    }
-    record.rules?.dispose();
-    const rules: MonacoApi.editor.IKeybindingRule[] = [];
-    for (const binding of record.bindings) {
-      const keybinding: number | null = toMonacoKeybinding(
-        monaco,
-        this.keybindings.chordFor(binding.id) ?? '',
-      );
-      if (keybinding !== null) {
-        rules.push({ keybinding, command: binding.command, when: binding.when });
-      }
-    }
-    record.rules = monaco.editor.addKeybindingRules(rules);
+    const binder: EditorKeybindingBinder = new EditorKeybindingBinder(
+      monaco,
+      bindings,
+      (id: string): string | null => this.keybindings.chordFor(id),
+    );
+    this.editorKeybindings.set(monaco, binder);
+    binder.apply();
   }
 
   /**
@@ -941,7 +919,9 @@ export class Monaco {
     }
     defineThemes(window.monaco, this.settings.textEditorAccentSelection(), this.syntaxThemes());
     registerAsmLanguage(window.monaco);
+    registerCssLanguage(window.monaco);
     registerScssLanguage(window.monaco);
+    registerLessLanguage(window.monaco);
     registerCsharpLanguage(window.monaco);
     registerCypherLanguage(window.monaco);
     registerGoModuleLanguages(window.monaco);
@@ -981,6 +961,7 @@ export class Monaco {
       ...this.installHoverCommands(window.monaco),
       ...this.installSuggestCommands(window.monaco),
       ...this.installWidgetGuard(window.monaco),
+      ...(window.monaco === undefined ? [] : installEditingCommands(window.monaco)),
     );
     this.bindEditorKeybindings(window.monaco, bindings);
     this.registerHeuristicSemanticTokens();
@@ -1319,7 +1300,9 @@ export class Monaco {
       captureBuiltInFormatters(monaco);
       defineThemes(monaco, this.settings.textEditorAccentSelection(), this.syntaxThemes());
       registerAsmLanguage(monaco, target);
+      registerCssLanguage(monaco, target);
       registerScssLanguage(monaco, target);
+      registerLessLanguage(monaco, target);
       registerCsharpLanguage(monaco, target);
       registerCypherLanguage(monaco, target);
       registerGoModuleLanguages(monaco, target);
@@ -1348,6 +1331,7 @@ export class Monaco {
         ...this.installHoverCommands(monaco),
         ...this.installSuggestCommands(monaco),
         ...this.installWidgetGuard(monaco),
+        ...installEditingCommands(monaco),
       );
       this.bindEditorKeybindings(monaco, bindings);
     } catch (error: unknown) {

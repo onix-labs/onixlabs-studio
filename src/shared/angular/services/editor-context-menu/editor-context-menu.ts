@@ -142,8 +142,8 @@ const SHORTCUTS: Readonly<Record<EditorContextMenuCommand, ShortcutHints>> = {
 /**
  * Names the catalogued command behind each row that has one. Its shortcut is read from the
  * keybindings, so a chord the user has changed in Settings is the one the menu shows; the rows left
- * out are Monaco's own or the core menu's, whose chords cannot be changed, and keep their hint from
- * {@link SHORTCUTS}.
+ * out are the clipboard's, whose chords are the core menu's and cannot be changed, and the rows with
+ * no chord at all, and keep their hint from {@link SHORTCUTS}.
  */
 const CATALOGUED: Readonly<Partial<Record<EditorContextMenuCommand, string>>> = {
   definition: 'editor.goToDefinition',
@@ -157,6 +157,9 @@ const CATALOGUED: Readonly<Partial<Record<EditorContextMenuCommand, string>>> = 
   rename: 'editor.renameSymbol',
   quickFix: 'editor.quickFix',
   find: 'editor.find',
+  formatDocument: 'editor.formatDocument',
+  formatSelection: 'editor.formatSelection',
+  comment: 'editor.toggleComment',
 };
 
 /**
@@ -613,7 +616,7 @@ export class EditorContextMenu {
   /**
    * Gets a command's shortcut hint: the chord in effect for a catalogued command, which follows what
    * the user set in Settings (and is empty when they cleared it), or the fixed hint of a command whose
-   * chord is Monaco's own or the core menu's.
+   * chord is the core menu's.
    * @param command The command.
    * @returns Returns the hint, or an empty string when the command has no chord.
    */

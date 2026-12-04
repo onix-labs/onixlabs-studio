@@ -333,10 +333,15 @@ export class CodeRibbon {
         // claiming one of those accelerators replaces the core's and takes the chord from every other
         // control on the tab. The ribbon's clipboard and history buttons remain, since pressing one is
         // an explicit instruction to act on the editor.
+        // The editor's own Find and Format Document chords, from the keybinding registry, so the menu
+        // shows whatever the user has set them to (#1036). The editor serves both itself, so the window
+        // never runs them: a press in a terminal or composer docked beside it (Ctrl+F; Ctrl+Shift+I,
+        // Format Document on Linux) stays with that terminal or composer.
         {
           id: 'code.find',
           label: 'Find',
-          accelerator: 'CmdOrCtrl+F',
+          binding: 'editor.find',
+          servedInEditor: true,
           run: (): void => this.onFind(),
         },
         // No accelerators: ⌘⇧O and ⌃G are bound inside the editor (#1009), and a menu accelerator
@@ -351,7 +356,8 @@ export class CodeRibbon {
         {
           id: 'code.format',
           label: 'Format Document',
-          accelerator: 'Alt+Shift+F',
+          binding: 'editor.formatDocument',
+          servedInEditor: true,
           run: (): void => this.onFormat(),
         },
         // Only for a JSON file its server serves (#1214). No accelerator: VS Code gives it none.

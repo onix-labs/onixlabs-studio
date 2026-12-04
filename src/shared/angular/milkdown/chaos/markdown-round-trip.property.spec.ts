@@ -467,7 +467,7 @@ describe('markdown round trip, property-based (#1609)', () => {
   // The same documents with markdown's own characters in their text. Skipped until the save keeps the
   // escapes those characters need: today it drops some, so a second save differs from the first and
   // the text changes on reopening. The minimal cases are pinned in markdown-escape-regressions.spec.ts.
-  it.skip(
+  it(
     'markdownCharacterDocument_loadsValid_andSavesStably (#1660 finding 1: escapes dropped on save)',
     () => {
       fc.assert(

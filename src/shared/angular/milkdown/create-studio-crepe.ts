@@ -20,11 +20,14 @@ import { dividerSelectPlugin } from './divider-select-plugin';
 import { emojiPlugin } from './emoji-plugin';
 import { footnotePlugin } from './footnote-plugin';
 import { frontMatterPlugin } from './front-matter-plugin';
+import { headerOnlyTablePlugin } from './header-only-table-plugin';
 import { blockquoteToAlertPlugin, githubAlertPlugin } from './github-alert-plugin';
 import { htmlImagePlugin, htmlImageNode } from './html-image-plugin';
+import { imageAltPlugin } from './image-alt-plugin';
 import { imageTitlePlugin } from './image-title-plugin';
 import { createLinkOpenPlugin } from './link-open-plugin';
 import { detectMarkdownConventions, markdownConventionsPlugin } from './markdown-conventions';
+import { markdownEscapesPlugin } from './markdown-escapes';
 import { basicRichPastePlugin, imageFilesOf, pasteClipboardText } from './markdown-paste';
 import { fileToDataUrl } from './media-source';
 import { mermaidPlugin } from './mermaid-plugin';
@@ -314,9 +317,13 @@ export function createStudioCrepe(options: StudioCrepeOptions): Crepe {
     }));
   });
 
+  // The escapes a save needs to read back as itself (#1660). Ahead of the conventions, which wrap the
+  // handlers it sets.
+  crepe.editor.use(markdownEscapesPlugin);
   // Written back in the file's own conventions, read from the text it opens with (#1608). After
   // Crepe's features, so its schema for code blocks gives way to the one that keeps a latex fence.
   crepe.editor.use(markdownConventionsPlugin(detectMarkdownConventions(options.defaultValue)));
+  crepe.editor.use(headerOnlyTablePlugin);
   crepe.editor.use(frontMatterPlugin);
   crepe.editor.use(pasteCleanPlugin);
   if (behaviour.richPaste === 'basic') {
@@ -342,6 +349,7 @@ export function createStudioCrepe(options: StudioCrepeOptions): Crepe {
   // Without its parsing step the node never appears, and raw HTML stays the text the file holds.
   crepe.editor.use(behaviour.renderHtmlBlocks ? htmlImagePlugin : [htmlImageNode]);
   crepe.editor.use(imageTitlePlugin);
+  crepe.editor.use(imageAltPlugin);
   crepe.editor.use(collapsePlugin);
   crepe.editor.use(
     without(githubAlertPlugin, behaviour.convertAlerts ? null : blockquoteToAlertPlugin),

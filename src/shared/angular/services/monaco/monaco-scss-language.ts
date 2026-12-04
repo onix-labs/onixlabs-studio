@@ -21,6 +21,7 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 import type * as MonacoApi from 'monaco-editor';
+import { CSS_IDENTIFIER, CSS_WHITESPACE } from './monaco-css-patterns';
 import { inRealm } from './monaco-realm';
 
 /**
@@ -51,15 +52,16 @@ const CSS_AT_RULES: string =
  * `as`, `with`, `show` and `hide` clauses), namespaced members (`math.div()`, `math.$pi`,
  * `@include mixins.card`), `@error` alongside `@warn`/`@debug` (including inside functions), `@at-root`,
  * the `!global` flag, the modern CSS at-rules, and a fallback that reads any other at-rule as a keyword
- * rather than as a selector. Token names are the ones Monaco's grammar emits, so the application's
- * themes colour it without change.
+ * rather than as a selector. Its `identifier` and `ws` patterns are {@link CSS_IDENTIFIER} and
+ * {@link CSS_WHITESPACE}, which match what Monaco's do but cannot freeze the editor on a line of escapes
+ * (#1657). Token names are the ones Monaco's grammar emits, so the application's themes colour it
+ * without change.
  */
 const SCSS_GRAMMAR: MonacoApi.languages.IMonarchLanguage = {
   defaultToken: '',
   tokenPostfix: '.scss',
-  ws: '[ \t\n\r\f]*',
-  identifier:
-    '-?-?([a-zA-Z]|(\\\\(([0-9a-fA-F]{1,6}\\s?)|[^[0-9a-fA-F])))([\\w\\-]|(\\\\(([0-9a-fA-F]{1,6}\\s?)|[^[0-9a-fA-F])))*',
+  ws: CSS_WHITESPACE,
+  identifier: CSS_IDENTIFIER,
   brackets: [
     { open: '{', close: '}', token: 'delimiter.curly' },
     { open: '[', close: ']', token: 'delimiter.bracket' },
