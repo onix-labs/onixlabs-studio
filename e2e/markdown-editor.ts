@@ -255,22 +255,36 @@ export interface RibbonState {
  * @returns Returns the pressed toggles and the Style field's block.
  */
 export async function ribbonState(page: Page): Promise<RibbonState> {
-  return page.evaluate((labels: readonly string[]): RibbonState => {
-    const ribbon: Element | null = document.querySelector('app-markdown-ribbon');
-    const pressed: string[] = labels.filter((label: string): boolean => {
-      const button: Element | null =
-        ribbon?.querySelector(`button[aria-label="${label}"][aria-pressed]`) ??
-        Array.from(ribbon?.querySelectorAll('button[aria-pressed]') ?? []).find(
-          (candidate: Element): boolean => candidate.textContent?.trim() === label,
-        ) ??
-        null;
-      return button?.getAttribute('aria-pressed') === 'true';
-    });
-    const style: string =
-      ribbon?.querySelector('select[aria-label="Style"] .dropdown__label')?.textContent?.trim() ??
-      '';
-    return { pressed, style };
-  }, RIBBON_TOGGLES);
+  const read: RibbonState & { readonly missing: readonly string[] } = await page.evaluate(
+    (labels: readonly string[]): RibbonState & { readonly missing: readonly string[] } => {
+      const ribbon: Element | null = document.querySelector('app-markdown-ribbon');
+      const pressed: string[] = [];
+      const missing: string[] = [];
+      for (const label of labels) {
+        const button: Element | null =
+          ribbon?.querySelector(`button[aria-label="${label}"][aria-pressed]`) ??
+          Array.from(ribbon?.querySelectorAll('button[aria-pressed]') ?? []).find(
+            (candidate: Element): boolean => candidate.textContent?.trim() === label,
+          ) ??
+          null;
+        if (button === null) {
+          missing.push(label);
+        } else if (button.getAttribute('aria-pressed') === 'true') {
+          pressed.push(label);
+        }
+      }
+      const style: string =
+        ribbon?.querySelector('select[aria-label="Style"] .dropdown__label')?.textContent?.trim() ??
+        '';
+      return { pressed, style, missing };
+    },
+    RIBBON_TOGGLES,
+  );
+  // A toggle not found would read as not pressed, so a renamed or hidden one fails here instead.
+  if (read.missing.length > 0) {
+    throw new Error(`The ribbon has no toggle named ${read.missing.join(', ')}`);
+  }
+  return { pressed: read.pressed, style: read.style };
 }
 
 /**
@@ -330,11 +344,38 @@ export type CaretPlace =
  */
 export function caretPlace(window: Page): Promise<CaretPlace> {
   return window.evaluate((): CaretPlace => {
+    /**
+     * The parts of a fence's Monaco editor read here.
+     */
     interface FenceEditor {
+      /**
+       * Determines whether the editor has the keyboard.
+       * @returns Returns true when it has.
+       */
       hasTextFocus(): boolean;
+
+      /**
+       * Gets the element the editor is mounted in.
+       * @returns Returns the element.
+       */
       getContainerDomNode(): HTMLElement;
+
+      /**
+       * Gets the caret's position.
+       * @returns Returns the line and column, or null for none.
+       */
       getPosition(): { lineNumber: number; column: number } | null;
+
+      /**
+       * Gets the selection.
+       * @returns Returns the selected range, or null for none.
+       */
       getSelection(): unknown;
+
+      /**
+       * Gets the editor's text model.
+       * @returns Returns the model, or null for none.
+       */
       getModel(): { getValueInRange(range: unknown): string } | null;
     }
     const monaco: { editor: { getEditors(): readonly FenceEditor[] } } | undefined = (
@@ -439,9 +480,26 @@ export async function expectCaretInProse(window: Page, text: string, step: strin
 export async function placeFenceCaret(window: Page, line: number, column: number): Promise<void> {
   await window.evaluate(
     ([lineNumber, at]: readonly number[]): void => {
+      /**
+       * The parts of a fence's Monaco editor used here.
+       */
       interface FenceEditor {
+        /**
+         * Determines whether the editor has the keyboard.
+         * @returns Returns true when it has.
+         */
         hasTextFocus(): boolean;
+
+        /**
+         * Moves the caret.
+         * @param position The line and column to move it to.
+         */
         setPosition(position: { lineNumber: number; column: number }): void;
+
+        /**
+         * Scrolls a position into view.
+         * @param position The line and column to show.
+         */
         revealPosition(position: { lineNumber: number; column: number }): void;
       }
       const editor: FenceEditor | undefined = (

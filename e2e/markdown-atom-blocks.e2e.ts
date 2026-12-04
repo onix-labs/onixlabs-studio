@@ -187,10 +187,11 @@ test.describe('markdown atom blocks (#1609)', () => {
   });
 
   test('saveWithTheSourceBoxStillOpen_writesWhatIsInIt', async ({ app, page, scratch }) => {
-    // Found here: the source box keeps every key to itself, ⌘S included, so saving from the keyboard
-    // while it is open does nothing. Seen on Linux, where Studio draws its own menu and the page's
-    // shortcuts are all there is; on macOS the native menu may answer ⌘S before the page sees it.
-    test.fail();
+    // Found here: the source box keeps every key to itself, Ctrl+S included, so saving from the
+    // keyboard while it is open does nothing. Seen on Linux, where Studio draws its own menu and the
+    // page's shortcuts are all there is; pinned there and on Windows, which is the same. On macOS the
+    // native menu may answer ⌘S before the page sees it, so the test runs there as it stands.
+    test.fail(process.platform !== 'darwin', 'Ctrl+S in an open source box saves nothing');
     const { file, editor } = await openMarkdownFile(app, page, scratch, NAME, ATOMS, 'The end.');
     const source: Locator = await openSource(page, image(editor, 1), 'html-image-editor');
     await source.fill('<img src="two.png" width="75">');
@@ -198,8 +199,9 @@ test.describe('markdown atom blocks (#1609)', () => {
 
     await page.keyboard.press(`${MOD}+s`);
 
+    // A save is quick: a short wait keeps the pinned failure from waiting out the usual timeout.
     await expect
-      .poll((): string => fs.readFileSync(file, 'utf8'))
+      .poll((): string => fs.readFileSync(file, 'utf8'), { timeout: 2_000 })
       .toBe(ATOMS.replace(SECOND_IMAGE, '<img src="two.png" width="75">'));
     // The box is still open with what was typed in it.
     await expect(source).toHaveValue('<img src="two.png" width="75">');

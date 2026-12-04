@@ -1,5 +1,5 @@
 import * as fs from 'node:fs';
-import { Locator, Page } from '@playwright/test';
+import { ElectronApplication, Locator, Page } from '@playwright/test';
 import { expect, test } from './fixtures';
 import { MOD } from './helpers';
 import {
@@ -76,7 +76,7 @@ const SHORT: string = [
  * @returns Returns the file and the editor.
  */
 function openFenceFile(
-  app: Parameters<typeof openMarkdownFile>[0],
+  app: ElectronApplication,
   page: Page,
   scratch: string,
   content: string,
@@ -99,20 +99,53 @@ async function fenceHeight(editor: Locator, fence: number): Promise<number> {
 }
 
 /**
+ * Reads how tall the first fence is drawn once its height has settled: two readings in a row the same.
+ * The idle fence is coloured, and its font applied, after it is first drawn, so a single reading
+ * straight after the file opens could catch it before then.
+ * @param editor The editor's document.
+ * @returns Returns the settled height of the fence's body, in pixels.
+ */
+async function settledFenceHeight(editor: Locator): Promise<number> {
+  let previous: number = -1;
+  let height: number = 0;
+  await expect
+    .poll(
+      async (): Promise<boolean> => {
+        height = await fenceHeight(editor, 0);
+        const settled: boolean = height > 0 && height === previous;
+        previous = height;
+        return settled;
+      },
+      { message: 'the idle fence settles at one height' },
+    )
+    .toBe(true);
+  return height;
+}
+
+/**
  * How far, in pixels, a fence's height may move as it is entered or left: a rounding of its line
  * height, not a line.
  */
 const HEIGHT_TOLERANCE_PX: number = 2;
 
 /**
+ * How long, in milliseconds, an assertion pinning a known defect waits before it is taken to have
+ * failed. The defect shows at once; a short wait keeps the pinned tests from spending the suite's time
+ * waiting out the usual timeout.
+ */
+const PINNED_TIMEOUT_MS: number = 2_000;
+
+/**
  * Waits for the first fence to be drawn as tall as it was while idle.
  * @param editor The editor's document.
  * @param idle The fence's height while idle, in pixels.
+ * @param timeout How long to wait, in milliseconds, when not the usual.
  */
-async function expectFenceHeight(editor: Locator, idle: number): Promise<void> {
+async function expectFenceHeight(editor: Locator, idle: number, timeout?: number): Promise<void> {
   await expect
     .poll(async (): Promise<number> => Math.abs((await fenceHeight(editor, 0)) - idle), {
       message: `as tall as the idle fence's ${idle}px`,
+      timeout,
     })
     .toBeLessThanOrEqual(HEIGHT_TOLERANCE_PX);
 }
@@ -161,7 +194,13 @@ test.describe('markdown fence: wrapped lines (#1606)', () => {
 
     await page.keyboard.press('ArrowUp');
 
-    await expectCaretInFence(page, 0, 'up a row within the first line', { line: 1 });
+    await expectCaretInFence(
+      page,
+      0,
+      'up a row within the first line',
+      { line: 1 },
+      PINNED_TIMEOUT_MS,
+    );
     expect(((await caretPlace(page)) as { column: number }).column).toBeLessThan(end);
   });
 
@@ -174,7 +213,13 @@ test.describe('markdown fence: wrapped lines (#1606)', () => {
 
     await page.keyboard.press('ArrowDown');
 
-    await expectCaretInFence(page, 0, 'down a row within the last line', { line: 3 });
+    await expectCaretInFence(
+      page,
+      0,
+      'down a row within the last line',
+      { line: 3 },
+      PINNED_TIMEOUT_MS,
+    );
     expect(((await caretPlace(page)) as { column: number }).column).toBeGreaterThan(2);
   });
 });
@@ -221,7 +266,13 @@ async function expectModifiedArrowsStayInTheFence(
       column: key.column,
     });
     await page.keyboard.press(key.chord);
-    await expectCaretInFence(page, 0, `${key.chord} at line ${key.line}, column ${key.column}`);
+    await expectCaretInFence(
+      page,
+      0,
+      `${key.chord} at line ${key.line}, column ${key.column}`,
+      {},
+      PINNED_TIMEOUT_MS,
+    );
   }
   await expect(editor.locator('.milkdown-monaco-code-block')).toContainText('alpha line');
   await expect(editor.locator('.milkdown-monaco-code-block')).toContainText('omega line');
@@ -243,7 +294,13 @@ test.describe('markdown fence: modified arrows at the edges (#1606)', () => {
     // Shift+Up on the first line selects back to its start, as in any editor.
     await placeFenceCaret(page, 1, 6);
     await page.keyboard.press('Shift+ArrowUp');
-    await expectCaretInFence(page, 0, 'selected to the start', { selected: 'alpha' });
+    await expectCaretInFence(
+      page,
+      0,
+      'selected to the start',
+      { selected: 'alpha' },
+      PINNED_TIMEOUT_MS,
+    );
   });
 
   test('altArrows_atTheEdges_stayInTheFence', async ({ app, page, scratch }) => {
@@ -293,6 +350,7 @@ test.describe('markdown fence: undo across the boundary (#1606)', () => {
     // The prose typing is undone; the fence's typing stays undone rather than coming back.
     await expect(editor.locator('p', { hasText: 'Below the fence.' })).toHaveText(
       'Below the fence.',
+      { timeout: PINNED_TIMEOUT_MS },
     );
     await expect(editor.locator('.milkdown-monaco-code-block')).not.toContainText('Code');
     await saveDocument(page, 'FENCE.md');
@@ -332,7 +390,9 @@ test.describe('markdown fence: undo across the boundary (#1606)', () => {
     await enterFence(page, editor, 0);
     await page.keyboard.press(`${MOD}+z`);
 
-    await expect(editor.locator('.milkdown-monaco-code-block')).not.toContainText('Code');
+    await expect(editor.locator('.milkdown-monaco-code-block')).not.toContainText('Code', {
+      timeout: PINNED_TIMEOUT_MS,
+    });
   });
 });
 
@@ -447,10 +507,10 @@ const LARGE: string = [
 
 /**
  * How long a fence of {@link LARGE_LINES} lines may take to give its editor the keyboard, in
- * milliseconds: well past what mounting takes, so a slow machine is not mistaken for a fence that
- * never mounts.
+ * milliseconds. Clicking in mounts it well inside a second, so this is ample; when Up was found not to
+ * mount it, it had not mounted after 20 seconds either.
  */
-const LARGE_MOUNT_TIMEOUT_MS: number = 20_000;
+const LARGE_MOUNT_TIMEOUT_MS: number = 5_000;
 
 test.describe('markdown fence: a large fence (#1606)', () => {
   test('twoThousandLines_editedAtTheEnd_andLeftByArrow_savesTheEdit', async ({
@@ -484,7 +544,8 @@ test.describe('markdown fence: a large fence (#1606)', () => {
 
   test('upFromTheLineBelow_entersTheLargeFenceOnItsLastLine', async ({ app, page, scratch }) => {
     // Found here: Up from the paragraph below a 2,000-line fence moves the document's selection into
-    // the fence, but its editor never takes the keyboard (not within 20 seconds), so the caret is
+    // the fence, but its editor never takes the keyboard (not within 20 seconds, when first found),
+    // so the caret is
     // left in the fence's placeholder and typing goes nowhere. Up into a short fence works.
     test.fail();
     const { editor } = await openMarkdownFile(
@@ -512,7 +573,7 @@ test.describe('markdown fence: a large fence (#1606)', () => {
 test.describe('markdown fence: height as it is entered (#1606)', () => {
   test('shortFence_keepsItsHeight_whenEnteredAndLeft', async ({ app, page, scratch }) => {
     const { editor } = await openFenceFile(app, page, scratch, SHORT);
-    const idle: number = await fenceHeight(editor, 0);
+    const idle: number = await settledFenceHeight(editor);
 
     await enterFence(page, editor, 0);
     await expectFenceHeight(editor, idle);
@@ -526,11 +587,11 @@ test.describe('markdown fence: height as it is entered (#1606)', () => {
     // fence makes it taller.
     test.fail();
     const { editor } = await openFenceFile(app, page, scratch, WRAPPED);
-    const idle: number = await fenceHeight(editor, 0);
+    const idle: number = await settledFenceHeight(editor);
 
     await enterFence(page, editor, 0);
 
-    await expectFenceHeight(editor, idle);
+    await expectFenceHeight(editor, idle, PINNED_TIMEOUT_MS);
   });
 
   test('largeFence_keepsItsHeight_whenEntered', async ({ app, page, scratch }) => {
@@ -542,7 +603,7 @@ test.describe('markdown fence: height as it is entered (#1606)', () => {
       LARGE,
       'After the big fence.',
     );
-    const idle: number = await fenceHeight(editor, 0);
+    const idle: number = await settledFenceHeight(editor);
 
     await enterFence(page, editor, 0);
 
