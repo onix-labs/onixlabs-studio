@@ -2,6 +2,7 @@ import { Crepe } from '@milkdown/crepe';
 import type { Ctx } from '@milkdown/ctx';
 import type { MilkdownPlugin } from '@milkdown/ctx';
 import { editorViewOptionsCtx } from '@milkdown/kit/core';
+import { blockConfig } from '@milkdown/kit/plugin/block';
 import { historyProviderConfig } from '@milkdown/kit/plugin/history';
 import type { EditorState } from '@milkdown/kit/prose/state';
 import type { EditorView } from '@milkdown/kit/prose/view';
@@ -11,7 +12,7 @@ import type {
   MarkdownOpenLinks,
   MarkdownRichPaste,
 } from '@shared/angular/services/settings/settings-registry';
-import { createBlockReorderPlugin } from './block-reorder-plugin';
+import { blockHandleReaches, createBlockReorderPlugin } from './block-reorder-plugin';
 import type { ReorderDeclined } from './block-reorder-plugin';
 import { createCaretPlugin } from './caret-plugin';
 import { collapsePlugin } from './collapse-plugin';
@@ -282,6 +283,9 @@ export function createStudioCrepe(options: StudioCrepeOptions): Crepe {
   });
 
   crepe.editor.config((ctx: Ctx): void => {
+    // In place of Crepe's choice, set as it loaded its features: a block inside a quote gets a handle
+    // of its own, so a quote's blocks reorder the way a list's items do (#1605).
+    ctx.set(blockConfig.key, { filterNodes: blockHandleReaches });
     ctx.update(historyProviderConfig.key, (previous: object): object => ({
       ...previous,
       depth: behaviour.undoHistory,
