@@ -35,6 +35,8 @@ extraResources:
 # .node binary, and ripgrep spawns a bundled executable. The app ships no agent SDK: Claude and Codex
 # run from their plugins, which install their own SDKs and binaries.
 asarUnpack:
+  # The request-script worker (#1669) is started from a file, which can't be inside the asar.
+  - dist-electron/electron/api-script-worker.js
   - node_modules/node-pty/**
   - node_modules/@vscode/ripgrep/**
   - node_modules/@vscode/ripgrep-*/**

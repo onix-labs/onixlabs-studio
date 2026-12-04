@@ -1,0 +1,95 @@
+<div class="tests" data-testid="assertions">
+  @if (assertions().length === 0) {
+    <p class="tests__hint">{{ text.none }}</p>
+  } @else {
+    <div class="tests__grid" role="table" [attr.aria-label]="text.subject">
+      <div class="tests__row tests__row--header" role="row">
+        <span class="tests__cell" aria-hidden="true"></span>
+        <span class="tests__cell tests__cell--heading" role="columnheader">{{ text.subject }}</span>
+        <span class="tests__cell tests__cell--heading" role="columnheader">{{
+          text.operator
+        }}</span>
+        <span class="tests__cell tests__cell--heading" role="columnheader">{{ text.value }}</span>
+        <span class="tests__cell" aria-hidden="true"></span>
+        <span class="tests__cell" aria-hidden="true"></span>
+      </div>
+      @for (assertion of assertions(); track assertion.id) {
+        @let result = resultsById().get(assertion.id);
+        <div class="tests__row" role="row" data-testid="assertion">
+          <span class="tests__cell tests__cell--tick" role="cell">
+            <app-checkbox
+              [checked]="assertion.enabled"
+              (checkedChange)="edit(assertion.id, { enabled: $event })"
+            />
+          </span>
+          <span class="tests__cell" role="cell">
+            <app-text-field
+              variant="none"
+              data-testid="assertion-subject"
+              [value]="assertion.subject"
+              [completer]="subjects"
+              [ariaLabel]="text.subject"
+              (valueChange)="edit(assertion.id, { subject: $event })"
+            />
+          </span>
+          <span class="tests__cell" role="cell">
+            <app-dropdown
+              data-testid="assertion-operator"
+              [options]="operators"
+              [value]="assertion.operator"
+              [fullWidth]="true"
+              [ariaLabel]="text.operator"
+              (valueChange)="setOperator(assertion.id, $event)"
+            />
+          </span>
+          <span class="tests__cell" role="cell">
+            @if (takesValue(assertion.operator)) {
+              <app-text-field
+                variant="none"
+                data-testid="assertion-value"
+                [value]="assertion.value"
+                [completer]="completer()"
+                [ariaLabel]="text.value"
+                (valueChange)="edit(assertion.id, { value: $event })"
+              />
+            }
+          </span>
+          <span class="tests__cell tests__cell--result" role="cell">
+            @if (result) {
+              <span
+                class="tests__result"
+                data-testid="assertion-result"
+                [attr.data-passed]="result.passed"
+                [title]="resultTitle(result)"
+              >
+                <app-icon [icon]="result.passed ? Icon.TEST_PASSED : Icon.TEST_FAILED" />
+                <span class="tests__result-text">{{
+                  result.passed ? text.passed : text.failed
+                }}</span>
+              </span>
+            }
+          </span>
+          <span class="tests__cell tests__cell--gutter" role="cell">
+            <app-button
+              variant="none"
+              size="small"
+              [icon]="Icon.CLOSE"
+              [ariaLabel]="text.remove + ' ' + assertion.subject"
+              [tooltip]="text.remove"
+              (click)="remove(assertion.id)"
+            />
+          </span>
+        </div>
+      }
+    </div>
+  }
+  <div class="tests__actions">
+    <app-button
+      size="small"
+      data-testid="add-assertion"
+      [icon]="Icon.PLUS"
+      [label]="text.add"
+      (click)="add()"
+    />
+  </div>
+</div>

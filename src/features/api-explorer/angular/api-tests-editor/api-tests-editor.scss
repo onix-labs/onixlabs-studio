@@ -1,0 +1,116 @@
+// A request's assertions, drawn as the same framed grid as the property grid beside it, with a
+// column for the operator and one for the latest result.
+
+:host {
+  display: block;
+  min-inline-size: 0;
+}
+
+.tests {
+  --tests-line: var(--dock-border-color);
+
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.tests__hint {
+  margin: 0;
+  color: var(--form-muted-foreground-color);
+}
+
+.tests__grid {
+  display: flex;
+  flex-direction: column;
+  min-inline-size: 0;
+  border: 0.0625rem solid var(--tests-line);
+  border-radius: calc(0.4rem * var(--border-radius-multiplier));
+  corner-shape: var(--app-corner-shape, squircle);
+  overflow: hidden;
+}
+
+.tests__row {
+  display: grid;
+  grid-template-columns: 1.5rem 1.2fr 0.9fr 1fr 4.5rem 1.5rem;
+  align-items: stretch;
+  min-block-size: 1.5rem;
+  min-inline-size: 0;
+  border-block-end: 0.0625rem solid var(--tests-line);
+
+  &:last-child {
+    border-block-end: none;
+  }
+
+  &:hover:not(.tests__row--header) {
+    background: var(--accent-surface-background-color);
+  }
+}
+
+.tests__row--header {
+  background: var(--form-control-background-color);
+}
+
+.tests__cell {
+  display: flex;
+  align-items: center;
+  min-inline-size: 0;
+  border-inline-end: 0.0625rem solid var(--tests-line);
+
+  &:last-child {
+    border-inline-end: none;
+  }
+}
+
+.tests__cell--heading {
+  padding-inline: 0.45rem;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  color: var(--form-muted-foreground-color);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tests__cell--tick,
+.tests__cell--gutter {
+  justify-content: center;
+}
+
+// Quiet until its row is hovered, as the property grid's is.
+.tests__cell--gutter {
+  opacity: 0;
+  transition: var(--hover-transition);
+}
+
+.tests__row:hover .tests__cell--gutter,
+.tests__cell--gutter:focus-within {
+  opacity: 1;
+}
+
+.tests__cell--result {
+  padding-inline: 0.35rem;
+}
+
+.tests__result {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  font-size: 0.75rem;
+  color: var(--success-color);
+
+  &[data-passed='false'] {
+    color: var(--error-color);
+  }
+}
+
+.tests__result-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tests__actions {
+  display: flex;
+}

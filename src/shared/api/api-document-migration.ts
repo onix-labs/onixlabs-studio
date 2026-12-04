@@ -15,6 +15,7 @@ import {
   MIN_REDIRECT_LIMIT,
 } from './api-client-types';
 import { sanitizeCollectionProxy } from './api-proxy';
+import { ApiAssertion, sanitizeAssertions, sanitizeScript } from './api-scripts';
 import { sanitizeCollectionTls } from './api-tls';
 
 /**
@@ -196,16 +197,27 @@ function migrateMethod(request: ApiRequest): HttpMethod {
 }
 
 /**
- * Reads a request, dropping a certificate check, redirect limit, HTTP/2 switch or variable list that
- * is not one, a method that is not one, and a GraphQL operation or saved messages that are
- * malformed. A kind is kept whenever it is text, even one this build doesn't know, so a request
- * from a newer build survives being opened and saved here.
+ * Reads a request, dropping a certificate check, redirect limit, HTTP/2 switch, variable list,
+ * assertion list or script that is not one, a method that is not one, and a GraphQL operation or
+ * saved messages that are malformed. A kind is kept whenever it is text, even one this build doesn't
+ * know, so a request from a newer build survives being opened and saved here.
  * @param request The request as read.
  * @returns Returns the request.
  */
 function migrateRequest(request: ApiRequest): ApiRequest {
-  const { verifyTls, maxRedirects, allowHttp2, variables, kind, graphql, messages, ...rest } =
-    request;
+  const {
+    verifyTls,
+    maxRedirects,
+    allowHttp2,
+    variables,
+    kind,
+    graphql,
+    messages,
+    assertions,
+    preRequestScript,
+    postResponseScript,
+    ...rest
+  } = request;
   const limit: boolean =
     typeof maxRedirects === 'number' &&
     Number.isInteger(maxRedirects) &&
@@ -224,6 +236,30 @@ function migrateRequest(request: ApiRequest): ApiRequest {
     ...(limit ? { maxRedirects } : {}),
     ...(typeof allowHttp2 === 'boolean' ? { allowHttp2 } : {}),
     ...optionalFields('variables', variables),
+    ...optionalTests({ assertions, preRequestScript, postResponseScript }),
+  };
+}
+
+/**
+ * Keeps a request's assertions and scripts when they are what they claim to be (#1669).
+ * @param tests The assertions and scripts as read.
+ * @returns Returns an object holding the ones kept.
+ */
+function optionalTests(tests: {
+  readonly assertions: unknown;
+  readonly preRequestScript: unknown;
+  readonly postResponseScript: unknown;
+}): Pick<ApiRequest, 'assertions' | 'preRequestScript' | 'postResponseScript'> {
+  const assertions: readonly ApiAssertion[] | undefined = sanitizeAssertions(
+    tests.assertions,
+    (): string => crypto.randomUUID(),
+  );
+  const pre: string | undefined = sanitizeScript(tests.preRequestScript);
+  const post: string | undefined = sanitizeScript(tests.postResponseScript);
+  return {
+    ...(assertions === undefined || assertions.length === 0 ? {} : { assertions }),
+    ...(pre === undefined || pre === '' ? {} : { preRequestScript: pre }),
+    ...(post === undefined || post === '' ? {} : { postResponseScript: post }),
   };
 }
 
@@ -234,7 +270,8 @@ function migrateRequest(request: ApiRequest): ApiRequest {
  * proxy, and a request's certificate check, redirect limit and HTTP/2 switch. The variable scopes of
  * #1667 are optional fields too, cleaned here because a file can come from anyone. So are a
  * request's kind, its GraphQL operation and its saved messages (#1673), which need no version of
- * their own: an older build reads such a request as plain HTTP and keeps them. A document newer
+ * their own: an older build reads such a request as plain HTTP and keeps them, and its assertions
+ * and scripts (#1669). A document newer
  * than this build is not passed here; the caller leaves it to the text editor, which is what an
  * older build does with a version 2 file.
  * @param document A document of this build's version or older, its shape already checked.
