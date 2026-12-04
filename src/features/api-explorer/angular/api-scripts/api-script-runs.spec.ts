@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ApiRequest } from '@shared/api/api-client-types';
-import { ApiScriptOutcome, ApiTestReport } from '@shared/api/api-scripts';
+import { ApiAssertion, ApiScriptOutcome, ApiTestReport } from '@shared/api/api-scripts';
 import { ApiVariableSources } from '@shared/api/api-variables';
 import {
   applyEdits,
@@ -77,7 +77,7 @@ describe('api script runs', () => {
   });
 
   it('substitutedAssertions_fillVariables_andDropDisabledRows', () => {
-    const substituted = substitutedAssertions(
+    const substituted: readonly ApiAssertion[] = substitutedAssertions(
       [
         { id: 'a', subject: 'res.body.url', operator: 'eq', value: '{{base}}/x', enabled: true },
         { id: 'b', subject: 'res.status', operator: 'eq', value: '{{secret}}', enabled: true },
@@ -86,7 +86,7 @@ describe('api script runs', () => {
       documentSources(SOURCES),
     );
 
-    expect(substituted.map((assertion) => assertion.value)).toEqual([
+    expect(substituted.map((assertion: ApiAssertion): string => assertion.value)).toEqual([
       'https://dev.test/x',
       '{{secret}}',
     ]);

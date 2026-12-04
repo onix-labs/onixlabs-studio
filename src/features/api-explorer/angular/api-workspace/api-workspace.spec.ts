@@ -2229,7 +2229,7 @@ describe('ApiWorkspace', () => {
       const outcome: HttpOutcome | null = await workspace.send(failing.id);
 
       expect(http.sent).toEqual([]);
-      expect(outcome).toMatchObject({ kind: 'failure', message: expect.stringContaining('boom') });
+      expect(outcome?.kind === 'failure' ? outcome.message : '').toContain('boom');
       expect(workspace.testReport(failing.id)?.errors).toEqual({ pre: 'Error: boom (line 1)' });
     });
 
@@ -2315,10 +2315,7 @@ describe('ApiWorkspace', () => {
 
       const outcome: HttpOutcome | null = await workspace.send(agents.id, 'agent');
 
-      expect(outcome).toMatchObject({
-        kind: 'failure',
-        message: expect.stringContaining('allowed'),
-      });
+      expect(outcome?.kind === 'failure' ? outcome.message : '').toContain("hasn't allowed");
       expect(http.sent).toEqual([]);
       expect(asked).toEqual([]);
     });

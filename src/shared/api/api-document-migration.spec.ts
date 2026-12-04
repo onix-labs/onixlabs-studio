@@ -312,9 +312,9 @@ describe('migrateApiDocument', () => {
         }),
       );
 
-      expect(after.requests[0].assertions).toEqual([
+      expect(after.requests[0].assertions?.[0].id).not.toBe('');
+      expect(after.requests[0].assertions).toMatchObject([
         {
-          id: expect.any(String),
           subject: 'res.body.id',
           operator: 'isDefined',
           value: '',
