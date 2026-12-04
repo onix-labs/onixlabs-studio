@@ -54,12 +54,18 @@ export interface ApiExplorerCommandHandler {
   newCollection(): void;
 
   /**
+   * Names and adds a folder inside a collection.
+   */
+  newFolder(): void;
+
+  /**
    * Names and adds an environment.
    */
   newEnvironment(): void;
 
   /**
-   * Cycles to the next environment, so the user can switch target without leaving the ribbon.
+   * Activates the next environment, so the user can switch where requests go from the keyboard or the
+   * API menu without reaching for the tree.
    */
   cycleEnvironment(): void;
 }
@@ -156,6 +162,13 @@ export class ApiExplorerCommands {
    */
   public newCollection(): void {
     this.handler()?.newCollection();
+  }
+
+  /**
+   * Names and adds a folder.
+   */
+  public newFolder(): void {
+    this.handler()?.newFolder();
   }
 
   /**

@@ -235,6 +235,7 @@ describe('createApiTransport against a local fixture', () => {
     expect(answer.status).toBe(200);
     expect(new TextDecoder().decode(answer.body)).toBe('hello');
     expect(answer.sizeBytes).toBe(5);
+    expect(answer.wireBytes).toBe(5);
     expect(answer.headers['set-cookie']).toBe('a=1, b=2');
     expect(answer.redirected).toBe(false);
     expect(answer.unverified).toBe(false);
@@ -280,6 +281,20 @@ describe('createApiTransport against a local fixture', () => {
     expect(new TextDecoder().decode((await send()).body)).toBe('compressed');
   });
 
+  it('aCompressedBody_isSizedDecoded_withItsSizeOnTheWireBeside', async () => {
+    const text: string = 'squeeze '.repeat(100);
+    const packed: Buffer = gzipSync(text);
+    handler = (_request: IncomingMessage, response: ServerResponse): void => {
+      response.setHeader('content-encoding', 'gzip');
+      response.setHeader('content-length', String(packed.byteLength));
+      response.end(packed);
+    };
+
+    const answer: TransportResponse = await send();
+
+    expect([answer.sizeBytes, answer.wireBytes]).toEqual([text.length, packed.byteLength]);
+  });
+
   it('aBodyThatIsNotWhatItClaims_rejects', async () => {
     handler = (_request: IncomingMessage, response: ServerResponse): void => {
       response.setHeader('content-encoding', 'gzip');
@@ -321,6 +336,19 @@ describe('createApiTransport against a local fixture', () => {
 
     expect(answer.body).toHaveLength(100);
     expect(answer.truncated).toBe(true);
+  });
+
+  it('aBodyCutAtTheLimit_givesNoSizeOnTheWire_sinceOnlyPartOfItWasRead (#1664)', async () => {
+    const packed: Buffer = gzipSync('x'.repeat(5000));
+    handler = (_request: IncomingMessage, response: ServerResponse): void => {
+      response.setHeader('content-encoding', 'gzip');
+      response.setHeader('content-length', String(packed.byteLength));
+      response.end(packed);
+    };
+
+    const answer: TransportResponse = await send({ maxBodyBytes: 100 });
+
+    expect([answer.truncated, answer.sizeBytes, answer.wireBytes]).toEqual([true, 100, undefined]);
   });
 
   it('aBodyOfExactlyTheLimit_isNotCut', async () => {

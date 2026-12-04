@@ -14,6 +14,21 @@
   color: var(--dock-tab-foreground-color);
 }
 
+// A row's content: the drag handle and drop target, as wide as the row so a drop lands anywhere on it.
+.api-explorer__row {
+  display: flex;
+  align-items: center;
+  gap: inherit;
+  flex: 1 1 auto;
+  align-self: stretch;
+  min-inline-size: 0;
+  border-radius: calc(0.3rem * var(--border-radius-multiplier));
+
+  &--drop {
+    box-shadow: inset 0 0 0 0.0625rem var(--accent-color);
+  }
+}
+
 // The method badge on a request row. Colour carries the method at a glance, which is the one piece of
 // information a person scanning a collection actually reads.
 .api-explorer__method {

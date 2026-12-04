@@ -18,6 +18,7 @@ function answer(values: Partial<TransportResponse> = {}): TransportResponse {
     headers: {},
     body: new Uint8Array(),
     sizeBytes: 0,
+    wireBytes: 0,
     truncated: false,
     finalUrl: 'https://api.test/thing',
     redirected: false,
@@ -213,6 +214,7 @@ describe('ApiClientContribution', () => {
           headers: { 'content-type': 'application/json' },
           body: new TextEncoder().encode(text),
           sizeBytes: text.length,
+          wireBytes: 7,
         }),
       );
 
@@ -224,6 +226,7 @@ describe('ApiClientContribution', () => {
       expect(outcome.headers['content-type']).toBe('application/json');
       expect(outcome.body).toBe(text);
       expect(outcome.sizeBytes).toBe(text.length);
+      expect(outcome.wireBytes).toBe(7);
     }
   });
 

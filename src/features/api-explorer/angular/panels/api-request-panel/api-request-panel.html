@@ -292,10 +292,33 @@
               <span class="request__status" [attr.data-tone]="statusTone(response.status)">
                 {{ response.status }} {{ response.statusText }}
               </span>
-              <span class="request__metric">
+              <span
+                class="request__metric"
+                data-testid="response-total"
+                [title]="metricText.totalTitle"
+              >
                 {{ response.timings.totalMs | number: '1.0-0' }} ms
               </span>
-              <span class="request__metric">{{ formatSize(response.sizeBytes) }}</span>
+              <span
+                class="request__metric"
+                data-testid="response-first-byte"
+                [title]="metricText.firstByteTitle"
+                >{{ firstByteText(response) }}</span
+              >
+              <span
+                class="request__metric"
+                data-testid="response-size"
+                [title]="metricText.sizeTitle"
+                >{{ formatSize(response.sizeBytes) }}</span
+              >
+              @if (wireSizeText(response); as wire) {
+                <span
+                  class="request__metric"
+                  data-testid="response-wire-size"
+                  [title]="metricText.wireTitle"
+                  >{{ wire }}</span
+                >
+              }
               @if (response.protocol) {
                 <span
                   class="request__metric"

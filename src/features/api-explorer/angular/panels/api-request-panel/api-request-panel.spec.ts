@@ -30,6 +30,8 @@ interface PanelHandlers {
   setAuthKind(kind: string): void;
   updateAuth(changes: Record<string, string>): void;
   formatSize(bytes: number): string;
+  firstByteText(response: HttpResponse): string;
+  wireSizeText(response: HttpResponse): string | null;
   prettyBody(response: HttpResponse): string;
   setTimeoutChoice(value: string): void;
   setRedirectChoice(value: string): void;
@@ -304,6 +306,50 @@ describe('ApiRequestPanel', () => {
       expect(panel.formatSize(1023)).toBe('1023 B');
       expect(panel.formatSize(1536)).toBe('1.5 KB');
       expect(panel.formatSize(5 * 1024 * 1024)).toBe('5.0 MB');
+    });
+
+    it('wireSizeText_ofACompressedBody_givesTheSizeOnTheWireBesideTheDecodedOne (#1664)', () => {
+      const response: HttpResponse = {
+        ...jsonResponse('x'.repeat(2048)),
+        sizeBytes: 2048,
+        wireBytes: 340,
+      };
+
+      expect([panel.formatSize(response.sizeBytes), panel.wireSizeText(response)]).toEqual([
+        '2.0 KB',
+        '340 B on the wire',
+      ]);
+    });
+
+    it('wireSizeText_ofABodyThatWasNotCompressed_saysNothingMore', () => {
+      const plain: HttpResponse = {
+        ...jsonResponse('{}'),
+        sizeBytes: 2,
+        wireBytes: 2,
+      };
+      const kept: HttpResponse = { ...jsonResponse('{}'), sizeBytes: 2 };
+
+      expect([panel.wireSizeText(plain), panel.wireSizeText(kept)]).toEqual([null, null]);
+    });
+
+    it('wireSizeText_ofABodyCutAtTheLimit_saysNothing_sinceOnlyPartOfItCame', () => {
+      const cut: HttpResponse = {
+        ...jsonResponse('x'),
+        sizeBytes: 100,
+        wireBytes: 5000,
+        truncated: true,
+      };
+
+      expect(panel.wireSizeText(cut)).toBeNull();
+    });
+
+    it('firstByteText_roundsTheTimeToFirstByte (#1664)', () => {
+      const response: HttpResponse = {
+        ...jsonResponse('{}'),
+        timings: { firstByteMs: 11.6, totalMs: 40 },
+      };
+
+      expect(panel.firstByteText(response)).toBe('12 ms to first byte');
     });
 
     it('statusTone_groupsByClass', () => {

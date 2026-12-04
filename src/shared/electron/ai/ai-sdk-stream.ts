@@ -972,7 +972,8 @@ export async function createApiTools(context: AgentRunContext): Promise<ToolSet>
   const { z } = await import('zod');
   const readTools: ToolSet = {
     [LIST_API_REQUESTS]: tool({
-      description: "List the API Explorer's collections, saved requests and environments.",
+      description:
+        "List the API Explorer's collections, the folders inside them, saved requests and environments.",
       inputSchema: z.object({}),
       execute: (): Promise<string> => listApiRequests(context),
     }),

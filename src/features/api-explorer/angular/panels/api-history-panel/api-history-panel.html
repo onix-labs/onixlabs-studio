@@ -27,16 +27,39 @@
   <ul class="history__list">
     @for (entry of entries(); track entry.id) {
       <li class="history__row">
-        <button type="button" class="history__button" (click)="reopen(entry)">
-          <span class="history__result" [attr.data-tone]="tone(entry)">{{ result(entry) }}</span>
-          <span class="history__method">{{ entry.method }}</span>
-          <span class="history__name">{{ entry.name }}</span>
-          @if (protocol(entry); as protocol) {
-            <span class="history__meta" data-testid="history-protocol">{{ protocol }}</span>
-          }
-          <span class="history__meta">{{ duration(entry) }} ms</span>
-          <span class="history__meta">{{ entry.at | date: 'HH:mm:ss' }}</span>
-        </button>
+        <!-- The row reopens the saved request as it is now; the button beside it opens what was
+             actually sent, which is the one to reach for when the request has changed since. The row
+             is a structural list row, as a tree's is, not a control: it reads the shared tokens and
+             takes the keys a button would. -->
+        <div class="history__head">
+          <div
+            class="history__button"
+            role="button"
+            tabindex="0"
+            (click)="reopen(entry)"
+            (keydown.enter)="reopen(entry)"
+            (keydown.space)="$event.preventDefault(); reopen(entry)"
+          >
+            <span class="history__result" [attr.data-tone]="tone(entry)">{{ result(entry) }}</span>
+            <span class="history__method">{{ entry.method }}</span>
+            <span class="history__name">{{ entry.name }}</span>
+            @if (protocol(entry); as protocol) {
+              <span class="history__meta" data-testid="history-protocol">{{ protocol }}</span>
+            }
+            <span class="history__meta">{{ duration(entry) }} ms</span>
+            <span class="history__meta">{{ entry.at | date: 'HH:mm:ss' }}</span>
+          </div>
+          <app-button
+            class="history__as-sent"
+            variant="none"
+            size="small"
+            [icon]="Icon.API_REQUEST"
+            [ariaLabel]="text.openAsSent"
+            [tooltip]="entry.sent === undefined ? text.openAsSentKept : text.openAsSentTitle"
+            data-testid="history-open-as-sent"
+            (click)="openAsSent(entry)"
+          />
+        </div>
         <p class="history__url" [title]="entry.url">{{ entry.url }}</p>
       </li>
     }

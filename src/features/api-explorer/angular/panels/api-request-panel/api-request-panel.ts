@@ -105,11 +105,11 @@ let panelSequence: number = 0;
  * is to a workspace: the dock panel's id *is* the request's id, so the well tabs, splits, floats and
  * pops these out with no knowledge that they are HTTP calls.
  *
- * Every edit writes straight through to the {@link ApiWorkspace}, which persists. There is no separate
- * dirty state and no Save: a request is a small piece of data the user is iterating on, and losing an
- * unsaved URL because a tab was closed is the kind of papercut this view exists to avoid. Sending is
- * likewise routed through the workspace, so the History panel and the status strip see every send
- * without this panel telling them about it.
+ * Every edit writes straight through to the {@link ApiWorkspace}, which is the tab's document: the edit
+ * marks the whole document dirty, and Save writes it to its `*.api.json` file. A request has no dirty
+ * state or Save of its own, so closing its tab loses nothing — the edit is already in the document,
+ * waiting with the rest of it to be saved. Sending is likewise routed through the workspace, so the
+ * History panel and the status strip see every send without this panel telling them about it.
  *
  * The problems Monaco marks in the raw body — a JSON syntax error, an XML tag mismatch — are published
  * to the view's diagnostics as this panel's own provider, so the well's status strip counts them the
@@ -320,6 +320,19 @@ export class ApiRequestPanel {
     http2: $localize`:Label of a request's setting that says whether it may use HTTP/2:HTTP/2`,
     http2Description: $localize`:Description of a request's HTTP/2 setting:Whether this request uses HTTP/2 when an HTTPS server offers it.`,
     protocolTitle: $localize`:Tooltip on the protocol shown in a response's summary, such as HTTP/2:The protocol the response came by`,
+  };
+
+  /**
+   * Gets the tooltips of the response summary's timings and sizes, marked here because a binding
+   * can't be.
+   */
+  protected readonly metricText: Readonly<
+    Record<'totalTitle' | 'firstByteTitle' | 'sizeTitle' | 'wireTitle', string>
+  > = {
+    totalTitle: $localize`:Tooltip on a response's total time:From sending the request to the whole body arriving`,
+    firstByteTitle: $localize`:Tooltip on a response's time to first byte:From sending the request to the status and headers arriving`,
+    sizeTitle: $localize`:Tooltip on a response body's size:The body's size once decompressed, as shown below`,
+    wireTitle: $localize`:Tooltip on a response body's size on the wire:The body's size as it came over the network, compressed`,
   };
 
   /**
@@ -619,6 +632,32 @@ export class ApiRequestPanel {
       return `${(bytes / 1024).toFixed(1)} KB`;
     }
     return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
+  /**
+   * Words the time the response's head took to arrive, for the summary beside the total.
+   * @param response The response.
+   * @returns Returns the text, such as `12 ms to first byte`.
+   */
+  protected firstByteText(response: HttpResponse): string {
+    const ms: number = Math.round(response.timings.firstByteMs);
+    return $localize`:Response summary, milliseconds until the response's status and headers arrived:${ms}:ms: ms to first byte`;
+  }
+
+  /**
+   * Words the size the response's body came over the wire at, for the summary beside its decoded size.
+   * @param response The response.
+   * @returns Returns the text, such as `340 B on the wire`, or null when the body wasn't compressed,
+   * was cut at the size limit (only part of it came), or is from history kept before the size on the
+   * wire was recorded — when there is nothing true to add.
+   */
+  protected wireSizeText(response: HttpResponse): string | null {
+    const wire: number | undefined = response.wireBytes;
+    if (wire === undefined || wire === response.sizeBytes || response.truncated === true) {
+      return null;
+    }
+    const size: string = this.formatSize(wire);
+    return $localize`:Response summary, the size the body came over the network at, before it was decompressed:${size}:size: on the wire`;
   }
 
   /**
