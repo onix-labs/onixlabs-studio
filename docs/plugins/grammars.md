@@ -115,10 +115,11 @@ What Studio checks, refusing the grammar and logging every reason at once when a
   A repetition that ends the pattern and needs at most one round is allowed, because Monarch keeps the
   first match and nothing after it can fail. This is a lint that blocks known shapes, **not a
   guarantee**: a pattern it passes can still be slow on some line. Real isolation, tokenizing in a
-  worker, is later work. The lint is strict enough to refuse core's own SCSS grammar (inherited from
-  Monaco's CSS family), whose identifier backtracks exponentially on a line of `\aaaaaa` escapes; that
-  grammar gets fixed when it moves to a plugin. Studio can't lower Monaco's tokenization line limit for plugin languages alone
-  (Monaco only offers it for every language at once), so that limit stays at Monaco's 20,000 characters.
+  worker, is later work. The lint refuses the identifier pattern Monaco's CSS, SCSS and Less grammars
+  share, which backtracks exponentially on a line of `\aaaaaa` escapes; Studio replaces those three
+  grammars with copies whose identifier can't, and which pass the lint. Studio can't lower Monaco's
+  tokenization line limit for plugin languages alone (Monaco only offers it for every language at
+  once), so that limit stays at Monaco's 20,000 characters.
 
 - **Bounded sizes**: at most 256 states, 8,192 rules counted with every `include` expanded (an include
   copies the included state's rules), 16,384 characters in a pattern once its references are filled in,
