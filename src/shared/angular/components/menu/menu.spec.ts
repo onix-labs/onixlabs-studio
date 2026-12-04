@@ -166,6 +166,18 @@ describe('Menu', () => {
       ).toEqual(['Ctrl+Backspace', 'F2', 'Copy key']);
     });
 
+    it('render_theReturnKey_isDrawnAsAnIcon_notTheEmojiCharacter', () => {
+      // macOS renders ↩ as a colour emoji, so the hint draws the key as an icon in its place.
+      host.items = [{ id: 'open', label: 'Open', shortcut: '⌘↩' }];
+      fixture.detectChanges();
+      open();
+
+      const hint: Element | null = document.querySelector('.app-menu-panel__item-shortcut');
+      expect(hint?.textContent.trim()).toBe('⌘');
+      expect(hint?.querySelector('.ph-key-return')).not.toBeNull();
+      expect(hint?.lastElementChild?.tagName).toBe('APP-ICON');
+    });
+
     it('render_aRowWithChildren_opensThemAsANestedPanel', () => {
       host.items = [
         { id: 'options', label: 'Options', children: [{ id: 'nested', label: 'Nested' }] },
