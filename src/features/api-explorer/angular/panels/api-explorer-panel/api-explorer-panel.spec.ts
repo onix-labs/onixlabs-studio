@@ -11,10 +11,16 @@ import {
   HttpOutcome,
   ResolvedHttpRequest,
 } from '@shared/api/api-client-types';
+import { DockReveal } from '@shared/angular/services/dock-layout/dock-reveal';
+import { ApiEnvironmentEditor } from '../../api-environment-editor/api-environment-editor';
 import { ApiHttp } from '../../api-http/api-http';
 import { ApiPrompts } from '../../api-prompts/api-prompts';
 import { ApiWorkspace } from '../../api-workspace/api-workspace';
+import { ApiTreeState } from '../../api-tree-state/api-tree-state';
+import { Notifications } from '@shared/angular/services/notifications/notifications';
+import { ApiImports } from '../../api-imports/api-imports';
 import { ApiExplorerPanel } from './api-explorer-panel';
+import type { ApiDotenv } from '@shared/api/api-dotenv';
 
 /**
  * A stand-in engine, so the panel's tests never reach a socket.
@@ -45,6 +51,13 @@ class FakeHttp {
   public cancel(): void {
     // Intentionally empty.
   }
+  /**
+   * Finds no .env file: there is none beside a test's document.
+   * @returns Returns that there is none.
+   */
+  public dotenv(): Promise<ApiDotenv> {
+    return Promise.resolve({ found: false, entries: {} });
+  }
 
   /**
    * Never called; present so the fake satisfies the client's shape.
@@ -60,6 +73,7 @@ describe('ApiExplorerPanel', () => {
   let component: ApiExplorerPanel;
   let fixture: ComponentFixture<ApiExplorerPanel>;
   let workspace: ApiWorkspace;
+  let revealed: string[];
 
   /**
    * Reads the panel's protected members, which are what the template binds to.
@@ -71,6 +85,7 @@ describe('ApiExplorerPanel', () => {
     expandAll(): void;
     collapseAll(): void;
     onMoreAction(id: string): void;
+    onRowClick(row: TreeRow): void;
   }
 
   /**
@@ -93,9 +108,17 @@ describe('ApiExplorerPanel', () => {
 
   beforeEach(async () => {
     globalThis.localStorage?.clear();
+    revealed = [];
     await TestBed.configureTestingModule({
       imports: [ApiExplorerPanel],
-      providers: [ApiWorkspace, ApiPrompts, { provide: ApiHttp, useClass: FakeHttp }],
+      providers: [
+        ApiWorkspace,
+        ApiPrompts,
+        ApiEnvironmentEditor,
+        ApiImports,
+        { provide: ApiHttp, useClass: FakeHttp },
+        { provide: DockReveal, useValue: { open: (id: string): number => revealed.push(id) } },
+      ],
     }).compileComponents();
 
     fixture = TestBed.createComponent(ApiExplorerPanel);
@@ -123,12 +146,41 @@ describe('ApiExplorerPanel', () => {
     expect(element.querySelectorAll('app-explorer-toolbar app-button')).toHaveLength(3);
   });
 
-  it('moreItems_offersTheThreeAddCommands', () => {
+  it('moreItems_offersTheFourAddCommands_importFromFile_andForgettingSecrets', () => {
     expect(
       panel()
         .moreItems()
+        .filter((item: MenuItem): boolean => item.separator !== true)
         .map((item: MenuItem): string => item.label),
-    ).toEqual(['New Collection', 'New Environment', 'New Request']);
+    ).toEqual([
+      'New Collection',
+      'New Folder',
+      'New Environment',
+      'New Request',
+      'Import from File…',
+      "Forget This Document's Secrets…",
+    ]);
+  });
+
+  it('onMoreAction_forgetSecrets_asksTheWorkspaceToForgetThem (#1665)', () => {
+    const forget: ReturnType<typeof vi.spyOn> = vi
+      .spyOn(TestBed.inject(ApiWorkspace), 'forgetSecrets')
+      .mockResolvedValue(0);
+
+    panel().onMoreAction('forget-secrets');
+
+    expect(forget).toHaveBeenCalledOnce();
+  });
+
+  it('onMoreAction_importFile_startsAnImport', () => {
+    const imports: ApiImports = TestBed.inject(ApiImports);
+    const started: ReturnType<typeof vi.spyOn> = vi
+      .spyOn(imports, 'importFile')
+      .mockResolvedValue(null);
+
+    panel().onMoreAction('import-file');
+
+    expect(started).toHaveBeenCalledOnce();
   });
 
   it('moreItems_whenThereIsNoCollection_disablesNewRequestRatherThanHidingIt', () => {
@@ -266,17 +318,38 @@ describe('ApiExplorerPanel', () => {
       expect(component.contextMenuFor(rowFor('Environments'))).toEqual([]);
     });
 
-    it('contextMenuFor_aCollection_offersNewRequestRenameTlsProxyAndDelete', () => {
+    it('contextMenuFor_aCollection_offersNewRequestNewFolderImportRenameScopeTlsProxyExportsAndDelete', () => {
       const collection: ApiFolder = workspace.addCollection('Orders');
       fixture.detectChanges();
 
       expect(itemIds(rowFor(collection.name))).toEqual([
         'new-request',
+        'new-folder',
+        'api-code.import-curl',
         'rename',
+        'scope',
         'tls',
         'proxy',
+        'export-openapi',
+        'export-postman',
         'delete',
       ]);
+    });
+
+    it.each<[string, string]>([
+      ['export-openapi', 'openapi'],
+      ['export-postman', 'postman'],
+    ])('onContextAction_%s_exportsTheCollection', (itemId: string, format: string) => {
+      const collection: ApiFolder = workspace.addCollection('Orders');
+      fixture.detectChanges();
+      const imports: ApiImports = TestBed.inject(ApiImports);
+      const exported: ReturnType<typeof vi.spyOn> = vi
+        .spyOn(imports, 'exportCollection')
+        .mockResolvedValue(true);
+
+      component.onContextAction({ itemId, row: rowFor(collection.name) });
+
+      expect(exported).toHaveBeenCalledWith(collection.id, format);
     });
 
     it('contextMenuFor_delete_hasItsChord_onlyWhileDeletingAsksFirst', () => {
@@ -295,13 +368,20 @@ describe('ApiExplorerPanel', () => {
       expect(chordOfDelete()).toBeUndefined();
     });
 
-    it('contextMenuFor_aRequest_offersRenameDuplicateAndDelete', () => {
+    it('contextMenuFor_aRequest_offersRenameDuplicateTheCodeCommandsAndDelete', () => {
       const collection: ApiFolder = workspace.addCollection('Orders');
       workspace.addRequest(collection.id, { name: 'Get order' });
       panel().expandAll();
       fixture.detectChanges();
 
-      expect(itemIds(rowFor('Get order'))).toEqual(['rename', 'duplicate', 'delete']);
+      expect(itemIds(rowFor('Get order'))).toEqual([
+        'rename',
+        'duplicate',
+        'api-code.copy-curl',
+        'api-code.copy-curl-variables',
+        'api-code.generate',
+        'delete',
+      ]);
     });
 
     it('contextMenuFor_theActiveEnvironment_omitsSetAsActive', () => {
@@ -483,6 +563,295 @@ describe('ApiExplorerPanel', () => {
       expect(
         workspace.folders().some((folder: ApiFolder): boolean => folder.id === collection.id),
       ).toBe(true);
+    });
+
+    it('onContextAction_editVariables_editsTheEnvironmentWithoutActivatingIt', () => {
+      const staging: ApiEnvironment = workspace.addEnvironment('Staging');
+      workspace.activateEnvironment(staging.id);
+      const production: ApiEnvironment = workspace.addEnvironment('Production');
+      panel().expandAll();
+      fixture.detectChanges();
+
+      component.onContextAction({ itemId: 'edit-variables', row: rowFor('Production') });
+
+      expect({
+        editing: TestBed.inject(ApiEnvironmentEditor).editing()?.id,
+        active: workspace.activeEnvironmentId(),
+        revealed,
+      }).toEqual({ editing: production.id, active: staging.id, revealed: ['environment'] });
+    });
+  });
+
+  describe('nested folders (#1664)', () => {
+    /**
+     * Builds a collection holding a folder holding a folder, each with a request in it.
+     * @returns Returns the collection and the two folders, outermost first.
+     */
+    function nest(): readonly [ApiFolder, ApiFolder, ApiFolder] {
+      const collection: ApiFolder = workspace.addCollection('Shop');
+      const orders: ApiFolder = workspace.addFolder(collection.id, 'Orders')!;
+      const refunds: ApiFolder = workspace.addFolder(orders.id, 'Refunds')!;
+      workspace.addRequest(collection.id, { name: 'Ping' });
+      workspace.addRequest(orders.id, { name: 'List orders' });
+      workspace.addRequest(refunds.id, { name: 'Refund order' });
+      fixture.detectChanges();
+      return [collection, orders, refunds];
+    }
+
+    /**
+     * Gets the row standing for a given label.
+     * @param label The row's label.
+     * @returns Returns the tree row.
+     */
+    function rowFor(label: string): TreeRow {
+      return panel()
+        .rows()
+        .find(
+          (candidate: TreeRow): boolean => (candidate.data as { label: string }).label === label,
+        )!;
+    }
+
+    /**
+     * Reads the panel's drag and drop handlers and the move they make.
+     */
+    interface DragInternals {
+      onDragStart(row: TreeRow, event: DragEvent): void;
+      onDragOver(row: TreeRow, event: DragEvent): void;
+      onDrop(row: TreeRow, event: DragEvent): void;
+    }
+
+    /**
+     * Builds a drag event the handlers can read and cancel.
+     * @returns Returns the event.
+     */
+    function dragEvent(): DragEvent {
+      return Object.assign(new Event('drag', { cancelable: true }), {
+        dataTransfer: { setData: (): void => undefined, effectAllowed: '', dropEffect: '' },
+      }) as unknown as DragEvent;
+    }
+
+    it('rows_showFoldersAtEveryDepth_foldersBeforeRequests', () => {
+      const [collection] = nest();
+
+      const shown: readonly string[] = panel()
+        .rows()
+        .filter((row: TreeRow): boolean => row.depth > 0 || row.id === collection.id)
+        .filter((row: TreeRow): boolean => (row.data as { kind: string }).kind !== 'environment')
+        .map((row: TreeRow): string => `${row.depth}:${(row.data as { label: string }).label}`);
+      expect(shown).toEqual([
+        '0:Shop',
+        '1:Orders',
+        '2:Refunds',
+        '3:Refund order',
+        '2:List orders',
+        '1:Ping',
+      ]);
+    });
+
+    it('query_findsARequestTwoFoldersDown_withTheFoldersItIsIn', () => {
+      nest();
+      panel().collapseAll();
+
+      panel().query.set('refund order');
+      fixture.detectChanges();
+
+      expect(labels()).toEqual(['Shop', 'Orders', 'Refunds', 'Refund order']);
+    });
+
+    it('collapsingAFolder_hidesWhatIsInside', () => {
+      nest();
+
+      panel().onRowClick(rowFor('Orders'));
+      fixture.detectChanges();
+
+      expect(labels()).not.toContain('Refunds');
+      expect(labels()).toContain('Ping');
+    });
+
+    it('contextMenuFor_aFolder_offersNewRequestNewFolderImportRenameScopeAndDelete_butNoTlsOrProxy', () => {
+      nest();
+
+      expect(
+        component
+          .contextMenuFor(rowFor('Orders'))
+          .filter((item: MenuItem): boolean => item.separator !== true)
+          .map((item: MenuItem): string => item.id),
+      ).toEqual(['new-request', 'new-folder', 'api-code.import-curl', 'rename', 'scope', 'delete']);
+    });
+
+    it('onContextAction_newFolder_opensTheDialogForThatFolder', () => {
+      const [, orders] = nest();
+      const prompts: ApiPrompts = TestBed.inject(ApiPrompts);
+
+      component.onContextAction({ itemId: 'new-folder', row: rowFor('Orders') });
+      prompts.folderName.set('Archive');
+      const created: ApiFolder | null = prompts.confirmFolder();
+      fixture.detectChanges();
+
+      expect(created?.parentId).toBe(orders.id);
+      expect(rowFor('Archive').depth).toBe(2);
+    });
+
+    it('onMoreAction_newFolder_goesInTheSelectedRequestsFolder', () => {
+      const [, , refunds] = nest();
+      panel().onRowClick(rowFor('Refund order'));
+
+      panel().onMoreAction('new-folder');
+
+      expect(TestBed.inject(ApiPrompts).folderParent()).toBe(refunds.id);
+    });
+
+    it('onContextAction_newRequest_onAFolder_addsItThere', () => {
+      const [, , refunds] = nest();
+
+      component.onContextAction({ itemId: 'new-request', row: rowFor('Refunds') });
+
+      expect(workspace.requestsIn(refunds.id)).toHaveLength(2);
+    });
+
+    it('foldersPresentWhenTheTreeIsFirstShown_startFolded_soALargeFileOpensAsItsCollections', () => {
+      nest();
+      TestBed.inject(ApiTreeState).started = false;
+      const fresh: ComponentFixture<ApiExplorerPanel> = TestBed.createComponent(ApiExplorerPanel);
+      fresh.componentRef.setInput('panel', fixture.componentInstance.panel());
+      fresh.detectChanges();
+
+      const shown: readonly string[] = (fresh.componentInstance as unknown as PanelInternals)
+        .rows()
+        .map((row: TreeRow): string => (row.data as { label: string }).label);
+
+      expect(shown).toContain('Orders');
+      expect(shown).toContain('Ping');
+      expect(shown).not.toContain('Refunds');
+    });
+
+    it('aFolderFoldedByTheUser_staysFolded_whenTheDockMakesThePanelAgain', () => {
+      nest();
+      panel().onRowClick(rowFor('Orders'));
+      fixture.destroy();
+
+      const again: ComponentFixture<ApiExplorerPanel> = TestBed.createComponent(ApiExplorerPanel);
+      again.componentRef.setInput('panel', {
+        id: 'apis',
+        title: 'API Explorer',
+        icon: Icon.API_EXPLORER,
+        role: 'tool',
+        component: ApiExplorerPanel,
+      } satisfies DockPanel);
+      again.detectChanges();
+
+      const shown: readonly string[] = (again.componentInstance as unknown as PanelInternals)
+        .rows()
+        .map((row: TreeRow): string => (row.data as { label: string }).label);
+      expect(shown).toContain('Orders');
+      expect(shown).not.toContain('Refunds');
+    });
+
+    it('dragARequestIntoAnotherCollection_saysItNowTakesThatCollectionsSettings', () => {
+      const [, orders] = nest();
+      const other: ApiFolder = workspace.addCollection('Other');
+      fixture.detectChanges();
+      const drag: DragInternals = component as unknown as DragInternals;
+      const notifications: Notifications = TestBed.inject(Notifications);
+
+      drag.onDragStart(rowFor('Ping'), dragEvent());
+      drag.onDrop(rowFor('Orders'), dragEvent());
+      expect(notifications.toasts()).toHaveLength(0);
+
+      drag.onDragStart(rowFor('List orders'), dragEvent());
+      drag.onDrop(rowFor('Other'), dragEvent());
+
+      expect(workspace.requestsIn(other.id)).toHaveLength(1);
+      expect(workspace.requestsIn(orders.id)).toHaveLength(1);
+      expect(notifications.toasts().map((toast: { title: string }): string => toast.title)).toEqual(
+        ['Moved into Other'],
+      );
+      // A new request inherits its auth, so the notice says the collection's auth now goes with it.
+      expect(
+        notifications.toasts().map((toast: { detail?: string }): string => toast.detail ?? ''),
+      ).toEqual([
+        "It is now sent with that collection's auth, headers, proxy and certificate settings.",
+      ]);
+    });
+
+    it('dragOverTheFolderItIsAlreadyIn_isNotOffered', () => {
+      nest();
+      const drag: DragInternals = component as unknown as DragInternals;
+      const over: DragEvent = dragEvent();
+
+      drag.onDragStart(rowFor('List orders'), dragEvent());
+      drag.onDragOver(rowFor('Orders'), over);
+
+      expect(over.defaultPrevented).toBe(false);
+    });
+
+    it('dragARequestOntoAFolder_movesItThere', () => {
+      const [collection, , refunds] = nest();
+      const drag: DragInternals = component as unknown as DragInternals;
+      const over: DragEvent = dragEvent();
+
+      drag.onDragStart(rowFor('Ping'), dragEvent());
+      drag.onDragOver(rowFor('Refunds'), over);
+      drag.onDrop(rowFor('Refunds'), dragEvent());
+
+      expect(over.defaultPrevented).toBe(true);
+      expect(workspace.requestsIn(collection.id)).toEqual([]);
+      expect(
+        workspace.requestsIn(refunds.id).map((request: ApiRequest): string => request.name),
+      ).toEqual(['Refund order', 'Ping']);
+    });
+
+    it('dragARequestOntoARequest_movesItIntoThatRequestsFolder', () => {
+      const [, orders] = nest();
+      const drag: DragInternals = component as unknown as DragInternals;
+
+      drag.onDragStart(rowFor('Refund order'), dragEvent());
+      drag.onDrop(rowFor('List orders'), dragEvent());
+
+      expect(workspace.requestsIn(orders.id)).toHaveLength(2);
+    });
+
+    it('dragAFolderOntoItsOwnChild_isNotAccepted', () => {
+      const [, orders] = nest();
+      const drag: DragInternals = component as unknown as DragInternals;
+      const over: DragEvent = dragEvent();
+
+      drag.onDragStart(rowFor('Orders'), dragEvent());
+      drag.onDragOver(rowFor('Refunds'), over);
+      drag.onDrop(rowFor('Refunds'), dragEvent());
+
+      expect(over.defaultPrevented).toBe(false);
+      expect(workspace.folderPath(orders.id)).toHaveLength(2);
+    });
+
+    it('dragACollection_doesNotStart', () => {
+      nest();
+      const drag: DragInternals = component as unknown as DragInternals;
+      const start: DragEvent = dragEvent();
+
+      drag.onDragStart(rowFor('Shop'), start);
+
+      expect(start.defaultPrevented).toBe(true);
+    });
+
+    it('deleteConsequence_ofAFolder_countsTheRequestsInEveryFolderBeneathIt', () => {
+      nest();
+
+      component.onContextAction({ itemId: 'delete', row: rowFor('Orders') });
+
+      expect(
+        (component as unknown as { deleteConsequence: () => string }).deleteConsequence(),
+      ).toBe('Its 2 requests go with it. This cannot be undone.');
+    });
+
+    it('confirmRename_aFolder_renamesIt', () => {
+      const [, orders] = nest();
+      component.onContextAction({ itemId: 'rename', row: rowFor('Orders') });
+      component.renameName.set('Purchases');
+
+      component.confirmRename();
+
+      expect(workspace.folderPath(orders.id).at(-1)?.name).toBe('Purchases');
     });
   });
 });

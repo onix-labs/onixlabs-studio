@@ -1,4 +1,5 @@
-import { inject, Service, Signal, signal, WritableSignal } from '@angular/core';
+import { computed, inject, Service, Signal, signal, WritableSignal } from '@angular/core';
+import { DropdownOption } from '@shared/angular/components/forms/dropdown/dropdown';
 import { ApiEnvironment, ApiFolder, HttpField } from '@shared/api/api-client-types';
 import { Log } from '@shared/angular/services/log/log';
 import { ApiWorkspace, newField } from '../api-workspace/api-workspace';
@@ -10,11 +11,11 @@ import { ApiWorkspace, newField } from '../api-workspace/api-workspace';
 const BASE_URL_VARIABLE: string = 'base_url';
 
 /**
- * Owns the dialogs that name a new collection or environment: whether each is open, what has been
- * typed into it, and what confirming it adds to the workspace.
+ * Owns the dialogs that name a new collection, folder or environment: whether each is open, what has
+ * been typed into it, and what confirming it adds to the workspace.
  *
- * It exists because two surfaces raise the same two dialogs — the explorer panel's more-actions menu
- * and the ribbon's New group — and "New Collection" must mean one thing wherever it is pressed. The
+ * It exists because two surfaces raise the same dialogs — the explorer panel's menus and the ribbon's
+ * New group — and "New Collection" must mean one thing wherever it is pressed. The
  * state lives here rather than in the panel for a second reason: the panel is a dock panel and can be
  * closed, while the ribbon is always there, so a dialog owned by the panel would be a ribbon command
  * that silently did nothing.
@@ -52,6 +53,47 @@ export class ApiPrompts {
    * Gets whether the new-environment dialog is open.
    */
   public readonly environmentOpen: Signal<boolean> = this.environmentOpenSignal.asReadonly();
+
+  /**
+   * Holds the collection or folder the new-folder dialog adds to, or null while it is closed.
+   */
+  private readonly folderParentSignal: WritableSignal<string | null> = signal<string | null>(null);
+
+  /**
+   * Gets whether the new-folder dialog is open.
+   */
+  public readonly folderOpen: Signal<boolean> = computed(
+    (): boolean => this.folderParentSignal() !== null,
+  );
+
+  /**
+   * Gets the collection or folder the new-folder dialog adds to, or null while it is closed.
+   */
+  public readonly folderParent: Signal<string | null> = this.folderParentSignal.asReadonly();
+
+  /**
+   * Holds the name typed into the new-folder dialog.
+   */
+  public readonly folderName: WritableSignal<string> = signal<string>('');
+
+  /**
+   * Gets the places a new folder can go, each named by its path from its collection
+   * (`My API / Users`), so two folders of the same name in different places can be told apart.
+   */
+  public readonly folderParentOptions: Signal<readonly DropdownOption[]> = computed(
+    (): readonly DropdownOption[] =>
+      this.workspace
+        .folders()
+        .map((folder: ApiFolder): DropdownOption => ({
+          value: folder.id,
+          label: this.workspace
+            .folderPath(folder.id)
+            .map((step: ApiFolder): string => step.name)
+            .join(' / '),
+        }))
+        .filter((option: DropdownOption): boolean => option.label !== '')
+        .sort((a: DropdownOption, b: DropdownOption): number => a.label.localeCompare(b.label)),
+  );
 
   /**
    * Holds the name typed into the new-collection dialog.
@@ -97,6 +139,48 @@ export class ApiPrompts {
     this.collectionOpenSignal.set(false);
     this.log.info('api-explorer.prompts', 'Added collection', { name });
     return this.workspace.addCollection(name);
+  }
+
+  /**
+   * Opens the dialog that names a new folder, on a blank field.
+   * @param parentId The collection or folder it goes in, which the dialog lets the user change.
+   */
+  public promptFolder(parentId: string): void {
+    this.folderName.set('');
+    this.folderParentSignal.set(parentId);
+  }
+
+  /**
+   * Moves the new-folder dialog's folder to another collection or folder.
+   * @param parentId The collection or folder it goes in.
+   */
+  public setFolderParent(parentId: string): void {
+    if (this.folderParentSignal() !== null) {
+      this.folderParentSignal.set(parentId);
+    }
+  }
+
+  /**
+   * Closes the new-folder dialog without adding anything.
+   */
+  public cancelFolder(): void {
+    this.folderParentSignal.set(null);
+  }
+
+  /**
+   * Adds the named folder where the dialog says and closes the dialog. An empty name is ignored, so
+   * the dialog's Add button and the Enter key agree.
+   * @returns Returns the new folder, or null when the name was empty or the dialog closed.
+   */
+  public confirmFolder(): ApiFolder | null {
+    const name: string = this.folderName().trim();
+    const parentId: string | null = this.folderParentSignal();
+    if (name === '' || parentId === null) {
+      return null;
+    }
+    this.folderParentSignal.set(null);
+    this.log.info('api-explorer.prompts', 'Added folder', { name });
+    return this.workspace.addFolder(parentId, name);
   }
 
   /**

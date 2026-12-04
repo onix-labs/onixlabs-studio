@@ -208,10 +208,12 @@ export class TerminalRibbon {
           // text box docked beside it serves that one. A feature entry claiming the accelerator would
           // replace the core's and send every ⌘C on this tab to the terminal. The ribbon's clipboard
           // buttons remain, since pressing one is an explicit instruction to act on the terminal.
+          // The terminal view registers Find for the keyboard itself; the menu only shows its chord.
           {
             id: 'terminal.find',
             label: 'Find',
-            accelerator: 'CmdOrCtrl+F',
+            binding: 'terminal.find',
+            servedInEditor: true,
             run: (): void => this.onFind(),
           },
           { id: 'terminal.clear', label: 'Clear', run: (): void => this.onClear() },

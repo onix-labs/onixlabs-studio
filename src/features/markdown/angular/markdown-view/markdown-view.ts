@@ -574,10 +574,10 @@ export class MarkdownView implements OnInit, OnDestroy {
   }
 
   /**
-   * Registers the markdown editor's keyboard accelerators for the active tab. Only save-as is bound
-   * here: Cmd/Ctrl+S is owned by the {@link MarkdownEditor} pane itself (it raises `saveRequested`,
-   * which the document core handles), so binding it again would save twice. The pane's own formatting
-   * accelerators (bold, italic, and the rest) are likewise left to compose.
+   * Registers the markdown editor's keyboard accelerators for the active tab. Save is not bound here:
+   * the {@link MarkdownEditor} pane answers `markdown.save` itself (it raises `saveRequested`, which
+   * the document core handles), so binding it again would save twice. Bold, Italic and Link are the
+   * menu's shortcuts, and the pane's own formatting keys are left to compose.
    */
   private registerKeybindings(): void {
     this.keybindings.register(this.tabId(), [

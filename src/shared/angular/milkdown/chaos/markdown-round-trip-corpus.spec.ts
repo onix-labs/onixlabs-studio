@@ -21,7 +21,8 @@ const CORPUS_FOLDER: string = join(CHAOS_FOLDER, 'corpus');
 
 /**
  * Holds the folder of golden diffs: one per corpus file and torture case, each the reviewed record of
- * what opening and saving that document unedited changes about it.
+ * what opening and saving that document unedited changes about it. Every change they hold is on the
+ * "still normalised" list in `markdown-conventions.ts`, the reviewed decisions of #1608 and #1660.
  */
 const GOLDEN_FOLDER: string = join(CHAOS_FOLDER, 'round-trip-golden');
 

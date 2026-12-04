@@ -13,6 +13,8 @@ import {
   SEND_API_REQUEST,
   SET_API_VARIABLE,
   UPDATE_API_REQUEST,
+  IMPORT_API_CURL,
+  SCRIPT_API_REQUEST,
   EDIT_ACTIVE_DOCUMENT,
   INSERT_ACTIVE_DOCUMENT,
   INSERT_BINARY_BYTES,
@@ -1187,13 +1189,35 @@ export async function writeBinaryAssembly(
 export const API_PROMPT_APPENDIX: string = [
   'You are running inside ONIXLabs Studio, docked to an API Explorer tab, and you can act on its',
   'collections directly:',
-  `- "${LIST_API_REQUESTS}" lists the collections, saved requests and environments already there.`,
+  `- "${LIST_API_REQUESTS}" lists the collections (with the folders inside them, however deep), saved`,
+  '  requests and environments already there. Each request has a "kind": http, graphql, sse (a',
+  '  server-sent event stream) or websocket.',
   `- "${CREATE_API_REQUEST}" saves a new request and opens it in the API well for the user to see.`,
   `- "${UPDATE_API_REQUEST}" changes a saved request; anything you do not name is left alone.`,
-  `- "${SEND_API_REQUEST}" sends a saved request and returns its status, headers and body, the`,
+  `- "${SEND_API_REQUEST}" sends a saved http or graphql request (the user opens sse and websocket`,
+  '  ones from their tab) and returns its status, headers and body, the',
   '  "protocol" it came by ("HTTP/2" or "HTTP/1.1"), and "unverified": true when the server\'s',
   '  certificate was not verified.',
-  `- "${SET_API_VARIABLE}" sets a variable in the active environment.`,
+  `- "${SET_API_VARIABLE}" sets a variable in the active environment, or with scope "runtime" for`,
+  '  this session only (never saved): use runtime for a token you obtained.',
+  `- "${IMPORT_API_CURL}" saves a cURL command as a request and says which of its options it left out.`,
+  `- "${SCRIPT_API_REQUEST}" writes a saved request as code (cURL, JavaScript, Node.js, Python, Go,`,
+  '  C#, Java or PowerShell) without sending it, its {{variables}} kept as written; hand that code to',
+  '  the user when they ask for it.',
+  'Listing shows variable names and where they are defined, never their values: any of them may be',
+  'a secret. Reference them as {{name}}; the send fills them in. A request inherits the auth and',
+  'headers of its collection and folders unless it sets its own. {{$guid}}, {{$timestamp}},',
+  '{{$isoTimestamp}} and {{$randomInt}} make a fresh value at each send; {{?Question}} asks the user',
+  'when the request is sent. A request that uses {{?…}} or {{process.env.…}} can only be sent by the',
+  'user: ask them to press Send. A request whose auth is OAuth 2.0 is sent with a token the user',
+  'already got; you cannot start an OAuth sign-in, so when there is none, ask them to press Get New',
+  'Token or Send.',
+  'A request can carry assertions (subject, operator, value: checked against each response), a',
+  'pre-request script and a post-response script. A post-response script can chain requests: call',
+  "variables.set('token', res.json().token) and the next request uses {{token}}. Scripts run in a",
+  'sandbox (no require, no network, 1 second, 32 MB; sendRequest is not available). A script you',
+  'write or change does not run until the user allows it; until then your send of that request is',
+  'refused, so ask them to press Send once.',
   'When the user asks about an API, set it up rather than only explaining it: list what is there,',
   'then create the requests you are describing so they can press Send. Write what an endpoint does,',
   "what it expects and what it returns into the request's description, so the explanation lives with",
@@ -1290,6 +1314,7 @@ export async function sendApiRequest(context: AgentRunContext, id: string): Prom
     headers?: Record<string, string>;
     body?: string;
     truncated?: boolean;
+    tests?: { passed?: number; total?: number; failures?: readonly string[] };
   } = result ?? {};
   if (sent.ok !== true) {
     logger.debug('StudioTools', `send_api_request failed: ${sent.error ?? 'unknown reason'}`);
@@ -1300,6 +1325,14 @@ export async function sendApiRequest(context: AgentRunContext, id: string): Prom
     `${sent.status ?? 0} ${sent.statusText ?? ''} in ${Math.round(sent.durationMs ?? 0)} ms`,
     `Headers:\n${JSON.stringify(sent.headers ?? {}, null, 2)}`,
     `Body${sent.truncated === true ? ' (truncated)' : ''}:\n${sent.body ?? ''}`,
+    ...(sent.tests === undefined
+      ? []
+      : [
+          [
+            `Tests: ${sent.tests.passed ?? 0}/${sent.tests.total ?? 0} passed`,
+            ...(sent.tests.failures ?? []).map((failure: string): string => `- ${failure}`),
+          ].join('\n'),
+        ]),
   ].join('\n\n');
 }
 
@@ -1839,23 +1872,84 @@ export async function listTerminals(context: AgentRunContext): Promise<string> {
 }
 
 /**
- * Sets a variable in the API Explorer's active environment through the renderer bridge.
+ * Sets a variable in the API Explorer through the renderer bridge: in the active environment, or for
+ * this session only.
  * @param context The agent run context (carries the bridge).
  * @param name The variable name.
  * @param value The variable value.
+ * @param scope `runtime` to set it for this session only, never saved; otherwise the active
+ * environment.
  * @returns Returns a confirmation, or the reason the variable was not set.
  */
 export async function setApiVariable(
   context: AgentRunContext,
   name: string,
   value: string,
+  scope?: 'runtime' | 'environment',
 ): Promise<string> {
   logger.trace('StudioTools', `Tool invoked: set_api_variable (${name})`);
-  const result: unknown = await context.bridge.request(SET_API_VARIABLE, { name, value });
-  const write: { ok?: boolean; error?: string; environment?: string } = result ?? {};
+  const result: unknown = await context.bridge.request(SET_API_VARIABLE, {
+    name,
+    value,
+    ...(scope === undefined ? {} : { scope }),
+  });
+  const write: { ok?: boolean; error?: string; environment?: string; scope?: string } =
+    result ?? {};
   if (write.ok !== true) {
     return write.error ?? 'The variable could not be set.';
   }
   logger.info('StudioTools', `Set API variable ${name}`);
-  return `Set {{${name}}} in the "${write.environment ?? 'active'}" environment.`;
+  return write.scope === 'runtime'
+    ? `Set {{${name}}} for this session; it is not saved.`
+    : `Set {{${name}}} in the "${write.environment ?? 'active'}" environment.`;
+}
+
+/**
+ * Saves a cURL command as a request through the renderer bridge and renders the outcome.
+ * @param context The agent run context (carries the bridge).
+ * @param command The cURL command.
+ * @param collection The collection to add it to, or undefined for the first.
+ * @returns Returns a confirmation naming what was left out, or the reason nothing was saved.
+ */
+export async function importApiCurl(
+  context: AgentRunContext,
+  command: string,
+  collection: string | undefined,
+): Promise<string> {
+  logger.trace('StudioTools', 'Tool invoked: import_api_curl');
+  const result: unknown = await context.bridge.request(IMPORT_API_CURL, { command, collection });
+  const write: { ok?: boolean; error?: string; id?: string; name?: string; ignored?: string[] } =
+    result ?? {};
+  if (write.ok !== true) {
+    logger.debug('StudioTools', `import_api_curl refused: ${write.error ?? 'unknown reason'}`);
+    return write.error ?? 'The command could not be imported.';
+  }
+  logger.info('StudioTools', `Imported a cURL command as API request ${write.id ?? ''}`);
+  const ignored: readonly string[] = write.ignored ?? [];
+  return [
+    `Created "${write.name ?? 'request'}" (id ${write.id ?? ''}) and opened it in the API well.`,
+    ...(ignored.length === 0 ? [] : [`Left out of the command: ${ignored.join(', ')}`]),
+  ].join('\n');
+}
+
+/**
+ * Writes a saved request as code through the renderer bridge. Its `{{variables}}` are always kept as
+ * written, so an environment's values — tokens, passwords — never reach the model this way.
+ * @param context The agent run context (carries the bridge).
+ * @param id The identifier of the request.
+ * @param language The language to write it in.
+ * @returns Returns the code, or the reason there is none.
+ */
+export async function scriptApiRequest(
+  context: AgentRunContext,
+  id: string,
+  language: string,
+): Promise<string> {
+  logger.trace('StudioTools', `Tool invoked: script_api_request (${id}, ${language})`);
+  const result: unknown = await context.bridge.request(SCRIPT_API_REQUEST, { id, language });
+  const read: { ok?: boolean; error?: string; code?: string } = result ?? {};
+  if (read.ok !== true) {
+    return read.error ?? 'The request could not be written as code.';
+  }
+  return read.code ?? '';
 }

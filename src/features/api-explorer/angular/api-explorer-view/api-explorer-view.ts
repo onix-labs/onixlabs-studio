@@ -22,6 +22,7 @@ import {
   GLOBAL_CONVERSATION_CONTEXT,
 } from '@shared/angular/services/agent-conversations/agent-conversation-context';
 import { Button } from '@shared/angular/components/forms/button/button';
+import { Dropdown } from '@shared/angular/components/forms/dropdown/dropdown';
 import { ButtonRow } from '@shared/angular/components/forms/button-row/button-row';
 import { TextField } from '@shared/angular/components/forms/text-field/text-field';
 import { Modal } from '@shared/angular/components/modal/modal';
@@ -52,6 +53,11 @@ import { UnsavedDocument } from '@shared/angular/services/unsaved-work/unsaved-w
 import { UnsavedWorkRegistry } from '@shared/angular/services/unsaved-work/unsaved-work-registry';
 import { ApiEnvironment, ApiFolder, ApiRequest } from '@shared/api/api-client-types';
 import { ApiAgentCapabilities } from '../api-agent-capabilities/api-agent-capabilities';
+import { ApiScopeDialogs } from '../api-scope-dialogs/api-scope-dialogs';
+import { ApiScopeEditor } from '../api-scope-editor/api-scope-editor';
+import { ApiVariablePrompts } from '../api-variable-prompts/api-variable-prompts';
+import { ApiScripts } from '../api-scripts/api-scripts';
+
 import { API_EXPLORER_DOCK_BLUEPRINT } from '../api-explorer-dock-blueprint';
 import {
   ApiExplorerCommandHandler,
@@ -67,12 +73,23 @@ import {
 } from '@shared/angular/services/agent-hosts/agent-host-registration';
 import { FIND_HOST } from '@shared/angular/services/find-router/find-host';
 import { ApiFind } from '../api-find/api-find';
+import { ApiEnvironmentEditor } from '../api-environment-editor/api-environment-editor';
 import { ApiPrompts } from '../api-prompts/api-prompts';
+import { ApiTreeState } from '../api-tree-state/api-tree-state';
+import { ApiEventStreams } from '../api-connections/api-event-streams';
+import { ApiSockets } from '../api-connections/api-sockets';
+import { ApiGraphqlSchemas } from '../api-graphql/api-graphql-schemas';
 import { ApiHttp } from '../api-http/api-http';
+import { ApiSecrets } from '../api-secrets/api-secrets';
+import { ApiCredentialOffer } from '../api-secrets/api-credential-offer';
 import { ApiRequestOpener } from '../api-request-opener/api-request-opener';
 import { ApiWorkspace } from '../api-workspace/api-workspace';
 import { ApiTls } from '../api-tls/api-tls';
 import { ApiTlsDialogs } from '../api-tls-dialogs/api-tls-dialogs';
+import { ApiImports } from '../api-imports/api-imports';
+import { ApiImportDialogs } from '../api-import-dialogs/api-import-dialogs';
+import { ApiConversions } from '../api-conversions/api-conversions';
+import { ApiConversionDialogs } from '../api-conversion-dialogs/api-conversion-dialogs';
 
 /**
  * An API Explorer tab's services, its agent and its dock, which a move to another window keeps. (#1587)
@@ -81,11 +98,32 @@ export const API_EXPLORER_TAB_SCOPE: TabScopedProviders = tabScopedProviders(():
   TabScopeOnce,
   // The API document model and its transport: one per tab, shared by every panel in it.
   ApiHttp,
+  // The secrets kept on this computer, and the offer to move credentials into them (#1665).
+  ApiSecrets,
+  ApiCredentialOffer,
   ApiWorkspace,
+  // The request kinds beyond plain HTTP (#1673): GraphQL schemas fetched, event streams and sockets.
+  ApiGraphqlSchemas,
+  ApiEventStreams,
+  ApiSockets,
   ApiPrompts,
+  // Which environment the Environment panel edits, which needn't be the active one (#1664).
+  ApiEnvironmentEditor,
+  // How the explorer tree is unfolded, which outlives the dock making its panel again.
+  ApiTreeState,
   // The TLS dialogs: a collection's certificates, and the passphrase a send finds missing.
   ApiTls,
+  // The variable dialogs: a folder's variables, headers and auth, the globals, Set as Variable, and
+  // the questions a request's `{{?Question}}` asks at send time.
+  ApiScopeEditor,
+  ApiVariablePrompts,
+  // A request's scripts: who wrote each, whether it may run, and its last send's results (#1669).
+  ApiScripts,
   ApiRequestOpener,
+  // Imports from other tools' files, and a collection's export to them (#1671).
+  ApiImports,
+  // cURL import and export, and code generation (#1666).
+  ApiConversions,
   // The explorer's one Find & Replace, which answers ⌘F in any request's bodies.
   ApiFind,
   { provide: FIND_HOST, useExisting: ApiFind },
@@ -129,7 +167,19 @@ export const API_EXPLORER_TAB_SCOPE: TabScopedProviders = tabScopedProviders(():
  */
 @Component({
   selector: 'app-api-explorer-view',
-  imports: [DockContainer, Modal, ModalContent, Button, ButtonRow, TextField, ApiTlsDialogs],
+  imports: [
+    DockContainer,
+    Modal,
+    ModalContent,
+    Button,
+    ButtonRow,
+    Dropdown,
+    TextField,
+    ApiTlsDialogs,
+    ApiScopeDialogs,
+    ApiImportDialogs,
+    ApiConversionDialogs,
+  ],
   templateUrl: './api-explorer-view.html',
   styleUrl: './api-explorer-view.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -237,10 +287,31 @@ export class ApiExplorerView implements OnInit, OnDestroy, ApiExplorerCommandHan
   protected readonly prompts: ApiPrompts = inject(ApiPrompts);
 
   /**
+   * Holds the imports from other tools' files, which the ribbon and the File menu start.
+   */
+  private readonly imports: ApiImports = inject(ApiImports);
+
+  /**
+   * Holds the cURL import and code generation, whose Import cURL dialog the ribbon raises.
+   */
+  private readonly conversions: ApiConversions = inject(ApiConversions);
+
+  /**
    * Gets the variable syntax shown in the new-environment dialog, written out rather than
    * interpolated so the braces survive the template.
    */
   protected readonly variableSyntax: string = '{{name}}';
+
+  /**
+   * Gets the texts of the new-folder dialog, marked here because a binding can't be.
+   */
+  protected readonly folderText: Readonly<Record<'title' | 'message' | 'parent' | 'name', string>> =
+    {
+      title: $localize`:Title of the dialog that names a new folder in an API collection:New Folder`,
+      message: $localize`:Explains what a folder in an API collection is for:A folder groups related requests inside a collection. Drag requests into it from the tree.`,
+      parent: $localize`:Label of the list that picks the collection or folder a new folder goes in:Inside`,
+      name: $localize`:Label of the field a new folder's name is typed into:Folder Name`,
+    };
 
   /**
    * Registers this tab's live agent with Mission Control and the requests inbox for the tab's whole
@@ -318,8 +389,9 @@ export class ApiExplorerView implements OnInit, OnDestroy, ApiExplorerCommandHan
       });
     });
 
-    // Register the save accelerators while active, so Cmd/Ctrl+S saves this document exactly as the
-    // ribbon's Save does. Bound only while active, so background tabs do not intercept the chord.
+    // Register the accelerators while active, so Cmd/Ctrl+S saves this document exactly as the
+    // ribbon's Save does, and the next environment is a chord away wherever focus is. Bound only
+    // while active, so background tabs do not intercept the chord.
     effect((): void => {
       const tabId: string = this.tabId();
       if (this.isCurrent()) {
@@ -327,6 +399,7 @@ export class ApiExplorerView implements OnInit, OnDestroy, ApiExplorerCommandHan
           this.keybindings.register(tabId, [
             { id: 'api.save', command: (): void => this.saveDocument() },
             { id: 'api.saveAs', command: (): void => this.saveDocumentAs() },
+            { id: 'api.cycleEnvironment', command: (): void => this.cycleEnvironment() },
           ]),
         );
       } else {
@@ -455,9 +528,7 @@ export class ApiExplorerView implements OnInit, OnDestroy, ApiExplorerCommandHan
    * Adds a request to the first collection and opens it in the well.
    */
   public newRequest(): void {
-    const collection: ApiFolder | undefined = this.workspace
-      .folders()
-      .find((folder: ApiFolder): boolean => folder.parentId === null);
+    const collection: ApiFolder | undefined = this.workspace.foldersIn(null)[0];
     const parent: ApiFolder = collection ?? this.workspace.addCollection('My API');
     this.opener.open(this.workspace.addRequest(parent.id, { url: '{{base_url}}/' }).id);
   }
@@ -470,10 +541,38 @@ export class ApiExplorerView implements OnInit, OnDestroy, ApiExplorerCommandHan
   }
 
   /**
+   * Opens the dialog that names a new folder, in the first collection; the dialog lets the user pick
+   * another. With no collection yet there is nothing for a folder to go in, so the collection dialog
+   * opens instead: a collection is the top-level folder.
+   */
+  public newFolder(): void {
+    const collection: ApiFolder | undefined = this.workspace.foldersIn(null)[0];
+    if (collection === undefined) {
+      this.prompts.promptCollection();
+      return;
+    }
+    this.prompts.promptFolder(collection.id);
+  }
+
+  /**
    * Opens the dialog that names a new environment.
    */
   public newEnvironment(): void {
     this.prompts.promptEnvironment();
+  }
+
+  /**
+   * Asks for a file from another API tool and imports it.
+   */
+  public importFile(): void {
+    void this.imports.importFile();
+  }
+
+  /**
+   * Opens the dialog that imports a cURL command as a new request.
+   */
+  public importCurl(): void {
+    this.conversions.promptImport();
   }
 
   /**

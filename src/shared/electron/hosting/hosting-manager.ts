@@ -794,7 +794,9 @@ export function asListOptions(value: unknown): HostingListOptions {
   const limit: unknown = record['limit'];
   const state: unknown = record['state'];
   const branch: unknown = record['branch'];
+  const brief: unknown = record['brief'];
   return {
+    ...(brief === true ? { brief } : {}),
     ...(typeof limit === 'number' && Number.isInteger(limit) && limit > 0 && limit <= 1000
       ? { limit }
       : {}),

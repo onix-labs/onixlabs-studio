@@ -1,5 +1,5 @@
 @if (board(); as current) {
-  <app-agent-board [board]="current" />
+  <app-agent-board [board]="current" [cardMenu]="cardMenu" (cardChosen)="onCardChosen($event)" />
 } @else {
   <p class="board-panel__none">
     The board shows the issues of a repository on GitHub, and the agents working them. This

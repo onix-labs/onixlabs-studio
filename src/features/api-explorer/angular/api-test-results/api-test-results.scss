@@ -1,0 +1,89 @@
+// A send's results in the response pane: a list of checks, then what the scripts wrote.
+
+:host {
+  display: block;
+  flex: 1;
+  min-block-size: 0;
+  overflow: auto;
+}
+
+.results {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.5rem;
+}
+
+.results__note,
+.results__error {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  margin: 0;
+  color: var(--form-muted-foreground-color);
+}
+
+.results__error {
+  color: var(--error-color);
+}
+
+.results__list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.results__line {
+  display: flex;
+  align-items: baseline;
+  gap: 0.4rem;
+  min-inline-size: 0;
+  color: var(--success-color);
+
+  &[data-passed='false'] {
+    color: var(--error-color);
+  }
+}
+
+.results__label {
+  color: var(--body-foreground-color);
+  overflow-wrap: anywhere;
+}
+
+.results__detail {
+  color: var(--form-muted-foreground-color);
+  overflow-wrap: anywhere;
+}
+
+.results__heading {
+  margin: 0.25rem 0 0;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  color: var(--form-muted-foreground-color);
+}
+
+.results__console {
+  margin: 0;
+  padding: 0.4rem 0.5rem;
+  border: 0.0625rem solid var(--dock-border-color);
+  border-radius: calc(0.3rem * var(--border-radius-multiplier));
+  font-family: var(--monospace-font-family, monospace);
+  font-size: 0.75rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.results__console-line {
+  &[data-level='warn'] {
+    color: var(--warning-color);
+  }
+
+  &[data-level='error'] {
+    color: var(--error-color);
+  }
+}

@@ -218,6 +218,11 @@ export class Keybindings {
   private readonly isMac: boolean = this.studio.platform === 'darwin';
 
   /**
+   * Gets a value indicating whether Studio runs on Linux, where a few of Monaco's defaults differ.
+   */
+  private readonly isLinux: boolean = this.studio.platform === 'linux';
+
+  /**
    * Gets the user's persisted chord overrides, keyed by command id.
    */
   private readonly overrides: Signal<Readonly<Record<string, string>>> =
@@ -551,6 +556,12 @@ export class Keybindings {
       return 'Unknown command.';
     }
     const normalized: string = this.normalizeChord(chord);
+    // A command's own default relaxes the Mod+Shift rule only, so setting it back by hand works: the
+    // terminal's Find is ⌘F on a Mac, where ⌘ never reaches the shell, though its other chords must
+    // hold Shift. It never relaxes the editing-chord ban, which is checked first.
+    const isDefault: boolean =
+      normalized !== NO_CHORD &&
+      normalized === this.normalizeChord(this.defaultChordOf(catalogued.binding));
     // Every chord of a sequence is held to the same rules as a single one.
     for (const step of normalized.length === 0 ? [''] : normalized.split(CHORD_STEP_SEPARATOR)) {
       const key: string = step.split('+').pop() ?? '';
@@ -561,6 +572,7 @@ export class Keybindings {
         return `${this.formatChord(step)} is kept for undo, redo, cut, copy, paste and select all in every text box.`;
       }
       if (
+        !isDefault &&
         catalogued.entry.modShiftOnly === true &&
         !(step.includes('Mod+') && step.includes('Shift+'))
       ) {
@@ -622,12 +634,16 @@ export class Keybindings {
   }
 
   /**
-   * Gets a binding's default chord on this platform: its macOS chord on a Mac when it has one.
+   * Gets a binding's default chord on this platform: its macOS chord on a Mac, or its Linux chord on
+   * Linux, when it has one.
    * @param binding The catalogued binding.
    * @returns Returns the default chord, as authored.
    */
   private defaultChordOf(binding: CatalogueBinding): string {
-    return this.isMac && binding.macChord !== undefined ? binding.macChord : binding.chord;
+    if (this.isMac && binding.macChord !== undefined) {
+      return binding.macChord;
+    }
+    return this.isLinux && binding.linuxChord !== undefined ? binding.linuxChord : binding.chord;
   }
 
   /**

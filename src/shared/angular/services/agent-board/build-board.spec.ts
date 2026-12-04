@@ -1,7 +1,7 @@
 import type { AgentBoardEntry } from '@shared/api/agent-board-channels';
 import type { HostedIssue, HostedPullRequest } from '@shared/api/hosting-protocol';
-import { Board, BoardCard } from './agent-board';
-import { buildBoard } from './build-board';
+import { Board, BoardCard, DEFAULT_BOARD_COLUMNS } from './agent-board';
+import { boardSettingsOf, buildBoard } from './build-board';
 
 const NOW: number = Date.parse('2026-12-02T12:00:00Z');
 
@@ -38,6 +38,7 @@ function pullRequestOf(
   number: number,
   headRef: string,
   state: HostedPullRequest['state'] = 'open',
+  more: Partial<HostedPullRequest> = {},
 ): HostedPullRequest {
   return {
     number,
@@ -49,6 +50,7 @@ function pullRequestOf(
     headRef,
     fetchRef: '',
     checks: 'failed',
+    ...more,
   };
 }
 
@@ -72,6 +74,7 @@ function cardOf(
   issue: number,
   sources: {
     issues?: readonly HostedIssue[];
+    recentIssues?: readonly HostedIssue[];
     pullRequests?: readonly HostedPullRequest[];
     entries?: readonly AgentBoardEntry[];
   },
@@ -79,6 +82,7 @@ function cardOf(
   const board: Board = buildBoard({
     repository: 'onix-labs/studio',
     issues: sources.issues ?? [],
+    ...(sources.recentIssues === undefined ? {} : { recentIssues: sources.recentIssues }),
     pullRequests: sources.pullRequests ?? [],
     entries: sources.entries ?? [],
     now: NOW,
@@ -211,6 +215,195 @@ describe('buildBoard (#1683)', () => {
     ).toBe('merged');
   });
 
+  describe('facts win over reports (#1679)', () => {
+    it('aClaimedIssueClosedWithoutAPullRequest_isClosed', () => {
+      const card: BoardCard | undefined = cardOf(1, {
+        recentIssues: [{ ...issueOf(1), state: 'closed' }],
+        entries: [entryOf(1, { stage: 'testing', note: 'Testing.', needsYou: 'Approve it.' })],
+      });
+
+      expect(card).toMatchObject({ stage: 'closed', title: 'Issue 1' });
+      expect(card?.worker).toBeUndefined();
+      expect(card?.needsYou).toBeUndefined();
+    });
+
+    it('aClaimedIssueClosedWithAnOpenPullRequest_isClosed', () => {
+      expect(
+        cardOf(1, {
+          recentIssues: [{ ...issueOf(1), state: 'closed' }],
+          pullRequests: [pullRequestOf(9, 'fix/1')],
+          entries: [entryOf(1, { stage: 'review', branch: 'fix/1' })],
+        })?.stage,
+      ).toBe('closed');
+    });
+
+    it('aClaimedIssueNotReadAnywhere_staysAtItsReportedStage', () => {
+      // Missing from the open issues may only mean it lies beyond those read.
+      expect(cardOf(1, { entries: [entryOf(1, { stage: 'testing' })] })?.stage).toBe('testing');
+    });
+
+    it('aClaimedIssueRecentlyUpdatedButOpen_staysAtItsReportedStage_withItsTitle', () => {
+      expect(
+        cardOf(1, { recentIssues: [issueOf(1)], entries: [entryOf(1, { stage: 'testing' })] }),
+      ).toMatchObject({ stage: 'testing', title: 'Issue 1' });
+    });
+
+    it('theOpenIssuesRead_winOverTheRecentOnes', () => {
+      expect(
+        cardOf(1, {
+          issues: [issueOf(1)],
+          recentIssues: [{ ...issueOf(1), state: 'closed' }],
+          entries: [entryOf(1)],
+        })?.stage,
+      ).toBe('in-progress');
+    });
+
+    it('recentIssuesNobodyClaimed_addNoCards', () => {
+      const board: Board = buildBoard({
+        repository: 'onix-labs/studio',
+        issues: [issueOf(1)],
+        recentIssues: [issueOf(2), { ...issueOf(3), state: 'closed' }],
+        pullRequests: [],
+        entries: [],
+        now: NOW,
+      });
+
+      expect(board.cards.map((card: BoardCard): number => card.issue)).toEqual([1]);
+    });
+  });
+
+  describe('pull requests that say they close an issue (#1679)', () => {
+    it('anUnclaimedIssue_isPullRequest_withItsBranch', () => {
+      expect(
+        cardOf(1, {
+          issues: [issueOf(1)],
+          pullRequests: [pullRequestOf(9, 'fix/one', 'open', { closesIssues: [4, 1] })],
+        }),
+      ).toMatchObject({
+        stage: 'pull-request',
+        branch: 'fix/one',
+        pullRequest: { number: 9, checks: 'failing' },
+      });
+    });
+
+    it('anIssueKnownOpen_isNotMergedByAPullRequestThatOnlySaysItClosesIt', () => {
+      // Reopened since, or merged into a branch that closes nothing: the link stays, the stage does not.
+      const card: BoardCard | undefined = cardOf(1, {
+        issues: [issueOf(1)],
+        pullRequests: [pullRequestOf(9, 'fix/one', 'merged', { closesIssues: [1] })],
+        entries: [entryOf(1, { stage: 'testing' })],
+      });
+
+      expect(card?.stage).toBe('testing');
+      expect(card?.pullRequest?.number).toBe(9);
+      expect(
+        cardOf(1, {
+          issues: [issueOf(1)],
+          pullRequests: [pullRequestOf(9, 'fix/one', 'merged', { closesIssues: [1] })],
+        })?.stage,
+      ).toBe('open');
+    });
+
+    it('anIssueClosedByAPullRequestThatSaysSo_isMerged', () => {
+      expect(
+        cardOf(1, {
+          recentIssues: [{ ...issueOf(1), state: 'closed' }],
+          pullRequests: [pullRequestOf(9, 'fix/one', 'merged', { closesIssues: [1] })],
+          entries: [entryOf(1)],
+        })?.stage,
+      ).toBe('merged');
+    });
+
+    it('aPullRequestClosedWithoutMerging_linksNothing', () => {
+      const card: BoardCard | undefined = cardOf(1, {
+        issues: [issueOf(1)],
+        pullRequests: [pullRequestOf(9, 'fix/one', 'closed', { closesIssues: [1] })],
+      });
+
+      expect(card?.stage).toBe('open');
+      expect(card?.pullRequest).toBeUndefined();
+      expect(card?.branch).toBeUndefined();
+    });
+
+    it('aClaimWithNoBranch_linksToo', () => {
+      expect(
+        cardOf(1, {
+          issues: [issueOf(1)],
+          pullRequests: [pullRequestOf(9, 'fix/one', 'open', { closesIssues: [1] })],
+          entries: [entryOf(1, { stage: 'review' })],
+        }),
+      ).toMatchObject({ stage: 'review', pullRequest: { number: 9 } });
+    });
+
+    it('aClaimWithABranch_linksOnlyByItsBranch', () => {
+      const card: BoardCard | undefined = cardOf(1, {
+        issues: [issueOf(1)],
+        pullRequests: [pullRequestOf(9, 'someone-else', 'open', { closesIssues: [1] })],
+        entries: [entryOf(1, { stage: 'testing', branch: 'fix/1' })],
+      });
+
+      expect(card?.stage).toBe('testing');
+      expect(card?.pullRequest).toBeUndefined();
+      expect(card?.branch).toBe('fix/1');
+    });
+
+    it('anIssueNoPullRequestCloses_staysOpen', () => {
+      const card: BoardCard | undefined = cardOf(1, {
+        issues: [issueOf(1)],
+        pullRequests: [pullRequestOf(9, 'fix/two', 'open', { closesIssues: [2] })],
+      });
+
+      expect(card?.stage).toBe('open');
+      expect(card?.pullRequest).toBeUndefined();
+    });
+
+    it('aForksPullRequest_links_butShowsNoBranchOfThisRepository', () => {
+      const card: BoardCard | undefined = cardOf(1, {
+        issues: [issueOf(1)],
+        pullRequests: [pullRequestOf(9, 'main', 'open', { closesIssues: [1], fromFork: true })],
+      });
+
+      expect(card?.stage).toBe('pull-request');
+      expect(card?.branch).toBeUndefined();
+    });
+  });
+
+  describe('forks (#1679)', () => {
+    it('aForksBranchOfTheSameName_isNotTheWorkersPullRequest', () => {
+      const card: BoardCard | undefined = cardOf(1, {
+        issues: [issueOf(1)],
+        pullRequests: [pullRequestOf(9, 'fix/1', 'merged', { fromFork: true })],
+        entries: [entryOf(1, { stage: 'testing', branch: 'fix/1' })],
+      });
+
+      expect(card?.stage).toBe('testing');
+      expect(card?.pullRequest).toBeUndefined();
+    });
+
+    it('theWorkersOwnPullRequest_winsOverAForksOfTheSameName', () => {
+      expect(
+        cardOf(1, {
+          issues: [issueOf(1)],
+          pullRequests: [
+            pullRequestOf(12, 'fix/1', 'open', { fromFork: true }),
+            pullRequestOf(9, 'fix/1', 'open', { fromFork: false }),
+          ],
+          entries: [entryOf(1, { branch: 'fix/1' })],
+        })?.pullRequest?.number,
+      ).toBe(9);
+    });
+
+    it('aHostThatDoesNotSayWhichAreForks_isTakenAtItsBranchName', () => {
+      expect(
+        cardOf(1, {
+          issues: [issueOf(1)],
+          pullRequests: [pullRequestOf(9, 'fix/1')],
+          entries: [entryOf(1, { branch: 'fix/1' })],
+        })?.pullRequest?.number,
+      ).toBe(9);
+    });
+  });
+
   describe('blockers (#1693)', () => {
     /**
      * Builds an open issue the host says is blocked.
@@ -298,5 +491,102 @@ describe('buildBoard (#1683)', () => {
       expect(card?.stage).toBe('merged');
       expect(card?.blockedBy).toBeUndefined();
     });
+  });
+});
+
+describe('the team’s board settings (#1680)', () => {
+  /**
+   * Builds a board with the given settings.
+   * @param settings The settings read, or undefined for none.
+   * @returns Returns the board.
+   */
+  function boardWith(settings: Parameters<typeof boardSettingsOf>[0]): Board {
+    return buildBoard({
+      repository: 'onix-labs/studio',
+      issues: [issueOf(1)],
+      pullRequests: [],
+      entries: [],
+      now: NOW,
+      ...(settings === undefined ? {} : { settings }),
+    });
+  }
+
+  it('withoutSettings_hasAColumnPerStage_andNoLimit', () => {
+    const board: Board = boardWith(undefined);
+
+    expect(board.columns).toBe(DEFAULT_BOARD_COLUMNS);
+    expect(board.columns.map((column): string => column.title)).toEqual([
+      'Open',
+      'In Progress',
+      'Testing',
+      'Pull Request',
+      'Review',
+      'Merged',
+      'Closed',
+    ]);
+    expect(board.agentLimit).toBeUndefined();
+    expect(board.settingsProblem).toBeUndefined();
+  });
+
+  it('withTheTeamsColumns_hasThem_eachHoldingItsStages', () => {
+    const board: Board = boardWith({
+      config: {
+        columns: [
+          { name: 'Waiting', stages: ['open'] },
+          { name: 'Doing', stages: ['in-progress', 'testing', 'pull-request', 'review'] },
+          { name: 'Done', stages: ['merged', 'closed'] },
+        ],
+        maxAgents: 3,
+      },
+    });
+
+    expect(board.columns).toEqual([
+      { title: 'Waiting', stages: ['open'] },
+      { title: 'Doing', stages: ['in-progress', 'testing', 'pull-request', 'review'] },
+      { title: 'Done', stages: ['merged', 'closed'] },
+    ]);
+    expect(board.agentLimit).toBe(3);
+  });
+
+  it('withAProblem_hasStudiosColumns_andSaysWhatIsWrong', () => {
+    const board: Board = boardWith({ config: {}, problem: 'It is not valid JSON.' });
+
+    expect(board.columns).toBe(DEFAULT_BOARD_COLUMNS);
+    expect(board.settingsProblem).toBe('It is not valid JSON.');
+  });
+});
+
+describe('what a card opens (#1680)', () => {
+  it('aCard_carriesItsIssuesAndPullRequestsAddresses_andTheReportingConversation', () => {
+    const card: BoardCard | undefined = cardOf(5, {
+      issues: [{ ...issueOf(5), url: 'https://github.com/onix-labs/studio/issues/5' }],
+      pullRequests: [
+        pullRequestOf(9, 'feat/five', 'open', {
+          url: 'https://github.com/onix-labs/studio/pull/9',
+        }),
+      ],
+      entries: [entryOf(5, { branch: 'feat/five', conversation: 'session-1' })],
+    });
+
+    expect(card?.url).toBe('https://github.com/onix-labs/studio/issues/5');
+    expect(card?.pullRequest?.url).toBe('https://github.com/onix-labs/studio/pull/9');
+    expect(card?.conversation).toBe('session-1');
+  });
+
+  it('aCardWithoutAddresses_carriesNone', () => {
+    const card: BoardCard | undefined = cardOf(5, { entries: [entryOf(5)] });
+
+    expect(card?.url).toBeUndefined();
+    expect(card?.conversation).toBeUndefined();
+  });
+
+  it('finishedWork_offersNoConversation', () => {
+    const card: BoardCard | undefined = cardOf(5, {
+      pullRequests: [pullRequestOf(9, 'feat/five', 'merged')],
+      entries: [entryOf(5, { branch: 'feat/five', conversation: 'session-1' })],
+    });
+
+    expect(card?.stage).toBe('merged');
+    expect(card?.conversation).toBeUndefined();
   });
 });

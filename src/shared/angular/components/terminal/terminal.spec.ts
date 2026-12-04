@@ -3,6 +3,11 @@ import { vi } from 'vitest';
 import { Bridge } from '@shared/api/bridge';
 import { ShellChannel } from '@shared/api/shell-channels';
 import { TerminalChannel, TerminalReplay } from '@shared/api/terminal-channels';
+import {
+  KeybindingCatalogueEntry,
+  provideKeybindingCatalogue,
+} from '@shared/angular/services/keybindings/keybinding-catalogue';
+import { Keybindings } from '@shared/angular/services/keybindings/keybindings';
 import { Log } from '@shared/angular/services/log/log';
 import { Settings } from '@shared/angular/services/settings/settings';
 import { TerminalConfirmation } from '@shared/angular/services/terminal-confirmation/terminal-confirmation';
@@ -476,9 +481,20 @@ interface MountInputs {
   readonly persistent?: boolean;
   readonly isActive?: boolean;
   readonly quietStart?: boolean;
+  readonly findCommand?: string;
   readonly width?: number;
   readonly height?: number;
 }
+
+/**
+ * Catalogues a find command for the pane's right-click menu to read its chord from, as the terminal
+ * view's catalogue does.
+ */
+const FIND_CATALOGUE: KeybindingCatalogueEntry = {
+  view: 'Terminal',
+  modShiftOnly: true,
+  bindings: [{ id: 'test.find', description: 'Find', chord: 'Mod+Shift+F', macChord: 'Mod+F' }],
+};
 
 describe('Terminal', () => {
   let bridge: FakeBridge;
@@ -520,7 +536,15 @@ describe('Terminal', () => {
     const fixture: ComponentFixture<Terminal> = TestBed.createComponent(Terminal);
     const ref: ComponentFixture<Terminal>['componentRef'] = fixture.componentRef;
     ref.setInput('terminalId', 'tab-1');
-    for (const key of ['kind', 'cwd', 'shell', 'persistent', 'isActive', 'quietStart'] as const) {
+    for (const key of [
+      'kind',
+      'cwd',
+      'shell',
+      'persistent',
+      'isActive',
+      'quietStart',
+      'findCommand',
+    ] as const) {
       if (inputs[key] !== undefined) {
         ref.setInput(key, inputs[key]);
       }
@@ -1552,40 +1576,12 @@ describe('Terminal', () => {
     });
 
     describe('find', () => {
-      it.each([
-        ['darwin', { key: 'f', metaKey: true }, true],
-        ['darwin', { key: 'F', metaKey: true }, true],
-        ['darwin', { key: 'f', ctrlKey: true }, false],
-        ['darwin', { key: 'f', metaKey: true, shiftKey: true }, false],
-        ['linux', { key: 'F', ctrlKey: true, shiftKey: true }, true],
-        ['linux', { key: 'f', ctrlKey: true }, false],
-        ['win32', { key: 'f', metaKey: true }, false],
-        ['linux', { key: 'g', ctrlKey: true, shiftKey: true }, false],
-      ])(
-        'find_%s_%j_requested_%s',
-        async (platform: string, init: KeyboardEventInit, requested: boolean) => {
-          usePlatform(platform);
-          const mounted: Mounted = await mount();
+      it('find_theChordIsLeftToTheOwningViewsKeybinding (#1036)', async () => {
+        await mount({ findCommand: 'test.find' });
 
-          const forwarded: boolean | undefined = latest().keyHandler?.(
-            new KeyboardEvent('keydown', init),
-          );
-
-          expect(mounted.finds).toHaveLength(requested ? 1 : 0);
-          expect(forwarded).toBe(!requested);
-        },
-      );
-
-      it('find_keyUp_isForwarded', async () => {
-        usePlatform('darwin');
-        const mounted: Mounted = await mount();
-
-        const forwarded: boolean | undefined = latest().keyHandler?.(
-          new KeyboardEvent('keyup', { key: 'f', metaKey: true }),
-        );
-
-        expect(forwarded).toBe(true);
-        expect(mounted.finds).toEqual([]);
+        // xterm sends neither ⌘F nor Ctrl+Shift+F to the shell, so the press reaches the window,
+        // where the owning view's registered command runs it at whatever chord the user has set.
+        expect(latest().keyHandler).toBeUndefined();
       });
 
       it('search_drivesTheAddonAndClears', async () => {
@@ -2218,12 +2214,33 @@ describe('Terminal', () => {
 
       it('rightClick_menu_showsTheFindChord_andNoneForCopyAndPaste_offAMac', async () => {
         // Ctrl+C and Ctrl+V are the shell's here, so the menu does not claim them.
-        const { host }: Mounted = await mount();
+        TestBed.configureTestingModule({ providers: [provideKeybindingCatalogue(FIND_CATALOGUE)] });
+        const { host }: Mounted = await mount({ findCommand: 'test.find' });
 
         rightClick(host);
         await settle();
 
         expect(menuShortcuts()).toEqual(['', '', '', 'Ctrl+Shift+F']);
+      });
+
+      it('rightClick_menu_showsTheFindChordTheUserSet (#1036)', async () => {
+        TestBed.configureTestingModule({ providers: [provideKeybindingCatalogue(FIND_CATALOGUE)] });
+        TestBed.inject(Keybindings).setOverride('test.find', 'Mod+Shift+G');
+        const { host }: Mounted = await mount({ findCommand: 'test.find' });
+
+        rightClick(host);
+        await settle();
+
+        expect(menuShortcuts()).toEqual(['', '', '', 'Ctrl+Shift+G']);
+      });
+
+      it('rightClick_menu_withNoFindCommand_showsNoFindChord', async () => {
+        const { host }: Mounted = await mount();
+
+        rightClick(host);
+        await settle();
+
+        expect(menuShortcuts()).toEqual(['', '', '', '']);
       });
 
       it('rightClick_settingSelectWord_isLeftToXterm', async () => {

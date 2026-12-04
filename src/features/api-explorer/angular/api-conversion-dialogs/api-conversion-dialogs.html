@@ -1,0 +1,91 @@
+<!-- A cURL command pasted in becomes a new request in the first collection. What the command had that
+     a request can't carry is listed in a notification once it is imported. -->
+<app-modal
+  [open]="conversions.importOpen()"
+  [width]="40"
+  [frameless]="true"
+  [ariaLabel]="text.importLabel"
+  (dismiss)="conversions.cancelImport()"
+>
+  <ng-template appModalContent>
+    <div data-testid="import-curl">
+      <h2 class="api-explorer__dialog-title" i18n="Title of the Import cURL dialog">Import cURL</h2>
+      <p class="api-explorer__dialog-message" i18n="Explains the Import cURL dialog">
+        Paste a cURL command, such as one copied from a browser's developer tools. It becomes a new
+        request you can send.
+      </p>
+      <app-textarea
+        class="api-explorer__dialog-field"
+        [value]="conversions.importText()"
+        [rows]="8"
+        [monospace]="true"
+        [placeholder]="text.importPlaceholder"
+        [ariaLabel]="text.importLabel"
+        (valueChange)="conversions.importText.set($event)"
+      />
+      @if (conversions.importError(); as error) {
+        <p class="api-conversions__error" role="alert">{{ error }}</p>
+      }
+      <app-button-row class="api-explorer__dialog-actions">
+        <app-button
+          variant="solid"
+          [label]="text.import"
+          [disabled]="conversions.importText().trim() === ''"
+          (click)="conversions.confirmImport()"
+        />
+        <app-button variant="none" [label]="text.cancel" (click)="conversions.cancelImport()" />
+      </app-button-row>
+    </div>
+  </ng-template>
+</app-modal>
+
+<!-- A request written as code in the language picked, with its variables replaced by the active
+     environment's values or kept as they are written. -->
+<app-modal
+  [open]="conversions.codeRequest() !== null"
+  [width]="52"
+  [frameless]="true"
+  [ariaLabel]="text.codeLabel"
+  (dismiss)="conversions.closeCode()"
+>
+  <ng-template appModalContent>
+    <div data-testid="generate-code">
+      <h2
+        class="api-explorer__dialog-title"
+        i18n="Title of the Generate Code dialog, naming the request"
+      >
+        Code for {{ conversions.codeRequest()?.name }}
+      </h2>
+      <div class="api-conversions__pickers">
+        <app-dropdown
+          [label]="text.language"
+          [ariaLabel]="text.language"
+          [options]="languageOptions"
+          [value]="conversions.codeLanguage().id"
+          (valueChange)="conversions.language.set($event)"
+        />
+        <app-dropdown
+          [label]="text.variables"
+          [ariaLabel]="text.variables"
+          [options]="variableOptions"
+          [value]="conversions.variables()"
+          (valueChange)="setVariables($event)"
+        />
+      </div>
+      <app-code-field
+        class="api-explorer__dialog-field"
+        [value]="conversions.code()"
+        [language]="conversions.codeLanguage().editorLanguage"
+        [readOnly]="true"
+        [wordWrap]="false"
+        [minRows]="12"
+        [maxRows]="24"
+        [ariaLabel]="text.codeLabel"
+      />
+      <app-button-row class="api-explorer__dialog-actions">
+        <app-button variant="solid" [icon]="Icon.COPY" [label]="text.copy" (click)="copy()" />
+        <app-button variant="none" [label]="text.close" (click)="conversions.closeCode()" />
+      </app-button-row>
+    </div>
+  </ng-template>
+</app-modal>

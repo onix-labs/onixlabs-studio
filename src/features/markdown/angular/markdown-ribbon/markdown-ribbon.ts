@@ -233,10 +233,13 @@ export class MarkdownRibbon {
         id: 'file',
         label: 'File',
         items: [
+          // Save, Bold, Italic and Link are the pane's own keys too, so the window never runs them
+          // (servedInEditor): a press in a composer docked beside the pane stays there (#1036).
           {
             id: 'markdown.save',
             label: 'Save',
-            accelerator: 'CmdOrCtrl+S',
+            binding: 'markdown.save',
+            servedInEditor: true,
             run: (): void => this.onSave(),
           },
           MENU_SEPARATOR,
@@ -278,13 +281,15 @@ export class MarkdownRibbon {
           {
             id: 'markdown.bold',
             label: 'Bold',
-            accelerator: 'CmdOrCtrl+B',
+            binding: 'markdown.bold',
+            servedInEditor: true,
             run: (): void => this.onBold(),
           },
           {
             id: 'markdown.italic',
             label: 'Italic',
-            accelerator: 'CmdOrCtrl+I',
+            binding: 'markdown.italic',
+            servedInEditor: true,
             run: (): void => this.onItalic(),
           },
           {
@@ -314,7 +319,8 @@ export class MarkdownRibbon {
           {
             id: 'markdown.link',
             label: 'Link',
-            accelerator: 'CmdOrCtrl+K',
+            binding: 'markdown.link',
+            servedInEditor: true,
             run: (): void => this.onLink(),
           },
           { id: 'markdown.image', label: 'Image', run: (): void => this.onImage() },

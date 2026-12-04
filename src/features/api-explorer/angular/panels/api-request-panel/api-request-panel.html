@@ -12,26 +12,52 @@
       (valueChange)="rename($event)"
     />
     <app-dropdown
-      class="request__method"
-      [options]="methodOptions"
-      [value]="request.method"
+      class="request__kind"
+      [options]="kindOptions"
+      [value]="kind() ?? ''"
       [fullWidth]="true"
-      ariaLabel="HTTP method"
-      (valueChange)="update({ method: $any($event) })"
+      [ariaLabel]="kindText.kind"
+      (valueChange)="setKind($event)"
     />
+    @if (kind() === 'http' || kind() === 'sse') {
+      <app-dropdown
+        class="request__method"
+        [options]="methodOptions"
+        [value]="request.method"
+        [fullWidth]="true"
+        ariaLabel="HTTP method"
+        (valueChange)="update({ method: $any($event) })"
+      />
+    }
     <app-text-field
+      #urlField
       class="request__url"
       [value]="request.url"
-      placeholder="https://api.example.com/resource"
+      [completer]="completer"
+      [placeholder]="
+        kind() === 'websocket'
+          ? 'wss://echo.example.com/socket'
+          : 'https://api.example.com/resource'
+      "
       ariaLabel="Request URL"
       (valueChange)="update({ url: $event })"
       (enter)="send()"
+      (paste)="onUrlPaste($event)"
+    />
+    <app-button
+      variant="none"
+      data-testid="set-as-variable"
+      [icon]="Icon.API_VARIABLE"
+      [ariaLabel]="variableText.setAs"
+      [tooltip]="variableText.setAsHint"
+      (click)="setAsVariable()"
     />
     <app-button
       variant="solid"
-      [icon]="sending() ? Icon.STOP : Icon.SEND"
-      [label]="sending() ? 'Cancel' : 'Send'"
-      [tooltip]="sending() ? 'Cancel this request' : 'Send this request'"
+      [icon]="action().icon"
+      [label]="action().label"
+      [tooltip]="action().tooltip"
+      [disabled]="kind() === null"
       (click)="send()"
     />
   </app-panel-toolbar>
@@ -42,25 +68,81 @@
   <app-split-panel class="request" dir="col" sizesKey="api-request">
     <app-split-pane [minSize]="120">
       <div class="request__editor">
-        @if (resolvedUrl(); as resolved) {
-          <p class="request__resolved" title="The URL after variable substitution">
-            → {{ resolved }}
+        <!-- The URL as it will be sent, each reference shown as its value with a hover saying where
+             that came from. -->
+        @if (resolvedUrl().length > 0) {
+          <p class="request__resolved" data-testid="resolved-url">
+            →
+            @for (piece of resolvedUrl(); track $index) {
+              @if (piece.title) {
+                <span
+                  class="request__variable"
+                  [class.request__variable--missing]="piece.missing"
+                  [title]="piece.title"
+                  >{{ piece.text }}</span
+                >
+              } @else {
+                <span>{{ piece.text }}</span>
+              }
+            }
+          </p>
+        }
+        @if (undefinedVariables(); as missing) {
+          <p class="request__undefined" data-testid="undefined-variables">
+            <app-icon [icon]="Icon.WARNING" />
+            {{ variableText.undefined }} {{ missing }}
           </p>
         }
 
-        <!-- The request's sections, mirroring the tabs a person expects on a request. -->
+        @if (kind() === 'websocket') {
+          <p class="request__hint">{{ kindText.socketHint }}</p>
+        } @else if (kind() === 'sse') {
+          <p class="request__hint">{{ kindText.streamHint }}</p>
+        }
+
+        @if (kind() === null) {
+          <p class="request__hint" data-testid="request-unknown-kind">{{ kindText.unknown }}</p>
+        }
+
+        <!-- The request's sections, mirroring the tabs a person expects on a request of its kind. -->
         <app-tab-list
           ariaLabel="Request sections"
-          [tabs]="sectionTabs"
-          [value]="section()"
+          [tabs]="sectionTabs()"
+          [value]="shownSection()"
           (valueChange)="section.set($any($event))"
         />
 
         <div class="request__body">
-          @switch (section()) {
+          @switch (shownSection()) {
+            @case ('query') {
+              <app-api-graphql-editor [request]="request" (editorCreated)="onBodyEditor($event)" />
+            }
+
+            @case ('operation') {
+              <div class="request__form request__form--fill">
+                <app-code-field
+                  (editorCreated)="onBodyEditor($event)"
+                  [value]="request.graphql?.variables ?? ''"
+                  language="json"
+                  [fill]="true"
+                  [ariaLabel]="kindText.variables"
+                  (valueChange)="setGraphqlVariables($event)"
+                />
+              </div>
+            }
+
+            @case ('schema') {
+              <app-api-graphql-schema-view [request]="request" />
+            }
+
+            @case ('messages') {
+              <app-api-socket-composer [request]="request" />
+            }
+
             @case ('params') {
               <app-property-grid
                 [rows]="request.params"
+                [valueCompleter]="completer"
                 nameHeader="Parameter"
                 valueHeader="Value"
                 ariaLabel="Query parameters"
@@ -73,6 +155,7 @@
             @case ('headers') {
               <app-property-grid
                 [rows]="request.headers"
+                [valueCompleter]="completer"
                 nameHeader="Header"
                 valueHeader="Value"
                 ariaLabel="Request headers"
@@ -83,58 +166,18 @@
             }
 
             @case ('auth') {
-              <div class="request__form">
-                <app-dropdown
-                  [options]="authOptions"
-                  [value]="request.auth.kind"
-                  ariaLabel="Authentication scheme"
-                  (valueChange)="setAuthKind($event)"
-                />
-
-                @switch (request.auth.kind) {
-                  @case ('bearer') {
-                    <app-text-field
-                      [value]="$any(request.auth).token"
-                      placeholder="Token"
-                      ariaLabel="Bearer token"
-                      (valueChange)="updateAuth({ token: $event })"
-                    />
-                  }
-                  @case ('basic') {
-                    <app-text-field
-                      [value]="$any(request.auth).username"
-                      placeholder="Username"
-                      ariaLabel="Username"
-                      (valueChange)="updateAuth({ username: $event })"
-                    />
-                    <app-password-field
-                      [value]="$any(request.auth).password"
-                      placeholder="Password"
-                      (valueChange)="updateAuth({ password: $event })"
-                    />
-                  }
-                  @case ('api-key') {
-                    <app-text-field
-                      [value]="$any(request.auth).key"
-                      placeholder="Key"
-                      ariaLabel="API key name"
-                      (valueChange)="updateAuth({ key: $event })"
-                    />
-                    <app-text-field
-                      [value]="$any(request.auth).value"
-                      placeholder="Value"
-                      ariaLabel="API key value"
-                      (valueChange)="updateAuth({ value: $event })"
-                    />
-                    <app-dropdown
-                      [options]="apiKeyInOptions"
-                      [value]="$any(request.auth).in"
-                      ariaLabel="Where the key is sent"
-                      (valueChange)="updateAuth({ in: $event })"
-                    />
-                  }
-                }
-              </div>
+              <app-api-auth-editor
+                [auth]="request.auth"
+                [inheritedFrom]="inheritedAuth().from"
+                [inheritedKind]="inheritedAuth().kind"
+                [inheritsToken]="inheritedAuth().token"
+                [tokenTarget]="{ requestId: request.id }"
+                [completer]="completer"
+                [secretKeyOf]="authSecretKey"
+                (kindChange)="setAuthKind($event)"
+                (fieldsChange)="updateAuth($event)"
+                (secretChange)="setAuthSecret($event)"
+              />
             }
 
             @case ('body') {
@@ -182,12 +225,87 @@
               </div>
             }
 
+            @case ('variables') {
+              <div class="request__form request__form--fill">
+                <h3 class="request__heading">{{ variableText.own }}</h3>
+                <app-property-grid
+                  [rows]="request.variables ?? []"
+                  [nameHeader]="variableText.variable"
+                  [valueHeader]="variableText.value"
+                  [namePlaceholder]="variableText.variable"
+                  [valueCompleter]="completer"
+                  [ariaLabel]="variableText.own"
+                  [secretCell]="requestSecretCell"
+                  (rowChange)="editVariable($event)"
+                  (add)="addVariable($event)"
+                  (remove)="removeVariable($event)"
+                />
+                <ng-template #requestSecretCell let-row>
+                  <app-api-secret-field
+                    [secretKey]="requestSecretKey(row.id)"
+                    [ariaLabel]="row.name"
+                  />
+                </ng-template>
+                <h3 class="request__heading">{{ variableText.inUse }}</h3>
+                @if (variableUses().length === 0) {
+                  <p class="request__hint">{{ variableText.none }}</p>
+                } @else {
+                  <ul class="request__uses" data-testid="variable-uses">
+                    @for (use of variableUses(); track use.reference.name) {
+                      <li
+                        class="request__use"
+                        [class.request__use--missing]="use.resolved === undefined"
+                        [title]="useTitle(use)"
+                      >
+                        {{ useTitle(use) }}
+                      </li>
+                    }
+                  </ul>
+                }
+                <p class="request__hint">{{ variableText.special }}</p>
+              </div>
+            }
+
             @case ('tests') {
-              <p class="request__hint">
-                Assertions against the response are not in this spike. The seam is the outcome the
-                engine already returns — status, headers, body and timings — so a test script would
-                run over that rather than over the socket.
-              </p>
+              <app-api-tests-editor
+                [assertions]="request.assertions ?? []"
+                [results]="report()?.assertions ?? []"
+                [completer]="completer"
+                (assertionsChange)="update({ assertions: $event })"
+              />
+            }
+
+            @case ('scripts') {
+              <div class="request__form request__scripts">
+                <h3 class="request__heading">{{ scriptText.pre }}</h3>
+                <p class="request__hint">{{ scriptText.preHint }}</p>
+                <app-code-field
+                  data-testid="pre-request-script"
+                  language="javascript"
+                  [value]="request.preRequestScript ?? ''"
+                  [minRows]="4"
+                  [maxRows]="14"
+                  [ariaLabel]="scriptText.pre"
+                  (valueChange)="setScript('pre', $event)"
+                />
+                <!-- An event stream has no one response for a script to test, so only its
+                     pre-request script runs, as it opens. -->
+                @if (kind() !== 'sse') {
+                  <h3 class="request__heading">{{ scriptText.post }}</h3>
+                  <p class="request__hint">{{ scriptText.postHint }}</p>
+                  <app-code-field
+                    data-testid="post-response-script"
+                    language="javascript"
+                    [value]="request.postResponseScript ?? ''"
+                    [minRows]="4"
+                    [maxRows]="14"
+                    [ariaLabel]="scriptText.post"
+                    (valueChange)="setScript('post', $event)"
+                  />
+                }
+                <p class="request__hint">{{ scriptText.api }}</p>
+                <p class="request__hint">{{ scriptText.sandbox }}</p>
+              </div>
             }
 
             @case ('settings') {
@@ -276,7 +394,11 @@
       [maxSize]="900"
     >
       <div class="request__response" role="region" aria-label="Response">
-        @if (sending()) {
+        @if (kind() === 'sse') {
+          <app-api-event-log [requestId]="request.id" />
+        } @else if (kind() === 'websocket') {
+          <app-api-socket-log [requestId]="request.id" />
+        } @else if (sending()) {
           <p class="request__hint">
             <app-icon [icon]="Icon.SPINNER" />
             Sending…
@@ -287,15 +409,41 @@
               <app-icon [icon]="outcome.cancelled ? Icon.STOP : Icon.WARNING" />
               {{ outcome.cancelled ? 'Cancelled' : outcome.message }}
             </p>
+            @if (report(); as report) {
+              <app-api-test-results [report]="report" />
+            }
           } @else if (response(); as response) {
             <div class="request__summary">
               <span class="request__status" [attr.data-tone]="statusTone(response.status)">
                 {{ response.status }} {{ response.statusText }}
               </span>
-              <span class="request__metric">
+              <span
+                class="request__metric"
+                data-testid="response-total"
+                [title]="metricText.totalTitle"
+              >
                 {{ response.timings.totalMs | number: '1.0-0' }} ms
               </span>
-              <span class="request__metric">{{ formatSize(response.sizeBytes) }}</span>
+              <span
+                class="request__metric"
+                data-testid="response-first-byte"
+                [title]="metricText.firstByteTitle"
+                >{{ firstByteText(response) }}</span
+              >
+              <span
+                class="request__metric"
+                data-testid="response-size"
+                [title]="metricText.sizeTitle"
+                >{{ formatSize(response.sizeBytes) }}</span
+              >
+              @if (wireSizeText(response); as wire) {
+                <span
+                  class="request__metric"
+                  data-testid="response-wire-size"
+                  [title]="metricText.wireTitle"
+                  >{{ wire }}</span
+                >
+              }
               @if (response.protocol) {
                 <span
                   class="request__metric"
@@ -306,6 +454,14 @@
               }
               @if (response.redirected) {
                 <span class="request__metric" [title]="response.finalUrl">redirected</span>
+              }
+              @if (response.heldRedirect; as held) {
+                <span
+                  class="request__metric request__unverified"
+                  data-testid="response-held-redirect"
+                  [title]="variableText.heldTitle + ' ' + held"
+                  >{{ variableText.held }}</span
+                >
               }
               @if (response.unverified) {
                 <span
@@ -324,16 +480,30 @@
                   >cut at the size limit</span
                 >
               }
+              @if (report(); as report) {
+                <app-button
+                  class="request__tests-toggle"
+                  variant="none"
+                  size="small"
+                  data-testid="show-test-results"
+                  [icon]="reportPassed() ? Icon.TEST_PASSED : Icon.TEST_FAILED"
+                  [label]="reportLabel()"
+                  [pressed]="showTests()"
+                  (click)="showTests.set(!showTests())"
+                />
+              }
               <button
                 type="button"
                 class="request__toggle"
-                (click)="showResponseHeaders.set(!showResponseHeaders())"
+                (click)="showTests.set(false); showResponseHeaders.set(!showResponseHeaders())"
               >
                 {{ showResponseHeaders() ? 'Body' : 'Headers' }}
               </button>
             </div>
 
-            @if (showResponseHeaders()) {
+            @if (showTests() && report(); as report) {
+              <app-api-test-results [report]="report" />
+            } @else if (showResponseHeaders()) {
               <dl class="request__headers">
                 @for (entry of headerEntries(response); track entry[0]) {
                   <dt>{{ entry[0] }}</dt>

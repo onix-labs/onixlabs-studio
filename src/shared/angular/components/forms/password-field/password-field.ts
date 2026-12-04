@@ -6,8 +6,15 @@ import {
   InputSignal,
   model,
   ModelSignal,
+  output,
+  OutputEmitterRef,
   Signal,
+  signal,
+  WritableSignal,
 } from '@angular/core';
+import { Button } from '@shared/angular/components/forms/button/button';
+import { Icon } from '@shared/angular/icons/icon';
+import { isComposing } from '@shared/angular/services/keybindings/is-composing';
 
 /**
  * Holds the next id for a field's control, so its floating label can name it.
@@ -20,7 +27,7 @@ let nextFieldId: number = 0;
  */
 @Component({
   selector: 'app-password-field',
-  imports: [],
+  imports: [Button],
   templateUrl: './password-field.html',
   styleUrl: './password-field.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -51,6 +58,37 @@ export class PasswordField {
   public readonly label: InputSignal<string | undefined> = input<string>();
 
   /**
+   * Gets a value indicating whether the field offers a button that shows what was typed, for a
+   * secret the user has just been asked for and may want to check.
+   */
+  public readonly revealable: InputSignal<boolean> = input<boolean>(false);
+
+  /**
+   * Emitted when Enter is pressed in the field — the key that commits what has been typed.
+   */
+  public readonly enter: OutputEmitterRef<void> = output<void>();
+
+  /**
+   * Holds whether what was typed is shown rather than masked.
+   */
+  protected readonly shown: WritableSignal<boolean> = signal<boolean>(false);
+
+  /**
+   * Gets the icons and texts of the show/hide button.
+   */
+  protected readonly reveal: Readonly<{
+    show: Icon;
+    hide: Icon;
+    showLabel: string;
+    hideLabel: string;
+  }> = {
+    show: Icon.PASSWORD_SHOW,
+    hide: Icon.PASSWORD_HIDE,
+    showLabel: $localize`:Button that shows the text typed into a password field:Show`,
+    hideLabel: $localize`:Button that masks the text typed into a password field again:Hide`,
+  };
+
+  /**
    * Gets the id tying the control to its floating label.
    */
   protected readonly controlId: string = `password-field-${String(nextFieldId++)}`;
@@ -69,5 +107,18 @@ export class PasswordField {
    */
   protected onInput(event: Event): void {
     this.value.set((event.target as HTMLInputElement).value);
+  }
+
+  /**
+   * Raises Enter, unless the press belongs to an input method's composition or carries a modifier.
+   * @param event The key event raised by the input.
+   */
+  protected onKeydown(event: KeyboardEvent): void {
+    if (isComposing(event) || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) {
+      return;
+    }
+    if (event.key === 'Enter') {
+      this.enter.emit();
+    }
   }
 }

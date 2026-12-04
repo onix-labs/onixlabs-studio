@@ -32,6 +32,7 @@ import { PersonaLearningConnection } from './sections/persona-learning-connectio
 import { PersonalDictionary } from './sections/personal-dictionary/personal-dictionary';
 import { FileNestingRules } from './sections/file-nesting-rules/file-nesting-rules';
 import { FileAssociations } from './sections/file-associations/file-associations';
+import { SyntaxColourOverridesSection } from './sections/syntax-colour-overrides/syntax-colour-overrides';
 import { PollingFolders } from './sections/polling-folders/polling-folders';
 import { ApiCertificatesSettings } from './sections/api-certificates/api-certificates';
 import { ApiProxyPassword } from './sections/api-proxy-password/api-proxy-password';
@@ -223,21 +224,23 @@ const SETTINGS_GROUPS: Readonly<Record<SettingsGroupId, string>> = {
 };
 
 /**
- * Maps each root to the keyboard catalogue view whose shortcuts its Keyboard leaf shows. A shortcut
+ * Maps each root to the keyboard catalogue views whose shortcuts its Keyboard leaf shows. A shortcut
  * belongs with the rest of its capability's settings, rather than in one list covering every view.
+ * Code's page holds the text editor's shortcuts too (find, go to, rename, format…), which work in
+ * every editor, as Code holds the text editor's other settings (#1036).
  */
-const KEYBOARD_PAGES: Readonly<Record<string, string>> = {
-  workspaces: 'Workspace',
-  code: 'Code Editor',
-  markdown: 'Markdown Editor',
-  images: 'Image Viewer',
-  terminal: 'Terminal',
-  ai: 'Agent',
-  'api-explorer': 'API Explorer',
-  'database-explorer': 'Database Explorer',
-  'system-monitor': 'System Monitor',
-  containers: 'Containers',
-  'ai-manager': 'AI Manager',
+const KEYBOARD_PAGES: Readonly<Record<string, readonly string[]>> = {
+  workspaces: ['Workspace'],
+  code: ['Code Editor', 'Text Editor'],
+  markdown: ['Markdown Editor'],
+  images: ['Image Viewer'],
+  terminal: ['Terminal'],
+  ai: ['Agent'],
+  'api-explorer': ['API Explorer'],
+  'database-explorer': ['Database Explorer'],
+  'system-monitor': ['System Monitor'],
+  containers: ['Containers'],
+  'ai-manager': ['AI Manager'],
 };
 
 /**
@@ -280,9 +283,9 @@ interface SettingsNavNode {
   readonly language?: string;
 
   /**
-   * Gets the keyboard catalogue view a capability's Keyboard leaf shows. Absent everywhere else.
+   * Gets the keyboard catalogue views a capability's Keyboard leaf shows. Absent everywhere else.
    */
-  readonly keyboardView?: string;
+  readonly keyboardViews?: readonly string[];
 
   /**
    * Gets the node's children, for a branch; absent for a leaf.
@@ -340,6 +343,7 @@ interface SettingsTreeData {
     PersonalDictionary,
     FileNestingRules,
     FileAssociations,
+    SyntaxColourOverridesSection,
     PollingFolders,
     ApiCertificatesSettings,
     ApiProxyPassword,
@@ -741,8 +745,10 @@ export class SettingsView {
       this.keybindings.resolvedCatalogue().map((binding: ResolvedBinding): string => binding.view),
     );
     return sections.map((node: SettingsNavNode): SettingsNavNode => {
-      const view: string | undefined = KEYBOARD_PAGES[node.id];
-      if (view === undefined || !views.has(view)) {
+      const shown: readonly string[] = (KEYBOARD_PAGES[node.id] ?? []).filter(
+        (view: string): boolean => views.has(view),
+      );
+      if (shown.length === 0) {
         return node;
       }
       return {
@@ -753,7 +759,7 @@ export class SettingsView {
             id: `${node.id}-keyboard`,
             label: 'Keyboard',
             sectionId: `keyboard-${node.id}`,
-            keyboardView: view,
+            keyboardViews: shown,
           },
         ],
       };
@@ -870,13 +876,15 @@ export class SettingsView {
   });
 
   /**
-   * Gets the keyboard catalogue view a capability's Keyboard leaf shows, or null when the selection
+   * Gets the keyboard catalogue views a capability's Keyboard leaf shows, or null when the selection
    * is not one.
    */
-  protected readonly selectedKeyboardView: Signal<string | null> = computed((): string | null => {
-    const path: readonly SettingsNavNode[] | null = this.pathToSection(this.section());
-    return path?.[path.length - 1].keyboardView ?? null;
-  });
+  protected readonly selectedKeyboardViews: Signal<readonly string[] | null> = computed(
+    (): readonly string[] | null => {
+      const path: readonly SettingsNavNode[] | null = this.pathToSection(this.section());
+      return path?.[path.length - 1].keyboardViews ?? null;
+    },
+  );
 
   /**
    * Gets the breadcrumb trail shown above the content pane: the labels along the path to the selected
@@ -1080,13 +1088,14 @@ export class SettingsView {
    */
   private shortcutsOnPage(leaf: SettingsNavNode): readonly string[] {
     const application: boolean = leaf.sectionId === 'keyboard';
-    if (leaf.keyboardView === undefined && !application) {
+    const views: readonly string[] | undefined = leaf.keyboardViews;
+    if (views === undefined && !application) {
       return [];
     }
     return this.keybindings
       .resolvedCatalogue()
       .filter((binding: ResolvedBinding): boolean =>
-        application ? binding.global : binding.view === leaf.keyboardView,
+        application ? binding.global : (views ?? []).includes(binding.view),
       )
       .map((binding: ResolvedBinding): string => `${binding.description} shortcut`);
   }

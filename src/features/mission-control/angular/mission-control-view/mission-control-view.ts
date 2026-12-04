@@ -58,6 +58,7 @@ import {
 import { MissionControlBoardTab } from './mission-control-board-tab/mission-control-board-tab';
 import { Board } from '@shared/angular/services/agent-board/agent-board';
 import { MissionControlTiles } from './mission-control-tiles';
+import { MissionControlBoards } from '@features/mission-control/angular/mission-control/mission-control-boards';
 
 /**
  * The narrowest an agent's group may be, in rem (#1689): the groups share the room while it gives each at
@@ -114,6 +115,18 @@ export class MissionControlView implements OnInit {
    * Holds the view-scoped registry that scrolls an agent's group into view, and the room it makes to.
    */
   private readonly tiles: MissionControlTiles = inject(MissionControlTiles);
+
+  /**
+   * Holds what is remembered of each agent's board: here, which tab was in front in its group.
+   */
+  private readonly boards: MissionControlBoards = inject(MissionControlBoards);
+
+  /**
+   * Holds the ids of the hosts whose group has been given the tab remembered for it since it last came
+   * into the row, after which the tab in front is what is remembered. Until then, the group's first tab
+   * being in front says only that the group is new.
+   */
+  private readonly restoredTabs: Set<string> = new Set<string>();
 
   /**
    * Holds the settings, for the scroll mode a reveal follows.
@@ -238,8 +251,9 @@ export class MissionControlView implements OnInit {
 
   /**
    * Initializes a new instance of the {@link MissionControlView} class, keeping the dock's lanes in step
-   * with the agents shown, and remembering the width a divider gives an agent's group, so it keeps it
-   * while it is hidden and shown again.
+   * with the agents shown, remembering the width a divider gives an agent's group, so it keeps it while
+   * it is hidden and shown again, and remembering which tab is in front in it (#1684), so it opens on it
+   * again, after a restart too.
    */
   public constructor() {
     effect((): void => {
@@ -249,6 +263,10 @@ export class MissionControlView implements OnInit {
     effect((): void => {
       const row: SplitNode | null = findLanes(this.dockState.layout());
       untracked((): void => this.rememberWidths(row));
+    });
+    effect((): void => {
+      const row: SplitNode | null = findLanes(this.dockState.layout());
+      untracked((): void => this.rememberTabs(row));
     });
     // Room made past the last group to align one to the left suits only the row it was made for.
     effect((): void => {
@@ -338,6 +356,46 @@ export class MissionControlView implements OnInit {
         : undefined;
       if (host !== undefined && lane.size !== undefined) {
         this.missionControl.setWidth(keyOf(host), lane.size);
+      }
+    }
+  }
+
+  /**
+   * Puts the tab remembered for each agent in front of its group as the group gains its Board tab, and
+   * from then on remembers the tab the user puts in front.
+   * @param row The dock's row of lanes, or null when it has none.
+   */
+  private rememberTabs(row: SplitNode | null): void {
+    const byBoard: ReadonlyMap<string, AgentHost> = new Map<string, AgentHost>(
+      this.shownHosts().map((host: AgentHost): [string, AgentHost] => [
+        missionControlBoardPanelId(host.id),
+        host,
+      ]),
+    );
+    const seated: Set<string> = new Set<string>();
+    for (const lane of row?.children ?? []) {
+      const boardId: string | undefined = isStackNode(lane)
+        ? lane.panels.find((id: string): boolean => byBoard.has(id))
+        : undefined;
+      const host: AgentHost | undefined = boardId === undefined ? undefined : byBoard.get(boardId);
+      const key: string | null = host === undefined ? null : this.boards.keyOf(host);
+      if (!isStackNode(lane) || boardId === undefined || host === undefined || key === null) {
+        continue;
+      }
+      seated.add(host.id);
+      if (this.restoredTabs.has(host.id)) {
+        this.boards.setTab(key, lane.active === boardId ? 'board' : 'conversation');
+      } else {
+        this.restoredTabs.add(host.id);
+        if (this.boards.tabOf(key) === 'board' && lane.active !== boardId) {
+          this.dockState.setActive(lane.id, boardId);
+        }
+      }
+    }
+    // A group that leaves the row comes back new, on its first tab, so it is given its tab again.
+    for (const id of [...this.restoredTabs]) {
+      if (!seated.has(id)) {
+        this.restoredTabs.delete(id);
       }
     }
   }

@@ -25,6 +25,43 @@ export enum ApiClientChannel {
   Cancel = 'api-client:cancel',
 
   /**
+   * Performs one resolved request as a server-sent event stream and resolves its outcome when the
+   * stream ends (invoke): the response with an empty body when it was an event stream, or as
+   * {@link Send} would when it was not. Meanwhile its head and each event are pushed to the sender on
+   * {@link StreamUpdate}. Stopped by {@link Cancel}, which resolves the outcome rather than a failure.
+   */
+  Stream = 'api-client:stream',
+
+  /**
+   * Pushes a stream's head and events to the window that opened it (main → renderer), with the
+   * stream's id and an `ApiStreamUpdate`.
+   */
+  StreamUpdate = 'api-client:stream-update',
+
+  /**
+   * Opens a WebSocket from a resolved request, its `ws:` or `wss:` address given as is (invoke).
+   * Resolves an `ApiSocketOpenOutcome`; never rejects.
+   */
+  SocketOpen = 'api-client:socket-open',
+
+  /**
+   * Sends a message on an open WebSocket (invoke), with its id and an `ApiSocketMessage`. Rejects
+   * when the socket isn't open or the message isn't one.
+   */
+  SocketSend = 'api-client:socket-send',
+
+  /**
+   * Closes a WebSocket, or abandons one still opening (send), by its id.
+   */
+  SocketClose = 'api-client:socket-close',
+
+  /**
+   * Pushes a WebSocket's messages and its closing to the window that opened it (main → renderer), with
+   * the socket's id and an `ApiSocketUpdate`.
+   */
+  SocketUpdate = 'api-client:socket-update',
+
+  /**
    * Reports, for some key and PFX files, which have a passphrase kept, and whether one is kept
    * across launches or only until Studio quits (invoke). Resolves an {@link ApiPassphraseStatus}.
    */
@@ -57,6 +94,91 @@ export enum ApiClientChannel {
    * Forgets the password of a proxy's username (invoke).
    */
   ForgetProxyPassword = 'api-client:forget-proxy-password',
+
+  /**
+   * Reports, for some secrets (keys from `api-secrets.ts`), which have a value kept, and whether one
+   * is kept across launches or only until Studio quits (invoke). Resolves an
+   * {@link ApiPassphraseStatus}; never a value.
+   */
+  SecretStatus = 'api-client:secret-status',
+
+  /**
+   * Keeps a secret's value under its key (invoke); an empty value forgets it. Resolves where it is
+   * kept, as {@link SetPassphrase} does.
+   */
+  SetSecret = 'api-client:set-secret',
+
+  /**
+   * Reads the values of some secrets (invoke), which the renderer asks for only to send a request or
+   * when the user reveals one. Resolves the values kept, by key; a key with none is left out.
+   */
+  ReadSecrets = 'api-client:read-secrets',
+
+  /**
+   * Copies secrets from one key to another (invoke), for a duplicated environment or request, without
+   * the values coming to the renderer. Takes a list of `[from, to]` pairs.
+   */
+  CopySecrets = 'api-client:copy-secrets',
+
+  /**
+   * Forgets every secret a document keeps (invoke). Takes the document's own id; resolves how many
+   * were forgotten.
+   */
+  ForgetDocumentSecrets = 'api-client:forget-document-secrets',
+
+  /**
+   * Records that a document with an id was opened, or saved, at a path (invoke), and resolves an
+   * {@link ApiDocumentClaim}: whether another file still on disk shares that id, and so its secrets.
+   * Takes the id, the absolute path, and `open` or `save`.
+   */
+  ClaimDocument = 'api-client:claim-document',
+
+  /**
+   * Records that the user let a document opened at a path share the secrets of the file it has the
+   * same id as (invoke). Takes the id and the path.
+   */
+  ShareDocument = 'api-client:share-document',
+
+  /**
+   * Reads the `.env` file beside an API document (invoke), for its `{{process.env.NAME}}` references.
+   * Takes the document's absolute path and whether the values are wanted, and resolves an
+   * `ApiDotenv`: the names alone unless the values were asked for, which is only at send time. The
+   * file is read here and nowhere else, never written, and only up to `MAX_DOTENV_BYTES`.
+   */
+  Dotenv = 'api-client:dotenv',
+
+  /**
+   * Asks the user for a file from another API tool and imports it (invoke, no arguments). Resolves an
+   * {@link import('./api-import-types').ApiImportOutcome}. The file is chosen in main's own dialog
+   * and read and converted there, so the renderer names no path and never sees the file.
+   */
+  Import = 'api-client:import',
+
+  /**
+   * Gets a new OAuth 2.0 token for a resolved request whose signing is OAuth 2.0, whatever is kept
+   * (invoke): the Get New Token button. Resolves an `ApiOAuth2Outcome` — the token's status, never
+   * the token — or why there is none. Cancelled by the request's id through {@link Cancel}.
+   */
+  OAuth2Token = 'api-client:oauth2-token',
+
+  /**
+   * Reports what is kept for an OAuth 2.0 auth, its references substituted (invoke). Resolves an
+   * `ApiOAuth2Status`, never the token.
+   */
+  OAuth2Status = 'api-client:oauth2-status',
+
+  /**
+   * Forgets the token kept for an OAuth 2.0 auth (invoke).
+   */
+  OAuth2Forget = 'api-client:oauth2-forget',
+
+  /**
+   * Runs a request's pre-request or post-response script, and checks its assertions (invoke). Takes
+   * an `ApiScriptRun` and resolves an `ApiScriptOutcome`. The script runs in a fresh QuickJS sandbox
+   * that reaches nothing of the main process's but the script API; it is stopped at a time and a
+   * memory limit.
+   */
+  RunScript = 'api-client:run-script',
 }
 
 /**
@@ -79,3 +201,27 @@ export interface ApiPassphraseStatus {
    */
   readonly kept: readonly string[];
 }
+
+/**
+ * What the main process knows of where a document's id has been: new to it, at this path already, or
+ * at a path it was moved or renamed from, all of which keep their secrets; or shared with another
+ * file still on disk, which the user is asked about before the secrets are used.
+ */
+export type ApiDocumentClaim =
+  | {
+      /**
+       * Discriminates an id at a path main knows, or one it may take over.
+       */
+      readonly status: 'new' | 'known' | 'moved';
+    }
+  | {
+      /**
+       * Discriminates an id another file on disk has too.
+       */
+      readonly status: 'shared';
+
+      /**
+       * Gets the other file's name, to say which file the secrets are shared with.
+       */
+      readonly otherName: string;
+    };

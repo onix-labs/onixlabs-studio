@@ -11,7 +11,7 @@ import {
 } from '@angular/core';
 import type * as MonacoApi from 'monaco-editor';
 import { Keybindings } from '@shared/angular/services/keybindings/keybindings';
-import { EditorKeybinding, toMonacoKeybinding } from './monaco-keybindings';
+import { EditorKeybinding, EditorKeybindingBinder } from './monaco-keybindings';
 import {
   CurrentLineHighlightStyle,
   FoldingProvider,
@@ -39,11 +39,28 @@ import {
 } from './monaco-heuristic-tokens';
 import { defineThemes, SyntaxThemePair } from './monaco-themes';
 import { resolveSyntaxTheme } from './syntax-themes';
+import {
+  builtInLanguageGrammar,
+  ColourableLanguage,
+  joinedLanguageGrammar,
+  LanguageGrammar,
+  languageSemanticLegend,
+  monarchLanguageGrammar,
+  parseSyntaxColourOverrides,
+  readMonacoGrammar,
+  SyntaxColourGroup,
+  syntaxColourGroups,
+  SyntaxColourOverrides,
+  syntaxColourOverrideRules,
+  withLanguageModifiers,
+} from './syntax-colour-overrides';
 import { editorAppearanceOptions } from './editor-appearance-options';
 import { editorSuggestOptions, wordSuggestionsOption } from './editor-suggest-options';
 import { editorTypingOptions } from './editor-typing-options';
 import { registerAsmLanguage } from './monaco-asm-language';
 import { registerCsharpLanguage } from './monaco-csharp-language';
+import { registerCssLanguage } from './monaco-css-language';
+import { registerLessLanguage } from './monaco-less-language';
 import { registerScssLanguage } from './monaco-scss-language';
 import { registerCypherLanguage } from './monaco-cypher-language';
 import { registerGoModuleLanguages } from './monaco-go-module-language';
@@ -51,12 +68,13 @@ import { registerSvelteLanguage } from './monaco-svelte-language';
 import { captureBuiltInFormatters } from './monaco-formatting-route';
 import { installFileLinkOpener } from './monaco-link-opener';
 import { registerTomlLanguage } from './monaco-toml-language';
-import { AppliedGrammar, applyPluginGrammars } from './monaco-plugin-grammars';
+import { AppliedGrammar, applyPluginGrammars, coreGrammar } from './monaco-plugin-grammars';
 import { PluginGrammars } from './plugin-grammars';
 import type { ContributedGrammar } from '@shared/api/plugin-channels';
 import { registerDocCommentRules } from './monaco-doc-comment-rules';
 import { registerBraceFolding } from './monaco-folding';
 import { installFindCommands } from './monaco-find-commands';
+import { installEditingCommands } from './monaco-editing-commands';
 import { installGoToCommands } from './monaco-goto-commands';
 import {
   installNavigationCommands,
@@ -430,15 +448,12 @@ export class Monaco {
   private readonly keybindings: Keybindings = inject(Keybindings);
 
   /**
-   * Holds, per Monaco instance, Studio's editor commands and the rules currently binding them, so the
-   * rules can be replaced when a chord changes. Each instance has its own keybinding service.
+   * Holds, per Monaco instance, the binder of Studio's editor commands, so their rules can be replaced
+   * when a chord changes. Each instance has its own keybinding service.
    */
-  private readonly editorKeybindings: Map<
+  private readonly editorKeybindings: Map<typeof MonacoApi, EditorKeybindingBinder> = new Map<
     typeof MonacoApi,
-    { readonly bindings: readonly EditorKeybinding[]; rules: MonacoApi.IDisposable | null }
-  > = new Map<
-    typeof MonacoApi,
-    { readonly bindings: readonly EditorKeybinding[]; rules: MonacoApi.IDisposable | null }
+    EditorKeybindingBinder
   >();
 
   /**
@@ -466,16 +481,122 @@ export class Monaco {
   );
 
   /**
+   * Gets each language's own syntax colours (#1003), as the setting holds them; anything malformed in
+   * it is left out, so a bad value never stops the editor drawing.
+   */
+  public readonly syntaxColourOverrides: Signal<SyntaxColourOverrides> = computed(
+    (): SyntaxColourOverrides =>
+      parseSyntaxColourOverrides(this.settings.value('textEditor.syntaxColours.languages')()),
+  );
+
+  /**
+   * Holds what has been read of Monaco's own grammars for the languages given colours of their own,
+   * by language: read from each grammar's definition, which Monaco loads only when asked.
+   */
+  private readonly builtInGrammars: WritableSignal<ReadonlyMap<string, LanguageGrammar>> = signal<
+    ReadonlyMap<string, LanguageGrammar>
+  >(new Map<string, LanguageGrammar>());
+
+  /**
+   * Holds the languages whose Monaco grammar has been asked for, so each is read once.
+   */
+  private readonly builtInGrammarReads: Set<string> = new Set<string>();
+
+  /**
+   * Gets the token rules for each language's own colours, which follow the theme's in every window.
+   */
+  public readonly syntaxColourRules: Signal<readonly MonacoApi.editor.ITokenThemeRule[]> = computed(
+    (): readonly MonacoApi.editor.ITokenThemeRule[] => {
+      const overrides: SyntaxColourOverrides = this.syntaxColourOverrides();
+      // Read so an installed or removed plugin grammar, whose token names may differ, rebuilds them.
+      this.pluginGrammars.grammars();
+      const builtIn: ReadonlyMap<string, LanguageGrammar> = this.builtInGrammars();
+      const groups: ReadonlyMap<string, SyntaxColourGroup> = new Map<string, SyntaxColourGroup>(
+        this.syntaxColourGroups().map((group: SyntaxColourGroup): [string, SyntaxColourGroup] => [
+          group.id,
+          group,
+        ]),
+      );
+      // A group's colours reach the names every one of its grammars gives, and each member's
+      // semantic tokens.
+      return syntaxColourOverrideRules(
+        overrides,
+        (language: string): LanguageGrammar => {
+          const group: SyntaxColourGroup | undefined = groups.get(language);
+          return group === undefined
+            ? this.languageGrammar(language, builtIn)
+            : joinedLanguageGrammar(
+                group.members.map((member: ColourableLanguage): LanguageGrammar =>
+                  this.languageGrammar(member.id, builtIn),
+                ),
+              );
+        },
+        (language: string): readonly string[] => this.membersOf(language, groups),
+      );
+    },
+  );
+
+  /**
+   * Holds a number for each set of language rules built, so a surface can tell a new set from the
+   * last without comparing them whole.
+   */
+  private readonly ruleSetNumbers: WeakMap<object, number> = new WeakMap<object, number>();
+
+  /**
+   * Holds the number the next set of language rules built is given.
+   */
+  private nextRuleSetNumber: number = 1;
+
+  /**
+   * Gets what identifies the colours code is drawn in now: the syntax colour theme in force and each
+   * language's own colours. A surface that keeps colorized code redraws it when this changes.
+   */
+  public readonly activeSyntaxColours: Signal<string> = computed((): string => {
+    const rules: readonly MonacoApi.editor.ITokenThemeRule[] = this.syntaxColourRules();
+    const id: string = this.activeSyntaxThemeId();
+    if (rules.length === 0) {
+      return id;
+    }
+    // The rules are rebuilt only when what they come from changes, so a new set is told by identity.
+    let number: number | undefined = this.ruleSetNumbers.get(rules);
+    if (number === undefined) {
+      number = this.nextRuleSetNumber++;
+      this.ruleSetNumbers.set(rules, number);
+    }
+    return `${id}#${number}`;
+  });
+
+  /**
    * Initialises the service, asking for the heuristic tokens again when Semantic Highlighting changes,
-   * repainting every window's editors when a syntax colour theme is chosen, and binding Studio's editor
-   * commands afresh whenever a chord in the registry changes.
+   * repainting every window's editors when a syntax colour theme or a language's own colours are
+   * chosen, and binding Studio's editor commands afresh whenever a chord in the registry changes.
    */
   public constructor() {
     // Re-registering the theme in use repaints its editors, so a new choice reaches every editor, diff
     // and colorized block in every window at once (#1003).
     effect((): void => {
       this.syntaxThemes();
+      this.syntaxColourRules();
       untracked((): void => this.refreshThemes());
+    });
+    // A language given colours of its own has its Monaco grammar read for the token names it gives,
+    // once Monaco has loaded.
+    effect((): void => {
+      const languages: readonly string[] = Object.keys(this.syntaxColourOverrides());
+      if (this.loadedSignal()) {
+        untracked((): void => {
+          const groups: ReadonlyMap<string, SyntaxColourGroup> = new Map<string, SyntaxColourGroup>(
+            this.syntaxColourGroups().map(
+              (group: SyntaxColourGroup): [string, SyntaxColourGroup] => [group.id, group],
+            ),
+          );
+          for (const language of languages) {
+            this.membersOf(language, groups).forEach((member: string): void =>
+              this.readBuiltInGrammar(member),
+            );
+          }
+        });
+      }
     });
     effect((): void => {
       this.settings.semanticHighlightingChoices();
@@ -502,8 +623,8 @@ export class Monaco {
     effect((): void => {
       this.keybindings.resolvedCatalogue();
       untracked((): void => {
-        for (const monaco of this.editorKeybindings.keys()) {
-          this.applyEditorKeybindings(monaco);
+        for (const binder of this.editorKeybindings.values()) {
+          binder.apply();
         }
       });
     });
@@ -521,35 +642,13 @@ export class Monaco {
     if (monaco === undefined) {
       return;
     }
-    this.editorKeybindings.set(monaco, { bindings, rules: null });
-    this.applyEditorKeybindings(monaco);
-  }
-
-  /**
-   * Replaces an instance's rules for Studio's editor commands with ones made from the chords now in
-   * effect. The old rules are disposed rather than overridden with removals: a removal would stay in
-   * Monaco's registry, and would silently remove the same chord if the user later bound it back.
-   * @param monaco The Monaco instance.
-   */
-  private applyEditorKeybindings(monaco: typeof MonacoApi): void {
-    const record:
-      | { readonly bindings: readonly EditorKeybinding[]; rules: MonacoApi.IDisposable | null }
-      | undefined = this.editorKeybindings.get(monaco);
-    if (record === undefined) {
-      return;
-    }
-    record.rules?.dispose();
-    const rules: MonacoApi.editor.IKeybindingRule[] = [];
-    for (const binding of record.bindings) {
-      const keybinding: number | null = toMonacoKeybinding(
-        monaco,
-        this.keybindings.chordFor(binding.id) ?? '',
-      );
-      if (keybinding !== null) {
-        rules.push({ keybinding, command: binding.command, when: binding.when });
-      }
-    }
-    record.rules = monaco.editor.addKeybindingRules(rules);
+    const binder: EditorKeybindingBinder = new EditorKeybindingBinder(
+      monaco,
+      bindings,
+      (id: string): string | null => this.keybindings.chordFor(id),
+    );
+    this.editorKeybindings.set(monaco, binder);
+    binder.apply();
   }
 
   /**
@@ -779,10 +878,109 @@ export class Monaco {
    * has loaded.
    */
   public refreshThemes(): void {
-    defineThemes(window.monaco, this.settings.textEditorAccentSelection(), this.syntaxThemes());
+    this.defineThemesIn(window.monaco);
     for (const instance of this.childInstances) {
-      defineThemes(instance, this.settings.textEditorAccentSelection(), this.syntaxThemes());
+      this.defineThemesIn(instance);
     }
+  }
+
+  /**
+   * Registers Studio's editor themes with one Monaco instance, from the settings now.
+   * @param monaco The instance, or undefined when it has not loaded.
+   */
+  private defineThemesIn(monaco: typeof MonacoApi | undefined): void {
+    defineThemes(
+      monaco,
+      this.settings.textEditorAccentSelection(),
+      this.syntaxThemes(),
+      this.syntaxColourRules(),
+    );
+  }
+
+  /**
+   * Tells what is known of the grammar colouring a language: an installed plugin's, else core's own,
+   * else Monaco's as read from its definition, else what Studio knows of Monaco's before it is read.
+   * @param language The Monaco language identifier.
+   * @param builtIn What has been read of Monaco's own grammars.
+   * @returns Returns what is known of the grammar.
+   */
+  private languageGrammar(
+    language: string,
+    builtIn: ReadonlyMap<string, LanguageGrammar>,
+  ): LanguageGrammar {
+    const plugin: ContributedGrammar | undefined = this.acceptedGrammars.find(
+      (grammar: ContributedGrammar): boolean => grammar.language === language,
+    );
+    if (plugin !== undefined) {
+      return monarchLanguageGrammar(plugin.grammar, language);
+    }
+    const core: MonacoApi.languages.IMonarchLanguage | undefined = coreGrammar(language);
+    if (core !== undefined) {
+      return monarchLanguageGrammar(core, language);
+    }
+    return builtIn.get(language) ?? builtInLanguageGrammar(language);
+  }
+
+  /**
+   * Gets the languages whose code can be given colours of its own (#1003), grouped by the postfix their
+   * grammars share: languages that share one can only be coloured together, so each group is offered
+   * once. Reactive to the load and to installed grammars.
+   * @returns Returns the groups.
+   */
+  public syntaxColourGroups(): readonly SyntaxColourGroup[] {
+    this.pluginGrammars.grammars();
+    const builtIn: ReadonlyMap<string, LanguageGrammar> = this.builtInGrammars();
+    return syntaxColourGroups(this.associableLanguages(), (language: string): LanguageGrammar =>
+      this.languageGrammar(language, builtIn),
+    );
+  }
+
+  /**
+   * Tells the languages colours kept under an identifier reach: its group's members, or itself.
+   * @param language The identifier the colours are kept under.
+   * @param groups The groups, by identifier.
+   * @returns Returns the languages.
+   */
+  private membersOf(
+    language: string,
+    groups: ReadonlyMap<string, SyntaxColourGroup>,
+  ): readonly string[] {
+    return (
+      groups.get(language)?.members.map((member: ColourableLanguage): string => member.id) ?? [
+        language,
+      ]
+    );
+  }
+
+  /**
+   * Reads Monaco's own grammar for a language, once, for the token names it gives; a language core
+   * colours needs none. What cannot be read leaves what Studio knows of the grammar standing, and only
+   * the names every grammar shares are coloured.
+   * @param language The Monaco language identifier.
+   */
+  private readBuiltInGrammar(language: string): void {
+    const monaco: typeof MonacoApi | undefined = window.monaco;
+    if (
+      monaco === undefined ||
+      this.builtInGrammarReads.has(language) ||
+      coreGrammar(language) !== undefined
+    ) {
+      return;
+    }
+    this.builtInGrammarReads.add(language);
+    void readMonacoGrammar(monaco.languages, language).then(
+      (grammar: LanguageGrammar | null): void => {
+        if (grammar === null) {
+          this.log.debug('Monaco', `The ${language} grammar could not be read for its colours`);
+          return;
+        }
+        const next: Map<string, LanguageGrammar> = new Map<string, LanguageGrammar>(
+          this.builtInGrammars(),
+        );
+        next.set(language, grammar);
+        this.builtInGrammars.set(next);
+      },
+    );
   }
 
   /**
@@ -939,9 +1137,11 @@ export class Monaco {
       captureEditorCapabilities(window.monaco);
       captureBuiltInFormatters(window.monaco);
     }
-    defineThemes(window.monaco, this.settings.textEditorAccentSelection(), this.syntaxThemes());
+    this.defineThemesIn(window.monaco);
     registerAsmLanguage(window.monaco);
+    registerCssLanguage(window.monaco);
     registerScssLanguage(window.monaco);
+    registerLessLanguage(window.monaco);
     registerCsharpLanguage(window.monaco);
     registerCypherLanguage(window.monaco);
     registerGoModuleLanguages(window.monaco);
@@ -981,6 +1181,7 @@ export class Monaco {
       ...this.installHoverCommands(window.monaco),
       ...this.installSuggestCommands(window.monaco),
       ...this.installWidgetGuard(window.monaco),
+      ...(window.monaco === undefined ? [] : installEditingCommands(window.monaco)),
     );
     this.bindEditorKeybindings(window.monaco, bindings);
     this.registerHeuristicSemanticTokens();
@@ -1317,9 +1518,11 @@ export class Monaco {
       captureDocumentSymbolProviders(monaco);
       captureEditorCapabilities(monaco);
       captureBuiltInFormatters(monaco);
-      defineThemes(monaco, this.settings.textEditorAccentSelection(), this.syntaxThemes());
+      this.defineThemesIn(monaco);
       registerAsmLanguage(monaco, target);
+      registerCssLanguage(monaco, target);
       registerScssLanguage(monaco, target);
+      registerLessLanguage(monaco, target);
       registerCsharpLanguage(monaco, target);
       registerCypherLanguage(monaco, target);
       registerGoModuleLanguages(monaco, target);
@@ -1348,6 +1551,7 @@ export class Monaco {
         ...this.installHoverCommands(monaco),
         ...this.installSuggestCommands(monaco),
         ...this.installWidgetGuard(monaco),
+        ...installEditingCommands(monaco),
       );
       this.bindEditorKeybindings(monaco, bindings);
     } catch (error: unknown) {
@@ -1516,9 +1720,14 @@ export class Monaco {
 
     this.heuristicTokensChanged = new monaco.Emitter<void>();
     for (const languageId of HEURISTIC_SEMANTIC_TOKEN_LANGUAGES) {
+      // The language's own modifier marks each token as its own, for its own syntax colours (#1003).
+      const legend: MonacoApi.languages.SemanticTokensLegend = languageSemanticLegend(
+        HEURISTIC_SEMANTIC_TOKEN_LEGEND,
+        languageId,
+      );
       monaco.languages.registerDocumentSemanticTokensProvider(languageId, {
         onDidChange: this.heuristicTokensChanged.event,
-        getLegend: (): MonacoApi.languages.SemanticTokensLegend => HEURISTIC_SEMANTIC_TOKEN_LEGEND,
+        getLegend: (): MonacoApi.languages.SemanticTokensLegend => legend,
         releaseDocumentSemanticTokens: (): void => undefined,
         provideDocumentSemanticTokens: (
           model: MonacoApi.editor.ITextModel,
@@ -1528,7 +1737,10 @@ export class Monaco {
           }
           const source: string = model.getValue();
           const monarchLines: MonacoApi.Token[][] = monaco.editor.tokenize(source, languageId);
-          return { data: buildHeuristicSemanticTokens(source, monarchLines), resultId: undefined };
+          return {
+            data: withLanguageModifiers(buildHeuristicSemanticTokens(source, monarchLines)),
+            resultId: undefined,
+          };
         },
       });
     }

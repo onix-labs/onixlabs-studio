@@ -154,6 +154,7 @@ export class ApiFiles {
     return migrateApiDocument({
       kind: API_DOCUMENT_KIND,
       version: candidate.version,
+      id: candidate.id,
       folders: candidate.folders as readonly ApiFolder[],
       requests: candidate.requests as readonly ApiRequest[],
       environments: candidate.environments as readonly ApiEnvironment[],

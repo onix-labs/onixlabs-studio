@@ -32,6 +32,7 @@ import { TrustedPaths } from '@shared/electron/trusted-paths';
 import { decodeText, encodeText, type DecodedText } from '@shared/electron/text-encoding';
 import { WorkspaceContext } from '@shared/electron/workspace-context';
 import { textFileLimitBytes } from '@shared/electron/text-file-limit';
+import { recordSessionDocument } from './session-documents';
 
 /**
  * Specifies the index of the "Save" button in the confirm-save dialog.
@@ -264,6 +265,7 @@ export class FileManager {
         await fs.writeFile(filePath, bytes);
       });
       logger.info('FileManager', `Saved ${filePath}`);
+      recordSessionDocument(filePath);
       const stats: Stats = await fs.stat(filePath);
       return {
         success: true,
@@ -548,6 +550,7 @@ export class FileManager {
       throw new Error(`Not a regular file: ${filePath}`);
     }
     const decoded: DecodedText = decodeText(await fs.readFile(filePath), decode);
+    recordSessionDocument(filePath);
     logger.debug(
       'FileManager.readFileInfo',
       `Read ${filePath} (${decoded.encoding}, hasBom=${decoded.bom})`,

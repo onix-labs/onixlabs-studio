@@ -5,6 +5,15 @@
  * Angular or on Electron, so both halves compile against the same shapes.
  */
 
+import type {
+  HttpAwsSigV4Auth,
+  HttpDigestAuth,
+  HttpOAuth1Auth,
+  HttpOAuth2Auth,
+  ResolvedSigning,
+} from './api-auth-types';
+import type { ApiAssertion, ApiTestReport } from './api-scripts';
+
 /**
  * The HTTP methods the API Explorer can send. Deliberately the common set rather than every method
  * IANA lists — an arbitrary method is a request-settings concern, not a first-class picker entry.
@@ -218,6 +227,13 @@ export interface HttpField {
    * Gets whether the row is sent. Defaults to true for a row the user has typed into.
    */
   readonly enabled: boolean;
+
+  /**
+   * Gets a value indicating whether a variable's value is a secret, kept in this computer's keychain
+   * rather than in the file, or undefined for a plain row. A secret row's value is always empty here:
+   * the file records only that it is a secret.
+   */
+  readonly secret?: boolean;
 }
 
 /**
@@ -251,11 +267,19 @@ export interface HttpBody {
 
 /**
  * How a request authenticates. Modelled as a discriminated union so the editor renders only the
- * inputs a scheme actually needs, and so a scheme added later (OAuth 2, AWS SigV4) is a new member
- * rather than a widening of an options bag.
+ * inputs a scheme actually needs, and so a scheme added later is a new member rather than a widening
+ * of an options bag.
+ *
+ * `inherit` takes the auth of the nearest folder or collection above that has one of its own, so a
+ * token is set once on the collection rather than on every request. With none above, it is `none`.
+ *
+ * Bearer, basic and API key are written into the request's headers or query once. OAuth 2.0, Digest,
+ * AWS Signature Version 4 and OAuth 1.0a (#1668) are carried to the main process as a
+ * {@link ResolvedHttpRequest.signing}, which gets the token or signs the request there.
  */
-export type HttpAuth =
+export type HttpAuth = (
   | { readonly kind: 'none' }
+  | { readonly kind: 'inherit' }
   | { readonly kind: 'bearer'; readonly token: string }
   | { readonly kind: 'basic'; readonly username: string; readonly password: string }
   | {
@@ -263,7 +287,112 @@ export type HttpAuth =
       readonly key: string;
       readonly value: string;
       readonly in: 'header' | 'query';
-    };
+    }
+  | HttpOAuth2Auth
+  | HttpDigestAuth
+  | HttpAwsSigV4Auth
+  | HttpOAuth1Auth
+) &
+  HttpAuthSecrets;
+
+/**
+ * Defines which of an auth's fields are secrets, kept in this computer's keychain rather than in the
+ * file. Every scheme carries it the same way, so a scheme added later (OAuth 2's client secret, say)
+ * only has to name its secret fields in `AUTH_SECRET_FIELDS` (`api-secrets.ts`).
+ */
+export interface HttpAuthSecrets {
+  /**
+   * Gets the names of the fields whose values are secrets, or undefined for none. A secret field's
+   * value is always empty here.
+   */
+  readonly secrets?: readonly string[];
+}
+
+/**
+ * What a saved request is: an ordinary HTTP call, a GraphQL operation (sent as an HTTP POST), a
+ * server-sent event stream, or a WebSocket. Absent in a file means `http`, which is all a request was
+ * before #1673; a build that predates a kind reads such a request as plain HTTP and keeps the fields it
+ * doesn't know, so nothing is lost by opening a newer collection in an older Studio.
+ */
+export type ApiRequestKind = 'http' | 'graphql' | 'sse' | 'websocket';
+
+/**
+ * Every {@link ApiRequestKind}, in the order the kind picker offers them.
+ */
+export const API_REQUEST_KINDS: readonly ApiRequestKind[] = ['http', 'graphql', 'sse', 'websocket'];
+
+/**
+ * Determines whether a value is a request kind this build knows.
+ * @param value The value.
+ * @returns Returns true when it is one.
+ */
+export function isApiRequestKind(value: unknown): value is ApiRequestKind {
+  return typeof value === 'string' && (API_REQUEST_KINDS as readonly string[]).includes(value);
+}
+
+/**
+ * Reads what kind a request is: `http` when it says nothing, or the kind it names. A kind from a newer
+ * build is returned as written, so the caller can refuse to send what it doesn't understand rather than
+ * sending it as something else.
+ * @param request The request.
+ * @returns Returns the kind.
+ */
+export function requestKindOf(request: Pick<ApiRequest, 'kind'>): string {
+  return request.kind ?? 'http';
+}
+
+/**
+ * A GraphQL operation: the document, its variables as JSON text, and which operation in the document
+ * to run. Each may hold `{{variables}}` from the environment, substituted when the request is sent.
+ */
+export interface ApiGraphql {
+  /**
+   * Gets the GraphQL document: one or more operations and fragments.
+   */
+  readonly query: string;
+
+  /**
+   * Gets the operation's variables as JSON text, or an empty string for none.
+   */
+  readonly variables: string;
+
+  /**
+   * Gets the name of the operation to run, or an empty string to let the server pick the only one.
+   */
+  readonly operationName: string;
+}
+
+/**
+ * How a saved WebSocket message is written: plain text, JSON (sent as text), or binary written as
+ * base64.
+ */
+export type ApiMessageFormat = 'text' | 'json' | 'binary';
+
+/**
+ * A message saved on a WebSocket request, so what is sent to a socket can be kept with it and sent
+ * again.
+ */
+export interface ApiSavedMessage {
+  /**
+   * Gets the stable identifier of the message.
+   */
+  readonly id: string;
+
+  /**
+   * Gets the message's display name.
+   */
+  readonly name: string;
+
+  /**
+   * Gets how the message is written.
+   */
+  readonly format: ApiMessageFormat;
+
+  /**
+   * Gets the message as written: text or JSON, or the bytes as base64 for binary.
+   */
+  readonly text: string;
+}
 
 /**
  * A saved request as the user edits it — the unit the API Explorer stores, the well opens as a tab,
@@ -271,6 +400,22 @@ export type HttpAuth =
  * active environment when the request is resolved for sending, never in place.
  */
 export interface ApiRequest {
+  /**
+   * Gets what kind of request this is, or undefined for `http`. A string this build doesn't know is
+   * kept as it was read (see {@link requestKindOf}).
+   */
+  readonly kind?: ApiRequestKind;
+
+  /**
+   * Gets a GraphQL request's operation, or undefined for any other kind.
+   */
+  readonly graphql?: ApiGraphql;
+
+  /**
+   * Gets a WebSocket request's saved messages, or undefined for none.
+   */
+  readonly messages?: readonly ApiSavedMessage[];
+
   /**
    * Gets the stable identifier of the request. Also the dock panel id when it is open in the well.
    */
@@ -317,6 +462,12 @@ export interface ApiRequest {
   readonly auth: HttpAuth;
 
   /**
+   * Gets the request's own variables, which win over every scope but the runtime's, or undefined for
+   * none.
+   */
+  readonly variables?: readonly HttpField[];
+
+  /**
    * Gets a free-text description. The agent writes what an endpoint does here when it adds one, so
    * the explanation lives beside the request rather than only in the conversation.
    */
@@ -348,6 +499,22 @@ export interface ApiRequest {
    * Allow HTTP/2 says.
    */
   readonly allowHttp2?: boolean;
+
+  /**
+   * Gets the checks made of the response after each send, or undefined for none.
+   */
+  readonly assertions?: readonly ApiAssertion[];
+
+  /**
+   * Gets the script run before the request is sent, which may change it, or undefined for none.
+   */
+  readonly preRequestScript?: string;
+
+  /**
+   * Gets the script run after the response arrives, whose `test(…)` calls are the request's tests, or
+   * undefined for none.
+   */
+  readonly postResponseScript?: string;
 }
 
 /**
@@ -380,6 +547,25 @@ export interface ApiFolder {
    * Folders have none.
    */
   readonly proxy?: ApiCollectionProxy;
+
+  /**
+   * Gets the variables of the collection or folder, seen by every request beneath it, or undefined for
+   * none. A folder's win over the environment's; a collection's lose to it, so an environment can
+   * override a collection's default.
+   */
+  readonly variables?: readonly HttpField[];
+
+  /**
+   * Gets the headers sent with every request beneath it, or undefined for none. A request's own header
+   * of the same name wins, and a nearer folder's wins over a farther one's.
+   */
+  readonly headers?: readonly HttpField[];
+
+  /**
+   * Gets the auth a request beneath it that inherits its auth is sent with, or undefined (or
+   * `inherit`) to pass the question up to the folder above.
+   */
+  readonly auth?: HttpAuth;
 }
 
 /**
@@ -402,6 +588,12 @@ export interface ApiEnvironment {
    * Gets the environment's variables.
    */
   readonly variables: readonly HttpField[];
+
+  /**
+   * Gets the identifier of the environment this one builds on, or undefined for none. A variable this
+   * one doesn't define is looked for there, and then in the one that builds on, and so on.
+   */
+  readonly baseId?: string;
 }
 
 /**
@@ -434,6 +626,13 @@ export interface ApiDocument {
   readonly kind: string;
 
   /**
+   * Gets the document's own identifier, which its secrets are kept in the keychain under, or
+   * undefined in a file written before #1665 (the migration gives it one). It lives in the file rather
+   * than being the file's path, so moving or renaming the file keeps its secrets.
+   */
+  readonly id?: string;
+
+  /**
    * Gets the schema version of the document.
    */
   readonly version: number;
@@ -463,8 +662,51 @@ export interface ApiDocument {
  * The schema version this application writes. Version 2 added a collection's TLS and a request's
  * certificate check and redirect limit, and a collection's proxy, all optional, so a version 1
  * document reads as it is.
+ *
+ * Variable scopes (#1667) — a collection's, a folder's and a request's variables, a folder's headers
+ * and auth, an environment's base, and the `inherit` auth — are optional fields on objects that every
+ * build keeps whole, so they did not need a new version: a build from before them opens the file,
+ * keeps them through an edit and a save, and only doesn't use them.
+ *
+ * Secrets (#1665) — a row's `secret` flag and an auth's `secrets` list — are the same kind of field.
+ * The document's `id` is new at the top level, which an older build drops when it saves: the file then
+ * gets a new id when this build next opens it, and its secrets show as missing and are asked for again.
+ *
+ * Version 3 (#1668) is written only when a collection or folder sets an auth a version 2 build
+ * doesn't know — OAuth 2.0, Digest, AWS Signature or OAuth 1.0a — because a version 2 build drops a
+ * folder's auth it doesn't know when it saves. It leaves a version 3 file to the text editor instead.
+ * Every other document is still written as version 2, so older builds keep opening it.
  */
-export const API_DOCUMENT_VERSION: number = 2;
+export const API_DOCUMENT_VERSION: number = 3;
+
+/**
+ * The version of a document that needs nothing newer than version 2.
+ */
+const BASE_DOCUMENT_VERSION: number = 2;
+
+/**
+ * The auth schemes a version 2 build drops from a collection or folder.
+ */
+const VERSION_3_FOLDER_AUTHS: ReadonlySet<string> = new Set<string>([
+  'oauth2',
+  'digest',
+  'aws-sigv4',
+  'oauth1',
+]);
+
+/**
+ * Works out the version a document is written as: the lowest that keeps everything it holds.
+ * @param folders The document's collections and folders.
+ * @returns Returns {@link API_DOCUMENT_VERSION} when a folder's auth needs it, else version 2.
+ */
+export function apiDocumentVersion(folders: readonly ApiFolder[]): number {
+  return folders.some(
+    (folder: ApiFolder): boolean =>
+      folder.auth !== undefined && VERSION_3_FOLDER_AUTHS.has(folder.auth.kind),
+  )
+    ? API_DOCUMENT_VERSION
+    : BASE_DOCUMENT_VERSION;
+}
 
 /**
  * Determines whether a file name is an API document by its suffix. Name-based, so routing an opened
@@ -497,6 +739,12 @@ export interface ResolvedHttpRequest {
    * Gets the fully-substituted absolute URL, query string included.
    */
   readonly url: string;
+
+  /**
+   * Gets the URL as it may be written to the log: secrets and send-time values left as their
+   * `{{references}}`, or undefined when it is {@link url} itself.
+   */
+  readonly shownUrl?: string;
 
   /**
    * Gets the headers to send, as resolved name/value pairs.
@@ -554,6 +802,19 @@ export interface ResolvedHttpRequest {
    * Gets whether HTTP/2 is used when an HTTPS server offers it by ALPN, or undefined to allow it.
    */
   readonly allowHttp2?: boolean;
+
+  /**
+   * Gets whether a redirect is followed only to the origin it came from: true when the send carries
+   * `.env` values or global variables, which were allowed for its host alone.
+   */
+  readonly sameOriginRedirects?: boolean;
+
+  /**
+   * Gets the auth the main process applies as the request goes — an OAuth 2.0 token it keeps, or a
+   * Digest, AWS Signature Version 4 or OAuth 1.0a signature over exactly what is sent — or undefined
+   * when the headers already carry it.
+   */
+  readonly signing?: ResolvedSigning;
 }
 
 /**
@@ -616,9 +877,17 @@ export interface HttpResponse {
   readonly body: string;
 
   /**
-   * Gets the body size in bytes, as measured on the wire rather than after decoding.
+   * Gets the body's size in bytes once decoded — what the body pane shows. History kept by builds
+   * before #1664 holds the size on the wire here instead.
    */
   readonly sizeBytes: number;
+
+  /**
+   * Gets the body's size in bytes as it came over the wire, before a `content-encoding` was undone, or
+   * undefined in history kept by builds that didn't record it. The same as {@link sizeBytes} for a
+   * body that wasn't compressed.
+   */
+  readonly wireBytes?: number;
 
   /**
    * Gets whether the body was cut at the Maximum Response Size.
@@ -652,6 +921,12 @@ export interface HttpResponse {
    * kept by builds that didn't record it.
    */
   readonly protocol?: string;
+
+  /**
+   * Gets where a redirect to another origin led that wasn't followed, because the send carried values
+   * from this computer allowed for its own host alone; absent otherwise.
+   */
+  readonly heldRedirect?: string;
 }
 
 /**
@@ -717,7 +992,7 @@ export interface ApiHistoryEntry {
   readonly method: HttpMethod;
 
   /**
-   * Gets the resolved URL that was sent.
+   * Gets the resolved URL that was sent, less an API key the auth put in its query.
    */
   readonly url: string;
 
@@ -730,4 +1005,39 @@ export interface ApiHistoryEntry {
    * Gets the outcome of the send.
    */
   readonly outcome: HttpOutcome;
+
+  /**
+   * Gets the headers and body that went out, after substitution, or undefined for an entry kept from
+   * an earlier session: a header written by hand may hold a substituted secret, so they are held for
+   * the session only.
+   */
+  readonly sent?: ApiSentRequest;
+
+  /**
+   * Gets how the send's assertions and tests came out, or undefined when it had none. Results only:
+   * no console output, and no value from the response once kept across launches.
+   */
+  readonly tests?: ApiTestReport;
+}
+
+/**
+ * What a send put on the wire besides its method and address: the headers and the body, with every
+ * variable substituted — except the credentials. What the auth added is left out, and the request's
+ * auth is carried as it was written instead, so a token is never copied into a saved document.
+ */
+export interface ApiSentRequest {
+  /**
+   * Gets the headers that were sent, less the one the auth added.
+   */
+  readonly headers: Readonly<Record<string, string>>;
+
+  /**
+   * Gets the body that was sent, or null when there was none.
+   */
+  readonly body: string | null;
+
+  /**
+   * Gets the request's auth as it was written, its `{{variables}}` unsubstituted.
+   */
+  readonly auth: HttpAuth;
 }

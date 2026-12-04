@@ -97,3 +97,19 @@
 .property-grid__row--draft {
   color: var(--form-muted-foreground-color);
 }
+
+// A grid whose rows can be secrets carries the secret toggle beside the remove button, so the gutter
+// is two buttons wide.
+:host(.is-secretable) .property-grid__row {
+  grid-template-columns: 1fr 1.4fr 3rem;
+}
+
+:host(.is-secretable.is-checkable) .property-grid__row {
+  grid-template-columns: 1.5rem 1fr 1.4fr 3rem;
+}
+
+// A secret row shows its padlock all the time, not only on hover: that it is a secret is part of
+// what the row says.
+.property-grid__cell--gutter.property-grid__cell--secret {
+  opacity: 1;
+}

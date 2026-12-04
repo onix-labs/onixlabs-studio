@@ -1,15 +1,28 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  computed,
   ElementRef,
   inject,
   input,
   InputSignal,
   output,
   OutputEmitterRef,
+  Signal,
 } from '@angular/core';
 import { Button } from '@shared/angular/components/forms/button/button';
 import { Icon } from '@shared/angular/icons/icon';
+import { Keybindings } from '@shared/angular/services/keybindings/keybindings';
+
+/**
+ * Names the catalogued command that steps to the next change, which the diff editor steps with too.
+ */
+const NEXT_DIFFERENCE: string = 'diff.nextDifference';
+
+/**
+ * Names the catalogued command that steps to the previous change.
+ */
+const PREVIOUS_DIFFERENCE: string = 'diff.previousDifference';
 
 /**
  * The most lines a side of one change shows; the rest are counted rather than drawn, so a change of
@@ -175,7 +188,8 @@ export function readerViewOf(
  * ⇧F7, in place of the Monaco-drawn accessible diff viewer #1024 removed.
  *
  * Docked along the foot of the diff it reads, in the diff's own window. Keyboard-driven throughout:
- * F7 / ⇧F7 step (the owner moves both sides of the diff there), Esc closes and hands focus back to the
+ * F7 / ⇧F7 step (the owner moves both sides of the diff there; both chords are the diff editor's, from
+ * the keybinding registry, so a rebound chord steps here too), Esc closes and hands focus back to the
  * editor. Each change is announced through a polite live region, so a screen reader reads it on
  * arrival without the reader taking over.
  */
@@ -197,6 +211,25 @@ export class DiffChangeReader {
    * Gets the icon set, exposed for the template.
    */
   protected readonly Icon: typeof Icon = Icon;
+
+  /**
+   * Holds the keybinding registry the stepping chords are read from (#1036).
+   */
+  private readonly keybindings: Keybindings = inject(Keybindings);
+
+  /**
+   * Gets the Previous button's label, naming the chord in effect for it.
+   */
+  protected readonly previousLabel: Signal<string> = computed((): string =>
+    this.labelWithChord('Previous Change', PREVIOUS_DIFFERENCE),
+  );
+
+  /**
+   * Gets the Next button's label, naming the chord in effect for it.
+   */
+  protected readonly nextLabel: Signal<string> = computed((): string =>
+    this.labelWithChord('Next Change', NEXT_DIFFERENCE),
+  );
 
   /**
    * Gets what the reader shows.
@@ -231,20 +264,32 @@ export class DiffChangeReader {
   }
 
   /**
-   * Steps or closes from the keyboard: F7 forward, ⇧F7 back, Esc closes.
+   * Steps or closes from the keyboard: the diff editor's next and previous chords (F7 and ⇧F7 unless
+   * rebound) step, Esc closes.
    * @param event The key press.
    */
   protected onKeydown(event: KeyboardEvent): void {
-    if (event.key === 'F7') {
+    if (this.keybindings.matches(event, NEXT_DIFFERENCE)) {
       event.preventDefault();
-      if (event.shiftKey) {
-        this.previous.emit();
-      } else {
-        this.next.emit();
-      }
+      this.next.emit();
+    } else if (this.keybindings.matches(event, PREVIOUS_DIFFERENCE)) {
+      event.preventDefault();
+      this.previous.emit();
     } else if (event.key === 'Escape') {
       event.preventDefault();
       this.closed.emit();
     }
+  }
+
+  /**
+   * Names a button's action with the chord in effect for it, as "Next Change (F7)", or the action
+   * alone when the user has cleared the chord.
+   * @param action The action.
+   * @param id The catalogued command the chord belongs to.
+   * @returns Returns the label.
+   */
+  private labelWithChord(action: string, id: string): string {
+    const chord: string = this.keybindings.formatChord(this.keybindings.chordFor(id) ?? '');
+    return chord === '' ? action : `${action} (${chord})`;
   }
 }

@@ -1,10 +1,16 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { DropdownOption } from '@shared/angular/components/forms/dropdown/dropdown';
 import { MenuItem } from '@shared/angular/components/menu/menu';
+import {
+  PropertyGridEdit,
+  PropertyGridRow,
+} from '@shared/angular/components/property-grid/property-grid';
 import { Icon } from '@shared/angular/icons/icon';
 import { DockPanel } from '@shared/angular/services/dock-layout/dock-panel';
 import { FileSystem } from '@shared/angular/services/file-system/file-system';
-import { ApiEnvironment } from '@shared/api/api-client-types';
+import { ApiEnvironment, HttpField } from '@shared/api/api-client-types';
+import { DockReveal } from '@shared/angular/services/dock-layout/dock-reveal';
+import { ApiEnvironmentEditor } from '../../api-environment-editor/api-environment-editor';
 import { ApiPrompts } from '../../api-prompts/api-prompts';
 import { ApiWorkspace } from '../../api-workspace/api-workspace';
 import { ApiEnvironmentPanel } from './api-environment-panel';
@@ -20,7 +26,10 @@ describe('ApiEnvironmentPanel (#882)', () => {
   interface PanelInternals {
     readonly environmentOptions: () => readonly DropdownOption[];
     readonly menuItems: () => readonly MenuItem[];
-    activate(id: string): void;
+    choose(id: string): void;
+    toggleActive(): void;
+    updateVariable(edit: PropertyGridEdit): void;
+    addVariable(row: PropertyGridRow): void;
     onMenu(id: string): Promise<void>;
   }
 
@@ -48,6 +57,8 @@ describe('ApiEnvironmentPanel (#882)', () => {
       providers: [
         ApiWorkspace,
         ApiPrompts,
+        ApiEnvironmentEditor,
+        { provide: DockReveal, useValue: { open: (): void => undefined } },
         {
           provide: FileSystem,
           useValue: { confirmDestructive: (): Promise<boolean> => Promise.resolve(confirmation) },
@@ -80,51 +91,117 @@ describe('ApiEnvironmentPanel (#882)', () => {
     expect(labels).toContain('More Actions');
   });
 
-  it('switcher_offersNoEnvironmentThenEveryEnvironment', () => {
+  /**
+   * Gets the environment the panel is editing.
+   * @returns Returns it, or null.
+   */
+  function editing(): ApiEnvironment | null {
+    return TestBed.inject(ApiEnvironmentEditor).editing();
+  }
+
+  it('picker_offersEveryEnvironment_markingTheActiveOne', () => {
+    workspace.addEnvironment('Production');
+
     const labels: string[] = panel()
       .environmentOptions()
       .map((option: DropdownOption): string => option.label);
 
-    expect(labels[0]).toBe('No Environment');
-    expect(labels).toEqual([
-      'No Environment',
-      ...workspace.environments().map((environment: ApiEnvironment): string => environment.name),
+    expect(labels).toEqual(
+      workspace
+        .environments()
+        .map((environment: ApiEnvironment): string =>
+          environment.id === active().id ? `${environment.name} (active)` : environment.name,
+        ),
+    );
+  });
+
+  it('editsTheActiveEnvironment_untilAnotherIsChosen', () => {
+    expect(editing()?.id).toBe(active().id);
+  });
+
+  it('choose_editsAnInactiveEnvironment_withoutActivatingIt (#1664)', () => {
+    const staging: ApiEnvironment = active();
+    const production: ApiEnvironment = workspace.addEnvironment('Production');
+
+    panel().choose(production.id);
+
+    expect({ editing: editing()?.id, active: workspace.activeEnvironmentId() }).toEqual({
+      editing: production.id,
+      active: staging.id,
+    });
+  });
+
+  it('variablesTyped_intoAnInactiveEnvironment_goToIt_andNotToTheActiveOne (#1664)', () => {
+    const staging: ApiEnvironment = active();
+    const production: ApiEnvironment = workspace.addEnvironment('Production', [
+      { id: 'host', name: 'host', value: 'old', enabled: true },
     ]);
+    panel().choose(production.id);
+
+    panel().updateVariable({ id: 'host', value: 'prod.test' });
+    panel().addVariable({ id: 'token', name: 'token', value: 'abc', enabled: true });
+
+    const find: (id: string) => ApiEnvironment = (id: string): ApiEnvironment =>
+      workspace
+        .environments()
+        .find((environment: ApiEnvironment): boolean => environment.id === id)!;
+    expect(
+      find(production.id).variables.map(
+        (variable: HttpField): string => `${variable.name}=${variable.value}`,
+      ),
+    ).toEqual(['host=prod.test', 'token=abc']);
+    expect(find(staging.id).variables).toEqual(staging.variables);
+    expect(workspace.activeEnvironmentId()).toBe(staging.id);
   });
 
-  it('switcher_setsTheSameActiveEnvironmentAsTheExplorer', () => {
-    const other: ApiEnvironment = workspace.addEnvironment('Production');
+  it('toggleActive_activatesTheEditedEnvironment_thenSendsWithoutOne', () => {
+    const production: ApiEnvironment = workspace.addEnvironment('Production');
+    panel().choose(production.id);
 
-    panel().activate(other.id);
-    expect(workspace.activeEnvironmentId()).toBe(other.id);
+    panel().toggleActive();
+    expect(workspace.activeEnvironmentId()).toBe(production.id);
 
-    panel().activate('');
+    panel().toggleActive();
     expect(workspace.activeEnvironmentId()).toBeNull();
+    expect(editing()?.id).toBe(production.id);
   });
 
-  it('menu_isDisabled_whileNoEnvironmentIsActive', () => {
+  it('activeButton_isPressed_onlyWhileTheEditedEnvironmentIsActive', () => {
+    const host: HTMLElement = fixture.nativeElement as HTMLElement;
+    const pressed: () => string | null | undefined = (): string | null | undefined =>
+      host.querySelector('[data-testid="environment-active"] button')?.getAttribute('aria-pressed');
+    expect(pressed()).toBe('true');
+
+    panel().choose(workspace.addEnvironment('Production').id);
+    fixture.detectChanges();
+
+    expect(pressed()).toBe('false');
+  });
+
+  it('menu_isDisabled_whileNoEnvironmentIsEdited_butForTheGlobalVariables', () => {
     workspace.activateEnvironment(null);
 
     const enabled: MenuItem[] = panel()
       .menuItems()
       .filter((item: MenuItem): boolean => item.separator !== true && item.disabled !== true);
-    expect(enabled).toEqual([]);
+    expect(enabled.map((item: MenuItem): string => item.id)).toEqual(['environment.globals']);
   });
 
-  it('duplicate_copiesTheActiveEnvironment_andSwitchesToTheCopy', async () => {
+  it('duplicate_copiesTheEditedEnvironment_andEditsTheCopy_withoutActivatingIt', async () => {
     const original: ApiEnvironment = active();
     const before: number = workspace.environments().length;
 
     await panel().onMenu('environment.duplicate');
 
-    expect(active().id).not.toBe(original.id);
+    expect(editing()?.id).not.toBe(original.id);
+    expect(active().id).toBe(original.id);
     expect(workspace.environments()).toHaveLength(before + 1);
     expect(
       workspace.environments().some((e: ApiEnvironment): boolean => e.id === original.id),
     ).toBe(true);
   });
 
-  it('delete_removesTheActiveEnvironment_onlyOnceConfirmed', async () => {
+  it('delete_removesTheEditedEnvironment_onlyOnceConfirmed', async () => {
     const target: ApiEnvironment = active();
 
     confirmation = false;

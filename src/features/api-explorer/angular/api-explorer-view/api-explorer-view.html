@@ -3,6 +3,16 @@
 <!-- A collection's TLS, raised from the tree, and the passphrase a send finds missing. -->
 <app-api-tls-dialogs />
 
+<!-- A folder's variables, headers and auth, the global variables, Set as Variable, and the questions a
+     request's prompts ask when it is sent. -->
+<app-api-scope-dialogs />
+
+<!-- The report an import from another tool's file ends with. -->
+<app-api-import-dialogs />
+
+<!-- Import cURL and Generate Code. -->
+<app-api-conversion-dialogs />
+
 <!-- The naming dialogs live at the view's level, not in the explorer panel: both the panel's
      more-actions menu and the ribbon's New group raise them, and the panel can be closed while the
      ribbon cannot. A collection is named as it is created — the tree is the user's filing system, and
@@ -36,6 +46,49 @@
         (click)="prompts.confirmCollection()"
       />
       <app-button variant="none" label="Cancel" (click)="prompts.cancelCollection()" />
+    </app-button-row>
+  </ng-template>
+</app-modal>
+
+<!-- A folder is named as it is made, like a collection, and the dialog says where it goes: the tree's
+     selection, or the row whose menu raised it, unless the user picks somewhere else. -->
+<app-modal
+  [open]="prompts.folderOpen()"
+  [width]="24"
+  [frameless]="true"
+  [ariaLabel]="folderText.title"
+  (dismiss)="prompts.cancelFolder()"
+>
+  <ng-template appModalContent>
+    <h2 class="api-explorer__dialog-title" data-testid="new-folder-title">
+      {{ folderText.title }}
+    </h2>
+    <p class="api-explorer__dialog-message">{{ folderText.message }}</p>
+    <app-dropdown
+      class="api-explorer__dialog-field"
+      [label]="folderText.parent"
+      [fullWidth]="true"
+      [options]="prompts.folderParentOptions()"
+      [value]="prompts.folderParent() ?? ''"
+      (valueChange)="prompts.setFolderParent($event)"
+    />
+    <app-text-field
+      class="api-explorer__dialog-field"
+      variant="floating"
+      [label]="folderText.name"
+      [value]="prompts.folderName()"
+      (valueChange)="prompts.folderName.set($event)"
+      (enter)="prompts.confirmFolder()"
+      (escape)="prompts.cancelFolder()"
+    />
+    <app-button-row class="api-explorer__dialog-actions">
+      <app-button
+        variant="solid"
+        label="Add"
+        [disabled]="prompts.folderName().trim() === ''"
+        (click)="prompts.confirmFolder()"
+      />
+      <app-button variant="none" label="Cancel" (click)="prompts.cancelFolder()" />
     </app-button-row>
   </ng-template>
 </app-modal>

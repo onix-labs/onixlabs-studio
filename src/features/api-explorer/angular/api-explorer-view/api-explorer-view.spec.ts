@@ -13,6 +13,7 @@ import { vi } from 'vitest';
 import { API_EXPLORER_KEYBINDINGS } from '../api-explorer-keybindings';
 import { ApiExplorerCommands } from '../api-explorer-commands/api-explorer-commands';
 import { ApiHttp } from '../api-http/api-http';
+import { ApiPrompts } from '../api-prompts/api-prompts';
 import { ApiWorkspace } from '../api-workspace/api-workspace';
 import { ApiExplorerView } from './api-explorer-view';
 
@@ -206,6 +207,53 @@ describe('ApiExplorerView', () => {
     fixture.componentRef.setInput('isActive', false);
     await fixture.whenStable();
     expect(deactivate).toHaveBeenCalledWith('tab-1');
+  });
+
+  it('activeTab_bindsNextEnvironmentToItsCataloguedChord (#1664)', async () => {
+    await build();
+    workspace.addEnvironment('dev');
+    workspace.addEnvironment('prod');
+    const register: MockInstance<Keybindings['register']> = vi.spyOn(
+      TestBed.inject(Keybindings),
+      'register',
+    );
+
+    fixture.componentRef.setInput('isActive', true);
+    await fixture.whenStable();
+    const bindings: readonly { id: string; command: () => void }[] = register.mock.calls[0][1];
+    bindings
+      .find((binding: { id: string }): boolean => binding.id === 'api.cycleEnvironment')!
+      .command();
+
+    expect(view.environmentName()).toBe('prod');
+    expect(
+      API_EXPLORER_KEYBINDINGS.bindings.find(
+        (binding: { id: string }): boolean => binding.id === 'api.cycleEnvironment',
+      )?.chord,
+    ).toBe('Mod+Shift+E');
+  });
+
+  it('newFolder_withNoCollection_asksForACollectionInstead', async () => {
+    await build();
+    const prompts: ApiPrompts = fixture.debugElement.injector.get(ApiPrompts);
+
+    view.newFolder();
+
+    expect([prompts.collectionOpen(), prompts.folderOpen()]).toEqual([true, false]);
+  });
+
+  it('newFolder_withACollection_asksForAFolderInIt', async () => {
+    await build();
+    const collection: { id: string } = workspace.addCollection('Mine');
+    const prompts: ApiPrompts = fixture.debugElement.injector.get(ApiPrompts);
+
+    view.newFolder();
+    prompts.folderName.set('Users');
+    prompts.confirmFolder();
+
+    expect(
+      workspace.foldersIn(collection.id).map((folder: { name: string }): string => folder.name),
+    ).toEqual(['Users']);
   });
 
   it('destroy_leavesNothingForTheRibbonOrTheCloseFlowsToDrive', async () => {

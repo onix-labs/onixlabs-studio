@@ -8,11 +8,16 @@ import {
   OutputEmitterRef,
   signal,
   Signal,
+  TemplateRef,
   WritableSignal,
 } from '@angular/core';
+import { NgTemplateOutlet } from '@angular/common';
 import { Button } from '@shared/angular/components/forms/button/button';
 import { Checkbox } from '@shared/angular/components/forms/checkbox/checkbox';
-import { TextField } from '@shared/angular/components/forms/text-field/text-field';
+import {
+  TextField,
+  TextFieldCompleter,
+} from '@shared/angular/components/forms/text-field/text-field';
 import { Icon } from '@shared/angular/icons/icon';
 
 /**
@@ -39,6 +44,22 @@ export interface PropertyGridRow {
    * the flag read as enabled.
    */
   readonly enabled?: boolean;
+
+  /**
+   * Gets whether the row's value is a secret, which the grid leaves to the consumer's
+   * {@link PropertyGrid.secretCell} to show and edit. Rows without the flag are plain.
+   */
+  readonly secret?: boolean;
+}
+
+/**
+ * Defines what a {@link PropertyGrid.secretCell} template is given: the row whose value it shows.
+ */
+export interface PropertyGridCellContext {
+  /**
+   * Gets the row.
+   */
+  readonly $implicit: PropertyGridRow;
 }
 
 /**
@@ -64,6 +85,11 @@ export interface PropertyGridEdit {
    * Gets the ticked state, when it changed.
    */
   readonly enabled?: boolean;
+
+  /**
+   * Gets whether the row is a secret, when that changed.
+   */
+  readonly secret?: boolean;
 }
 
 /**
@@ -92,7 +118,7 @@ function newRowId(): string {
  */
 @Component({
   selector: 'app-property-grid',
-  imports: [Button, Checkbox, TextField],
+  imports: [Button, Checkbox, NgTemplateOutlet, TextField],
   templateUrl: './property-grid.html',
   styleUrl: './property-grid.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -100,6 +126,7 @@ function newRowId(): string {
     // The tick column exists or it does not, for every row at once — so it belongs to the grid rather
     // than being re-decided on each row.
     '[class.is-checkable]': 'checkable()',
+    '[class.is-secretable]': 'secretCell() !== null',
   },
 })
 export class PropertyGrid {
@@ -141,9 +168,33 @@ export class PropertyGrid {
   public readonly checkable: InputSignal<boolean> = input<boolean>(true);
 
   /**
+   * Gets what offers suggestions in the value cells as the user types — the variables a request can
+   * reference, say — or null for none.
+   */
+  public readonly valueCompleter: InputSignal<TextFieldCompleter | null> =
+    input<TextFieldCompleter | null>(null);
+
+  /**
+   * Gets the template a secret row's value cell is drawn with, or null when the grid's rows can't be
+   * secrets. Given one, every stored row carries a button that marks it secret or plain again, and
+   * reports the change as a {@link PropertyGridEdit.secret}; the template, not the grid, shows and
+   * edits a secret's value, which lives wherever the consumer keeps secrets.
+   */
+  public readonly secretCell: InputSignal<TemplateRef<PropertyGridCellContext> | null> =
+    input<TemplateRef<PropertyGridCellContext> | null>(null);
+
+  /**
    * Gets the label describing the grid to assistive technology.
    */
   public readonly ariaLabel: InputSignal<string> = input<string>('Properties');
+
+  /**
+   * Gets the texts of the secret button.
+   */
+  protected readonly text: Readonly<Record<'mark' | 'unmark', string>> = {
+    mark: $localize`:Tooltip of the button that marks a variable as a secret, kept in the keychain rather than in the file:Make Secret`,
+    unmark: $localize`:Tooltip of the button that makes a secret variable a plain one again, kept in the file:Make Plain`,
+  };
 
   /**
    * Emits when an existing row is edited.
@@ -183,6 +234,18 @@ export class PropertyGrid {
    */
   protected isDraft(row: PropertyGridRow): boolean {
     return row.id === this.draftId();
+  }
+
+  /**
+   * Names a row's secret button for assistive technology.
+   * @param row The row.
+   * @returns Returns the label, naming the row.
+   */
+  protected secretLabel(row: PropertyGridRow): string {
+    const name: string = row.name || this.nameHeader();
+    return row.secret === true
+      ? $localize`:Accessible name of the button that makes a secret variable plain again; the placeholder is its name:Make ${name}:name: plain`
+      : $localize`:Accessible name of the button that marks a variable as a secret; the placeholder is its name:Make ${name}:name: secret`;
   }
 
   /**
