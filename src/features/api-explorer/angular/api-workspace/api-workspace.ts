@@ -115,11 +115,12 @@ const AGENT_MAY_NOT_SEND: string =
 /**
  * Names the server an address reaches, for remembering what may be sent to it.
  * @param url The address.
- * @returns Returns its host and port, lower-cased, or the whole address when it doesn't parse.
+ * @returns Returns its scheme, host and port, or the whole address when it doesn't parse.
  */
-function hostOf(url: string): string {
+function originOf(url: string): string {
   try {
-    return new URL(url).host.toLowerCase();
+    const parsed: URL = new URL(url);
+    return `${parsed.protocol}//${parsed.hostname.toLowerCase()}:${effectivePort(parsed)}`;
   } catch {
     return url;
   }
@@ -496,6 +497,17 @@ export class ApiWorkspace {
    * may be anyone's rather than the user's.
    */
   private fromFile: boolean = false;
+
+  /**
+   * Holds the requests not written by the user in this tab: created or changed by the agent,
+   * imported, or pasted.
+   */
+  private readonly distrusted: Set<string> = new Set<string>();
+
+  /**
+   * Holds the names of the variables the agent set this session, in whichever scope.
+   */
+  private readonly agentVariables: Set<string> = new Set<string>();
 
   /**
    * Holds the ids of requests currently in flight, so their tabs can show progress and offer a cancel.
@@ -1909,7 +1921,9 @@ export class ApiWorkspace {
         });
       }
       const { sent, kept } = this.resolveForSend(request, values);
-      if (!(await this.allowSecrets(request, values, { url: sent.url, origin }))) {
+      const secrets: { readonly allowed: boolean; readonly carried: readonly string[] } =
+        await this.allowSecrets(request, values, { url: sent.url, origin });
+      if (!secrets.allowed) {
         return this.settle(id, {
           kind: 'failure',
           id,
@@ -1928,7 +1942,10 @@ export class ApiWorkspace {
         });
       }
       this.preparing.delete(id);
-      return await this.sendResolved({ request, sent, kept, origin });
+      // Values allowed for this host alone don't follow a redirect to another.
+      const going: ResolvedHttpRequest =
+        secrets.carried.length === 0 ? sent : { ...sent, sameOriginRedirects: true };
+      return await this.sendResolved({ request, sent: going, kept, origin });
     } finally {
       this.preparing.delete(id);
       this.inFlightSignal.update((ids: ReadonlySet<string>): ReadonlySet<string> => {
@@ -1971,46 +1988,131 @@ export class ApiWorkspace {
     request: ApiRequest,
     values: ApiSendValues,
     target: { readonly url: string; readonly origin: SendOrigin },
-  ): Promise<boolean> {
-    const carried: readonly string[] = reachedVariables(
+  ): Promise<{ readonly allowed: boolean; readonly carried: readonly string[] }> {
+    const reached: readonly ApiResolvedVariable[] = reachedVariables(
       this.requestTexts(request),
       this.variableSources(request, values),
-    )
-      .filter(
-        (variable: ApiResolvedVariable): boolean =>
-          variable.origin === 'dotenv' || variable.origin === 'global',
-      )
-      .map((variable: ApiResolvedVariable): string => variable.name);
-    if (carried.length === 0 || (target.origin === 'user' && !this.fromFile)) {
-      return true;
+    );
+    const carried: readonly string[] = [
+      ...new Set<string>(
+        reached
+          .filter(
+            (variable: ApiResolvedVariable): boolean =>
+              variable.origin === 'dotenv' || variable.origin === 'global',
+          )
+          .map((variable: ApiResolvedVariable): string => variable.name),
+      ),
+    ].sort();
+    if (carried.length === 0 || !this.mayHaveBeenSteered(request, reached, target.origin)) {
+      return { allowed: true, carried };
     }
-    const host: string = hostOf(target.url);
-    const key: string = `${this.documentKey()}#${host}`;
+    const where: string = originOf(target.url);
     const remembered: WritableSignal<readonly string[]> = this.allowedSecretHosts();
-    if (remembered().includes(key)) {
-      return true;
+    if (this.secretsAllowed(remembered(), where, carried)) {
+      return { allowed: true, carried };
     }
     const allowed: boolean = await this.fileSystem.confirmDestructive({
       title: $localize`:Title of the question before a request sends .env values or global variables:Send Values from This Computer`,
-      message: $localize`:Question before a request sends .env values or global variables to a host for the first time:Send these values to ${host}:host:?`,
+      message: $localize`:Question before a request sends .env values or global variables to a host for the first time:Send these values to ${where}:host:?`,
       detail: `${$localize`:Detail of the question before a request sends .env values or global variables, shown above their names:The request takes them from the .env file beside this document or from your global variables, which aren't part of the document. The document chose where they go, so only allow a host you expect.`}\n\n${carried.join('\n')}`,
       confirmLabel: $localize`:Button that lets a request send .env values or global variables to its host:Send`,
     });
     this.log.info('api-explorer.workspace', 'Asked to send values from this computer', {
-      host,
+      where,
       names: carried.length,
       allowed,
     });
     if (allowed) {
-      remembered.set([...remembered(), key].slice(-MAX_ALLOWED_SECRET_HOSTS));
+      remembered.set(
+        [...remembered(), this.secretKey(where, carried)].slice(-MAX_ALLOWED_SECRET_HOSTS),
+      );
     }
-    return allowed;
+    return { allowed, carried };
   }
 
   /**
-   * Gets the document and host pairs allowed to receive `.env` values and global variables,
-   * remembered across launches.
-   * @returns Returns their keys: the document's, `#`, and the host.
+   * Determines whether a send that carries values from this computer could have been steered by
+   * someone other than the user: the agent asked for it; the document came from a file; the request
+   * was written by the agent, imported or pasted; or it reaches a value the agent set. Only a send of
+   * the user's own request, in a document written in this tab, through values the user set, isn't.
+   * @param request The request.
+   * @param reached Every value its texts take, nested ones included.
+   * @param origin Who asked for the send.
+   * @returns Returns true when the user is asked first.
+   */
+  private mayHaveBeenSteered(
+    request: ApiRequest,
+    reached: readonly ApiResolvedVariable[],
+    origin: SendOrigin,
+  ): boolean {
+    return (
+      origin === 'agent' ||
+      this.fromFile ||
+      this.distrusted.has(request.id) ||
+      reached.some(
+        (variable: ApiResolvedVariable): boolean =>
+          variable.origin === 'runtime' || this.agentVariables.has(variable.name),
+      )
+    );
+  }
+
+  /**
+   * Determines whether sending some values to an origin from this document was allowed before: an
+   * answer for the same origin that covered every one of the names. A new name, or another scheme or
+   * port, is asked about again.
+   * @param remembered The answers remembered.
+   * @param where The scheme, host and port.
+   * @param names The names of the values sent.
+   * @returns Returns true when it was.
+   */
+  private secretsAllowed(
+    remembered: readonly string[],
+    where: string,
+    names: readonly string[],
+  ): boolean {
+    const prefix: string = `${this.documentKey()}#${where}#`;
+    return remembered.some((key: string): boolean => {
+      if (!key.startsWith(prefix)) {
+        return false;
+      }
+      const allowed: ReadonlySet<string> = new Set<string>(key.slice(prefix.length).split('\n'));
+      return names.every((name: string): boolean => allowed.has(name));
+    });
+  }
+
+  /**
+   * Names an answer for remembering: the document, the origin, and the names of the values sent.
+   * @param where The scheme, host and port.
+   * @param names The names, sorted.
+   * @returns Returns the key.
+   */
+  private secretKey(where: string, names: readonly string[]): string {
+    return `${this.documentKey()}#${where}#${names.join('\n')}`;
+  }
+
+  /**
+   * Marks a request as not written by the user: created or changed by the agent, imported, or pasted.
+   * Sending `.env` values or global variables with it asks first, whoever presses Send, for as long as
+   * the tab is open.
+   * @param id The request's identifier.
+   */
+  public distrust(id: string): void {
+    this.distrusted.add(id);
+  }
+
+  /**
+   * Marks a variable name as set by the agent, in whichever scope: a send that reaches it and carries
+   * `.env` values or global variables asks first, since the agent chose where it leads.
+   * @param name The variable's name.
+   */
+  public distrustVariable(name: string): void {
+    this.agentVariables.add(name);
+  }
+
+  /**
+   * Gets the answers allowing `.env` values and global variables to be sent, remembered across
+   * launches.
+   * @returns Returns their keys, from {@link secretKey}.
    */
   private allowedSecretHosts(): WritableSignal<readonly string[]> {
     return this.remembered.acrossLaunches<readonly string[]>('apiExplorer.allowedSecretHosts', []);

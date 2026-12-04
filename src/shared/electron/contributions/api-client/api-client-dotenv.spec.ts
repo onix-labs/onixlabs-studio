@@ -81,7 +81,7 @@ describe('readDotenv', () => {
         },
       };
       new ApiClientContribution(
-        (() => Promise.reject(new Error('unused'))),
+        () => Promise.reject(new Error('unused')),
         {} as never,
         {} as never,
       ).activate(context as ContributionContext);

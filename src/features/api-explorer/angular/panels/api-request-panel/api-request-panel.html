@@ -353,6 +353,14 @@
               @if (response.redirected) {
                 <span class="request__metric" [title]="response.finalUrl">redirected</span>
               }
+              @if (response.heldRedirect; as held) {
+                <span
+                  class="request__metric request__unverified"
+                  data-testid="response-held-redirect"
+                  [title]="variableText.heldTitle + ' ' + held"
+                  >{{ variableText.held }}</span
+                >
+              }
               @if (response.unverified) {
                 <span
                   class="request__metric request__unverified"

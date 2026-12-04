@@ -262,7 +262,9 @@ export class ApiRequestPanel {
       | 'none'
       | 'pending'
       | 'atSend'
-      | 'special',
+      | 'special'
+      | 'held'
+      | 'heldTitle',
       string
     >
   > = {
@@ -276,6 +278,8 @@ export class ApiRequestPanel {
     none: $localize`:Shown when a request uses no variables:This request uses no variables.`,
     pending: $localize`:Said of a variable a request uses that has no value:not defined`,
     atSend: $localize`:Said of a dynamic or prompt variable, whose value is made when the request is sent:given a value when sent`,
+    held: $localize`:Mark on a response whose redirect to another host was not followed:redirect not followed`,
+    heldTitle: $localize`:Tooltip on a redirect not followed, before the address it led to:The request carried .env or global values allowed for its own host only, so it didn't follow the redirect to`,
     special: $localize`:Lists the special API variables; the placeholders are the variables themselves, which are not translated:Besides your own variables, ${DYNAMIC_VARIABLES.map(
       (variable: ApiDynamicVariable): string => `{{${variable.name}}}`,
     ).join(

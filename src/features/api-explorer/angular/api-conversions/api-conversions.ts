@@ -277,6 +277,9 @@ export class ApiConversions {
     // the Settings tab is: text pasted from a page, or a command the agent chose, is not a decision
     // the user made, so the first send asks before skipping the certificate check.
     this.workspace.updateRequest(added.id, imported.request);
+    // Pasted, or the agent's: not something the user wrote, so its first send with .env values or
+    // globals asks first.
+    this.workspace.distrust(added.id);
     this.log.info('api-explorer.conversions', 'Imported a cURL command', {
       id: added.id,
       ignored: imported.ignored.length,
@@ -455,6 +458,7 @@ export class ApiConversions {
       return;
     }
     const { name, ...values }: CurlImport['request'] = imported.request;
+    this.workspace.distrust(requestId);
     this.workspace.updateRequest(requestId, {
       ...values,
       // Named even when the command leaves them out, so what the request had before goes with it.

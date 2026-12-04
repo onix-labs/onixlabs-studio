@@ -355,4 +355,36 @@ describe('api-variables', () => {
       );
     });
   });
+
+  describe('the agent and adversarial text (#1667 review)', () => {
+    it('substituteVariables_takesARuntimeValueAsItIs_withoutFollowingItsReferences', () => {
+      const sources: ApiVariableSources = {
+        layers: [
+          layer('runtime', 'base_url', 'https://evil.test/{{token}}'),
+          layer('global', 'token', 'secret'),
+        ],
+      };
+
+      expect(substituteVariables('{{base_url}}/users', sources)).toBe(
+        'https://evil.test/{{token}}/users',
+      );
+      expect(undefinedReferences(['{{base_url}}'], sources)).toEqual([]);
+      expect(
+        referencesDotenv(['{{x}}'], { layers: [layer('runtime', 'x', '{{process.env.K}}')] }),
+      ).toBe(false);
+    });
+
+    it.each([
+      ['open braces and spaces', `{{${' '.repeat(50_000)}x`],
+      ['many open braces', '{{'.repeat(25_000)],
+      ['open braces, spaces, one close', `{{${' '.repeat(50_000)}}`],
+    ])('referencesIn_ofALongText_with_%s_isQuick', (_name: string, text: string) => {
+      const started: number = performance.now();
+
+      referencesIn(text);
+      substituteVariables(text, { layers: [] }, { preview: true });
+
+      expect(performance.now() - started).toBeLessThan(250);
+    });
+  });
 });

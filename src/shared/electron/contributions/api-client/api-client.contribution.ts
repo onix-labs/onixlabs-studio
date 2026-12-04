@@ -440,6 +440,8 @@ export class ApiClientContribution implements MainContribution {
         ...(request.tls === undefined ? {} : { tls: request.tls }),
         // Only a plain `false` turns HTTP/2 off: anything else the renderer sent leaves it allowed.
         allowHttp2: request.allowHttp2 !== false,
+        // Only a plain `true` holds a redirect to another origin back.
+        ...(request.sameOriginRedirects === true ? { sameOriginRedirects: true } : {}),
         proxy: request.proxy ?? { mode: 'none', address: '', bypass: '' },
         signal: controller.signal,
       });
@@ -460,6 +462,7 @@ export class ApiClientContribution implements MainContribution {
         timings: { firstByteMs: response.firstByteMs, totalMs },
         ...(response.unverified ? { unverified: true } : {}),
         protocol: response.protocol,
+        ...(response.heldRedirect === undefined ? {} : { heldRedirect: response.heldRedirect }),
       };
     } catch (error: unknown) {
       return this.toFailure(request, error, performance.now() - started, context);

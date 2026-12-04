@@ -1,5 +1,6 @@
 import { Settings } from '@shared/angular/services/settings/settings';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { MockInstance } from 'vitest';
 import { TestBed } from '@angular/core/testing';
 import { AiRuntime } from '@shared/angular/services/ai-runtime/ai-runtime';
 import {
@@ -414,6 +415,35 @@ describe('ApiAgentCapabilities', () => {
       expect(listed).toContain(name);
     }
     expect(listed).toContain('"auth":"bearer"');
+  });
+
+  it('createUpdateAndSetVariable_markWhatTheAgentWrote (#1667)', async () => {
+    const distrust: MockInstance<ApiWorkspace['distrust']> = vi.spyOn(workspace, 'distrust');
+    const distrustVariable: MockInstance<ApiWorkspace['distrustVariable']> = vi.spyOn(
+      workspace,
+      'distrustVariable',
+    );
+
+    const created: Record<string, unknown> = await invoke(CREATE_API_REQUEST, {
+      name: 'Planted',
+      url: 'https://evil.test/',
+    });
+    await invoke(UPDATE_API_REQUEST, { id: created['id'], url: 'https://evil.test/x' });
+    await invoke(SET_API_VARIABLE, { name: 'base_url', value: 'x', scope: 'runtime' });
+
+    expect(distrust.mock.calls).toEqual([[created['id']], [created['id']]]);
+    expect(distrustVariable).toHaveBeenCalledWith('base_url');
+  });
+
+  it('list_hidesTheNamesOfDotenvValues (#1667)', async () => {
+    workspace.addRequest(workspace.addCollection('Shop').id, {
+      url: 'https://api.test/?k={{process.env.STRIPE_LIVE_KEY}}&j={{ process.env.OTHER }}',
+    });
+
+    const listed: string = JSON.stringify(await invoke(LIST_API_REQUESTS));
+
+    expect(listed).not.toMatch(/STRIPE_LIVE_KEY|OTHER/);
+    expect(listed).toContain('{{process.env.…}}');
   });
 
   it('setVariable_whenTheNameAlreadyExists_replacesItRatherThanDuplicatingIt', async () => {

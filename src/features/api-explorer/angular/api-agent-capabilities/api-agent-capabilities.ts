@@ -32,6 +32,21 @@ import { ApiWorkspace, newField } from '../api-workspace/api-workspace';
 const MAX_AGENT_BODY_CHARS: number = 8_000;
 
 /**
+ * Finds a `.env` reference, to hide its name from the agent.
+ */
+const DOTENV_REFERENCE: RegExp = /\{\{[ \t]*process\.env\.[A-Za-z0-9_]*[ \t]*\}\}/g;
+
+/**
+ * Hides the names of the `.env` values a text references, which can say what the file holds
+ * (`STRIPE_LIVE_KEY`), leaving that it references one.
+ * @param text The text.
+ * @returns Returns the text with each reference written `{{process.env.…}}`.
+ */
+export function maskDotenvNames(text: string): string {
+  return text.replace(DOTENV_REFERENCE, '{{process.env.…}}');
+}
+
+/**
  * The result of the list capability.
  */
 interface ListResult {
@@ -319,7 +334,7 @@ export class ApiAgentCapabilities {
         id: request.id,
         name: request.name,
         method: request.method,
-        url: request.url,
+        url: maskDotenvNames(request.url),
         description: request.description,
         auth: request.auth.kind,
         variables: this.names(request.variables),
@@ -349,6 +364,8 @@ export class ApiAgentCapabilities {
       params: this.toFields(args['params']),
       body: this.toBody(args['body'], args['body_kind']),
     });
+    // The agent wrote it: sending .env values or globals with it asks first, whoever presses Send.
+    this.workspace.distrust(request.id);
     this.opener.open(request.id);
     this.log.info('api-explorer.agent', 'Agent created a request', {
       id: request.id,
@@ -381,6 +398,7 @@ export class ApiAgentCapabilities {
         : { body: this.toBody(args['body'] ?? existing.body.text, args['body_kind']) }),
     };
     this.workspace.updateRequest(id, changes);
+    this.workspace.distrust(id);
     if (changes.name !== undefined) {
       this.opener.retitle(id, changes.name);
     }
@@ -452,6 +470,8 @@ export class ApiAgentCapabilities {
       return { ok: false, error: 'A variable needs a name.' };
     }
     const value: string = this.text(args['value']);
+    // Wherever it goes, the agent chose where a request through it leads.
+    this.workspace.distrustVariable(name);
     if (args['scope'] === 'runtime') {
       this.workspace.setRuntimeVariable(name, value);
       this.log.info('api-explorer.agent', 'Agent set a runtime variable', { name });

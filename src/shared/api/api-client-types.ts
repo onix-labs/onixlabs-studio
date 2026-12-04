@@ -594,6 +594,12 @@ export interface ResolvedHttpRequest {
    * Gets whether HTTP/2 is used when an HTTPS server offers it by ALPN, or undefined to allow it.
    */
   readonly allowHttp2?: boolean;
+
+  /**
+   * Gets whether a redirect is followed only to the origin it came from: true when the send carries
+   * `.env` values or global variables, which were allowed for its host alone.
+   */
+  readonly sameOriginRedirects?: boolean;
 }
 
 /**
@@ -700,6 +706,12 @@ export interface HttpResponse {
    * kept by builds that didn't record it.
    */
   readonly protocol?: string;
+
+  /**
+   * Gets where a redirect to another origin led that wasn't followed, because the send carried values
+   * from this computer allowed for its own host alone; absent otherwise.
+   */
+  readonly heldRedirect?: string;
 }
 
 /**
