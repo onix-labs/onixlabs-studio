@@ -127,7 +127,8 @@ jobs:
   e2e:
     name: E2E (Playwright + Electron)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # The suite takes 15–19 minutes and the markdown editor's suites (#1609) add about 5; 40 leaves room.
+    timeout-minutes: 40
     steps:
       - name: Checkout
         uses: actions/checkout@v7

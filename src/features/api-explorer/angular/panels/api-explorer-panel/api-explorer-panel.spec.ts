@@ -299,13 +299,14 @@ describe('ApiExplorerPanel', () => {
       expect(component.contextMenuFor(rowFor('Environments'))).toEqual([]);
     });
 
-    it('contextMenuFor_aCollection_offersNewRequestNewFolderRenameTlsProxyExportsAndDelete', () => {
+    it('contextMenuFor_aCollection_offersNewRequestNewFolderImportRenameTlsProxyExportsAndDelete', () => {
       const collection: ApiFolder = workspace.addCollection('Orders');
       fixture.detectChanges();
 
       expect(itemIds(rowFor(collection.name))).toEqual([
         'new-request',
         'new-folder',
+        'api-code.import-curl',
         'rename',
         'tls',
         'proxy',
@@ -347,13 +348,20 @@ describe('ApiExplorerPanel', () => {
       expect(chordOfDelete()).toBeUndefined();
     });
 
-    it('contextMenuFor_aRequest_offersRenameDuplicateAndDelete', () => {
+    it('contextMenuFor_aRequest_offersRenameDuplicateTheCodeCommandsAndDelete', () => {
       const collection: ApiFolder = workspace.addCollection('Orders');
       workspace.addRequest(collection.id, { name: 'Get order' });
       panel().expandAll();
       fixture.detectChanges();
 
-      expect(itemIds(rowFor('Get order'))).toEqual(['rename', 'duplicate', 'delete']);
+      expect(itemIds(rowFor('Get order'))).toEqual([
+        'rename',
+        'duplicate',
+        'api-code.copy-curl',
+        'api-code.copy-curl-variables',
+        'api-code.generate',
+        'delete',
+      ]);
     });
 
     it('contextMenuFor_theActiveEnvironment_omitsSetAsActive', () => {
@@ -640,7 +648,7 @@ describe('ApiExplorerPanel', () => {
       expect(labels()).toContain('Ping');
     });
 
-    it('contextMenuFor_aFolder_offersNewRequestNewFolderRenameAndDelete_butNoTlsOrProxy', () => {
+    it('contextMenuFor_aFolder_offersNewRequestNewFolderImportRenameAndDelete_butNoTlsOrProxy', () => {
       nest();
 
       expect(
@@ -648,7 +656,7 @@ describe('ApiExplorerPanel', () => {
           .contextMenuFor(rowFor('Orders'))
           .filter((item: MenuItem): boolean => item.separator !== true)
           .map((item: MenuItem): string => item.id),
-      ).toEqual(['new-request', 'new-folder', 'rename', 'delete']);
+      ).toEqual(['new-request', 'new-folder', 'api-code.import-curl', 'rename', 'delete']);
     });
 
     it('onContextAction_newFolder_opensTheDialogForThatFolder', () => {

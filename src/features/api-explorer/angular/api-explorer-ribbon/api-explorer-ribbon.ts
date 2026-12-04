@@ -61,9 +61,10 @@ export class ApiExplorerRibbon {
   /**
    * Gets the Import group's texts, marked here because a binding can't be.
    */
-  protected readonly importText: Readonly<Record<'group' | 'file', string>> = {
+  protected readonly importText: Readonly<Record<'group' | 'file' | 'curl', string>> = {
     group: $localize`:Title of the API Explorer ribbon group that imports requests:Import`,
     file: $localize`:API Explorer ribbon button that imports a Postman, Insomnia, OpenAPI, HAR or OpenCollection file:From File`,
+    curl: $localize`:API Explorer ribbon button that imports a cURL command as a new request:cURL`,
   };
 
   /**
@@ -93,6 +94,11 @@ export class ApiExplorerRibbon {
             id: 'api.importFile',
             label: $localize`:Menu command that imports a Postman, Insomnia, OpenAPI, HAR or OpenCollection file into the API Explorer:Import from File…`,
             run: (): void => this.onImportFile(),
+          },
+          {
+            id: 'api.importCurl',
+            label: $localize`:Menu command that imports a cURL command as a new request:Import cURL…`,
+            run: (): void => this.onImportCurl(),
           },
         ],
       },
@@ -179,5 +185,12 @@ export class ApiExplorerRibbon {
    */
   protected onImportFile(): void {
     this.commands.importFile();
+  }
+
+  /**
+   * Opens the dialog that imports a cURL command as a new request.
+   */
+  protected onImportCurl(): void {
+    this.commands.importCurl();
   }
 }

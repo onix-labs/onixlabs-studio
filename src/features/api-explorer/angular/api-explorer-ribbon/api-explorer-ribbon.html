@@ -40,13 +40,18 @@
     </app-ribbon-strip-column>
   </app-ribbon-strip-group>
 
-  <!-- Collections from other tools' files: the other way in, beside the new ones. -->
+  <!-- The other ways in, beside the new ones: another tool's file, or a cURL command. -->
   <app-ribbon-strip-group [title]="importText.group">
     <app-ribbon-strip-column>
       <app-ribbon-strip-button-small
         [icon]="Icon.DOWNLOAD"
         [label]="importText.file"
         (action)="onImportFile()"
+      />
+      <app-ribbon-strip-button-small
+        [icon]="Icon.TERMINAL"
+        [label]="importText.curl"
+        (action)="onImportCurl()"
       />
     </app-ribbon-strip-column>
   </app-ribbon-strip-group>

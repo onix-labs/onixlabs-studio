@@ -78,6 +78,8 @@ import { ApiTls } from '../api-tls/api-tls';
 import { ApiTlsDialogs } from '../api-tls-dialogs/api-tls-dialogs';
 import { ApiImports } from '../api-imports/api-imports';
 import { ApiImportDialogs } from '../api-import-dialogs/api-import-dialogs';
+import { ApiConversions } from '../api-conversions/api-conversions';
+import { ApiConversionDialogs } from '../api-conversion-dialogs/api-conversion-dialogs';
 
 /**
  * An API Explorer tab's services, its agent and its dock, which a move to another window keeps. (#1587)
@@ -97,6 +99,8 @@ export const API_EXPLORER_TAB_SCOPE: TabScopedProviders = tabScopedProviders(():
   ApiRequestOpener,
   // Imports from other tools' files, and a collection's export to them (#1671).
   ApiImports,
+  // cURL import and export, and code generation (#1666).
+  ApiConversions,
   // The explorer's one Find & Replace, which answers ⌘F in any request's bodies.
   ApiFind,
   { provide: FIND_HOST, useExisting: ApiFind },
@@ -150,6 +154,7 @@ export const API_EXPLORER_TAB_SCOPE: TabScopedProviders = tabScopedProviders(():
     TextField,
     ApiTlsDialogs,
     ApiImportDialogs,
+    ApiConversionDialogs,
   ],
   templateUrl: './api-explorer-view.html',
   styleUrl: './api-explorer-view.scss',
@@ -261,6 +266,11 @@ export class ApiExplorerView implements OnInit, OnDestroy, ApiExplorerCommandHan
    * Holds the imports from other tools' files, which the ribbon and the File menu start.
    */
   private readonly imports: ApiImports = inject(ApiImports);
+
+  /**
+   * Holds the cURL import and code generation, whose Import cURL dialog the ribbon raises.
+   */
+  private readonly conversions: ApiConversions = inject(ApiConversions);
 
   /**
    * Gets the variable syntax shown in the new-environment dialog, written out rather than
@@ -532,6 +542,13 @@ export class ApiExplorerView implements OnInit, OnDestroy, ApiExplorerCommandHan
    */
   public importFile(): void {
     void this.imports.importFile();
+  }
+
+  /**
+   * Opens the dialog that imports a cURL command as a new request.
+   */
+  public importCurl(): void {
+    this.conversions.promptImport();
   }
 
   /**
