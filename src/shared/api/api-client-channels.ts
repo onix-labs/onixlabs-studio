@@ -94,6 +94,13 @@ export enum ApiClientChannel {
    * Forgets the password of a proxy's username (invoke).
    */
   ForgetProxyPassword = 'api-client:forget-proxy-password',
+
+  /**
+   * Asks the user for a file from another API tool and imports it (invoke, no arguments). Resolves an
+   * {@link import('./api-import-types').ApiImportOutcome}. The file is chosen in main's own dialog
+   * and read and converted there, so the renderer names no path and never sees the file.
+   */
+  Import = 'api-client:import',
 }
 
 /**

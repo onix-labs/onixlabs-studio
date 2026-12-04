@@ -79,6 +79,8 @@ import { ApiRequestOpener } from '../api-request-opener/api-request-opener';
 import { ApiWorkspace } from '../api-workspace/api-workspace';
 import { ApiTls } from '../api-tls/api-tls';
 import { ApiTlsDialogs } from '../api-tls-dialogs/api-tls-dialogs';
+import { ApiImports } from '../api-imports/api-imports';
+import { ApiImportDialogs } from '../api-import-dialogs/api-import-dialogs';
 import { ApiConversions } from '../api-conversions/api-conversions';
 import { ApiConversionDialogs } from '../api-conversion-dialogs/api-conversion-dialogs';
 
@@ -102,6 +104,8 @@ export const API_EXPLORER_TAB_SCOPE: TabScopedProviders = tabScopedProviders(():
   // The TLS dialogs: a collection's certificates, and the passphrase a send finds missing.
   ApiTls,
   ApiRequestOpener,
+  // Imports from other tools' files, and a collection's export to them (#1671).
+  ApiImports,
   // cURL import and export, and code generation (#1666).
   ApiConversions,
   // The explorer's one Find & Replace, which answers ⌘F in any request's bodies.
@@ -156,6 +160,7 @@ export const API_EXPLORER_TAB_SCOPE: TabScopedProviders = tabScopedProviders(():
     Dropdown,
     TextField,
     ApiTlsDialogs,
+    ApiImportDialogs,
     ApiConversionDialogs,
   ],
   templateUrl: './api-explorer-view.html',
@@ -263,6 +268,11 @@ export class ApiExplorerView implements OnInit, OnDestroy, ApiExplorerCommandHan
    * more-actions menu.
    */
   protected readonly prompts: ApiPrompts = inject(ApiPrompts);
+
+  /**
+   * Holds the imports from other tools' files, which the ribbon and the File menu start.
+   */
+  private readonly imports: ApiImports = inject(ApiImports);
 
   /**
    * Holds the cURL import and code generation, whose Import cURL dialog the ribbon raises.
@@ -532,6 +542,13 @@ export class ApiExplorerView implements OnInit, OnDestroy, ApiExplorerCommandHan
    */
   public newEnvironment(): void {
     this.prompts.promptEnvironment();
+  }
+
+  /**
+   * Asks for a file from another API tool and imports it.
+   */
+  public importFile(): void {
+    void this.imports.importFile();
   }
 
   /**

@@ -9,6 +9,7 @@ import {
   ApiStreamUpdate,
 } from '@shared/api/api-client-streams';
 import { HttpFailure, HttpOutcome, ResolvedHttpRequest } from '@shared/api/api-client-types';
+import type { ApiImportOutcome } from '@shared/api/api-import-types';
 
 /**
  * The renderer client for the API Explorer's request engine: a thin, typed wrapper over the generic
@@ -50,6 +51,20 @@ export class ApiHttp {
         cancelled: false,
         durationMs: 0,
       })
+    );
+  }
+
+  /**
+   * Asks the user for a file from another API tool and has the main process read and convert it.
+   * The file is chosen in main's dialog and never comes here: only what it became does.
+   * @returns Returns a promise resolving how the import ended; cancelled outside the desktop
+   * application, where there is no dialog to show.
+   */
+  public importFile(): Promise<ApiImportOutcome> {
+    this.log.debug('api-explorer.http', 'Importing a file');
+    return (
+      this.bridge?.invoke<ApiImportOutcome>(ApiClientChannel.Import) ??
+      Promise.resolve({ kind: 'cancelled' })
     );
   }
 

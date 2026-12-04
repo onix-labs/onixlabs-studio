@@ -64,6 +64,11 @@ export interface ApiExplorerCommandHandler {
   newEnvironment(): void;
 
   /**
+   * Asks for a file from another API tool and imports it.
+   */
+  importFile(): void;
+
+  /**
    * Opens the dialog that imports a cURL command as a new request.
    */
   importCurl(): void;
@@ -181,6 +186,13 @@ export class ApiExplorerCommands {
    */
   public newEnvironment(): void {
     this.handler()?.newEnvironment();
+  }
+
+  /**
+   * Asks for a file from another API tool and imports it.
+   */
+  public importFile(): void {
+    this.handler()?.importFile();
   }
 
   /**

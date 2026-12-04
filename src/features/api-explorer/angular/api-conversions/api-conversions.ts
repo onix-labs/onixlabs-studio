@@ -9,14 +9,14 @@ import {
   ApiRequest,
   HttpAuth,
   HttpField,
-  requestKindOf,
 } from '@shared/api/api-client-types';
 import { CODE_LANGUAGES, codeLanguage, CodeLanguageInfo } from '../api-code/code-languages';
 import { toCodeRequest } from '../api-code/code-request';
 import { CurlImport, CurlImportError, importCurl, isCurlCommand } from '../api-curl/curl-import';
-import { graphqlBody } from '../api-graphql/graphql-schema';
+import { asHttpRequest } from '../api-graphql/as-http-request';
 import { ApiRequestOpener } from '../api-request-opener/api-request-opener';
 import { ApiWorkspace } from '../api-workspace/api-workspace';
+import { isOnlyVariables } from '../api-variables/only-variables';
 
 /**
  * Says a request can't be written as code: a WebSocket's handshake is all an HTTP client could show.
@@ -42,41 +42,9 @@ const CREDENTIAL_HEADERS: ReadonlySet<string> = new Set<string>([
 ]);
 
 /**
- * A value made only of `{{variable}}` references and spacing, which says nothing secret itself.
- * Why: the leading spacing is matched once, outside the repetition, so no two quantifiers can take
- * the same characters and a long value can't make it backtrack (a value is the file's to choose).
+ * Gets a request as code writes it: see {@link asHttpRequest}.
  */
-const ONLY_VARIABLES: RegExp = /^\s*(?:\{\{\s*[\w.-]+\s*\}\}\s*)*$/;
-
-/**
- * Gets a request as code writes it, by its kind (#1673): a GraphQL request as the JSON POST it is sent
- * as, its `{{variables}}` left for the code's own substitution; an event stream as the HTTP request
- * that opens it; and null for a WebSocket or a kind from a newer build, which no HTTP client's code
- * can stand for.
- * @param request The request.
- * @returns Returns the request to write, or null when it can't be written as code.
- */
-export function asCodeRequest(request: ApiRequest): ApiRequest | null {
-  const kind: string = requestKindOf(request);
-  if (kind === 'http' || kind === 'sse') {
-    return request;
-  }
-  if (kind !== 'graphql') {
-    return null;
-  }
-  return {
-    ...request,
-    method: 'POST',
-    body: {
-      kind: 'json',
-      text: graphqlBody(
-        request.graphql ?? { query: '', variables: '', operationName: '' },
-        (text: string): string => text,
-      ),
-      fields: [],
-    },
-  };
-}
+export const asCodeRequest: (request: ApiRequest) => ApiRequest | null = asHttpRequest;
 
 /**
  * Replaces a value with a placeholder unless it is only variables already.
@@ -85,7 +53,7 @@ export function asCodeRequest(request: ApiRequest): ApiRequest | null {
  * @returns Returns the value, or `{{placeholder}}`.
  */
 function placeholderFor(value: string, placeholder: string): string {
-  return ONLY_VARIABLES.test(value) ? value : `{{${placeholder}}}`;
+  return isOnlyVariables(value) ? value : `{{${placeholder}}}`;
 }
 
 /**

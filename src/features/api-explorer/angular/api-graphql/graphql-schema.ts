@@ -322,6 +322,11 @@ export function orderedTypes(schema: GraphqlSchema): readonly GraphqlType[] {
 }
 
 /**
+ * The operation a GraphQL request has before anything is written.
+ */
+export const EMPTY_OPERATION: ApiGraphql = { query: '', variables: '', operationName: '' };
+
+/**
  * Builds the body a GraphQL request is sent with: the JSON object GraphQL over HTTP expects, its
  * variables spliced in as they were written once substituted, so they keep their formatting and an
  * invalid variables document reaches the server, whose error says what is wrong with it.
