@@ -61,7 +61,8 @@ export const CODE_LANGUAGES: readonly CodeLanguageInfo[] = [
   { id: 'java', label: 'Java (java.net.http)', editorLanguage: 'java', generate: generateJava },
   {
     id: 'powershell',
-    label: 'PowerShell (Invoke-RestMethod)',
+    // 7, not Windows PowerShell 5.1: the script uses -Form, -SkipCertificateCheck and `u{…}.
+    label: 'PowerShell 7 (Invoke-RestMethod)',
     editorLanguage: 'powershell',
     generate: generatePowershell,
   },

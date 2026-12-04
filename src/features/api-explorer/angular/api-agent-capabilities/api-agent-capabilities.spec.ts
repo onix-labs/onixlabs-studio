@@ -19,6 +19,7 @@ import {
 } from '@shared/api/api-client-types';
 import { ApiHttp } from '../api-http/api-http';
 import { ApiRequestOpener } from '../api-request-opener/api-request-opener';
+import { ApiTls } from '../api-tls/api-tls';
 import { ApiWorkspace } from '../api-workspace/api-workspace';
 import { ApiAgentCapabilities } from './api-agent-capabilities';
 
@@ -361,6 +362,47 @@ describe('ApiAgentCapabilities', () => {
       [result['id']],
     ]);
   });
+
+  it('importApiCurl_withK_leavesTheSkippedCheckUnauthored_soTheFirstSendAsks', async () => {
+    const result: Record<string, unknown> = await invoke(IMPORT_API_CURL, {
+      command: 'curl -k https://api.test/orders',
+    });
+
+    const id: string = String(result['id']);
+    expect([
+      workspace.request(id)?.verifyTls,
+      TestBed.inject(ApiTls).isAuthoredUnverified(id),
+    ]).toEqual([false, false]);
+  });
+
+  it.each(['curl', 'fetch', 'node', 'python', 'go', 'csharp', 'java', 'powershell'])(
+    'scriptApiRequest_%s_neverWritesAVariablesValueOrACredential',
+    async (language: string) => {
+      await invoke(SET_API_VARIABLE, { name: 'token', value: 'env-secret-value' });
+      const created: Record<string, unknown> = await invoke(CREATE_API_REQUEST, {
+        name: 'Orders',
+        url: 'https://api.test/orders?key={{token}}',
+        headers: { 'X-Token': '{{token}}', Cookie: 'session=literal-cookie' },
+      });
+      const id: string = String(created['id']);
+      workspace.updateRequest(id, {
+        auth: { kind: 'basic', username: 'ann', password: 'literal-password' },
+      });
+
+      const code: string = String(
+        (await invoke(SCRIPT_API_REQUEST, { id, language, variables: 'substitute' }))['code'],
+      );
+
+      expect(
+        [
+          'env-secret-value',
+          'literal-cookie',
+          'literal-password',
+          btoa('ann:literal-password'),
+        ].filter((secret: string): boolean => code.includes(secret)),
+      ).toEqual([]);
+    },
+  );
 
   it('importApiCurl_whenNotACurlCommand_refuses', async () => {
     const result: Record<string, unknown> = await invoke(IMPORT_API_CURL, { command: 'wget x' });

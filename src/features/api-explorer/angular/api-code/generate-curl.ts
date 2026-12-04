@@ -31,7 +31,8 @@ export function generateCurl(request: CodeRequest): string {
 /**
  * Writes the option that sets the method, when curl would not choose it itself: none for a GET with
  * no body or a POST with one, `--head` for a HEAD (curl's `-X HEAD` waits for a body that never
- * comes), and `-X` otherwise.
+ * comes), and `-X` otherwise. A method that is anything but letters is quoted like every other word:
+ * a collection file can say what it likes, and the command is pasted into a terminal.
  * @param request The request.
  * @returns Returns the option and a space, or nothing.
  */
@@ -43,7 +44,10 @@ function methodOption(request: CodeRequest): string {
   if ((request.method === 'GET' && !hasBody) || (request.method === 'POST' && hasBody)) {
     return '';
   }
-  return `-X ${request.method} `;
+  const method: string = /^[A-Za-z]+$/.test(request.method)
+    ? request.method
+    : shellString(request.method);
+  return `-X ${method} `;
 }
 
 /**

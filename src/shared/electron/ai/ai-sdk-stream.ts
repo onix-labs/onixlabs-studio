@@ -982,7 +982,7 @@ export async function createApiTools(context: AgentRunContext): Promise<ToolSet>
     }),
     [SCRIPT_API_REQUEST]: tool({
       description:
-        "Write a saved request as code in a language, without sending it. Variables are replaced by the active environment's values unless asked to keep them.",
+        'Write a saved request as code in a language, without sending it. Variables stay written as {{name}}, so no value from an environment reaches the conversation.',
       inputSchema: z.object({
         id: z.string().min(1).describe('The id of the request.'),
         language: z
@@ -990,15 +990,11 @@ export async function createApiTools(context: AgentRunContext): Promise<ToolSet>
           .describe(
             'The language: cURL, JavaScript fetch, Node.js https, Python requests, Go net/http, C# HttpClient, Java java.net.http, or PowerShell Invoke-RestMethod.',
           ),
-        variables: z
-          .enum(['substitute', 'keep'])
-          .optional()
-          .describe(
-            'Replace {{variables}} with their values (the default), or keep them as written.',
-          ),
       }),
-      execute: (args: { id: string; language: string; variables?: string }): Promise<string> =>
-        scriptApiRequest(context, args.id, args.language, args.variables ?? 'substitute'),
+      // No choice of substituting values: what this returns goes to the model's provider, and an
+      // environment's values are often tokens and passwords.
+      execute: (args: { id: string; language: string }): Promise<string> =>
+        scriptApiRequest(context, args.id, args.language),
     }),
   };
   // Chat mode is read-only: the agent may look at the collections but not add to them or send.

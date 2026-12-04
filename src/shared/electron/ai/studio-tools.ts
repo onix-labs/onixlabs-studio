@@ -1198,7 +1198,8 @@ export const API_PROMPT_APPENDIX: string = [
   `- "${SET_API_VARIABLE}" sets a variable in the active environment.`,
   `- "${IMPORT_API_CURL}" saves a cURL command as a request and says which of its options it left out.`,
   `- "${SCRIPT_API_REQUEST}" writes a saved request as code (cURL, JavaScript, Node.js, Python, Go,`,
-  '  C#, Java or PowerShell) without sending it; hand that code to the user when they ask for it.',
+  '  C#, Java or PowerShell) without sending it, its {{variables}} kept as written; hand that code to',
+  '  the user when they ask for it.',
   'When the user asks about an API, set it up rather than only explaining it: list what is there,',
   'then create the requests you are describing so they can press Send. Write what an endpoint does,',
   "what it expects and what it returns into the request's description, so the explanation lives with",
@@ -1894,25 +1895,20 @@ export async function importApiCurl(
 }
 
 /**
- * Writes a saved request as code through the renderer bridge.
+ * Writes a saved request as code through the renderer bridge. Its `{{variables}}` are always kept as
+ * written, so an environment's values — tokens, passwords — never reach the model this way.
  * @param context The agent run context (carries the bridge).
  * @param id The identifier of the request.
  * @param language The language to write it in.
- * @param variables Whether `{{variables}}` are replaced by the environment's values or kept.
  * @returns Returns the code, or the reason there is none.
  */
 export async function scriptApiRequest(
   context: AgentRunContext,
   id: string,
   language: string,
-  variables: string,
 ): Promise<string> {
   logger.trace('StudioTools', `Tool invoked: script_api_request (${id}, ${language})`);
-  const result: unknown = await context.bridge.request(SCRIPT_API_REQUEST, {
-    id,
-    language,
-    variables,
-  });
+  const result: unknown = await context.bridge.request(SCRIPT_API_REQUEST, { id, language });
   const read: { ok?: boolean; error?: string; code?: string } = result ?? {};
   if (read.ok !== true) {
     return read.error ?? 'The request could not be written as code.';

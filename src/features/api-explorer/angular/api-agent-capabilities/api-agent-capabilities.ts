@@ -433,7 +433,8 @@ export class ApiAgentCapabilities {
   }
 
   /**
-   * Writes a saved request as code.
+   * Writes a saved request as code, its `{{variables}}` always kept as written and the credentials
+   * in it written as placeholders: the result goes to the model's provider.
    * @param input The tool's arguments.
    * @returns Returns the {@link ScriptResult}.
    */
@@ -443,11 +444,7 @@ export class ApiAgentCapabilities {
     if (this.workspace.request(id) === undefined) {
       return { ok: false, error: `No saved request has the id ${id}.` };
     }
-    const code: string | undefined = this.conversions.codeFor(
-      id,
-      this.text(args['language']),
-      args['variables'] === 'keep' ? 'keep' : 'substitute',
-    );
+    const code: string | undefined = this.conversions.codeForAgent(id, this.text(args['language']));
     return code === undefined
       ? { ok: false, error: `Code can't be written in ${this.text(args['language'])}.` }
       : { ok: true, code };

@@ -266,8 +266,16 @@ export function importCurl(command: string): CurlImport {
     );
   }
   const builder: CurlRequestBuilder = new CurlRequestBuilder();
-  for (const option of readOptions(words)) {
+  // Why: curl itself cannot be handed a NUL (`$'\x00'`, `$'\c@'`) — an argument ends at one — so
+  // a word is cut at its first, as the shell would hand it to curl, and the user told.
+  const cleaned: readonly string[] = words.map((word: string): string => word.split('\0')[0]);
+  for (const option of readOptions(cleaned)) {
     builder.apply(option);
+  }
+  if (cleaned.some((word: string, index: number): boolean => word !== words[index])) {
+    builder.ignore(
+      $localize`:Listed among the unused parts of an imported cURL command when it held NUL characters:NUL characters`,
+    );
   }
   if (split.rest !== '') {
     builder.ignore(split.rest);

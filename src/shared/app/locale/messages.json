@@ -358,6 +358,7 @@
     "711302942658991441": "The proxy to use: host and port for an HTTP proxy, or with https://, socks5:// or socks5h:// in front for those kinds. socks5h:// has the proxy look names up.",
     "7116527459139211182": " Commit ",
     "713453072279676287": "Show Differences",
+    "7136433364036155187": "NUL characters",
     "7152953955311921427": "Any port",
     "7153255681393081191": "Markdown",
     "7207580419958648554": "It is checked out in {$path}.",

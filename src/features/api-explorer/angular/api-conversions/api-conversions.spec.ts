@@ -102,6 +102,30 @@ describe('ApiConversions', () => {
     ]).toEqual([true, '7', 'PUT', 'https://api.test/orders/7', ['x=1'], ['Accept'], false, ['7']]);
   });
 
+  it('pasteInto_withK_leavesTheSkippedCheckUnauthored_soTheFirstSendAsks', () => {
+    const request: ApiRequest = workspace.addRequest(collection.id);
+
+    conversions.pasteInto(request.id, 'curl -k https://api.test/');
+
+    expect([
+      workspace.request(request.id)?.verifyTls,
+      TestBed.inject(ApiTls).isAuthoredUnverified(request.id),
+    ]).toEqual([false, false]);
+  });
+
+  it('confirmImport_withK_leavesTheSkippedCheckUnauthored', () => {
+    conversions.promptImport();
+    conversions.importText.set('curl --insecure https://api.test/');
+
+    conversions.confirmImport();
+
+    const added: ApiRequest | undefined = workspace.requests().at(-1);
+    expect([
+      added?.verifyTls,
+      TestBed.inject(ApiTls).isAuthoredUnverified(added?.id ?? ''),
+    ]).toEqual([false, false]);
+  });
+
   it('pasteInto_keepsANameTheUserGave', () => {
     const request: ApiRequest = workspace.addRequest(collection.id, { name: 'Update order' });
 

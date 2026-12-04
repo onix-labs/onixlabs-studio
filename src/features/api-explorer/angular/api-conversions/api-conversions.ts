@@ -2,18 +2,75 @@ import { computed, inject, Service, Signal, signal, WritableSignal } from '@angu
 import { Log } from '@shared/angular/services/log/log';
 import { Notifications } from '@shared/angular/services/notifications/notifications';
 import { RememberedState } from '@shared/angular/services/remembered-state/remembered-state';
-import { ApiEnvironment, ApiFolder, ApiRequest, HttpField } from '@shared/api/api-client-types';
+import {
+  ApiEnvironment,
+  ApiFolder,
+  ApiRequest,
+  HttpAuth,
+  HttpField,
+} from '@shared/api/api-client-types';
 import { CODE_LANGUAGES, codeLanguage, CodeLanguageInfo } from '../api-code/code-languages';
 import { toCodeRequest } from '../api-code/code-request';
 import { CurlImport, CurlImportError, importCurl, isCurlCommand } from '../api-curl/curl-import';
 import { ApiRequestOpener } from '../api-request-opener/api-request-opener';
-import { ApiTls } from '../api-tls/api-tls';
 import { ApiWorkspace } from '../api-workspace/api-workspace';
 
 /**
  * The name a request is given when it is added, which an import replaces with one of its own.
  */
 const DEFAULT_REQUEST_NAME: string = 'New request';
+
+/**
+ * The headers whose values are credentials, by lower-case name.
+ */
+const CREDENTIAL_HEADERS: ReadonlySet<string> = new Set<string>([
+  'authorization',
+  'proxy-authorization',
+  'cookie',
+  'x-api-key',
+  'api-key',
+]);
+
+/**
+ * A value made only of `{{variable}}` references and spacing, which says nothing secret itself.
+ */
+const ONLY_VARIABLES: RegExp = /^(?:\s*\{\{\s*[\w.-]+\s*\}\}\s*)*$/;
+
+/**
+ * Replaces a value with a placeholder unless it is only variables already.
+ * @param value The value.
+ * @param placeholder The placeholder's name.
+ * @returns Returns the value, or `{{placeholder}}`.
+ */
+function placeholderFor(value: string, placeholder: string): string {
+  return ONLY_VARIABLES.test(value) ? value : `{{${placeholder}}}`;
+}
+
+/**
+ * Copies a request with the credentials written into it replaced by placeholders: its auth scheme's
+ * secret, and the values of the headers that carry credentials.
+ * @param request The request.
+ * @returns Returns the copy.
+ */
+function withoutCredentials(request: ApiRequest): ApiRequest {
+  const auth: HttpAuth = request.auth;
+  return {
+    ...request,
+    headers: request.headers.map((header: HttpField): HttpField =>
+      CREDENTIAL_HEADERS.has(header.name.trim().toLowerCase())
+        ? { ...header, value: placeholderFor(header.value, 'credential') }
+        : header,
+    ),
+    auth:
+      auth.kind === 'bearer'
+        ? { ...auth, token: placeholderFor(auth.token, 'token') }
+        : auth.kind === 'basic'
+          ? { ...auth, password: placeholderFor(auth.password, 'password') }
+          : auth.kind === 'api-key'
+            ? { ...auth, value: placeholderFor(auth.value, 'api_key') }
+            : auth,
+  };
+}
 
 /**
  * Specifies how a request's `{{variables}}` are written into code: replaced by the active
@@ -54,11 +111,6 @@ export class ApiConversions {
    * Holds the opener, so an imported request is shown.
    */
   private readonly opener: ApiRequestOpener = inject(ApiRequestOpener);
-
-  /**
-   * Holds the TLS state, which records a certificate check the user turned off themselves.
-   */
-  private readonly tls: ApiTls = inject(ApiTls);
 
   /**
    * Holds the notifications an import reports what it left out through.
@@ -206,8 +258,10 @@ export class ApiConversions {
     const parent: string = collectionId ?? this.firstCollection().id;
     const added: ApiRequest = this.workspace.addRequest(parent, imported.request);
     // addRequest keeps only what a new request starts with; the settings an option set come after.
+    // A `-k` is deliberately not recorded as the user's own choice, as turning verification off in
+    // the Settings tab is: text pasted from a page, or a command the agent chose, is not a decision
+    // the user made, so the first send asks before skipping the certificate check.
     this.workspace.updateRequest(added.id, imported.request);
-    this.authorSettings(added.id, imported);
     this.log.info('api-explorer.conversions', 'Imported a cURL command', {
       id: added.id,
       ignored: imported.ignored.length,
@@ -232,6 +286,22 @@ export class ApiConversions {
     return request === undefined || info === undefined
       ? undefined
       : this.write(request, info, variables);
+  }
+
+  /**
+   * Writes a saved request as code for the agent, whose answer goes to the model's provider: its
+   * `{{variables}}` are kept as written, and credentials written into the request itself — its auth,
+   * and the headers that carry credentials — are written as placeholders.
+   * @param requestId The request's identifier.
+   * @param language The language's identifier.
+   * @returns Returns the code, or undefined when there is no such request or language.
+   */
+  public codeForAgent(requestId: string, language: string): string | undefined {
+    const request: ApiRequest | undefined = this.workspace.request(requestId);
+    const info: CodeLanguageInfo | undefined = codeLanguage(language);
+    return request === undefined || info === undefined
+      ? undefined
+      : this.write(withoutCredentials(request), info, 'keep');
   }
 
   /**
@@ -321,25 +391,11 @@ export class ApiConversions {
       ...(current.name === DEFAULT_REQUEST_NAME || current.name.trim() === '' ? { name } : {}),
     });
     this.opener.retitle(requestId, this.workspace.request(requestId)?.name ?? current.name);
-    this.authorSettings(requestId, imported);
     this.reportIgnored(imported.ignored);
     this.log.info('api-explorer.conversions', 'Pasted a cURL command into a request', {
       id: requestId,
       ignored: imported.ignored.length,
     });
-  }
-
-  /**
-   * Records a certificate check an imported command turned off as the user's own choice, as turning
-   * it off in the Settings tab is: the user pasted or imported it, so sending it does not ask whether
-   * the collection may.
-   * @param requestId The request's identifier.
-   * @param imported The import.
-   */
-  private authorSettings(requestId: string, imported: CurlImport): void {
-    if (imported.request.verifyTls === false) {
-      this.tls.authorUnverified(requestId);
-    }
   }
 
   /**

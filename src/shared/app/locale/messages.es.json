@@ -358,6 +358,7 @@
     "711302942658991441": "El proxy que se usa: host y puerto para un proxy HTTP, o con https://, socks5:// o socks5h:// delante para esos tipos. Con socks5h:// es el proxy quien resuelve los nombres.",
     "7116527459139211182": " Commit ",
     "713453072279676287": "Mostrar diferencias",
+    "7136433364036155187": "Caracteres NUL",
     "7152953955311921427": "Cualquier puerto",
     "7153255681393081191": "Markdown",
     "7207580419958648554": "Está extraída en {$path}.",

