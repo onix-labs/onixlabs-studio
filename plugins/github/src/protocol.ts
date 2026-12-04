@@ -38,7 +38,9 @@
 // 1.8 (#1679) adds a pull request's optional `closesIssues`, the issues it says it closes, and
 // `fromFork`, whether its head branch lives in another repository, so a board can link a pull request
 // to its issue when no agent named the branch, and never by a fork's branch of the same name. Both are
-// additions: a 1.7 plugin sends neither, and pull requests link by branch name alone, as before.
+// additions: a 1.7 plugin sends neither, and pull requests link by branch name alone, as before. It also
+// adds the list option `brief`, which leaves out checks and blockers for a list read only for its states;
+// a 1.7 plugin reads them anyway.
 export const HOSTING_PROTOCOL_VERSION: string = '1.8';
 
 /**
@@ -398,6 +400,13 @@ export interface HostingListOptions {
    * Gets the branch to list CI runs for (CI Runs Scope: Current Branch), or absent for all.
    */
   readonly branch?: string;
+
+  /**
+   * Gets whether to leave out what costs a request per item — a pull request's checks, an issue's
+   * blockers — for a list read only for its states (since protocol 1.8). A plugin that predates it
+   * reads them anyway.
+   */
+  readonly brief?: boolean;
 }
 
 /**

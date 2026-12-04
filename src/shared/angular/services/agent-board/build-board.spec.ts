@@ -286,13 +286,43 @@ describe('buildBoard (#1683)', () => {
       });
     });
 
-    it('anUnclaimedIssue_isMerged_onceThePullRequestMerges', () => {
+    it('anIssueKnownOpen_isNotMergedByAPullRequestThatOnlySaysItClosesIt', () => {
+      // Reopened since, or merged into a branch that closes nothing: the link stays, the stage does not.
+      const card: BoardCard | undefined = cardOf(1, {
+        issues: [issueOf(1)],
+        pullRequests: [pullRequestOf(9, 'fix/one', 'merged', { closesIssues: [1] })],
+        entries: [entryOf(1, { stage: 'testing' })],
+      });
+
+      expect(card?.stage).toBe('testing');
+      expect(card?.pullRequest?.number).toBe(9);
       expect(
         cardOf(1, {
           issues: [issueOf(1)],
           pullRequests: [pullRequestOf(9, 'fix/one', 'merged', { closesIssues: [1] })],
         })?.stage,
+      ).toBe('open');
+    });
+
+    it('anIssueClosedByAPullRequestThatSaysSo_isMerged', () => {
+      expect(
+        cardOf(1, {
+          recentIssues: [{ ...issueOf(1), state: 'closed' }],
+          pullRequests: [pullRequestOf(9, 'fix/one', 'merged', { closesIssues: [1] })],
+          entries: [entryOf(1)],
+        })?.stage,
       ).toBe('merged');
+    });
+
+    it('aPullRequestClosedWithoutMerging_linksNothing', () => {
+      const card: BoardCard | undefined = cardOf(1, {
+        issues: [issueOf(1)],
+        pullRequests: [pullRequestOf(9, 'fix/one', 'closed', { closesIssues: [1] })],
+      });
+
+      expect(card?.stage).toBe('open');
+      expect(card?.pullRequest).toBeUndefined();
+      expect(card?.branch).toBeUndefined();
     });
 
     it('aClaimWithNoBranch_linksToo', () => {

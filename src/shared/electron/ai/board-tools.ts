@@ -66,7 +66,7 @@ export function boardPromptAppendix(context: AgentRunContext): string {
     `When you work on one of this repository's issues, keep it up to date on Studio's agent work board, so the user can see who is doing what:`,
     `- ${BOARD_CLAIM} the issue as you start, with the branch your work is on.`,
     `- ${BOARD_UPDATE} its stage to testing while you test, and to review once your work is being reviewed.`,
-    `- Set needs_you with ${BOARD_UPDATE} while you wait on the user, and clear it when you are no longer waiting.`,
+    `- Set needs_you with ${BOARD_UPDATE} while you wait on the user, and set clear_needs_you once you are no longer waiting.`,
     `- ${BOARD_RELEASE} it if you stop without finishing.`,
     'Pull requests, merges and closed issues reach the board by themselves.',
   ].join('\n');

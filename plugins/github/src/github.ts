@@ -34,6 +34,40 @@ import {
 const BLOCKER_READS: number = 6;
 
 /**
+ * The most reads of pull requests' checks in flight at once (#1679), for the same reason. Each pull
+ * request's checks take two requests.
+ */
+const CHECK_READS: number = 6;
+
+/**
+ * Runs a task for each item, at most a given number at once, so a long list never fires all its requests
+ * together.
+ * @param items The items.
+ * @param limit The most tasks in flight at once.
+ * @param task The task.
+ * @returns Returns each task's result, in the items' order.
+ */
+async function pooled<T, R>(
+  items: readonly T[],
+  limit: number,
+  task: (item: T) => Promise<R>,
+): Promise<readonly R[]> {
+  const results: R[] = new Array<R>(items.length);
+  let next: number = 0;
+  const worker: () => Promise<void> = async (): Promise<void> => {
+    while (next < items.length) {
+      const index: number = next;
+      next += 1;
+      results[index] = await task(items[index]);
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(limit, items.length) }, (): Promise<void> => worker()),
+  );
+  return results;
+}
+
+/**
  * How many of an issue's blockers are read: GitHub's largest page.
  */
 const BLOCKER_PAGE_SIZE: number = 100;
@@ -668,14 +702,18 @@ export class GitHubHosting {
       return listed;
     }
     const raw: readonly RawPullRequest[] = listed.result as readonly RawPullRequest[];
-    // Checks are a request per pull request, so they are fetched together rather than in series.
-    const checks: readonly HostedCheckStatus[] = await Promise.all(
-      raw.map((pull: RawPullRequest): Promise<HostedCheckStatus> => {
+    // Checks are a request per pull request, so several are fetched at once rather than in series, but
+    // never a whole page at once (#1679): a hundred at a time trips GitHub's limit on concurrent
+    // requests. Only open pull requests' checks are worth reading, and none for a brief list.
+    const checks: readonly HostedCheckStatus[] = await pooled(
+      raw,
+      CHECK_READS,
+      (pull: RawPullRequest): Promise<HostedCheckStatus> => {
         const sha: string = asString(pull.head?.sha);
-        return sha.length === 0
+        return sha.length === 0 || options.brief === true || asString(pull.state, 'open') !== 'open'
           ? Promise.resolve<HostedCheckStatus>('none')
           : this.checksFor(repository, sha);
-      }),
+      },
     );
     return {
       ok: true,
@@ -700,9 +738,16 @@ export class GitHubHosting {
       options.limit,
       (body: unknown): readonly unknown[] => (Array.isArray(body) ? body : []),
     );
-    return listed.ok
-      ? { ok: true, result: await this.withBlockers(repository, listed.result) }
-      : listed;
+    if (!listed.ok) {
+      return listed;
+    }
+    return {
+      ok: true,
+      result:
+        options.brief === true
+          ? issuesOf(listed.result)
+          : await this.withBlockers(repository, listed.result),
+    };
   }
 
   /**
@@ -718,9 +763,7 @@ export class GitHubHosting {
     repository: HostedRepositoryRef,
     body: unknown,
   ): Promise<readonly HostedIssue[]> {
-    const raw: readonly RawIssue[] = (
-      Array.isArray(body) ? (body as readonly RawIssue[]) : []
-    ).filter((issue: RawIssue): boolean => issue.pull_request === undefined);
+    const raw: readonly RawIssue[] = rawIssuesOf(body);
     const issues: HostedIssue[] = raw.map(toIssue);
     const asked: readonly number[] = raw
       .map((issue: RawIssue, index: number): number => {
@@ -730,23 +773,15 @@ export class GitHubHosting {
           : -1;
       })
       .filter((index: number): boolean => index >= 0);
-    let next: number = 0;
-    const worker: () => Promise<void> = async (): Promise<void> => {
-      while (next < asked.length) {
-        const index: number = asked[next];
-        next += 1;
-        const blockers: readonly number[] = await this.openBlockersOf(
-          repository,
-          issues[index].number,
-        );
-        if (blockers.length > 0) {
-          issues[index] = { ...issues[index], blockedBy: blockers };
-        }
+    await pooled(asked, BLOCKER_READS, async (index: number): Promise<void> => {
+      const blockers: readonly number[] = await this.openBlockersOf(
+        repository,
+        issues[index].number,
+      );
+      if (blockers.length > 0) {
+        issues[index] = { ...issues[index], blockedBy: blockers };
       }
-    };
-    await Promise.all(
-      Array.from({ length: Math.min(BLOCKER_READS, asked.length) }, (): Promise<void> => worker()),
-    );
+    });
     return issues;
   }
 
@@ -1895,6 +1930,26 @@ function fullName(raw: RawRepository): string {
 }
 
 /**
+ * Reads a page of GitHub's issues, leaving out the pull requests its issues endpoint lists among them.
+ * @param body The raw page.
+ * @returns Returns the raw issues.
+ */
+function rawIssuesOf(body: unknown): readonly RawIssue[] {
+  return (Array.isArray(body) ? (body as readonly RawIssue[]) : []).filter(
+    (issue: RawIssue): boolean => issue.pull_request === undefined,
+  );
+}
+
+/**
+ * Maps a page of GitHub's issues to the protocol's, without their blockers.
+ * @param body The raw page.
+ * @returns Returns the issues.
+ */
+function issuesOf(body: unknown): readonly HostedIssue[] {
+  return rawIssuesOf(body).map(toIssue);
+}
+
+/**
  * Maps a raw pull request to the protocol's.
  * @param pull The raw pull request.
  * @param checks The combined state of its checks.
@@ -1933,15 +1988,24 @@ function toPullRequest(
 
 /**
  * Matches GitHub's closing keywords in a pull request's description (#1679): `close`, `fix` or `resolve`
- * in any tense and case, then an optional colon, then the issue as `#12`, `owner/name#12` or the issue's
- * URL. Only the issue directly after the keyword counts, as on GitHub, so `Closes #1, #2` closes #1.
+ * in any tense and case, then a colon or spaces on the same line, then the issue as `#12`,
+ * `owner/name#12` or the issue's URL. Only the issue directly after the keyword counts, as on GitHub, so
+ * `Closes #1, #2` closes #1.
  */
 const CLOSING_REFERENCE: RegExp =
-  /(?<![\w/-])(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)(?::\s*|\s+)(?:([\w.-]+)\/([\w.-]+)#|https?:\/\/[^\s/]+\/([\w.-]+)\/([\w.-]+)\/issues\/|#)(\d{1,9})(?![\w-])/gi;
+  /(?<![\w/-])(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)(?::[ \t]*|[ \t]+)(?:([\w.-]+)\/([\w.-]+)#|https?:\/\/([^\s/]+)\/([\w.-]+)\/([\w.-]+)\/issues\/|#)(\d{1,9})(?![\w-])/gi;
+
+/**
+ * Matches what GitHub reads no closing keywords in: fenced code blocks, inline code spans and quoted
+ * lines.
+ */
+const NOT_READ_FOR_KEYWORDS: RegExp =
+  /^ {0,3}(```|~~~)[^]*?(?:^ {0,3}\1|(?![^]))|`[^`\n]*`|^ {0,3}>.*$/gm;
 
 /**
  * Reads the issues a pull request's description says it closes, by GitHub's closing keywords. A
- * reference to another repository's issue is left out: it is not one of this repository's.
+ * reference to another repository's issue, or an issue URL on another host, is left out: it is not one
+ * of this repository's. Keywords in code and in quoted lines are ignored, as GitHub ignores them.
  * @param body The description.
  * @param repository The repository the pull request was opened in.
  * @returns Returns the issues' numbers, each once, in the order named.
@@ -1951,15 +2015,18 @@ export function closingReferences(
   repository: HostedRepositoryRef,
 ): readonly number[] {
   const numbers: Set<number> = new Set<number>();
-  for (const match of body.matchAll(CLOSING_REFERENCE)) {
-    const owner: string | undefined = match[1] ?? match[3];
-    const name: string | undefined = match[2] ?? match[4];
+  const read: string = body.replace(NOT_READ_FOR_KEYWORDS, ' ');
+  for (const match of read.matchAll(CLOSING_REFERENCE)) {
+    const owner: string | undefined = match[1] ?? match[4];
+    const name: string | undefined = match[2] ?? match[5];
+    const host: string | undefined = match[3];
     const elsewhere: boolean =
-      owner !== undefined &&
-      name !== undefined &&
-      (owner.toLowerCase() !== repository.owner.toLowerCase() ||
-        name.toLowerCase() !== repository.name.toLowerCase());
-    const number: number = Number(match[5]);
+      (host !== undefined && host.toLowerCase() !== repository.host.toLowerCase()) ||
+      (owner !== undefined &&
+        name !== undefined &&
+        (owner.toLowerCase() !== repository.owner.toLowerCase() ||
+          name.toLowerCase() !== repository.name.toLowerCase()));
+    const number: number = Number(match[6]);
     if (!elsewhere && number > 0) {
       numbers.add(number);
     }
@@ -2181,7 +2248,9 @@ export function listOptions(params: unknown): HostingListOptions {
   const limit: unknown = record['limit'];
   const state: unknown = record['state'];
   const branch: unknown = record['branch'];
+  const brief: unknown = record['brief'];
   return {
+    ...(brief === true ? { brief } : {}),
     ...(typeof limit === 'number' && limit > 0 ? { limit } : {}),
     ...(state === 'open' || state === 'all' ? { state } : {}),
     ...(typeof branch === 'string' && branch.length > 0 ? { branch } : {}),

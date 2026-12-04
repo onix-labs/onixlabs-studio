@@ -473,7 +473,12 @@ export class ForgeRepository {
       return Promise.resolve();
     }
     return this.load(this.mergedPullRequestSection, (reference: ForgeRepositoryRef) =>
-      this.forge.pullRequests(reference, { limit: MERGED_PULL_REQUEST_LOOKBACK, state: 'all' }),
+      // Brief: only their states and heads are wanted, and checks would cost a request apiece (#1679).
+      this.forge.pullRequests(reference, {
+        limit: MERGED_PULL_REQUEST_LOOKBACK,
+        state: 'all',
+        brief: true,
+      }),
     );
   }
 
@@ -487,7 +492,8 @@ export class ForgeRepository {
       return Promise.resolve();
     }
     return this.load(this.recentIssueSection, (reference: ForgeRepositoryRef) =>
-      this.forge.issues(reference, { limit: RECENT_ISSUE_LOOKBACK, state: 'all' }),
+      // Brief: only their states are wanted, and blockers would cost a request apiece.
+      this.forge.issues(reference, { limit: RECENT_ISSUE_LOOKBACK, state: 'all', brief: true }),
     );
   }
 
@@ -807,7 +813,6 @@ export class ForgeRepository {
     ['issues', (): Promise<void> => this.loadIssues()],
     ['actions', (): Promise<void> => this.loadWorkflowRuns()],
     ['mergedPullRequests', (): Promise<void> => this.loadMergedPullRequests()],
-    ['recentIssues', (): Promise<void> => this.loadRecentIssues()],
   ]);
 
   /**

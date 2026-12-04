@@ -91,6 +91,7 @@ describe('board tools (#1683)', () => {
       expect(appendix).toContain('testing');
       expect(appendix).toContain('review');
       expect(appendix).toContain('needs_you');
+      expect(appendix).toContain('clear_needs_you');
       expect(appendix).toContain(BOARD_RELEASE);
     });
 

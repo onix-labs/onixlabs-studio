@@ -528,7 +528,11 @@ describe('ForgeRepository', () => {
 
       await service.loadMergedPullRequests();
 
-      expect(forge.options['pullRequests'].at(-1)).toEqual({ limit: 100, state: 'all' });
+      expect(forge.options['pullRequests'].at(-1)).toEqual({
+        limit: 100,
+        state: 'all',
+        brief: true,
+      });
       expect(
         service.mergedPullRequests().map((pull: ForgePullRequest): number => pull.number),
       ).toEqual([2]);
@@ -537,7 +541,7 @@ describe('ForgeRepository', () => {
     it('loadRecentIssues_readsOnePageOfEveryState (#1679)', async () => {
       await service.loadRecentIssues();
 
-      expect(forge.options['issues'].at(-1)).toEqual({ limit: 100, state: 'all' });
+      expect(forge.options['issues'].at(-1)).toEqual({ limit: 100, state: 'all', brief: true });
       expect(service.recentIssues().map((issue: ForgeIssue): number => issue.number)).toEqual([12]);
       // Its own list: the Issues section is not touched.
       expect(service.issues().items).toEqual([]);
@@ -855,15 +859,17 @@ describe('ForgeRepository', () => {
       }
     });
 
-    it('pollsTheBoardsSections_mergedPullRequestsAndRecentIssues (#1679)', async () => {
+    it('pollsMergedPullRequests_brief (#1679)', async () => {
       vi.useFakeTimers();
       try {
         service.watch('mergedPullRequests', 'board', true);
-        service.watch('recentIssues', 'board', true);
         await vi.advanceTimersByTimeAsync(60_000);
 
-        expect(forge.options['pullRequests'].at(-1)).toEqual({ limit: 100, state: 'all' });
-        expect(forge.options['issues'].at(-1)).toEqual({ limit: 100, state: 'all' });
+        expect(forge.options['pullRequests'].at(-1)).toEqual({
+          limit: 100,
+          state: 'all',
+          brief: true,
+        });
       } finally {
         vi.useRealTimers();
       }

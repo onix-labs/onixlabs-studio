@@ -202,17 +202,24 @@ describe('WorkspaceBoard (#1683)', () => {
   });
 
   describe('claimed issues no longer open (#1679)', () => {
-    it('readsRecentIssues_whileAClaimIsMissingFromTheOpenOnes_andShowsItClosed', () => {
+    it('readsRecentIssues_onceEachTimeTheMissingClaimsChange_andShowsItClosed', () => {
       const board: WorkspaceBoard = TestBed.inject(WorkspaceBoard);
       reference.set(REFERENCE);
       board.attach();
       TestBed.tick();
-      expect(calls).not.toContain('recent');
+      const recent: () => number = (): number =>
+        calls.filter((call: string): boolean => call === 'recent').length;
+      expect(recent()).toBe(0);
 
       entries.set([{ issue: 8, stage: 'testing', worker: 'A', updatedAt: 1 }]);
       TestBed.tick();
-      expect(calls).toContain('watch recentIssues agent-board hidden');
-      expect(calls).toContain('recent');
+      expect(recent()).toBe(1);
+
+      // A report on the same claim changes nothing that is missing.
+      entries.set([{ issue: 8, stage: 'review', worker: 'A', updatedAt: 2 }]);
+      TestBed.tick();
+      expect(recent()).toBe(1);
+      expect(calls.some((call: string): boolean => call.includes('recentIssues'))).toBe(false);
 
       recentIssues.set([
         {
@@ -225,9 +232,12 @@ describe('WorkspaceBoard (#1683)', () => {
       ]);
       expect(board.board()?.cards.find((card): boolean => card.issue === 8)?.stage).toBe('closed');
 
-      entries.set([]);
+      entries.set([
+        { issue: 8, stage: 'review', worker: 'A', updatedAt: 2 },
+        { issue: 9, stage: 'testing', worker: 'B', updatedAt: 3 },
+      ]);
       TestBed.tick();
-      expect(calls).toContain('unwatch recentIssues agent-board');
+      expect(recent()).toBe(2);
     });
 
     it('readsNoRecentIssues_beforeTheOpenOnesWereRead', () => {

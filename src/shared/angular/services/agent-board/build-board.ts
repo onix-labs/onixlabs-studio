@@ -230,14 +230,18 @@ function stageOf(
   entry: AgentBoardEntry | undefined,
   pullRequest: HostedPullRequest | undefined,
 ): BoardStage {
-  if (pullRequest?.state === 'merged') {
+  const merged: boolean = pullRequest?.state === 'merged';
+  // A pull request found only by its saying it closes the issue does not finish an issue known to be
+  // open: the issue was reopened since, or the pull request merged into a branch that closes nothing.
+  // The work on the worker's own branch merging is the fact that finishes it.
+  if (merged && (entry?.branch !== undefined || issue?.state !== 'open')) {
     return 'merged';
   }
   // An issue not among the open ones may only not have been read yet, so only one known closed is.
   if (issue?.state === 'closed') {
     return 'closed';
   }
-  if (pullRequest !== undefined && pullRequest.state !== 'closed') {
+  if (pullRequest !== undefined && !merged && pullRequest.state !== 'closed') {
     return entry?.stage === 'review' ? 'review' : 'pull-request';
   }
   return entry?.stage ?? 'open';
@@ -259,8 +263,8 @@ const PULL_REQUEST_PREFERENCE: Readonly<Record<'open' | 'merged' | 'closed', num
  *
  * Where its worker named a branch, only pull requests proposing that branch from this repository count:
  * a fork's branch of the same name is someone else's work. A host that does not say which pull requests
- * come from forks is taken at its branch name. Where no worker named one, a pull request saying it closes
- * the issue counts, from a fork too, since merging it closes the issue just the same.
+ * come from forks is taken at its branch name. Where no worker named one, an open or merged pull request
+ * saying it closes the issue counts, from a fork too, since merging it closes the issue just the same.
  * @param issue The issue's number.
  * @param entry What the agents said about the issue, or undefined when nobody claimed it.
  * @param pullRequests The repository's pull requests.
@@ -275,7 +279,8 @@ function pullRequestOf(
   const matches: (pullRequest: HostedPullRequest) => boolean =
     branch === undefined
       ? (pullRequest: HostedPullRequest): boolean =>
-          pullRequest.closesIssues?.includes(issue) === true
+          // One closed without merging closes nothing, so it says nothing of the issue's work.
+          pullRequest.closesIssues?.includes(issue) === true && pullRequest.state !== 'closed'
       : (pullRequest: HostedPullRequest): boolean =>
           pullRequest.headRef === branch && pullRequest.fromFork !== true;
   return pullRequests

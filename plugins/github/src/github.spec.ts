@@ -827,6 +827,8 @@ describe('GitHubHosting', () => {
         branch: 'main',
       });
       expect(listOptions({ limit: -1, state: 'closed', branch: '' })).toEqual({});
+      expect(listOptions({ brief: true })).toEqual({ brief: true });
+      expect(listOptions({ brief: 'yes' })).toEqual({});
     });
   });
 
@@ -978,6 +980,59 @@ describe('GitHubHosting', () => {
       expect(own.fromFork).toBe(false);
       expect(deleted.fromFork).toBe(true);
     });
+
+    it('readsChecksOnlyForOpenPullRequests_andNoneForABriefList (#1679)', async () => {
+      const page: readonly unknown[] = [
+        { number: 1, state: 'open', head: { ref: 'a', sha: 'sha1' } },
+        { number: 2, state: 'closed', merged_at: '2026-12-01T00:00:00Z', head: { sha: 'sha2' } },
+        { number: 3, state: 'closed', head: { ref: 'c', sha: 'sha3' } },
+      ];
+      const routes: readonly Route[] = [
+        { match: '/pulls', status: 200, body: page },
+        { match: '/check-runs', status: 200, body: { check_runs: [] } },
+        { match: '/status', status: 200, body: { state: 'success', statuses: [] } },
+      ];
+      const full: { github: GitHubHosting; http: FakeHttp } = setup(routes);
+      await full.github.listPullRequests(REPOSITORY, { state: 'all' });
+      const checked: readonly string[] = full.http.urls.filter((url: string): boolean =>
+        url.includes('/commits/'),
+      );
+      expect(checked.every((url: string): boolean => url.includes('sha1'))).toBe(true);
+      expect(checked.length).toBeGreaterThan(0);
+
+      const brief: { github: GitHubHosting; http: FakeHttp } = setup(routes);
+      await brief.github.listPullRequests(REPOSITORY, { state: 'all', brief: true });
+      expect(brief.http.urls.filter((url: string): boolean => url.includes('/commits/'))).toEqual(
+        [],
+      );
+    });
+
+    it('readsAWholePagesChecks_aFewAtATime (#1679)', async () => {
+      const { github } = setup([
+        {
+          match: '/pulls',
+          status: 200,
+          body: Array.from({ length: 20 }, (_: unknown, index: number) => ({
+            number: index + 1,
+            head: { ref: `b${index}`, sha: `sha${index}` },
+          })),
+        },
+        {
+          match: '/check-runs',
+          status: 200,
+          body: { check_runs: [{ status: 'completed', conclusion: 'failure' }] },
+        },
+        { match: '/status', status: 200, body: { state: 'success', statuses: [] } },
+      ]);
+
+      const listed: Outcome<readonly HostedPullRequest[]> =
+        await github.listPullRequests(REPOSITORY);
+
+      // Every one is still read, in order, however many are in flight at once.
+      expect(
+        listed.ok && listed.result.map((pull: HostedPullRequest): string => pull.checks),
+      ).toEqual(Array.from({ length: 20 }, (): string => 'failed'));
+    });
   });
 
   describe('closingReferences (#1679)', () => {
@@ -992,6 +1047,8 @@ describe('GitHubHosting', () => {
       ['Closes ONIX-LABS/OnixLabs-Studio#12', [12]],
       // Only the first issue after a keyword counts, as on GitHub.
       ['Closes #12, #13', [12]],
+      ['Closes #12 and `Closes #13`', [12]],
+      ['Fixes #12\n```\nCloses #13\n```\nResolves #14', [12, 14]],
     ])('reads %j as closing %j', (body: string, expected: readonly number[]) => {
       expect(closingReferences(body, REPOSITORY)).toEqual(expected);
     });
@@ -1005,6 +1062,11 @@ describe('GitHubHosting', () => {
       'Closes https://github.com/someone/elsewhere/issues/12',
       'Closes #0',
       'Closes 12',
+      'Closes\n#12',
+      '> Closes #12',
+      '`Fixes #12`',
+      '```\nCloses #12\n```',
+      'Closes https://elsewhere.example.com/onix-labs/onixlabs-studio/issues/12',
     ])('reads %j as closing nothing', (body: string) => {
       expect(closingReferences(body, REPOSITORY)).toEqual([]);
     });
@@ -1158,6 +1220,30 @@ describe('GitHubHosting', () => {
       expect(
         http.urls.filter((url: string): boolean => url.includes('/dependencies/')),
       ).toHaveLength(1);
+    });
+
+    it('listIssues_brief_readsNoBlockers_andLeavesOutPullRequests (#1679)', async () => {
+      const { github, http } = setup([
+        { match: '/dependencies/blocked_by', status: 200, body: [{ number: 10, state: 'open' }] },
+        {
+          match: '/issues',
+          status: 200,
+          body: [
+            { number: 12, title: 'Waits', issue_dependencies_summary: { blocked_by: 1 } },
+            { number: 13, title: 'A pull request', pull_request: {} },
+          ],
+        },
+      ]);
+
+      const listed: Outcome<readonly HostedIssue[]> = await github.listIssues(REPOSITORY, {
+        state: 'all',
+        brief: true,
+      });
+
+      expect(listed.ok && listed.result.map((issue) => issue.number)).toEqual([12]);
+      expect(http.urls.filter((url: string): boolean => url.includes('/dependencies/'))).toEqual(
+        [],
+      );
     });
 
     it('listIssues_whenTheBlockersCannotBeRead_listsTheIssueWithoutThem (#1693)', async () => {

@@ -30,12 +30,6 @@ import { Repository } from '@shared/angular/services/repository/repository';
 const WATCHED: readonly string[] = ['issues', 'pullRequests', 'mergedPullRequests'];
 
 /**
- * The section of recently updated issues of every state, kept current only while a claimed issue is
- * missing from the open ones: it may have been closed since.
- */
-const RECENT_ISSUES: string = 'recentIssues';
-
-/**
  * The name the board watches the repository's sections under, beside the Repository panel's own.
  */
 const WATCH_OWNER: string = 'agent-board';
@@ -66,8 +60,9 @@ interface SurfaceAttachment {
  * (#1679) — whether that surface is the workspace's own Board panel, with the workspace in front, or
  * the workspace's Board tab in Mission Control, with the workspace behind it. Recent pull requests are
  * also read again whenever the branches the agents named change, so a pull request opened for a claimed
- * issue's branch, or merged, shows up at once; and recent issues of every state are read while a claimed
- * issue is missing from the open ones, so one closed without a pull request shows as Closed.
+ * issue's branch, or merged, shows up at once; and recent issues of every state are read whenever the
+ * claimed issues missing from the open ones change, so one closed without a pull request shows as
+ * Closed.
  *
  * Provided per workspace, beside the {@link ForgeRepository} it reads.
  */
@@ -295,23 +290,16 @@ export class WorkspaceBoard {
       },
       { injector: this.injector },
     );
-    // A claimed issue missing from the open ones may have closed without a pull request.
-    let watchingRecent: boolean = false;
+    // A claimed issue missing from the open ones may have closed without a pull request. Read once
+    // each time the missing claims change, and each time the board is shown again, rather than every
+    // poll: a claim that stays missing for good (one beyond the open issues read) would otherwise cost
+    // a read every interval for as long as the board is shown.
     const recent: EffectRef = effect(
       (): void => {
-        if (this.forge.repositoryRef() === null) {
+        if (this.forge.repositoryRef() === null || this.missing().length === 0) {
           return;
         }
-        const missing: boolean = this.missing().length > 0;
-        untracked((): void => {
-          if (missing) {
-            this.forge.watch(RECENT_ISSUES, WATCH_OWNER, true);
-            void this.forge.loadRecentIssues();
-          } else if (watchingRecent) {
-            this.forge.unwatch(RECENT_ISSUES, WATCH_OWNER);
-          }
-          watchingRecent = missing;
-        });
+        untracked((): void => void this.forge.loadRecentIssues());
       },
       { injector: this.injector },
     );
@@ -332,7 +320,7 @@ export class WorkspaceBoard {
     }
     window.clearInterval(this.running.timer);
     this.running = null;
-    for (const key of [...WATCHED, RECENT_ISSUES]) {
+    for (const key of WATCHED) {
       this.forge.unwatch(key, WATCH_OWNER);
     }
   }
