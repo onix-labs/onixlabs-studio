@@ -8,6 +8,8 @@ import { afterEach, beforeEach, describe, expect, it, Mock, vi } from 'vitest';
 import {
   CompletionName,
   DatabaseNode,
+  EditOutcome,
+  EditRequest,
   ExplainOutcome,
   NodeActionOutcome,
   QueryPlan,
@@ -27,6 +29,7 @@ interface QueryCall {
   readonly text: string;
   readonly values: readonly unknown[] | undefined;
   readonly rowMode: string | undefined;
+  readonly queryMode?: string;
 }
 
 /**
@@ -57,9 +60,11 @@ interface FakeClient {
   readonly processID: number;
   readonly queries: QueryCall[];
   ended: boolean;
+  txStatus: 'I' | 'T' | 'E';
+  getTransactionStatus(): 'I' | 'T' | 'E';
   connect(): Promise<void>;
   query(
-    config: string | { text: string; values?: unknown[]; rowMode?: string },
+    config: string | { text: string; values?: unknown[]; rowMode?: string; queryMode?: string },
     values?: unknown[],
   ): Promise<FakeResult>;
   on(event: string, listener: (payload: unknown) => void): void;
@@ -90,6 +95,11 @@ const pgMock: PgMock = vi.hoisted((): PgMock => {
     public readonly processID: number = nextPid++;
     public readonly queries: QueryCall[] = [];
     public ended: boolean = false;
+    public txStatus: 'I' | 'T' | 'E' = 'I';
+
+    public getTransactionStatus(): 'I' | 'T' | 'E' {
+      return this.txStatus;
+    }
     private readonly listeners: Map<string, ((payload: unknown) => void)[]> = new Map<
       string,
       ((payload: unknown) => void)[]
@@ -107,13 +117,18 @@ const pgMock: PgMock = vi.hoisted((): PgMock => {
     }
 
     public async query(
-      config: string | { text: string; values?: unknown[]; rowMode?: string },
+      config: string | { text: string; values?: unknown[]; rowMode?: string; queryMode?: string },
       values?: unknown[],
     ): Promise<FakeResult> {
       const call: QueryCall =
         typeof config === 'string'
           ? { text: config, values, rowMode: undefined }
-          : { text: config.text, values: config.values, rowMode: config.rowMode };
+          : {
+              text: config.text,
+              values: config.values,
+              rowMode: config.rowMode,
+              ...(config.queryMode === undefined ? {} : { queryMode: config.queryMode }),
+            };
       this.queries.push(call);
       if (call.text === 'show server_version') {
         if (state.versionError !== null) {
@@ -413,6 +428,7 @@ describe('PostgresEngine', (): void => {
         'completion',
         'transactions',
         'explain',
+        'edit',
       ],
     });
     expect(engine.info.connectionFields.map((field: { id: string }): string => field.id)).toEqual([
@@ -877,6 +893,337 @@ describe('PostgresEngine', (): void => {
         call.text.includes('pg_constraint'),
       ),
     ).toBe(false);
+  });
+
+  /**
+   * Answers a keyed `lines` result: its query, a plan reading the given relations, and its catalogue.
+   * @param relations The relations the plan reads.
+   * @returns Returns the responder.
+   */
+  function linesResponder(relations: readonly string[]): Responder {
+    return (_: FakeClient, call: QueryCall): FakeResult => {
+      if (call.text === 'select id, name from lines') {
+        return {
+          rows: [[1, 'a']],
+          fields: [
+            { name: 'id', dataTypeID: 23, tableID: 700, columnID: 1 },
+            { name: 'name', dataTypeID: 25, tableID: 700, columnID: 2 },
+          ],
+          command: 'SELECT',
+          rowCount: 1,
+        };
+      }
+      if (call.text.startsWith('explain (format json) ')) {
+        return metadata([
+          [
+            [
+              {
+                Plan: {
+                  'Node Type': 'Nested Loop',
+                  Plans: relations.map((name: string) => ({ 'Relation Name': name })),
+                },
+              },
+            ],
+          ],
+        ]);
+      }
+      if (call.text.includes('relkind')) {
+        expect(call.values).toEqual([700]);
+        return metadata([['public', 'lines', 'r', [1], { '1': 'id', '2': 'name' }]]);
+      }
+      return rowsResult([], []);
+    };
+  }
+
+  /**
+   * Determines whether any client was asked a matching query.
+   * @param matches The test.
+   * @returns Returns true when one was.
+   */
+  function asked(matches: (call: QueryCall) => boolean): boolean {
+    return pgMock.clients.some((client: FakeClient): boolean => client.queries.some(matches));
+  }
+
+  it('execute_saysWhereAResultCanBeEdited_whenItReadsOneKeyedTable', async (): Promise<void> => {
+    pgMock.respond = linesResponder(['lines']);
+
+    const execution: EngineExecution = await run(await open(), 'select id, name from lines');
+
+    expect(execution.resultSets[0].editable).toEqual({
+      table: { schema: 'public', name: 'lines', only: true },
+      columns: ['id', 'name'],
+      key: [0],
+    });
+  });
+
+  it('execute_plansOnAReadOnlyClientOfItsOwn_neverTheOneTheStatementRanOn', async (): Promise<void> => {
+    pgMock.respond = linesResponder(['lines']);
+    const session: EngineSession = await open();
+
+    await run(session, 'select id, name from lines');
+    await run(session, 'select id, name from lines', 1, 'run-2');
+
+    const [own, probe] = pgMock.clients;
+    expect(own.queries.some((call: QueryCall): boolean => call.text.startsWith('explain'))).toBe(
+      false,
+    );
+    expect(probe.queries.map((call: QueryCall): string => call.text)[0]).toBe(
+      "set default_transaction_read_only = on; set lock_timeout = '1s'; set statement_timeout = '2s'",
+    );
+    expect(
+      probe.queries.filter((call: QueryCall): boolean => call.text.startsWith('explain')),
+    ).toHaveLength(2);
+    expect(pgMock.clients).toHaveLength(2);
+  });
+
+  it('execute_plansWithTheExtendedProtocol_soAMisSplitStatementCannotRunASecond', async (): Promise<void> => {
+    pgMock.respond = linesResponder(['lines']);
+
+    await run(await open(), 'select id, name from lines');
+
+    const explain: QueryCall | undefined = pgMock.clients[1].queries.find(
+      (call: QueryCall): boolean => call.text.startsWith('explain'),
+    );
+    expect(explain?.queryMode).toBe('extended');
+  });
+
+  it('execute_leavesAResultReadOnly_insideATransactionTheUserOpenedByTypingBegin', async (): Promise<void> => {
+    // Autocommit mode, but the script began a transaction of its own: its locks would hold a probe
+    // up, and its rows may never be committed.
+    const answer: Responder = linesResponder(['lines']);
+    pgMock.respond = (client: FakeClient, call: QueryCall): FakeResult | Promise<FakeResult> => {
+      if (call.text === 'begin') {
+        client.txStatus = 'T';
+        return { rows: [], fields: [], command: 'BEGIN', rowCount: null };
+      }
+      return answer(client, call);
+    };
+
+    const execution: EngineExecution = await run(
+      await open(),
+      'begin;\nselect id, name from lines',
+    );
+
+    expect(execution.resultSets[0].editable).toBeUndefined();
+    expect(asked((call: QueryCall): boolean => call.text.startsWith('explain'))).toBe(false);
+    expect(pgMock.clients).toHaveLength(1);
+  });
+
+  it('execute_neverWaitsOnAProbeStuckOnALock_andProbesAfreshNextTime', async (): Promise<void> => {
+    // A probe meeting a lock the user's own transaction holds: the run answers read-only after a
+    // short wait rather than hanging, and the stuck probe client is closed.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const answer: Responder = linesResponder(['lines']);
+      let stuck: boolean = true;
+      pgMock.respond = (client: FakeClient, call: QueryCall): FakeResult | Promise<FakeResult> =>
+        call.text.startsWith('explain') && stuck
+          ? new Promise<FakeResult>((): void => undefined)
+          : answer(client, call);
+      const session: EngineSession = await open();
+
+      const running: Promise<EngineExecution> = run(session, 'select id, name from lines');
+      await vi.advanceTimersByTimeAsync(2_500);
+      const first: EngineExecution = await running;
+      stuck = false;
+      const second: EngineExecution = await run(session, 'select id, name from lines', 1, 'run-2');
+
+      expect(first.failed).toBe(false);
+      expect(first.resultSets[0].editable).toBeUndefined();
+      expect(pgMock.clients[1].ended).toBe(true);
+      expect(second.resultSets[0].editable).toBeDefined();
+      expect(pgMock.clients).toHaveLength(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('execute_closesAProbeClientItCouldNotSetUp', async (): Promise<void> => {
+    const answer: Responder = linesResponder(['lines']);
+    pgMock.respond = (client: FakeClient, call: QueryCall): FakeResult | Promise<FakeResult> => {
+      if (call.text.startsWith('set default_transaction_read_only')) {
+        throw new Error('permission denied');
+      }
+      return answer(client, call);
+    };
+
+    const execution: EngineExecution = await run(await open(), 'select id, name from lines');
+
+    expect(execution.resultSets[0].editable).toBeUndefined();
+    expect(pgMock.clients[1].ended).toBe(true);
+  });
+
+  it('execute_neverProbesInsideAManualTransaction_soACursorFetchCannotAbortIt', async (): Promise<void> => {
+    // A FETCH cannot be explained; probing it inside the user's transaction would abort that
+    // transaction, and their later COMMIT would roll their work back.
+    pgMock.respond = (_: FakeClient, call: QueryCall): FakeResult => {
+      if (call.text.startsWith('explain')) {
+        throw new Error('syntax error at or near "FETCH"');
+      }
+      if (call.text === 'fetch 10 from c') {
+        return {
+          rows: [[1, 'a']],
+          fields: [
+            { name: 'id', dataTypeID: 23, tableID: 700, columnID: 1 },
+            { name: 'name', dataTypeID: 25, tableID: 700, columnID: 2 },
+          ],
+          command: 'FETCH',
+          rowCount: 1,
+        };
+      }
+      return rowsResult([], []);
+    };
+    const session: EngineSession = await open();
+
+    const execution: EngineExecution = await session.execute({
+      id: 'cursor',
+      session: 's1',
+      text: 'declare c cursor for select id, name from lines;\nfetch 10 from c',
+      firstLine: 1,
+      options: { manualTransaction: true },
+    });
+
+    expect(execution.failed).toBe(false);
+    expect(execution.transactionOpen).toBe(true);
+    expect(execution.resultSets[0].editable).toBeUndefined();
+    expect(asked((call: QueryCall): boolean => call.text.startsWith('explain'))).toBe(false);
+  });
+
+  it('execute_aStatementThatCannotBePlanned_leavesItsOwnClientUntouched', async (): Promise<void> => {
+    const answer: Responder = linesResponder(['lines']);
+    pgMock.respond = (client: FakeClient, call: QueryCall): FakeResult | Promise<FakeResult> => {
+      if (call.text.startsWith('explain')) {
+        throw new Error('syntax error');
+      }
+      return answer(client, call);
+    };
+    const session: EngineSession = await open();
+
+    const execution: EngineExecution = await run(session, 'select id, name from lines');
+
+    expect(execution.resultSets[0].editable).toBeUndefined();
+    expect(
+      pgMock.clients[0].queries.some((call: QueryCall): boolean => call.text.startsWith('explain')),
+    ).toBe(false);
+  });
+
+  it('execute_leavesASelfJoinReadOnly_andNeverReadsItsCatalogue', async (): Promise<void> => {
+    pgMock.respond = linesResponder(['lines', 'lines']);
+
+    const execution: EngineExecution = await run(await open(), 'select id, name from lines');
+
+    expect(execution.resultSets[0].editable).toBeUndefined();
+    expect(asked((call: QueryCall): boolean => call.text.includes('relkind'))).toBe(false);
+  });
+
+  it('execute_leavesEveryResultReadOnly_onAReadOnlyConnection', async (): Promise<void> => {
+    pgMock.respond = linesResponder(['lines']);
+
+    const execution: EngineExecution = await run(
+      await open({ readOnly: 'true' }),
+      'select id, name from lines',
+    );
+
+    expect(execution.resultSets[0].editable).toBeUndefined();
+    expect(asked((call: QueryCall): boolean => call.text.startsWith('explain'))).toBe(false);
+  });
+
+  it('execute_leavesTheResultReadOnly_whenItsPlanCannotBeRead', async (): Promise<void> => {
+    const answer: Responder = linesResponder(['lines']);
+    pgMock.respond = (client: FakeClient, call: QueryCall): FakeResult | Promise<FakeResult> => {
+      if (call.text.startsWith('explain')) {
+        throw new Error('permission denied');
+      }
+      return answer(client, call);
+    };
+
+    const execution: EngineExecution = await run(await open(), 'select id, name from lines');
+
+    expect(execution.failed).toBe(false);
+    expect(execution.resultSets[0].editable).toBeUndefined();
+  });
+
+  /**
+   * One row update of `public.lines`, keyed by id.
+   */
+  const UPDATE: EditRequest = {
+    session: 's1',
+    table: { schema: 'public', name: 'lines' },
+    updates: [{ key: [{ column: 'id', value: 1 }], values: [{ column: 'name', value: 'b' }] }],
+    apply: true,
+  };
+
+  it('edit_previewsTheStatements_withoutAClientOfItsOwn', async (): Promise<void> => {
+    const session: EngineSession = await open();
+
+    const outcome: EditOutcome | undefined = await session.edit?.({ ...UPDATE, apply: false });
+
+    expect(outcome).toEqual({
+      statements: [
+        {
+          text: 'UPDATE "public"."lines" SET "name" = $1 WHERE "id" = $2',
+          parameters: [
+            { name: '$1', value: 'b' },
+            { name: '$2', value: 1 },
+          ],
+        },
+      ],
+      applied: false,
+      failed: false,
+    });
+    expect(pgMock.clients).toHaveLength(1);
+  });
+
+  it('edit_appliesInOneTransaction_onAClientItThenCloses', async (): Promise<void> => {
+    pgMock.respond = (): FakeResult => ({ rows: [], fields: [], command: 'UPDATE', rowCount: 1 });
+    const session: EngineSession = await open();
+
+    const outcome: EditOutcome | undefined = await session.edit?.({
+      ...UPDATE,
+      database: 'archive',
+    });
+
+    const editor: FakeClient = pgMock.clients[1];
+    expect(outcome?.applied).toBe(true);
+    expect(editor.config['database']).toBe('archive');
+    expect(editor.queries.map((call: QueryCall) => [call.text, call.values])).toEqual([
+      ["set lock_timeout = '10s'", undefined],
+      ['begin', undefined],
+      ['UPDATE "public"."lines" SET "name" = $1 WHERE "id" = $2', ['b', 1]],
+      ['commit', undefined],
+    ]);
+    expect(editor.ended).toBe(true);
+  });
+
+  it('edit_rollsBack_whenTheRowIsGone', async (): Promise<void> => {
+    pgMock.respond = (_: FakeClient, call: QueryCall): FakeResult => ({
+      rows: [],
+      fields: [],
+      command: 'UPDATE',
+      rowCount: call.text.startsWith('UPDATE') ? 0 : null,
+    });
+    const session: EngineSession = await open();
+
+    const outcome: EditOutcome | undefined = await session.edit?.(UPDATE);
+
+    expect(outcome).toEqual(
+      expect.objectContaining({ applied: false, failedUpdate: 0, affectedRows: 0 }),
+    );
+    expect(pgMock.clients[1].queries.map((call: QueryCall): string => call.text).pop()).toBe(
+      'rollback',
+    );
+    expect(pgMock.clients[1].ended).toBe(true);
+  });
+
+  it('edit_answersAFailure_whenItsDatabaseCannotBeReached', async (): Promise<void> => {
+    const session: EngineSession = await open();
+    pgMock.connectError = new Error('too many connections');
+
+    const outcome: EditOutcome | undefined = await session.edit?.(UPDATE);
+
+    expect(outcome).toEqual(
+      expect.objectContaining({ applied: false, failed: true, message: 'too many connections' }),
+    );
   });
 
   it('execute_readsTheTypeNamesOnlyOnce', async (): Promise<void> => {

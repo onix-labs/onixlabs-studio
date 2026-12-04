@@ -159,7 +159,7 @@
           <app-source-control-settings view="cloning" />
         }
         @case ('keyboard') {
-          <app-keyboard-settings [view]="null" />
+          <app-keyboard-settings [views]="null" />
         }
         @case ('ai') {
           <app-ai-settings view="general" />
@@ -251,8 +251,8 @@
           @if (selectedProvider(); as providerId) {
             <app-ai-settings view="provider" [providerId]="providerId" />
           }
-          @if (selectedKeyboardView(); as view) {
-            <app-keyboard-settings [view]="view" />
+          @if (selectedKeyboardViews(); as views) {
+            <app-keyboard-settings [views]="views" />
           }
         }
       }

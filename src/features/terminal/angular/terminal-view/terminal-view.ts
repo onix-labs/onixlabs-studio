@@ -520,13 +520,16 @@ export class TerminalView implements OnInit, OnDestroy {
   }
 
   /**
-   * Registers the terminal's keyboard accelerators for the active tab. Only Mod+Shift chords are used:
-   * a bare Mod (Ctrl on Windows and Linux) collides with the shell's own control codes, whereas
-   * Mod+Shift chords are never sent to the pty, so they compose safely with the terminal's input.
+   * Registers the terminal's keyboard accelerators for the active tab. Only Mod+Shift chords are used
+   * (Find's ⌘F on a Mac aside, where ⌘ never reaches the shell): a bare Mod (Ctrl on Windows and
+   * Linux) collides with the shell's own control codes, whereas Mod+Shift chords are never sent to the
+   * pty, so they compose safely with the terminal's input. xterm passes both on to the window, where
+   * the keybinding router runs them (#1036).
    */
   private registerKeybindings(): void {
     this.keybindings.register(this.tabId(), [
       { id: 'terminal.clear', command: (): void => this.terminalCommands.clear() },
+      { id: 'terminal.find', command: (): void => this.showFind() },
     ]);
   }
 

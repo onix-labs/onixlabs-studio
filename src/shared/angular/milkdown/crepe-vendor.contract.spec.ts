@@ -123,15 +123,18 @@ describe('Crepe vendor contract', () => {
 
   describe('block handle drag', () => {
     /**
-     * Shows the block handle over the document's first block and presses it, as a pointer resting on
-     * the block and then pressing the grip would.
+     * Shows the block handle over a block and presses it, as a pointer resting on the block and then
+     * pressing the grip would.
      * @param view The editor's view.
      * @param root The element the editor is mounted in.
+     * @param inside The position of the innermost node under the pointer; the document's first block
+     * when not given.
      * @returns Returns the handle.
      */
     async function pressHandleOnFirstBlock(
       view: EditorView,
       root: HTMLElement,
+      inside: number = 0,
     ): Promise<HTMLElement> {
       // The handle mounts on the next frame.
       const handle: HTMLElement = await vi.waitFor(
@@ -152,7 +155,7 @@ describe('Crepe vendor contract', () => {
         configurable: true,
         value: (): Node | null => firstBlock,
       });
-      vi.spyOn(view, 'posAtCoords').mockReturnValue({ pos: 0, inside: 0 });
+      vi.spyOn(view, 'posAtCoords').mockReturnValue({ pos: inside, inside });
       view.dom.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientY: 1 }));
       handle.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
       return handle;
@@ -176,6 +179,32 @@ describe('Crepe vendor contract', () => {
       expect(view.dragging?.move, 'the reorder plugin reads view.dragging as the drag’s mark').toBe(
         true,
       );
+    });
+
+    it('handlePress_overAQuotedBlock_selectsThatBlock_notTheWholeQuote', async () => {
+      const { view, root }: BootedCrepe = await boot('> one\n>\n> two\n');
+      // The quote opens at 0, its first paragraph at 1, and its second after "one" and two tokens.
+      const second: number = 1 + (view.state.doc.child(0).firstChild?.nodeSize ?? 0);
+
+      await pressHandleOnFirstBlock(view, root, second);
+
+      expect(
+        view.state.selection.from,
+        'Studio’s handle filter must replace Crepe’s, which refuses every block inside a quote',
+      ).toBe(second);
+      expect((view.state.selection as NodeSelection).node.type.name).toBe('paragraph');
+    });
+
+    it('handleDrag_ofAListsFirstItem_carriesTheItem_notTheList', async () => {
+      const { view, root }: BootedCrepe = await boot('- one\n- two\n- three\n');
+      // The pointer rests on the first item, which Milkdown lifts to the list it starts.
+      const handle: HTMLElement = await pressHandleOnFirstBlock(view, root, 1);
+
+      handle.dispatchEvent(dragEvent('dragstart'));
+
+      expect(view.state.selection.from).toBe(1);
+      expect((view.state.selection as NodeSelection).node.type.name).toBe('list_item');
+      expect(view.dragging?.slice.content.firstChild?.type.name).toBe('list_item');
     });
 
     it('dragOver_withTheHandleDragging_startsStudiosReorder', async () => {

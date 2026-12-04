@@ -32,6 +32,12 @@ export interface CatalogueBinding {
    * Absent means {@link chord} on every platform.
    */
   readonly macChord?: string;
+
+  /**
+   * Gets the default chord on Linux, when it is not {@link chord}: Monaco formats a document with
+   * Ctrl+Shift+I on Linux and Shift+Alt+F elsewhere. Absent means {@link chord} on Linux too.
+   */
+  readonly linuxChord?: string;
 }
 
 /**

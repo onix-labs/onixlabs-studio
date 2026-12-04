@@ -54,6 +54,16 @@ export const GITHUB: SeedablePlugin = {
 };
 
 /**
+ * Holds the SQLite engine plugin: SQLite is Studio's own runtime's, so it needs nothing installed beside
+ * it and can serve a database file the suite writes.
+ */
+export const SQLITE_ENGINE: SeedablePlugin = {
+  directory: 'sqlite-engine',
+  id: 'sqlite-engine',
+  packageName: '@onixlabs/sqlite-engine',
+};
+
+/**
  * Holds the Git plugin's identifier.
  */
 export const GIT_ID: string = GIT.id;
