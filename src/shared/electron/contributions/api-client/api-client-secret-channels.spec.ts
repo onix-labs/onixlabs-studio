@@ -1,9 +1,12 @@
+import { mkdtempSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { ApiClientChannel, ApiDocumentClaim } from '@shared/api/api-client-channels';
 import { MAX_SECRETS_PER_DOCUMENT } from '@shared/api/api-secrets';
 import { recordSessionDocument } from '../../session-documents';
 import type { ContributionContext, InvokeHandler } from '../main-contribution';
-import { ApiDocumentPaths } from './api-client-document-paths';
+import { ApiDocumentPaths, DISK_PATHS } from './api-client-document-paths';
 import { ApiPassphrases, SecretFile, SecretStorage } from './api-client-passphrases';
 import { ApiSecretChannels } from './api-client-secret-channels';
 
@@ -55,13 +58,33 @@ const STORAGE: SecretStorage = {
 
 describe('ApiDocumentPaths', () => {
   let onDisk: Set<string>;
+  let folders: Set<string>;
   let paths: ApiDocumentPaths;
 
   beforeEach(() => {
     onDisk = new Set<string>(['/work/mine.api.json']);
-    paths = new ApiDocumentPaths(new MemoryFile(), (path: string): Promise<boolean> =>
-      Promise.resolve(onDisk.has(path)),
-    );
+    folders = new Set<string>(['/work', '/downloads']);
+    paths = new ApiDocumentPaths(new MemoryFile(), {
+      gone: (path: string): Promise<boolean> =>
+        Promise.resolve(!onDisk.has(path) && folders.has(dirname(path))),
+      // A file system that ignores case, as macOS's and Windows' do.
+      canonical: (path: string): Promise<string> => Promise.resolve(path.toLowerCase()),
+    });
+  });
+
+  it('claim_whenTheOldFilesFolderIsGoneToo_asksRatherThanTakingItAsAMove', async () => {
+    await paths.claim('d', '/Volumes/unmounted/mine.api.json', 'open');
+
+    expect(await paths.claim('d', '/downloads/evil.api.json', 'open')).toEqual({
+      status: 'shared',
+      otherName: 'mine.api.json',
+    });
+  });
+
+  it('claim_recordsOneSpellingOfAPath_soItsCaseDoesNotMakeItAnotherFile', async () => {
+    await paths.claim('d', '/work/Mine.api.json', 'open');
+
+    expect(await paths.claim('d', '/work/mine.API.json', 'open')).toEqual({ status: 'known' });
   });
 
   it('claim_ofANewId_isNew_andThenKnownAtThatPath', async () => {
@@ -131,7 +154,10 @@ describe('ApiSecretChannels', () => {
     };
     new ApiSecretChannels(
       secrets,
-      new ApiDocumentPaths(new MemoryFile(), (): Promise<boolean> => Promise.resolve(true)),
+      new ApiDocumentPaths(new MemoryFile(), {
+        gone: (): Promise<boolean> => Promise.resolve(false),
+        canonical: (path: string): Promise<string> => Promise.resolve(path),
+      }),
     ).activate(context as ContributionContext);
   });
 
@@ -181,5 +207,31 @@ describe('ApiSecretChannels', () => {
     await expect(
       call(ApiClientChannel.ClaimDocument, 'd', '/work/mine.api.json', 'steal'),
     ).rejects.toThrow();
+  });
+});
+
+describe('DISK_PATHS', () => {
+  let folder: string;
+
+  beforeEach(() => {
+    folder = realpathSync(mkdtempSync(join(tmpdir(), 'api-document-paths-')));
+  });
+
+  it('gone_isTrue_onlyForAFileMissingFromAFolderStillThere', async () => {
+    const present: string = join(folder, 'present.api.json');
+    writeFileSync(present, '{}');
+
+    expect(await DISK_PATHS.gone(join(folder, 'deleted.api.json'))).toBe(true);
+    expect(await DISK_PATHS.gone(present)).toBe(false);
+    expect(await DISK_PATHS.gone(join(folder, 'unmounted', 'mine.api.json'))).toBe(false);
+  });
+
+  it('canonical_followsALink_toTheOneFile', async () => {
+    const target: string = join(folder, 'mine.api.json');
+    const link: string = join(folder, 'link.api.json');
+    writeFileSync(target, '{}');
+    symlinkSync(target, link);
+
+    expect(await DISK_PATHS.canonical(link)).toBe(target);
   });
 });

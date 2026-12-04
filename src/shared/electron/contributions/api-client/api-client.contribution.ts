@@ -39,7 +39,7 @@ import { isProxyCredentialKey } from '@shared/api/api-proxy';
 import { isAbsoluteFilePath } from '@shared/api/api-tls';
 import { ContributionContext, MainContribution } from '../main-contribution';
 import { isSessionDocument } from '../../session-documents';
-import { ApiDocumentPaths } from './api-client-document-paths';
+import { ApiDocumentPaths, DISK_PATHS } from './api-client-document-paths';
 import { ApiPassphrases, SecretFile, SecretStorage } from './api-client-passphrases';
 import { ApiSecretChannels } from './api-client-secret-channels';
 import { systemLookup } from './api-client-proxy';
@@ -471,18 +471,7 @@ export class ApiClientContribution implements MainContribution {
     this.proxyPasswords = proxyPasswords ?? electronSecrets(PROXY_PASSWORD_FILE);
     this.secretChannels = new ApiSecretChannels(
       secrets ?? electronSecrets(SECRET_FILE),
-      documentPaths ??
-        new ApiDocumentPaths(
-          profileFile(DOCUMENT_PATHS_FILE),
-          async (path: string): Promise<boolean> => {
-            try {
-              await lstat(path);
-              return true;
-            } catch {
-              return false;
-            }
-          },
-        ),
+      documentPaths ?? new ApiDocumentPaths(profileFile(DOCUMENT_PATHS_FILE), DISK_PATHS),
     );
     this.pickImport = pickImport ?? dialogImportPicker;
     this.transport =

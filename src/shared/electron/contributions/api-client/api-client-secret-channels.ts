@@ -24,7 +24,7 @@ import type { ApiPassphrases } from './api-client-passphrases';
 /**
  * The longest document path accepted.
  */
-const MAX_PATH_LENGTH: number = 1024;
+const MAX_PATH_LENGTH: number = 4096;
 
 /**
  * Keeps the secret keys among the values the renderer named, up to {@link MAX_SECRET_KEYS}.

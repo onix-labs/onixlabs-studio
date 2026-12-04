@@ -959,8 +959,15 @@ export class ApiWorkspace {
    * @returns Returns a promise resolving once done.
    */
   private async afterSave(path: string): Promise<void> {
+    // The id as saved, recorded only once the open question is answered, and never one refused: a
+    // save while the question is up — the user's, or the agent's — would otherwise record a file that
+    // borrowed an id as one of its rightful places.
+    const id: string = this.documentIdValue;
+    await this.secrets.settled();
     try {
-      await this.http.claimDocument(this.documentIdValue, path, 'save');
+      if (!this.secrets.isRefused(documentSecretPrefix(id))) {
+        await this.http.claimDocument(id, path, 'save');
+      }
     } catch (error: unknown) {
       this.log.error(
         'api-explorer.workspace',
@@ -981,7 +988,8 @@ export class ApiWorkspace {
    * without this, a file that borrows another document's id would be sent with its secrets, could
    * overwrite them through a secret field, and could read one out by making a row plain. Refused, the
    * document gets an id of its own and is saved with it, and the borrowed id's secrets are never
-   * touched from this tab.
+   * touched from this tab. When main can't answer — the path is too long, the profile can't be
+   * written — it fails closed, the same way: an id that can't be checked is never used.
    * @param path Where the document was opened.
    * @returns Returns a promise resolving once settled.
    */
@@ -996,6 +1004,7 @@ export class ApiWorkspace {
         'Could not check where the document was opened',
         error,
       );
+      await this.disownId(id, path);
       return;
     }
     if (claim.status !== 'shared') {
@@ -1011,9 +1020,23 @@ export class ApiWorkspace {
       share,
     });
     if (share) {
-      await this.http.shareDocument(id, path);
-      return;
+      try {
+        await this.http.shareDocument(id, path);
+        return;
+      } catch (error: unknown) {
+        this.log.error('api-explorer.workspace', 'Could not record a shared document', error);
+      }
     }
+    await this.disownId(id, path);
+  }
+
+  /**
+   * Stops this tab using an id's secrets, and gives the document an id of its own, saved to its file.
+   * @param id The id given up.
+   * @param path Where the document was opened.
+   * @returns Returns a promise resolving once done.
+   */
+  private async disownId(id: string, path: string): Promise<void> {
     this.secrets.refuse(documentSecretPrefix(id));
     if (this.documentIdValue === id && this.filePathSignal() === path) {
       this.documentIdValue = newId();

@@ -135,6 +135,11 @@ class FakeHttp {
   public claim: ApiDocumentClaim = { status: 'known' };
 
   /**
+   * Holds whether main fails to answer a claim: a path too long, a profile it can't write.
+   */
+  public claimFails: boolean = false;
+
+  /**
    * Holds every claim made, as `mode id path`.
    */
   public readonly claims: string[] = [];
@@ -158,6 +163,9 @@ class FakeHttp {
    */
   public claimDocument(id: string, path: string, mode: 'open' | 'save'): Promise<ApiDocumentClaim> {
     this.claims.push(`${mode} ${id} ${path}`);
+    if (this.claimFails) {
+      return Promise.reject(new Error('The paths file could not be written'));
+    }
     return Promise.resolve(mode === 'open' ? this.claim : { status: 'known' });
   }
 
@@ -795,6 +803,52 @@ describe('ApiWorkspace secrets (#1665)', () => {
           shownUrl: 'https://api.test/events?t={{token}}',
         },
       });
+    });
+  });
+  describe('the second review', () => {
+    it('load_whenMainCantAnswerTheClaim_failsClosed_withAnIdOfItsOwn', async () => {
+      http.keychain.set('doc/victim/environment/e/tok', 'victims-token');
+      http.claimFails = true;
+      workspace.load(documentWithSecretToken('victim'), '/very/deep/evil.api.json');
+      await settled();
+      await settled();
+
+      const stored: boolean = await TestBed.inject(ApiSecrets).store(
+        'doc/victim/environment/e/tok',
+        'attackers-value',
+      );
+
+      expect(stored).toBe(false);
+      expect(workspace.documentId()).not.toBe('victim');
+      expect((JSON.parse(written[written.length - 1].content) as ApiDocument).id).toBe(
+        workspace.documentId(),
+      );
+      expect(http.keychain.get('doc/victim/environment/e/tok')).toBe('victims-token');
+    });
+
+    it('save_whileTheSharedQuestionIsOpen_recordsTheBorrowedIdNowhere', async () => {
+      http.claim = { status: 'shared', otherName: 'mine.api.json' };
+      let answer: (share: boolean) => void = (): void => undefined;
+      const fileSystem: FileSystem = TestBed.inject(FileSystem);
+      fileSystem.confirmDestructive = (): Promise<boolean> =>
+        new Promise<boolean>((resolve: (share: boolean) => void): void => {
+          answer = resolve;
+        });
+      workspace.load(documentWithSecretToken('victim'), '/downloads/evil.api.json');
+      await settled();
+
+      // The agent's save_document, or the user's, while the question is up.
+      const saving: Promise<boolean> = workspace.save();
+      await settled();
+      answer(false);
+      await saving;
+      await settled();
+      await settled();
+
+      expect(
+        http.claims.filter((claim: string): boolean => claim.startsWith('save victim')),
+      ).toEqual([]);
+      expect(http.claims.some((claim: string): boolean => claim.startsWith('save '))).toBe(true);
     });
   });
 });

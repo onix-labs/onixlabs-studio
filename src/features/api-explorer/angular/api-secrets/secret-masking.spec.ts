@@ -108,4 +108,44 @@ describe('secret-masking', () => {
 
     expect(maskSecretValues(outcome, [])).toBe(outcome);
   });
+
+  it.each([0, 1, 2])(
+    'maskSecretValues_masksASecretInsideALongerBase64_atAlignment_%i',
+    (offset: number) => {
+      const secret: string = 'tok-s3cret-value';
+      const embedded: string = Buffer.concat([
+        Buffer.alloc(offset + 3, 'x'),
+        Buffer.from(secret, 'utf8'),
+        Buffer.from('-and-more', 'utf8'),
+      ]).toString('base64');
+      const forms: readonly string[] = secretForms(
+        new Map<string, string>([['k', secret]]),
+        request(),
+        request(),
+      );
+
+      const masked: string = JSON.stringify(maskSecretValues(echoing(embedded), forms));
+
+      expect(masked).toContain('••••••');
+      expect(masked).not.toContain(embedded);
+    },
+  );
+
+  it.each([
+    ['as base64url', Buffer.from('a/b?c>>', 'utf8').toString('base64url')],
+    ['with JSON escaping its slashes', 'a\\/b?c>>'],
+    ['with JSON escaping beyond ASCII', 'caf\\u00e9/x'],
+    ['with JSON escaping beyond ASCII in upper case', 'caf\\u00E9/x'],
+  ])('maskSecretValues_masksAValue_%s', (_case: string, echoed: string) => {
+    const value: string = echoed.startsWith('caf') ? 'café/x' : 'a/b?c>>';
+    const forms: readonly string[] = secretForms(
+      new Map<string, string>([['k', value]]),
+      request(),
+      request(),
+    );
+
+    const masked: HttpOutcome = maskSecretValues(echoing(echoed), forms);
+
+    expect(masked.kind === 'response' ? masked.body : '').not.toContain(echoed);
+  });
 });

@@ -109,6 +109,23 @@ export class ApiSecrets {
   }
 
   /**
+   * Waits for what {@link hold} holds keychain calls for.
+   * @returns Returns a promise resolving once it has settled.
+   */
+  public settled(): Promise<void> {
+    return this.ready;
+  }
+
+  /**
+   * Determines whether a document's keys are refused, as {@link refuse} records.
+   * @param prefix The document's key prefix.
+   * @returns Returns true when they are.
+   */
+  public isRefused(prefix: string): boolean {
+    return this.refused.has(prefix);
+  }
+
+  /**
    * Asks the main process whether a value kept now is kept across launches.
    * @returns Returns a promise resolving true when it is.
    */
