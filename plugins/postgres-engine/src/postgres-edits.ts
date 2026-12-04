@@ -16,7 +16,7 @@ export const POSTGRES_DIALECT: EditDialect = {
 
 /**
  * Reads what an edit needs to know of one table, by its oid: its schema, name and kind, its primary
- * key's column numbers in the key's order, and every live column's name by number.
+ * key's column numbers in the key's order, every live column's name by number, and its persistence.
  */
 export const EDITABLE_TABLE_SQL: string = `
   select n.nspname, c.relname, c.relkind::text,
@@ -26,7 +26,8 @@ export const EDITABLE_TABLE_SQL: string = `
                     where p.conrelid = c.oid and p.contype = 'p'), '[]'::json),
          coalesce((select json_object_agg(a.attnum, a.attname)
                      from pg_attribute a
-                    where a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped), '{}'::json)
+                    where a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped), '{}'::json),
+         c.relpersistence::text
     from pg_class c
     join pg_namespace n on n.oid = c.relnamespace
    where c.oid = $1`;
@@ -96,7 +97,14 @@ export function editableFromCatalogue(
   row: readonly unknown[] | undefined,
 ): ResultEditable | undefined {
   const table: number | undefined = singleTable(fields);
-  if (row === undefined || table === undefined || !TABLE_KINDS.has(text(row[2]))) {
+  // A temporary table (persistence `t`) belongs to the user's own connection, which an edit does not
+  // run on; it is refused here as well as by the probe, which cannot see it either.
+  if (
+    row === undefined ||
+    table === undefined ||
+    !TABLE_KINDS.has(text(row[2])) ||
+    text(row[5]) === 't'
+  ) {
     return undefined;
   }
   const primary: readonly number[] = Array.isArray(row[3]) ? row[3].map(Number) : [];

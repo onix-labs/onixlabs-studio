@@ -115,6 +115,17 @@ describe('editableFromCatalogue', (): void => {
     expect(editableFromCatalogue(fields, undefined)).toBeUndefined();
   });
 
+  it('refusesATemporaryTable', (): void => {
+    const fields: readonly TracedField[] = [{ tableID: 700, columnID: 1 }];
+
+    expect(
+      editableFromCatalogue(fields, ['pg_temp_3', 'scratch', 'r', [1], { '1': 'id' }, 't']),
+    ).toBeUndefined();
+    expect(
+      editableFromCatalogue(fields, ['public', 'kept', 'r', [1], { '1': 'id' }, 'p']),
+    ).toBeDefined();
+  });
+
   it('acceptsAPartitionedTable', (): void => {
     const fields: readonly TracedField[] = [{ tableID: 700, columnID: 1 }];
 

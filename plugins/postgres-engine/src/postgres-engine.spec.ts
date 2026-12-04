@@ -29,6 +29,7 @@ interface QueryCall {
   readonly text: string;
   readonly values: readonly unknown[] | undefined;
   readonly rowMode: string | undefined;
+  readonly queryMode?: string;
 }
 
 /**
@@ -59,9 +60,11 @@ interface FakeClient {
   readonly processID: number;
   readonly queries: QueryCall[];
   ended: boolean;
+  txStatus: 'I' | 'T' | 'E';
+  getTransactionStatus(): 'I' | 'T' | 'E';
   connect(): Promise<void>;
   query(
-    config: string | { text: string; values?: unknown[]; rowMode?: string },
+    config: string | { text: string; values?: unknown[]; rowMode?: string; queryMode?: string },
     values?: unknown[],
   ): Promise<FakeResult>;
   on(event: string, listener: (payload: unknown) => void): void;
@@ -92,6 +95,11 @@ const pgMock: PgMock = vi.hoisted((): PgMock => {
     public readonly processID: number = nextPid++;
     public readonly queries: QueryCall[] = [];
     public ended: boolean = false;
+    public txStatus: 'I' | 'T' | 'E' = 'I';
+
+    public getTransactionStatus(): 'I' | 'T' | 'E' {
+      return this.txStatus;
+    }
     private readonly listeners: Map<string, ((payload: unknown) => void)[]> = new Map<
       string,
       ((payload: unknown) => void)[]
@@ -109,13 +117,18 @@ const pgMock: PgMock = vi.hoisted((): PgMock => {
     }
 
     public async query(
-      config: string | { text: string; values?: unknown[]; rowMode?: string },
+      config: string | { text: string; values?: unknown[]; rowMode?: string; queryMode?: string },
       values?: unknown[],
     ): Promise<FakeResult> {
       const call: QueryCall =
         typeof config === 'string'
           ? { text: config, values, rowMode: undefined }
-          : { text: config.text, values: config.values, rowMode: config.rowMode };
+          : {
+              text: config.text,
+              values: config.values,
+              rowMode: config.rowMode,
+              ...(config.queryMode === undefined ? {} : { queryMode: config.queryMode }),
+            };
       this.queries.push(call);
       if (call.text === 'show server_version') {
         if (state.versionError !== null) {
@@ -955,12 +968,89 @@ describe('PostgresEngine', (): void => {
       false,
     );
     expect(probe.queries.map((call: QueryCall): string => call.text)[0]).toBe(
-      'set default_transaction_read_only = on',
+      "set default_transaction_read_only = on; set lock_timeout = '1s'; set statement_timeout = '2s'",
     );
     expect(
       probe.queries.filter((call: QueryCall): boolean => call.text.startsWith('explain')),
     ).toHaveLength(2);
     expect(pgMock.clients).toHaveLength(2);
+  });
+
+  it('execute_plansWithTheExtendedProtocol_soAMisSplitStatementCannotRunASecond', async (): Promise<void> => {
+    pgMock.respond = linesResponder(['lines']);
+
+    await run(await open(), 'select id, name from lines');
+
+    const explain: QueryCall | undefined = pgMock.clients[1].queries.find(
+      (call: QueryCall): boolean => call.text.startsWith('explain'),
+    );
+    expect(explain?.queryMode).toBe('extended');
+  });
+
+  it('execute_leavesAResultReadOnly_insideATransactionTheUserOpenedByTypingBegin', async (): Promise<void> => {
+    // Autocommit mode, but the script began a transaction of its own: its locks would hold a probe
+    // up, and its rows may never be committed.
+    const answer: Responder = linesResponder(['lines']);
+    pgMock.respond = (client: FakeClient, call: QueryCall): FakeResult | Promise<FakeResult> => {
+      if (call.text === 'begin') {
+        client.txStatus = 'T';
+        return { rows: [], fields: [], command: 'BEGIN', rowCount: null };
+      }
+      return answer(client, call);
+    };
+
+    const execution: EngineExecution = await run(
+      await open(),
+      'begin;\nselect id, name from lines',
+    );
+
+    expect(execution.resultSets[0].editable).toBeUndefined();
+    expect(asked((call: QueryCall): boolean => call.text.startsWith('explain'))).toBe(false);
+    expect(pgMock.clients).toHaveLength(1);
+  });
+
+  it('execute_neverWaitsOnAProbeStuckOnALock_andProbesAfreshNextTime', async (): Promise<void> => {
+    // A probe meeting a lock the user's own transaction holds: the run answers read-only after a
+    // short wait rather than hanging, and the stuck probe client is closed.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const answer: Responder = linesResponder(['lines']);
+      let stuck: boolean = true;
+      pgMock.respond = (client: FakeClient, call: QueryCall): FakeResult | Promise<FakeResult> =>
+        call.text.startsWith('explain') && stuck
+          ? new Promise<FakeResult>((): void => undefined)
+          : answer(client, call);
+      const session: EngineSession = await open();
+
+      const running: Promise<EngineExecution> = run(session, 'select id, name from lines');
+      await vi.advanceTimersByTimeAsync(2_500);
+      const first: EngineExecution = await running;
+      stuck = false;
+      const second: EngineExecution = await run(session, 'select id, name from lines', 1, 'run-2');
+
+      expect(first.failed).toBe(false);
+      expect(first.resultSets[0].editable).toBeUndefined();
+      expect(pgMock.clients[1].ended).toBe(true);
+      expect(second.resultSets[0].editable).toBeDefined();
+      expect(pgMock.clients).toHaveLength(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('execute_closesAProbeClientItCouldNotSetUp', async (): Promise<void> => {
+    const answer: Responder = linesResponder(['lines']);
+    pgMock.respond = (client: FakeClient, call: QueryCall): FakeResult | Promise<FakeResult> => {
+      if (call.text.startsWith('set default_transaction_read_only')) {
+        throw new Error('permission denied');
+      }
+      return answer(client, call);
+    };
+
+    const execution: EngineExecution = await run(await open(), 'select id, name from lines');
+
+    expect(execution.resultSets[0].editable).toBeUndefined();
+    expect(pgMock.clients[1].ended).toBe(true);
   });
 
   it('execute_neverProbesInsideAManualTransaction_soACursorFetchCannotAbortIt', async (): Promise<void> => {
