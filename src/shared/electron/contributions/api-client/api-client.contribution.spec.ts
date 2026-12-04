@@ -5,7 +5,8 @@ vi.mock('electron', () => ({ BrowserWindow: {}, dialog: {} }));
 import { ApiClientChannel } from '@shared/api/api-client-channels';
 import { HttpOutcome, ResolvedHttpRequest } from '@shared/api/api-client-types';
 import type { ApiImportOutcome } from '@shared/api/api-import-types';
-import type { ApiScriptOutcome } from '@shared/api/api-scripts';
+import type { ApiScriptOutcome, ApiScriptRun } from '@shared/api/api-scripts';
+import { runScriptInSandbox } from './api-script-sandbox';
 import { ContributionListener, ContributionLogger, InvokeHandler } from '../main-contribution';
 import { ApiPassphraseStatus } from '@shared/api/api-client-channels';
 import { ApiClientContribution } from './api-client.contribution';
@@ -199,6 +200,9 @@ describe('ApiClientContribution', () => {
       },
       passphrases,
       proxyPasswords,
+      undefined,
+      // In the same thread here: the worker's bundle is built by build:electron, not by the specs.
+      (run: ApiScriptRun): Promise<ApiScriptOutcome> => runScriptInSandbox(run),
     );
     context = new FakeContext();
     contribution.activate(context);

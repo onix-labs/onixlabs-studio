@@ -32,7 +32,7 @@ import { isSessionDocument } from '../../session-documents';
 import { ApiPassphrases, SecretFile, SecretStorage } from './api-client-passphrases';
 import { systemLookup } from './api-client-proxy';
 import { PassphraseNeededError, readCertificateFile } from './api-client-tls';
-import { runScriptInSandbox } from './api-script-sandbox';
+import { defaultScriptRunner, ScriptRunner } from './api-script-runner';
 import { ApiTransport, createApiTransport, TransportResponse } from './api-client-transport';
 
 /**
@@ -267,6 +267,11 @@ export class ApiClientContribution implements MainContribution {
   private readonly pickImport: ImportPicker;
 
   /**
+   * Holds what runs a request script: on a worker thread of its own, by default.
+   */
+  private readonly runScript: ScriptRunner;
+
+  /**
    * Initializes a new instance of the {@link ApiClientContribution} class.
    * @param transport Sends a request and reads its response; by default Node's client, reading
    * certificate files from disk and their passphrases from {@link passphrases}, and proxy passwords
@@ -274,16 +279,19 @@ export class ApiClientContribution implements MainContribution {
    * @param passphrases Keeps the passphrases; by default in the system's secure storage.
    * @param proxyPasswords Keeps the proxy passwords; by default in the system's secure storage.
    * @param pickImport Asks the user for a file to import; by default the system's open dialog.
+   * @param runScript Runs a request script; by default on a worker thread in QuickJS.
    */
   public constructor(
     transport?: ApiTransport,
     passphrases?: ApiPassphrases,
     proxyPasswords?: ApiPassphrases,
     pickImport?: ImportPicker,
+    runScript?: ScriptRunner,
   ) {
     this.passphrases = passphrases ?? electronSecrets(PASSPHRASE_FILE);
     this.proxyPasswords = proxyPasswords ?? electronSecrets(PROXY_PASSWORD_FILE);
     this.pickImport = pickImport ?? dialogImportPicker;
+    this.runScript = runScript ?? defaultScriptRunner();
     this.transport =
       transport ??
       createApiTransport(
@@ -458,7 +466,7 @@ export class ApiClientContribution implements MainContribution {
         if (run === undefined) {
           throw new Error('Not a script run');
         }
-        const outcome: ApiScriptOutcome = await runScriptInSandbox(run);
+        const outcome: ApiScriptOutcome = await this.runScript(run);
         // How it went, never what it saw or set: a script handles tokens.
         context.log.info('Ran a request script', {
           phase: run.phase,
