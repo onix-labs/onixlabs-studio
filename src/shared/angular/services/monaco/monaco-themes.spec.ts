@@ -6,11 +6,13 @@ import { resolveSyntaxTheme } from './syntax-themes';
  * Registers the themes into a stand-in Monaco and returns what each was registered as.
  * @param dark The dark-mode syntax theme's identifier.
  * @param light The light-mode syntax theme's identifier.
+ * @param languageRules The rules for each language's own colours.
  * @returns Returns the theme data, by theme name.
  */
 function definedThemes(
   dark: string,
   light: string,
+  languageRules: readonly MonacoApi.editor.ITokenThemeRule[] = [],
 ): Map<string, MonacoApi.editor.IStandaloneThemeData> {
   const themes: Map<string, MonacoApi.editor.IStandaloneThemeData> = new Map<
     string,
@@ -23,10 +25,15 @@ function definedThemes(
       },
     },
   } as unknown as typeof MonacoApi;
-  defineThemes(monaco, false, {
-    dark: resolveSyntaxTheme(dark, 'dark'),
-    light: resolveSyntaxTheme(light, 'light'),
-  });
+  defineThemes(
+    monaco,
+    false,
+    {
+      dark: resolveSyntaxTheme(dark, 'dark'),
+      light: resolveSyntaxTheme(light, 'light'),
+    },
+    languageRules,
+  );
   return themes;
 }
 
@@ -60,6 +67,19 @@ describe('monaco-themes', () => {
       }
       for (const name of ['onix-light-outline', 'onix-light-filled']) {
         expect(themes.get(name)?.rules).toContainEqual({ token: '', foreground: '1F2328' });
+      }
+    });
+
+    it('defineThemes_putsEachLanguagesColoursAfterEitherModesTheme', () => {
+      const rule: MonacoApi.editor.ITokenThemeRule = { token: 'keyword.cs', foreground: 'FF0000' };
+      const themes: Map<string, MonacoApi.editor.IStandaloneThemeData> = definedThemes(
+        'dark-plus',
+        'light-plus',
+        [rule],
+      );
+
+      for (const data of themes.values()) {
+        expect(data.rules.at(-1)).toEqual(rule);
       }
     });
 

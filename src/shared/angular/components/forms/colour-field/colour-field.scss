@@ -1,0 +1,66 @@
+:host {
+  display: inline-flex;
+}
+
+// Wears the text field's chrome, so it lines up with the fields and dropdowns beside it: the swatch,
+// then the colour as written.
+.colour-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  inline-size: 7.5rem;
+  block-size: var(--control-height);
+  padding: 0 0.45rem 0 0.3rem;
+  font: inherit;
+  font-family: var(--monospace-font-family, monospace);
+  font-size: 0.75rem;
+  color: inherit;
+  background: var(--form-control-background-color);
+  border: 0.0625rem solid var(--form-control-border-color);
+  border-radius: calc(0.4rem * var(--border-radius-multiplier));
+  corner-shape: var(--app-corner-shape, squircle);
+  cursor: default;
+  transition: border-color 150ms ease-in-out;
+
+  &:hover {
+    border-color: var(--form-control-border-color--hover);
+  }
+
+  // Form controls signal focus by recolouring their border to the accent, not with an outline ring.
+  &:focus-visible {
+    outline: none;
+    border-color: var(--accent-color);
+  }
+
+  &:disabled {
+    opacity: 0.4;
+  }
+}
+
+.colour-field__swatch {
+  flex: none;
+  inline-size: 1rem;
+  block-size: 1rem;
+  border: 0.0625rem solid var(--form-control-border-color);
+  border-radius: calc(0.25rem * var(--border-radius-multiplier));
+}
+
+.colour-field__text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+// No colour of its own: the colour used instead shows faded, beside the unset label in the muted text
+// colour, so a set colour stands out from one left alone.
+.colour-field--unset {
+  font-family: inherit;
+
+  .colour-field__swatch {
+    opacity: 0.45;
+  }
+
+  .colour-field__text {
+    color: var(--form-muted-foreground-color);
+  }
+}

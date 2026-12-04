@@ -52,6 +52,11 @@ import {
 } from '@shared/angular/services/workspace-edit/workspace-edit';
 import { markStudioProvider } from '@shared/angular/services/monaco/monaco-editor-capabilities';
 import {
+  languageSemanticLegend,
+  withLanguageModifier,
+  withLanguageModifiers,
+} from '@shared/angular/services/monaco/syntax-colour-overrides';
+import {
   builtInFormattingEdits,
   setFormattingOverride,
 } from '@shared/angular/services/monaco/monaco-formatting-route';
@@ -952,8 +957,9 @@ export interface LspSessionSupport {
 }
 
 /**
- * The fixed semantic token legend the Monaco providers declare. Every server's own legend is mapped
- * onto this one by name, so the editor theme colours each language consistently.
+ * The fixed semantic token legend every server's own legend is mapped onto by name, so the editor
+ * theme colours each language consistently. Each language's providers declare it with that
+ * language's own modifier first (#1003), so a language's own syntax colours reach its tokens alone.
  */
 const SEMANTIC_LEGEND: { tokenTypes: string[]; tokenModifiers: string[] } = {
   tokenTypes: [...SEMANTIC_TOKEN_TYPES],
@@ -2172,9 +2178,13 @@ export class LspFeatures {
       registered.add(`${language}:rangeTokens`);
       const rangeTokensChanged: MonacoApi.Emitter<void> = new monaco.Emitter<void>();
       this.rangeTokensChanged.set(language, rangeTokensChanged);
+      const legend: MonacoApi.languages.SemanticTokensLegend = languageSemanticLegend(
+        SEMANTIC_LEGEND,
+        language,
+      );
       monaco.languages.registerDocumentRangeSemanticTokensProvider(language, {
         onDidChange: rangeTokensChanged.event,
-        getLegend: (): MonacoApi.languages.SemanticTokensLegend => SEMANTIC_LEGEND,
+        getLegend: (): MonacoApi.languages.SemanticTokensLegend => legend,
         provideDocumentRangeSemanticTokens: (
           model: MonacoApi.editor.ITextModel,
           range: MonacoApi.IRange,
@@ -3037,9 +3047,13 @@ export class LspFeatures {
       });
       const semanticTokensChanged: MonacoApi.Emitter<void> = new monaco.Emitter<void>();
       this.semanticTokensChanged.set(language, semanticTokensChanged);
+      const legend: MonacoApi.languages.SemanticTokensLegend = languageSemanticLegend(
+        SEMANTIC_LEGEND,
+        language,
+      );
       monaco.languages.registerDocumentSemanticTokensProvider(language, {
         onDidChange: semanticTokensChanged.event,
-        getLegend: (): MonacoApi.languages.SemanticTokensLegend => SEMANTIC_LEGEND,
+        getLegend: (): MonacoApi.languages.SemanticTokensLegend => legend,
         provideDocumentSemanticTokens: (
           model: MonacoApi.editor.ITextModel,
         ): Promise<MonacoApi.languages.SemanticTokens | undefined> =>
@@ -3267,13 +3281,13 @@ export class LspFeatures {
   }
 
   /**
-   * Re-bases heuristic token data (whose legend is `['type', 'function']`) onto the fixed legend the
-   * LSP semantic-tokens provider declares, so the fallback paints with the same theme rules.
+   * Re-bases heuristic token data (whose legend is `['type', 'function']`) onto the language's legend
+   * the LSP semantic-tokens provider declares, so the fallback paints with the same theme rules.
    * @param data The heuristic delta-packed token data.
    * @returns Returns the re-based token data.
    */
   private rebaseHeuristicTokens(data: Uint32Array): Uint32Array {
-    const rebased: Uint32Array = new Uint32Array(data);
+    const rebased: Uint32Array = withLanguageModifiers(data);
     for (let index: number = 3; index < rebased.length; index += 5) {
       rebased[index] = rebased[index] === 0 ? FIXED_TYPE_INDEX : FIXED_FUNCTION_INDEX;
     }
@@ -3324,15 +3338,16 @@ export class LspFeatures {
   }
 
   /**
-   * Maps a server's token-modifier bitmask onto the fixed legend's modifier bits, dropping modifiers
-   * the fixed legend does not define.
+   * Maps a server's token-modifier bitmask onto the modifier bits of the language's legend the
+   * providers declare, dropping modifiers the fixed legend does not define, and setting the language's
+   * own modifier (#1003).
    * @param mask The server's modifier bitmask.
    * @param legend The server's legend.
    * @returns Returns the remapped bitmask.
    */
   private remapModifiers(mask: number, legend: LspSemanticTokensLegend): number {
     if (mask === 0) {
-      return 0;
+      return withLanguageModifier(0);
     }
     let result: number = 0;
     for (let bit: number = 0; bit < legend.tokenModifiers.length; bit += 1) {
@@ -3344,7 +3359,7 @@ export class LspFeatures {
         result |= 1 << fixed;
       }
     }
-    return result;
+    return withLanguageModifier(result);
   }
 
   /**
