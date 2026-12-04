@@ -2,7 +2,12 @@ import { Settings } from '@shared/angular/services/settings/settings';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Icon } from '@shared/angular/icons/icon';
 import { DockPanel } from '@shared/angular/services/dock-layout/dock-panel';
-import { ApiHistoryEntry, HttpOutcome, ResolvedHttpRequest } from '@shared/api/api-client-types';
+import {
+  ApiHistoryEntry,
+  ApiRequest,
+  HttpOutcome,
+  ResolvedHttpRequest,
+} from '@shared/api/api-client-types';
 import { ApiHttp } from '../../api-http/api-http';
 import { ApiRequestOpener } from '../../api-request-opener/api-request-opener';
 import { ApiWorkspace } from '../../api-workspace/api-workspace';
@@ -56,6 +61,7 @@ describe('ApiHistoryPanel (#882)', () => {
 
   let fixture: ComponentFixture<ApiHistoryPanel>;
   let workspace: ApiWorkspace;
+  let opened: string[];
 
   /**
    * Reads the panel's protected members, which are what the template binds to.
@@ -63,6 +69,7 @@ describe('ApiHistoryPanel (#882)', () => {
   interface PanelInternals {
     readonly query: { set: (value: string) => void };
     readonly entries: () => readonly ApiHistoryEntry[];
+    openAsSent(entry: ApiHistoryEntry): void;
   }
 
   /**
@@ -94,12 +101,13 @@ describe('ApiHistoryPanel (#882)', () => {
 
   beforeEach(async () => {
     globalThis.localStorage?.clear();
+    opened = [];
     await TestBed.configureTestingModule({
       imports: [ApiHistoryPanel],
       providers: [
         ApiWorkspace,
         { provide: ApiHttp, useClass: FakeHttp },
-        { provide: ApiRequestOpener, useValue: { open: (): void => undefined } },
+        { provide: ApiRequestOpener, useValue: { open: (id: string): number => opened.push(id) } },
       ],
     }).compileComponents();
 
@@ -153,6 +161,27 @@ describe('ApiHistoryPanel (#882)', () => {
     expect(host.querySelector('[data-testid="history-protocol"]')?.textContent?.trim()).toBe(
       'HTTP/2',
     );
+  });
+
+  it('openAsSent_savesWhatWentOut_asANewRequest_andOpensIt (#1664)', async () => {
+    await send('List users', 'https://api.test/users');
+    const entry: ApiHistoryEntry = workspace.history()[0];
+    workspace.updateRequest(entry.requestId!, { url: 'https://api.test/changed' });
+
+    panel().openAsSent(entry);
+
+    const opening: ApiRequest | undefined = workspace.request(opened[0]);
+    expect([opening?.name, opening?.url]).toEqual(['List users as sent', 'https://api.test/users']);
+  });
+
+  it('eachSend_offersOpenAsSent', async () => {
+    await send('List users', 'https://api.test/users');
+    fixture.detectChanges();
+
+    const host: HTMLElement = fixture.nativeElement as HTMLElement;
+    expect(
+      host.querySelector('[data-testid="history-open-as-sent"] button')?.getAttribute('aria-label'),
+    ).toBe('Open as Sent');
   });
 
   it('clear_emptiesTheHistory', async () => {

@@ -29,6 +29,7 @@ import {
   ApiRequest,
   HttpAuth,
   HttpBody,
+  HttpBodyKind,
   HttpField,
   HttpMethod,
   HttpOutcome,
@@ -107,14 +108,49 @@ export type SendOrigin = 'user' | 'agent';
 const UNTITLED_NAME: string = 'Untitled';
 
 /**
- * Drops what a kept history entry has no room for: a response's body and an outcome's detail.
+ * Drops what a kept history entry has no room for: a response's body, and the headers and body that
+ * were sent. What was sent carries the request's credentials once its auth is folded in, and a
+ * history kept across launches is no place to leave a token lying about.
  * @param entry The entry.
  * @returns Returns the entry as it is kept.
  */
 function withoutBody(entry: ApiHistoryEntry): ApiHistoryEntry {
-  return entry.outcome.kind === 'response'
-    ? { ...entry, outcome: { ...entry.outcome, body: '' } }
-    : entry;
+  const kept: ApiHistoryEntry = {
+    id: entry.id,
+    requestId: entry.requestId,
+    name: entry.name,
+    method: entry.method,
+    url: entry.url,
+    at: entry.at,
+    outcome: entry.outcome,
+  };
+  return kept.outcome.kind === 'response'
+    ? { ...kept, outcome: { ...kept.outcome, body: '' } }
+    : kept;
+}
+
+/**
+ * Picks the body kind a request opened as sent is edited as, from the content type it was sent with,
+ * so a JSON body comes back as JSON rather than as plain text.
+ * @param headers The headers that were sent.
+ * @param body The body that was sent, or null.
+ * @returns Returns the body kind.
+ */
+function sentBodyKind(
+  headers: Readonly<Record<string, string>>,
+  body: string | null,
+): HttpBodyKind {
+  if (body === null) {
+    return 'none';
+  }
+  const type: string =
+    Object.entries(headers)
+      .find(([name]: [string, string]): boolean => name.toLowerCase() === 'content-type')?.[1]
+      .toLowerCase() ?? '';
+  if (type.includes('json')) {
+    return 'json';
+  }
+  return type.includes('xml') ? 'xml' : 'text';
 }
 
 /**
@@ -560,6 +596,164 @@ export class ApiWorkspace {
   }
 
   /**
+   * Adds a folder inside a collection or another folder.
+   * @param parentId The identifier of the collection or folder it goes in.
+   * @param name The folder name.
+   * @returns Returns the new folder, or null when there is no such parent.
+   */
+  public addFolder(parentId: string, name: string): ApiFolder | null {
+    if (!this.hasFolder(parentId)) {
+      return null;
+    }
+    const folder: ApiFolder = { id: newId(), parentId, name };
+    this.foldersSignal.update((folders: readonly ApiFolder[]): readonly ApiFolder[] => [
+      ...folders,
+      folder,
+    ]);
+    this.persist();
+    this.log.info('api-explorer.workspace', 'Added folder', { id: folder.id, parentId });
+    return folder;
+  }
+
+  /**
+   * Gets the collections and folders directly inside a collection or folder, in the order they were
+   * added.
+   * @param parentId The identifier of the collection or folder, or null for the collections.
+   * @returns Returns the folders.
+   */
+  public foldersIn(parentId: string | null): readonly ApiFolder[] {
+    return this.foldersSignal().filter(
+      (folder: ApiFolder): boolean => folder.parentId === parentId,
+    );
+  }
+
+  /**
+   * Gets the requests directly inside a collection or folder, in the order they were added.
+   * @param parentId The identifier of the collection or folder.
+   * @returns Returns the requests.
+   */
+  public requestsIn(parentId: string): readonly ApiRequest[] {
+    return this.requestsSignal().filter(
+      (request: ApiRequest): boolean => request.parentId === parentId,
+    );
+  }
+
+  /**
+   * Gets a collection or folder and every folder beneath it, however deep.
+   *
+   * A file that names a folder its own ancestor would loop for ever if walked naively; each folder is
+   * visited once, so such a file yields the folders it reaches and stops.
+   * @param id The identifier of the collection or folder.
+   * @returns Returns the identifiers, the folder's own included.
+   */
+  public folderAndDescendants(id: string): ReadonlySet<string> {
+    const found: Set<string> = new Set<string>([id]);
+    const pending: string[] = [id];
+    while (pending.length > 0) {
+      const parent: string = pending.pop()!;
+      for (const folder of this.foldersIn(parent)) {
+        if (!found.has(folder.id)) {
+          found.add(folder.id);
+          pending.push(folder.id);
+        }
+      }
+    }
+    return found;
+  }
+
+  /**
+   * Gets the chain of folders from a request's or folder's collection down to the folder itself, so
+   * it can be named as a path (`My API / Users / Admin`).
+   * @param id The identifier of the collection or folder.
+   * @returns Returns the folders, collection first, or an empty list when the chain is broken.
+   */
+  public folderPath(id: string): readonly ApiFolder[] {
+    const folders: readonly ApiFolder[] = this.foldersSignal();
+    const path: ApiFolder[] = [];
+    const seen: Set<string> = new Set<string>();
+    let current: ApiFolder | undefined = folders.find(
+      (folder: ApiFolder): boolean => folder.id === id,
+    );
+    while (current !== undefined) {
+      if (seen.has(current.id)) {
+        return [];
+      }
+      seen.add(current.id);
+      path.unshift(current);
+      const parent: string | null = current.parentId;
+      current =
+        parent === null
+          ? undefined
+          : folders.find((folder: ApiFolder): boolean => folder.id === parent);
+    }
+    return path[0]?.parentId === null ? path : [];
+  }
+
+  /**
+   * Moves a request into another collection or folder, placing it last there.
+   *
+   * The request takes on the TLS and proxy of the collection it lands in, since those belong to the
+   * collection rather than to the request: that is the point of moving it between collections.
+   * @param id The identifier of the request.
+   * @param parentId The identifier of the collection or folder it moves into.
+   * @returns Returns true when the request moved.
+   */
+  public moveRequest(id: string, parentId: string): boolean {
+    const request: ApiRequest | undefined = this.request(id);
+    if (request === undefined || request.parentId === parentId || !this.hasFolder(parentId)) {
+      return false;
+    }
+    this.requestsSignal.update((requests: readonly ApiRequest[]): readonly ApiRequest[] => [
+      ...requests.filter((candidate: ApiRequest): boolean => candidate.id !== id),
+      { ...request, parentId },
+    ]);
+    this.persist();
+    this.log.info('api-explorer.workspace', 'Moved request', { id, parentId });
+    return true;
+  }
+
+  /**
+   * Moves a folder, with everything in it, into another collection or folder, placing it last there.
+   *
+   * A collection is not moved: it carries the TLS and proxy its requests are sent with, which a
+   * folder has no place for, so demoting one would silently drop them. Nor is a folder moved into
+   * itself or anything beneath it, which would cut it off from its collection.
+   * @param id The identifier of the folder.
+   * @param parentId The identifier of the collection or folder it moves into.
+   * @returns Returns true when the folder moved.
+   */
+  public moveFolder(id: string, parentId: string): boolean {
+    const folder: ApiFolder | undefined = this.foldersSignal().find(
+      (candidate: ApiFolder): boolean => candidate.id === id,
+    );
+    if (
+      folder === undefined ||
+      folder.parentId === null ||
+      folder.parentId === parentId ||
+      !this.hasFolder(parentId) ||
+      this.folderAndDescendants(id).has(parentId)
+    ) {
+      return false;
+    }
+    this.foldersSignal.update((folders: readonly ApiFolder[]): readonly ApiFolder[] => [
+      ...folders.filter((candidate: ApiFolder): boolean => candidate.id !== id),
+      { ...folder, parentId },
+    ]);
+    this.persist();
+    this.log.info('api-explorer.workspace', 'Moved folder', { id, parentId });
+    return true;
+  }
+
+  /**
+   * Determines whether a collection or folder exists.
+   * @param id The identifier.
+   * @returns Returns true when it does.
+   */
+  private hasFolder(id: string): boolean {
+    return this.foldersSignal().some((folder: ApiFolder): boolean => folder.id === id);
+  }
+
+  /**
    * Adds a request to a collection or folder.
    * @param parentId The identifier of the parent collection or folder.
    * @param values The request's initial values; anything omitted takes an empty default.
@@ -588,6 +782,35 @@ export class ApiWorkspace {
       method: request.method,
     });
     return request;
+  }
+
+  /**
+   * Saves what a history entry sent as a request of its own: the method, the address, the headers and
+   * the body as they went out, with every variable already substituted and the auth already folded
+   * into the headers or the address. It goes beside the request it came from, so the two can be
+   * compared, or into the first collection when that request has gone.
+   *
+   * An entry kept from an earlier session has only its method and address: its headers and body are
+   * not kept (see {@link withoutBody}), so that is all it can give back.
+   * @param entry The history entry.
+   * @returns Returns the new request.
+   */
+  public addRequestAsSent(entry: ApiHistoryEntry): ApiRequest {
+    const origin: ApiRequest | undefined =
+      entry.requestId === null ? undefined : this.request(entry.requestId);
+    const parentId: string =
+      origin?.parentId ?? this.foldersIn(null)[0]?.id ?? this.addCollection('My API').id;
+    const headers: Readonly<Record<string, string>> = entry.sent?.headers ?? {};
+    const body: string | null = entry.sent?.body ?? null;
+    return this.addRequest(parentId, {
+      name: $localize`:Name of a request made from what a history entry sent; the placeholder is the original request's name:${entry.name}:name: as sent`,
+      method: entry.method,
+      url: entry.url,
+      headers: Object.entries(headers).map(([name, value]: [string, string]): HttpField =>
+        newField(name, value),
+      ),
+      body: { kind: sentBodyKind(headers, body), text: body ?? '', fields: [] },
+    });
   }
 
   /**
@@ -747,17 +970,7 @@ export class ApiWorkspace {
    * @param id The folder identifier.
    */
   public removeFolder(id: string): void {
-    const doomed: Set<string> = new Set<string>([id]);
-    let grew: boolean = true;
-    while (grew) {
-      grew = false;
-      for (const folder of this.foldersSignal()) {
-        if (folder.parentId !== null && doomed.has(folder.parentId) && !doomed.has(folder.id)) {
-          doomed.add(folder.id);
-          grew = true;
-        }
-      }
-    }
+    const doomed: ReadonlySet<string> = this.folderAndDescendants(id);
     this.foldersSignal.update((folders: readonly ApiFolder[]): readonly ApiFolder[] =>
       folders.filter((folder: ApiFolder): boolean => !doomed.has(folder.id)),
     );
@@ -1086,6 +1299,7 @@ export class ApiWorkspace {
         url: resolved.url,
         at,
         outcome,
+        sent: { headers: resolved.headers, body: resolved.body },
       });
       return outcome;
     } finally {

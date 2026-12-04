@@ -40,6 +40,49 @@
   </ng-template>
 </app-modal>
 
+<!-- A folder is named as it is made, like a collection, and the dialog says where it goes: the tree's
+     selection, or the row whose menu raised it, unless the user picks somewhere else. -->
+<app-modal
+  [open]="prompts.folderOpen()"
+  [width]="24"
+  [frameless]="true"
+  [ariaLabel]="folderText.title"
+  (dismiss)="prompts.cancelFolder()"
+>
+  <ng-template appModalContent>
+    <h2 class="api-explorer__dialog-title" data-testid="new-folder-title">
+      {{ folderText.title }}
+    </h2>
+    <p class="api-explorer__dialog-message">{{ folderText.message }}</p>
+    <app-dropdown
+      class="api-explorer__dialog-field"
+      [label]="folderText.parent"
+      [fullWidth]="true"
+      [options]="prompts.folderParentOptions()"
+      [value]="prompts.folderParent() ?? ''"
+      (valueChange)="prompts.setFolderParent($event)"
+    />
+    <app-text-field
+      class="api-explorer__dialog-field"
+      variant="floating"
+      [label]="folderText.name"
+      [value]="prompts.folderName()"
+      (valueChange)="prompts.folderName.set($event)"
+      (enter)="prompts.confirmFolder()"
+      (escape)="prompts.cancelFolder()"
+    />
+    <app-button-row class="api-explorer__dialog-actions">
+      <app-button
+        variant="solid"
+        label="Add"
+        [disabled]="prompts.folderName().trim() === ''"
+        (click)="prompts.confirmFolder()"
+      />
+      <app-button variant="none" label="Cancel" (click)="prompts.cancelFolder()" />
+    </app-button-row>
+  </ng-template>
+</app-modal>
+
 <!-- An environment is a name and the address its requests are written against; the address is stored
      as the `base_url` variable, which is what `{{ '{{base_url}}' }}/orders` in a request resolves to. -->
 <app-modal

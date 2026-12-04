@@ -19,26 +19,48 @@
   <ng-template let-row>
     @let data = row.data;
 
-    @switch (data.kind) {
-      @case ('request') {
-        <span class="api-explorer__method" [attr.data-method]="data.method">{{ data.method }}</span>
+    <!-- The whole row's content is the drag handle and the drop target: requests and folders are
+         dragged onto a collection or folder, or onto a request to join the folder it is in. -->
+    <span
+      class="api-explorer__row"
+      [class.api-explorer__row--drop]="dropTargetId() === row.id"
+      [attr.draggable]="data.kind === 'request' || data.kind === 'folder' ? 'true' : null"
+      [attr.data-kind]="data.kind"
+      (dragstart)="onDragStart(row, $event)"
+      (dragend)="onDragEnd()"
+      (dragover)="onDragOver(row, $event)"
+      (dragleave)="onDragLeave(row)"
+      (drop)="onDrop(row, $event)"
+    >
+      @switch (data.kind) {
+        @case ('request') {
+          <span class="api-explorer__method" [attr.data-method]="data.method">{{
+            data.method
+          }}</span>
+        }
+        @case ('environment') {
+          <app-icon class="tree-icon" [icon]="Icon.API_ENVIRONMENT" />
+        }
+        @case ('collection') {
+          <app-icon class="tree-icon tree-icon--folder" [icon]="Icon.API_COLLECTION" />
+        }
+        @case ('folder') {
+          <app-icon
+            class="tree-icon tree-icon--folder"
+            [icon]="row.expanded ? Icon.FOLDER_OPEN : Icon.FOLDER"
+          />
+        }
+        @default {
+          <app-icon class="tree-icon" [icon]="Icon.API_EXPLORER" />
+        }
       }
-      @case ('environment') {
-        <app-icon class="tree-icon" [icon]="Icon.API_ENVIRONMENT" />
-      }
-      @case ('collection') {
-        <app-icon class="tree-icon tree-icon--folder" [icon]="Icon.API_COLLECTION" />
-      }
-      @default {
-        <app-icon class="tree-icon" [icon]="Icon.API_EXPLORER" />
-      }
-    }
 
-    <span class="tree-name">{{ data.label }}</span>
+      <span class="tree-name">{{ data.label }}</span>
 
-    @if (data.active) {
-      <span class="api-explorer__active" title="The active environment">active</span>
-    }
+      @if (data.active) {
+        <span class="api-explorer__active" title="The active environment">active</span>
+      }
+    </span>
   </ng-template>
 </app-tree-view>
 

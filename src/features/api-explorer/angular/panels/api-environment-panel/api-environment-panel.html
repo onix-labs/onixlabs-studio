@@ -1,13 +1,25 @@
-<!-- The panel's own tool strip (#882): which environment is active, and the ones there are to make,
-     copy or delete. Switching here and in the explorer tree are one setting, so they cannot disagree. -->
+<!-- The panel's own tool strip (#882): which environment is being edited — not necessarily the active
+     one (#1664) — whether it is the active one, and the ones there are to make, copy or delete. -->
 <app-panel-toolbar>
   <app-dropdown
     class="environment__switcher"
-    ariaLabel="Active environment"
+    [ariaLabel]="text.picker"
+    [placeholder]="text.placeholder"
     [fullWidth]="true"
     [options]="environmentOptions()"
-    [value]="workspace.activeEnvironmentId() ?? NO_ENVIRONMENT"
-    (valueChange)="activate($event)"
+    [disabled]="environmentOptions().length === 0"
+    [value]="editor.editing()?.id ?? ''"
+    (valueChange)="choose($event)"
+  />
+  <app-button
+    variant="none"
+    data-testid="environment-active"
+    [icon]="Icon.API_ENVIRONMENT"
+    [label]="text.active"
+    [pressed]="editingActive()"
+    [tooltip]="editingActive() ? text.activeOn : text.activeOff"
+    [disabled]="editor.editing() === null"
+    (click)="toggleActive()"
   />
   <app-button
     variant="none"
@@ -28,7 +40,7 @@
 </app-panel-toolbar>
 <app-menu #moreMenu [items]="menuItems()" placement="down-end" (selected)="onMenu($event)" />
 
-@if (workspace.activeEnvironment(); as environment) {
+@if (editor.editing(); as environment) {
   <div class="environment">
     <app-property-grid
       class="environment__variables"
@@ -48,8 +60,8 @@
       send.
     </p>
   </div>
+} @else if (workspace.environments().length === 0) {
+  <p class="environment__hint">There are no environments yet. Add one with New Environment.</p>
 } @else {
-  <p class="environment__hint">
-    No environment is active. Choose one above, or add one with New Environment.
-  </p>
+  <p class="environment__hint">No environment is active. Choose one above to edit its variables.</p>
 }

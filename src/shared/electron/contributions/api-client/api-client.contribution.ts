@@ -372,6 +372,7 @@ export class ApiClientContribution implements MainContribution {
         headers: response.headers,
         body: new TextDecoder().decode(response.body),
         sizeBytes: response.sizeBytes,
+        wireBytes: response.wireBytes,
         truncated: response.truncated,
         finalUrl: response.finalUrl,
         redirected: response.redirected,

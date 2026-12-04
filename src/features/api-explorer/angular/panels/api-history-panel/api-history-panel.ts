@@ -27,7 +27,8 @@ import { ApiWorkspace } from '../../api-workspace/api-workspace';
  * History is session state, not saved state: it is deliberately not persisted with the collections,
  * because a record of what was sent is a working note rather than part of the user's document.
  *
- * Its tool strip (#882) filters the sends by name or address, and clears them.
+ * Its tool strip (#882) filters the sends by name or address, and clears them. Each send reopens the
+ * request it came from, or — with Open as Sent — a new request holding exactly what went out (#1664).
  */
 @Component({
   selector: 'app-api-history-panel',
@@ -56,6 +57,17 @@ export class ApiHistoryPanel {
    * Holds the icon tokens used by the template.
    */
   protected readonly Icon: typeof Icon = Icon;
+
+  /**
+   * Gets the texts of the Open As Sent button, marked here because a binding can't be.
+   */
+  protected readonly text: Readonly<
+    Record<'openAsSent' | 'openAsSentTitle' | 'openAsSentKept', string>
+  > = {
+    openAsSent: $localize`:Button on a history entry that opens a new request made from exactly what was sent:Open as Sent`,
+    openAsSentTitle: $localize`:Tooltip of Open as Sent on a history entry:Open a new request with the method, address, headers and body exactly as they were sent`,
+    openAsSentKept: $localize`:Tooltip of Open as Sent on a history entry from an earlier session, whose headers and body were not kept:Open a new request with the method and address as they were sent. Headers and bodies are only kept for this session.`,
+  };
 
   /**
    * Holds the filter typed into the strip.
@@ -87,6 +99,15 @@ export class ApiHistoryPanel {
     if (entry.requestId !== null) {
       this.opener.open(entry.requestId);
     }
+  }
+
+  /**
+   * Saves what a history entry sent as a new request, beside the one it came from, and opens it: the
+   * request as it went out, variables substituted and auth folded in, rather than as it is now.
+   * @param entry The history entry.
+   */
+  protected openAsSent(entry: ApiHistoryEntry): void {
+    this.opener.open(this.workspace.addRequestAsSent(entry).id);
   }
 
   /**

@@ -616,9 +616,17 @@ export interface HttpResponse {
   readonly body: string;
 
   /**
-   * Gets the body size in bytes, as measured on the wire rather than after decoding.
+   * Gets the body's size in bytes once decoded — what the body pane shows. History kept by builds
+   * before #1664 holds the size on the wire here instead.
    */
   readonly sizeBytes: number;
+
+  /**
+   * Gets the body's size in bytes as it came over the wire, before a `content-encoding` was undone, or
+   * undefined in history kept by builds that didn't record it. The same as {@link sizeBytes} for a
+   * body that wasn't compressed.
+   */
+  readonly wireBytes?: number;
 
   /**
    * Gets whether the body was cut at the Maximum Response Size.
@@ -730,4 +738,26 @@ export interface ApiHistoryEntry {
    * Gets the outcome of the send.
    */
   readonly outcome: HttpOutcome;
+
+  /**
+   * Gets the headers and body that went out, after substitution, or undefined for an entry kept from
+   * an earlier session: they carry the request's credentials, so they are held for the session only.
+   */
+  readonly sent?: ApiSentRequest;
+}
+
+/**
+ * What a send put on the wire besides its method and address: the headers and the body, with every
+ * variable substituted and the auth folded in.
+ */
+export interface ApiSentRequest {
+  /**
+   * Gets the headers that were sent.
+   */
+  readonly headers: Readonly<Record<string, string>>;
+
+  /**
+   * Gets the body that was sent, or null when there was none.
+   */
+  readonly body: string | null;
 }
