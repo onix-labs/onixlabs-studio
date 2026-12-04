@@ -184,6 +184,26 @@ export function meantBlock(selection: NodeSelection): NodeSelection {
 }
 
 /**
+ * Finds the whole block the handle's line starts, for a drag with Shift held: the outermost block
+ * whose first line is the selected block's — the whole list for its first item, the whole quote or
+ * alert for its first block. This is what the handle dragged before #1605 for a first child.
+ * @param selection The block the handle selected.
+ * @returns Returns the whole block, which is `selection` itself when the block starts no other.
+ */
+export function wholeBlock(selection: NodeSelection): NodeSelection {
+  let $block: ResolvedPos = selection.$from;
+  while ($block.depth > ZERO && $block.index() === FIRST_INDEX) {
+    const parent: ResolvedPos = $block.doc.resolve($block.before());
+    const node: ProseMirrorNode | null = parent.nodeAfter;
+    if (node === null || !NodeSelection.isSelectable(node)) {
+      break;
+    }
+    $block = parent;
+  }
+  return $block.pos === selection.from ? selection : NodeSelection.create($block.doc, $block.pos);
+}
+
+/**
  * Nodes whose insides Crepe's block handle never reaches, so a handle over them means a block around
  * them: a table's cells are not blocks to drag, nor is inline math.
  */
@@ -275,6 +295,9 @@ function createPlugin(declined: ReorderDeclined | undefined): Plugin<ReorderStat
   // Whether the reorder has declined the drag in progress: it is reported once and not retried until
   // the next drag starts.
   let declinedThisDrag: boolean = false;
+  // Whether the document changed while the drag in progress held a block: its drop is cancelled, as
+  // the slice it carries no longer matches the document.
+  let staleDrag: boolean = false;
   // Whether the drag in progress came from Crepe's block handle, rather than ProseMirror's own drag of
   // selected text: only those are reported when the reorder declines them.
   let handleDrag: boolean = false;
@@ -287,7 +310,13 @@ function createPlugin(declined: ReorderDeclined | undefined): Plugin<ReorderStat
   let onDocumentDrag: ((e: DragEvent) => void) | null = null;
   // Document-level pointer press, which disarms the deselect window: whatever the user presses next,
   // a new drag's grip included, selects deliberately.
-  let onDocumentPointerDown: (() => void) | null = null;
+  let onDocumentPointerDown: ((event: PointerEvent) => void) | null = null;
+  // Whether Shift was held as the pointer pressed, for a drag whose Shift goes down before the press
+  // and so may be read there rather than as the drag starts.
+  let shiftAtPress: boolean = false;
+  // Whether Shift is down now, followed from the keyboard: a drag's own events do not always carry
+  // the key (a drag synthesised by a test runner, a Shift pressed once the press was made).
+  let shiftHeld: boolean = false;
 
   // Floating ghost preview that follows the cursor (Y axis only).
   let ghostEl: HTMLElement | null = null;
@@ -532,8 +561,9 @@ function createPlugin(declined: ReorderDeclined | undefined): Plugin<ReorderStat
     if (metrics) return true;
 
     // The block plugin marks the editor and selects the dragged block; anything else is not a block
-    // drag at all.
-    if (view.dom.dataset['dragging'] !== 'true') return false;
+    // drag at all. A key pressed mid-drag (Shift, to drag the whole list) makes the block plugin
+    // clear its mark, so a drag the handle started counts all the same.
+    if (view.dom.dataset['dragging'] !== 'true' && !handleDrag) return false;
     if (declinedThisDrag) return false;
     const selection: EditorState['selection'] = view.state.selection;
     if (!(selection instanceof NodeSelection)) {
@@ -598,7 +628,10 @@ function createPlugin(declined: ReorderDeclined | undefined): Plugin<ReorderStat
   function dragMeantBlock(view: EditorView, event: DragEvent): void {
     const selection: EditorState['selection'] = view.state.selection;
     if (!(selection instanceof NodeSelection)) return;
-    const meant: NodeSelection = meantBlock(selection);
+    // Shift drags the whole list, quote or alert whose first line the handle sits on, as the handle
+    // did before. Not Alt, which ProseMirror reads on macOS as a copy rather than a move.
+    const meant: NodeSelection =
+      event.shiftKey || shiftAtPress || shiftHeld ? wholeBlock(selection) : meantBlock(selection);
     if (meant === selection) return;
     view.dispatch(view.state.tr.setSelection(meant));
     const slice: Slice = meant.content();
@@ -626,6 +659,7 @@ function createPlugin(declined: ReorderDeclined | undefined): Plugin<ReorderStat
       // The document changed under the held block (an agent, the file on disk): give up rather
       // than move it by positions that no longer mean what they did.
       if (metrics && metrics.doc !== view.state.doc) {
+        staleDrag = true;
         cleanup(view, true);
         return decline('the document changed while the block was held');
       }
@@ -651,8 +685,19 @@ function createPlugin(declined: ReorderDeclined | undefined): Plugin<ReorderStat
   }
 
   /**
+   * Takes a drop for the reorder alone: no default, and nothing else in the editor hears it.
+   *
+   * @param event The native drop event.
+   */
+  function take(event: DragEvent): void {
+    event.preventDefault();
+    event.stopPropagation();
+  }
+
+  /**
    * Drops the held block in the slot under the pointer. Heard by a native listener, as `dragOver` is;
-   * when it takes the drop it prevents the default, which keeps ProseMirror's own drop out.
+   * when it takes the drop it keeps the event from going further, so neither ProseMirror's own drop
+   * nor a fence's live Monaco editor (which takes drops of text) acts on it too.
    *
    * @param view The editor view dropped on.
    * @param event The native drop event.
@@ -660,11 +705,20 @@ function createPlugin(declined: ReorderDeclined | undefined): Plugin<ReorderStat
    */
   function dropped(view: EditorView, event: DragEvent): boolean {
     const m: Metrics | null = metrics;
-    if (!m) return false;
-    if (m.doc !== view.state.doc) {
+    if (m && m.doc !== view.state.doc) {
+      staleDrag = true;
       cleanup(view, true);
-      return decline('the document changed while the block was held');
+      decline('the document changed while the block was held');
     }
+    // The held block's slice was cut from a document that is gone: dropped, ProseMirror could delete
+    // whatever is selected now or put the block in twice. Nothing moves instead.
+    if (staleDrag) {
+      staleDrag = false;
+      take(event);
+      view.dragging = null;
+      return true;
+    }
+    if (!m) return false;
     // Dropped out of its parent: ProseMirror moves it, where Crepe's line showed.
     if (outsideParent(event.clientY, m)) {
       cleanup(view, true);
@@ -672,7 +726,7 @@ function createPlugin(declined: ReorderDeclined | undefined): Plugin<ReorderStat
     }
 
     try {
-      event.preventDefault();
+      take(event);
       const selection: EditorState['selection'] = view.state.selection;
       const insertBefore: number = computeInsertBefore(event.clientY, m);
 
@@ -754,6 +808,7 @@ function createPlugin(declined: ReorderDeclined | undefined): Plugin<ReorderStat
       const ownerDocument: Document = view.dom.ownerDocument;
       onDocumentDragStart = (event: DragEvent): void => {
         declinedThisDrag = false;
+        staleDrag = false;
         // Crepe's handle sits outside view.dom and flags the editor as it starts its drag; ProseMirror's
         // own text drag starts inside view.dom, before anything flags it.
         handleDrag =
@@ -776,8 +831,9 @@ function createPlugin(declined: ReorderDeclined | undefined): Plugin<ReorderStat
       onDocumentDrag = (event: DragEvent): void => {
         updateGhost(event.clientY);
       };
-      onDocumentPointerDown = (): void => {
+      onDocumentPointerDown = (event: PointerEvent): void => {
         deselectArmedAt = null;
+        shiftAtPress = event.shiftKey;
       };
       ownerDocument.addEventListener('dragstart', onDocumentDragStart);
       ownerDocument.addEventListener('drag', onDocumentDrag);
@@ -791,13 +847,29 @@ function createPlugin(declined: ReorderDeclined | undefined): Plugin<ReorderStat
       const onDrop: (event: DragEvent) => void = (event: DragEvent): void => {
         dropped(view, event);
       };
+      // Every drag's end, the reorder's or not: the next drag, one dragged in from outside included,
+      // is no longer the handle's.
+      const onAnyDragEnd: () => void = (): void => {
+        handleDrag = false;
+      };
+      const onShift: (event: KeyboardEvent) => void = (event: KeyboardEvent): void => {
+        if (event.key === 'Shift') {
+          shiftHeld = event.type === 'keydown';
+        }
+      };
       view.dom.addEventListener('dragover', onDragOver, { capture: true });
       view.dom.addEventListener('drop', onDrop, { capture: true });
+      ownerDocument.addEventListener('dragend', onAnyDragEnd);
+      ownerDocument.addEventListener('keydown', onShift, { capture: true });
+      ownerDocument.addEventListener('keyup', onShift, { capture: true });
 
       return {
         destroy(): void {
           view.dom.removeEventListener('dragover', onDragOver, { capture: true });
           view.dom.removeEventListener('drop', onDrop, { capture: true });
+          ownerDocument.removeEventListener('dragend', onAnyDragEnd);
+          ownerDocument.removeEventListener('keydown', onShift, { capture: true });
+          ownerDocument.removeEventListener('keyup', onShift, { capture: true });
           if (onDocumentDragStart) {
             ownerDocument.removeEventListener('dragstart', onDocumentDragStart);
             onDocumentDragStart = null;

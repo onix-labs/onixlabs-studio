@@ -462,6 +462,42 @@ describe('blockReorderPlugin', () => {
       expect(marked('cdk-reorder-shift')).toEqual([]);
     });
 
+    it('drop_afterTheDocumentChangedMidDrag_isCancelled_notLeftToProseMirror', async () => {
+      await boot('one\n\ntwo\n\nthree\n');
+      layOut();
+      grip(2);
+      view.dom.dispatchEvent(dragEvent('dragover', aboveMiddleOf(1)));
+      view.dispatch(view.state.tr.insertText('edited ', 1));
+      // The next dragover lets the held block go; the drop that follows must not be ProseMirror's.
+      view.dom.dispatchEvent(dragEvent('dragover', aboveMiddleOf(1)));
+      const drop: MouseEvent = dragEvent('drop', aboveMiddleOf(1));
+      const beyond: (event: Event) => void = vi.fn();
+      view.dom.firstElementChild?.addEventListener('drop', beyond);
+
+      view.dom.firstElementChild?.dispatchEvent(drop);
+
+      expect(drop.defaultPrevented).toBe(true);
+      expect(beyond).not.toHaveBeenCalled();
+      expect(view.dragging).toBeNull();
+      expect(blocks()).toEqual(['edited one', 'two', 'three']);
+    });
+
+    it('drop_takenByTheReorder_goesNoFurther', async () => {
+      await boot('one\n\ntwo\n\nthree\n');
+      layOut();
+      grip(0);
+      view.dom.dispatchEvent(dragEvent('dragover', aboveMiddleOf(2)));
+      const beyond: (event: Event) => void = vi.fn();
+      const target: Element | undefined = view.dom.children[2];
+      target?.addEventListener('drop', beyond);
+
+      target?.dispatchEvent(dragEvent('drop', aboveMiddleOf(2)));
+
+      // A fence's live Monaco editor, under the pointer, would otherwise take the drop as text.
+      expect(beyond).not.toHaveBeenCalled();
+      expect(blocks()).toEqual(['two', 'one', 'three']);
+    });
+
     it('documentEdited_beforeTheDrop_doesNotMoveABlockToAStalePosition', async () => {
       await boot('one\n\ntwo\n\nthree\n');
       layOut();
@@ -628,6 +664,69 @@ describe('blockReorderPlugin', () => {
       expect(marked('cdk-reorder-dragged')).toEqual(['one']);
       view.dom.dispatchEvent(dragEvent('drop', 360));
       expect(childrenOf(1)).toEqual(['two', 'three', 'one']);
+    });
+
+    it('shiftDrag_ofTheFirstItem_dragsTheWholeList', async () => {
+      await boot('before\n\n- one\n- two\n\nafter\n');
+      layOut();
+      view.dom.dataset['dragging'] = 'true';
+      view.dispatch(
+        view.state.tr.setSelection(NodeSelection.create(view.state.doc, positionOf(1, 0))),
+      );
+      Object.assign(view, { dragging: { slice: Slice.empty, move: true } });
+
+      root.dispatchEvent(
+        new MouseEvent('dragstart', { bubbles: true, cancelable: true, shiftKey: true }),
+      );
+
+      expect(view.state.selection.from).toBe(positionOf(1));
+      expect((view.state.selection as NodeSelection).node.type.name).toBe('bullet_list');
+    });
+
+    it('keyPressedMidDrag_clearingCrepesMark_stillReorders_untilTheDragEnds', async () => {
+      await boot('one\n\ntwo\n\nthree\n');
+      layOut();
+      grip(0);
+      // Crepe's block plugin clears its mark on any keydown, Shift included.
+      view.dom.dataset['dragging'] = 'false';
+
+      view.dom.dispatchEvent(dragEvent('dragover', aboveMiddleOf(2)));
+      expect(reordering()).toBe(true);
+      document.dispatchEvent(new Event('dragend'));
+
+      // A later drag that is not the handle's, from outside the window, is left alone.
+      view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, 0)));
+      view.dom.dispatchEvent(dragEvent('dragover', aboveMiddleOf(2)));
+      expect(reordering()).toBe(false);
+    });
+
+    it('shiftHeldOnTheKeyboard_dragsTheWholeList_untilItIsLetGo', async () => {
+      await boot('before\n\n- one\n- two\n\nafter\n');
+      layOut();
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Shift', shiftKey: true }));
+
+      gripAt(positionOf(1, 0));
+      expect((view.state.selection as NodeSelection).node.type.name).toBe('bullet_list');
+      document.dispatchEvent(new Event('dragend'));
+
+      document.dispatchEvent(new KeyboardEvent('keyup', { key: 'Shift' }));
+      gripAt(positionOf(1, 0));
+      expect((view.state.selection as NodeSelection).node.type.name).toBe('list_item');
+    });
+
+    it('shiftHeldAtThePress_dragsTheWholeList_too', async () => {
+      await boot('before\n\n- one\n- two\n\nafter\n');
+      layOut();
+      document.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, shiftKey: true }));
+      view.dom.dataset['dragging'] = 'true';
+      view.dispatch(
+        view.state.tr.setSelection(NodeSelection.create(view.state.doc, positionOf(1))),
+      );
+      Object.assign(view, { dragging: { slice: Slice.empty, move: true } });
+
+      root.dispatchEvent(dragEvent('dragstart', 0));
+
+      expect((view.state.selection as NodeSelection).node.type.name).toBe('bullet_list');
     });
 
     it('blockInAQuote_reordersInsideTheQuote_andTheFirstMeansItself', async () => {
