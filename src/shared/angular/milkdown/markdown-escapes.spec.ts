@@ -113,6 +113,18 @@ describe('markdownEscapesPlugin (#1660)', () => {
     expect(saved).toBe('**Done!**😀\n');
   });
 
+  it('save_boldEndingInPunctuationBeforeALetterOfTwoUnits_encodesTheLetterWhole', async () => {
+    await boot('');
+
+    const { saved, reopened } = saveRuns([
+      ['x.', ['strong']],
+      ['𝐀b', []],
+    ]);
+
+    expect(saved).toBe('**x.**&#x1D400;b\n');
+    expect(reopened).toBe('x.𝐀b');
+  });
+
   it('save_underscoreBoldAndItalic_keepTheirMarkers', async () => {
     const booted: BootedCrepe = await boot('__a__ and _b_ and ~~c~~\n');
 

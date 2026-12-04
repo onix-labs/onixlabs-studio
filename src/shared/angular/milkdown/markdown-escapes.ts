@@ -132,6 +132,28 @@ interface AttentionRun {
 }
 
 /**
+ * Describes a run just written whose next character takes two UTF-16 units: the run's marker and the
+ * last character inside it, for the text after it to decide whether its first character needs
+ * encoding.
+ */
+interface ClosedRun {
+  /**
+   * Gets the run's marker.
+   */
+  readonly marker: string;
+
+  /**
+   * Gets the last character inside the run.
+   */
+  readonly inside: string;
+}
+
+/**
+ * Holds, per serialisation, the run whose next character the following text must settle.
+ */
+const closedRuns: WeakMap<State, ClosedRun> = new WeakMap<State, ClosedRun>();
+
+/**
  * Builds the plugin that keeps a save's escapes. Use it before the conventions plugin, which wraps the
  * bold, italic and text handlers this sets.
  */
@@ -174,6 +196,30 @@ function textHandler(node: Text, _parent: Parents | undefined, state: State, inf
   const value: string = LINE_ENDING_START.test(info.after)
     ? node.value.replace(SPACES_AT_END, '')
     : node.value;
+  const closed: ClosedRun | undefined = closedRuns.get(state);
+  // A peek writes the text with nothing before it; only the text itself settles the run's note.
+  if (closed !== undefined && info.before.length > 0) {
+    closedRuns.delete(state);
+    const first: string = firstCharacterOf(value);
+    if (
+      info.before.endsWith(closed.marker) &&
+      first.length > 1 &&
+      encodeSides(first, closed.inside, closed.marker).outside
+    ) {
+      return referenceOf(first) + escapeText(value.slice(first.length), state, info);
+    }
+  }
+  return escapeText(value, state, info);
+}
+
+/**
+ * Escapes text, leaving the whitespace it ends with as it is.
+ * @param value The text.
+ * @param state The serialiser's state.
+ * @param info The characters around the text.
+ * @returns Returns the markdown.
+ */
+function escapeText(value: string, state: State, info: Info): string {
   const trailing: string = TRAILING_WHITESPACE.exec(value)?.[0] ?? '';
   const body: string = value.slice(0, value.length - trailing.length);
   if (body.length === 0) {
@@ -253,7 +299,18 @@ function attentionHandler(runOf: (node: AttentionNode, state: State) => Attentio
     const after: string = tracker.move(run.sequence);
     exit();
     // The serialiser encodes the neighbours themselves as it joins this run to them, one UTF-16 unit
-    // at a time — so a neighbour that takes two is left as it is.
+    // at a time — so a neighbour that takes two is left as it is. The character after the run is
+    // seen here only by its first unit; one that takes two is settled by the text that holds it.
+    closedRuns.delete(state);
+    const next: string = info.after.charAt(0);
+    if (LONE_SURROGATE.test(next) && head < between.length) {
+      closedRuns.set(state, {
+        marker: run.marker,
+        inside: lastCharacterOf(
+          between.slice(0, between.length - markersAtEnd(between, run.marker)),
+        ),
+      });
+    }
     state.attentionEncodeSurroundingInfo = {
       before: open.outside && isSingleUnit(lastCharacterOf(info.before)),
       after: close.outside && isSingleUnit(firstCharacterOf(info.after)),

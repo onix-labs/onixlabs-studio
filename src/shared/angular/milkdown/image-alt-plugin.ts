@@ -199,12 +199,17 @@ const imageAltSchema: MilkdownPlugin[] = imageSchema.extendSchema(
  */
 const imageHandler: Handle = Object.assign(
   (node: MarkedImage, parent: Parents | undefined, state: State, info: Info): string => {
-    if (node.markdownAlt === undefined) {
+    // Alt-text markdown across lines would end a heading or a table row; the plain text is written.
+    if (node.markdownAlt === undefined || /[\r\n]/.test(node.markdownAlt)) {
       return defaultHandlers.image(node, parent, state, info);
     }
+    // In a table cell an unescaped bar would end the cell.
+    const markdown: string = (state.stack as readonly string[]).includes('tableCell')
+      ? node.markdownAlt.replace(/(?<!\\)\|/g, '\\|')
+      : node.markdownAlt;
     // Written with no alt text, the image is `![](…)`; the markdown goes between the brackets.
     const written: string = defaultHandlers.image({ ...node, alt: '' }, parent, state, info);
-    return `![${node.markdownAlt}${written.slice(IMAGE_OPENING_LENGTH)}`;
+    return `![${markdown}${written.slice(IMAGE_OPENING_LENGTH)}`;
   },
   { peek: (): string => '!' },
 );

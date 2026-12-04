@@ -463,10 +463,47 @@ function flankableHandlers(
           WORD_CHARACTER.test(info.before.slice(-1)) || WORD_CHARACTER.test(info.after.charAt(0));
         return handle(inWord ? asterisked(node) : node, parent, state, info);
       },
-      peek === undefined ? {} : { peek },
+      peek === undefined
+        ? {}
+        : {
+            // A peek is told nothing of the text around the node, so its siblings are read instead.
+            peek: (
+              node: MarkedNode,
+              parent: Parents | undefined,
+              state: State,
+              info: Info,
+            ): string =>
+              peek(isInWord(node, parent) ? asterisked(node) : node, parent, state, info),
+          },
     );
   }
   return wrapped;
+}
+
+/**
+ * Tells whether text sits straight against a word on either side, read from the text of its
+ * neighbours in its parent.
+ * @param node The node.
+ * @param parent Its parent.
+ * @returns Returns true when a letter or digit touches it.
+ */
+function isInWord(node: MarkedNode, parent: Parents | undefined): boolean {
+  const siblings: readonly unknown[] = parent?.children ?? [];
+  const index: number = siblings.indexOf(node);
+  if (index === -1) {
+    return false;
+  }
+  const textOf: (sibling: unknown) => string = (sibling: unknown): string =>
+    typeof sibling === 'object' &&
+    sibling !== null &&
+    (sibling as { type?: unknown }).type === 'text' &&
+    typeof (sibling as { value?: unknown }).value === 'string'
+      ? (sibling as { value: string }).value
+      : '';
+  return (
+    WORD_CHARACTER.test(textOf(siblings[index - 1]).slice(-1)) ||
+    WORD_CHARACTER.test(textOf(siblings[index + 1]).charAt(0))
+  );
 }
 
 /**

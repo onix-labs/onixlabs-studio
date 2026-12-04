@@ -62,6 +62,40 @@ describe('insertPlainText (#1660)', () => {
     expect((): void => booted.view.state.doc.check()).not.toThrow();
   });
 
+  it('insertPlainText_blankLinesInAHeading_makeNoEmptyParagraph', async () => {
+    const booted: BootedCrepe = await bootWithCaret('# Title\n', 1);
+
+    insertPlainText(booted.view, 'one\r\n\r\ntwo\n\n');
+
+    expect(booted.crepe.getMarkdown()).toBe('# one\n\ntwo\n\nTitle\n');
+  });
+
+  it('insertPlainText_blankLinesInAParagraph_saveAsParagraphs_withNoBreakTags', async () => {
+    const booted: BootedCrepe = await bootWithCaret('Hello\n', 6);
+
+    insertPlainText(booted.view, 'one\r\n\r\ntwo');
+
+    const saved: string = booted.crepe.getMarkdown();
+    expect(saved).not.toContain('<br');
+    expect(saved).toBe('Helloone\n\ntwo\n');
+  });
+
+  it('insertPlainText_wrappedLinesInAQuote_stayOneSoftWrappedParagraph', async () => {
+    const booted: BootedCrepe = await bootWithCaret('> quote\n', 3);
+
+    insertPlainText(booted.view, 'a\nb');
+
+    expect(booted.crepe.getMarkdown()).toBe('> qa\n> buote\n');
+  });
+
+  it('insertPlainText_wrappedLinesInAListItem_stayOneParagraph', async () => {
+    const booted: BootedCrepe = await bootWithCaret('- item\n', 3);
+
+    insertPlainText(booted.view, 'a\nb');
+
+    expect(booted.view.state.doc.firstChild?.firstChild?.childCount).toBe(1);
+  });
+
   it('insertPlainText_acrossLinesInACodeBlock_goesInWhole', async () => {
     const booted: BootedCrepe = await bootWithCaret('```\nx\n```\n', 1);
 

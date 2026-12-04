@@ -16,9 +16,15 @@ import type {
 } from '@shared/angular/services/settings/settings-registry';
 
 /**
- * Matches a line ending of any platform.
+ * Matches a run of line endings of any platform: one or more, so a blank line makes no empty
+ * paragraph.
  */
-const LINE_ENDING: RegExp = /\r\n?|\n/;
+const LINE_BREAKS: RegExp = /(?:\r\n?|\n)+/;
+
+/**
+ * Matches a Windows or old Mac line ending.
+ */
+const CRLF: RegExp = /\r\n?/g;
 
 /**
  * Holds how deep a slice of paragraphs is open at each end: one level, so its first line joins the
@@ -27,20 +33,26 @@ const LINE_ENDING: RegExp = /\r\n?|\n/;
 const OPEN_PARAGRAPH_DEPTH: number = 1;
 
 /**
- * Inserts plain text at the selection, replacing it. A line break inside a
- * paragraph or heading is not text but the end of the block, so each line after the first starts a
- * new paragraph, as a paste of plain text does: inserted as it is, a heading would hold a line break
- * that the save splits into a heading and a paragraph (#1660). A code block takes the text whole.
+ * Inserts plain text at the selection, replacing it. In a paragraph, list item or quote a line break
+ * is a soft break and the text goes in as it is. A heading cannot hold one — the save would split it
+ * into a heading and a paragraph (#1660) — so there each further line starts a new paragraph, blank
+ * lines between them dropped, as a paste of plain text does. A code block takes the text whole.
  * @param view The editor's view.
  * @param text The text.
  */
 export function insertPlainText(view: EditorView, text: string): void {
   const state: EditorState = view.state;
   const $from: ResolvedPos = state.selection.$from;
-  const lines: string[] = text.split(LINE_ENDING);
+  const parent: NodeType = $from.parent.type;
   const paragraph: NodeType | undefined = state.schema.nodes['paragraph'];
-  if (lines.length === 1 || $from.parent.type.spec.code === true || paragraph === undefined) {
-    view.dispatch(state.tr.insertText(text).scrollIntoView());
+  const lines: string[] = text.split(LINE_BREAKS);
+  if (
+    lines.length === 1 ||
+    parent.spec.code === true ||
+    parent === paragraph ||
+    paragraph === undefined
+  ) {
+    view.dispatch(state.tr.insertText(text.replace(CRLF, '\n')).scrollIntoView());
     return;
   }
   const marks: readonly Mark[] = state.storedMarks ?? $from.marks();

@@ -76,6 +76,20 @@ describe('imageAltPlugin (#1660)', () => {
     expect(editor.crepe.getMarkdown()).toBe('![new \\*alt\\*](a.png)\n');
   });
 
+  it('save_altMarkdownWithABarInATableCell_escapesTheBar', async () => {
+    editor = await bootStudioCrepe('| a |\n| - |\n| ![x \\| *y*](a.png) |\n');
+    const { pos } = firstImage(editor.view.state.doc);
+    editor.view.dispatch(editor.view.state.tr.setNodeAttribute(pos, 'markdownAlt', 'x | *y*'));
+
+    expect(editor.crepe.getMarkdown()).toContain('![x \\| *y*](a.png)');
+  });
+
+  it('save_altMarkdownAcrossLines_writesThePlainAltText', async () => {
+    editor = await bootStudioCrepe('![a\n*b*](a.png)\n');
+
+    expect(editor.crepe.getMarkdown()).not.toContain('*b*');
+  });
+
   it('save_plainAltText_isWrittenAsBefore', async () => {
     editor = await bootStudioCrepe('![plain](a.png)\n');
 
