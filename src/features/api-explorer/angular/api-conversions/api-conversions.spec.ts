@@ -267,6 +267,51 @@ describe('ApiConversions', () => {
     expect(written).toEqual(["curl 'http://localhost:8080/orders'", "curl '{{base}}/orders'"]);
   });
 
+  it.each([
+    ['a variable', '{{token}}', '{{token}}'],
+    ['variables with spacing', ' {{ a }} \t{{b.c-d}} ', ' {{ a }} \t{{b.c-d}} '],
+    ['empty', '', ''],
+    ['a literal', 's3cret', '{{credential}}'],
+    ['a variable and a literal', 'Bearer {{token}}', '{{credential}}'],
+    ['an unclosed variable', '{{token', '{{credential}}'],
+  ])(
+    'codeForAgent_aCredentialHeaderThatIs_%s_isWrittenAs',
+    (_name: string, value: string, written: string) => {
+      const request: ApiRequest = workspace.addRequest(collection.id, {
+        url: 'https://api.test/',
+        headers: [newField('Authorization', value)],
+      });
+
+      const code: string = conversions.codeForAgent(request.id, 'python') ?? '';
+
+      expect(code).toContain(`"Authorization": ${JSON.stringify(written)}`);
+    },
+  );
+
+  it.each([
+    // The shape CodeQL named (js/redos).
+    ['CodeQL’s', `{{{{-}}}}${'\t{{{{-}}}}'.repeat(5_000)}!`],
+    // Whole references with spacing between, then a character that fails the match: the old
+    // pattern took seconds on 156 characters of this.
+    ['tab-separated references', `{{a}}${'\t{{a}}'.repeat(8_400)}!`],
+  ])(
+    'codeForAgent_aLongAdversarialCredential_ofThe_%s_shape_isCheckedInLinearTime',
+    (_name: string, value: string) => {
+      const request: ApiRequest = workspace.addRequest(collection.id, {
+        url: 'https://api.test/',
+        headers: [newField('Authorization', value)],
+      });
+      const started: number = performance.now();
+
+      const code: string = conversions.codeForAgent(request.id, 'curl') ?? '';
+
+      expect([code.includes('{{credential}}'), performance.now() - started < 1_000]).toEqual([
+        true,
+        true,
+      ]);
+    },
+  );
+
   it('code_followsTheDialogsRequestLanguageAndVariables', () => {
     const request: ApiRequest = workspace.addRequest(collection.id, { url: 'https://api.test/' });
 
