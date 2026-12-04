@@ -113,9 +113,17 @@ describe('BoardPanel (#1680)', () => {
     const worktrees: Signal<readonly RepositoryWorktree[] | null> = signal<
       readonly RepositoryWorktree[] | null
     >([
-      worktreeOf('main', { main: true, current: true }),
+      worktreeOf('main', { main: true, current: true, path: '/repo', id: '/repo' }),
       worktreeOf('feat/seven'),
       worktreeOf('feat/gone', { missing: true }),
+      worktreeOf('feat/outside', {
+        path: '/elsewhere/feat-outside',
+        id: '/elsewhere/feat-outside',
+      }),
+      worktreeOf('feat/escape', {
+        path: '/repo/.studio/worktrees/../../elsewhere',
+        id: '/repo/.studio/worktrees/../../elsewhere',
+      }),
     ]);
     TestBed.configureTestingModule({
       providers: [
@@ -210,6 +218,14 @@ describe('BoardPanel (#1680)', () => {
     expect(labels()).toEqual([]);
 
     show({ branch: 'feat/elsewhere' });
+    expect(labels()).toEqual([]);
+  });
+
+  it('aWorktreeOutsideTheRepositorysStudioWorktreesFolder_isNotOffered', () => {
+    show({ branch: 'feat/outside' });
+    expect(labels()).toEqual([]);
+
+    show({ branch: 'feat/escape' });
     expect(labels()).toEqual([]);
   });
 

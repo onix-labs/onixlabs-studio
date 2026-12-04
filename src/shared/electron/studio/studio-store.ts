@@ -18,7 +18,7 @@ import {
 } from '@shared/api/studio';
 import type { BoardConfigRead } from '@shared/api/board-config';
 import { WorkspaceContext } from '../workspace-context';
-import { readBoardConfigFile } from './board-config-file';
+import { cachedBoardConfigReader } from './board-config-file';
 import { logger } from '../logger';
 
 /**
@@ -35,6 +35,12 @@ export class StudioStore {
    * Holds the shared workspace context tracking the open roots.
    */
   private readonly workspace: WorkspaceContext;
+
+  /**
+   * Reads a workspace's board settings, again only once the file has changed (#1680).
+   */
+  private readonly readBoard: (root: string) => Promise<BoardConfigRead> =
+    cachedBoardConfigReader();
 
   /**
    * Initializes a new instance of the {@link StudioStore} class.
@@ -114,7 +120,7 @@ export class StudioStore {
       logger.warn('StudioStore.loadBoard', `Rejected load for non-open root ${String(root)}`);
       return null;
     }
-    return readBoardConfigFile(root);
+    return this.readBoard(root);
   }
 
   /**

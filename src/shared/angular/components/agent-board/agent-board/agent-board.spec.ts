@@ -253,6 +253,11 @@ describe('AgentBoard', () => {
       rightClick(0);
 
       expect(document.querySelectorAll('.app-menu-panel')).toHaveLength(0);
+      expect(
+        (fixture.nativeElement as HTMLElement)
+          .querySelector('app-agent-board-card')
+          ?.getAttribute('tabindex'),
+      ).toBeNull();
     });
 
     it('withoutAMenu_cardsAreNotFocusable', () => {

@@ -7,7 +7,7 @@ import { StudioChannel } from '@shared/api/studio-channels';
 import type { DirectoryListing } from '@shared/api/workspace-channels';
 import { DirectoryWatch } from '@shared/angular/services/directory-watch/directory-watch';
 import { Workspace } from '@shared/angular/services/workspace/workspace';
-import { WorkspaceBoardSettings } from './workspace-board-settings';
+import { RELOAD_DELAY_MS, WorkspaceBoardSettings } from './workspace-board-settings';
 
 /**
  * Stands in for the main process: answers the board settings read with what the file holds now.
@@ -86,11 +86,13 @@ class FakeDirectoryWatch {
 }
 
 /**
- * Lets the reads in flight settle.
+ * Lets the reads in flight settle, and the folder fall quiet long enough for a change to be read.
  * @returns Returns a promise that resolves once they have.
  */
 function settle(): Promise<void> {
-  return new Promise<void>((resolve: () => void): void => void setTimeout(resolve, 0));
+  return new Promise<void>(
+    (resolve: () => void): void => void setTimeout(resolve, RELOAD_DELAY_MS + 20),
+  );
 }
 
 describe('WorkspaceBoardSettings (#1680)', () => {
@@ -149,6 +151,30 @@ describe('WorkspaceBoardSettings (#1680)', () => {
 
     expect(bridge.reads).toHaveLength(2);
     expect(settings.settings().problem).toBe('It is not valid JSON.');
+  });
+
+  it('aBurstOfChanges_readsThemOnce_afterItSettles', async () => {
+    settings.follow();
+    await settle();
+
+    watch.emit(['/work/studio/.studio']);
+    watch.emit(['/work/studio/.studio']);
+    watch.emit([], true);
+    expect(bridge.reads).toHaveLength(1);
+    await settle();
+
+    expect(bridge.reads).toHaveLength(2);
+  });
+
+  it('unfollow_dropsAReadNotYetDue', async () => {
+    const unfollow: () => void = settings.follow();
+    await settle();
+
+    watch.emit(['/work/studio/.studio']);
+    unfollow();
+    await settle();
+
+    expect(bridge.reads).toHaveLength(1);
   });
 
   it('aChangeElsewhere_orInAWorktreesOwnStudioFolder_readsNothing', async () => {

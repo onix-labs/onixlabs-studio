@@ -277,8 +277,9 @@ function readName(value: unknown, position: number): string {
   if (name.length === 0) {
     throw new BoardConfigProblem(`Column ${position} needs a name.`);
   }
-  // Why: a control character (a new line, say) would let a name pass for something else on the board.
-  if (/\p{Cc}/u.test(name)) {
+  // Why: a control character (a new line, say) or a format one (a bidirectional override, say) would
+  // let a name pass for something else on the board.
+  if (/[\p{Cc}\p{Cf}]/u.test(name)) {
     throw new BoardConfigProblem(`Column ${position}'s name must be one line of plain text.`);
   }
   if ([...name].length > BOARD_COLUMN_NAME_LIMIT) {
@@ -335,7 +336,7 @@ function rejectUnknown(
  * @returns Returns it, shortened to 40 characters on one line.
  */
 function clipped(text: string): string {
-  const line: string = text.replace(/\p{Cc}+/gu, ' ');
+  const line: string = text.replace(/[\p{Cc}\p{Cf}]+/gu, ' ');
   return line.length > 40 ? `${line.slice(0, 39)}…` : line;
 }
 

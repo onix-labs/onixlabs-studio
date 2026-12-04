@@ -24,6 +24,7 @@ import {
   RepositoryWorktree,
   RepositoryWorktrees,
 } from '@shared/angular/services/repository-worktrees/repository-worktrees';
+import { STUDIO_DIR } from '@shared/api/studio';
 import { Shell } from '@shared/angular/services/shell/shell';
 import { SHELL_WINDOW, Tabs } from '@shared/angular/services/tabs/tabs';
 import { WorkspaceBoard } from '../../workspace-board/workspace-board';
@@ -224,9 +225,22 @@ export class BoardPanel {
     if (card.branch === undefined) {
       return undefined;
     }
-    return (this.worktrees?.worktrees() ?? []).find(
+    const worktrees: readonly RepositoryWorktree[] = this.worktrees?.worktrees() ?? [];
+    const main: RepositoryWorktree | undefined = worktrees.find(
+      (worktree: RepositoryWorktree): boolean => worktree.main,
+    );
+    if (main === undefined) {
+      return undefined;
+    }
+    // Only one of Studio's own: a branch name an agent reported must not open a folder elsewhere.
+    const studioWorktrees: string = `${normalised(main.path)}/${STUDIO_DIR}/worktrees/`;
+    return worktrees.find(
       (worktree: RepositoryWorktree): boolean =>
-        worktree.branch === card.branch && !worktree.current && !worktree.missing,
+        worktree.branch === card.branch &&
+        !worktree.current &&
+        !worktree.missing &&
+        normalised(worktree.path).startsWith(studioWorktrees) &&
+        !normalised(worktree.path).slice(studioWorktrees.length).includes('..'),
     );
   }
 
@@ -254,4 +268,13 @@ export class BoardPanel {
           host.agent.agentSession() === session,
       );
   }
+}
+
+/**
+ * Writes a path with forward slashes and no trailing one, so paths compare the same on every platform.
+ * @param path The path.
+ * @returns Returns it, normalised.
+ */
+function normalised(path: string): string {
+  return path.replace(/\\/g, '/').replace(/\/+$/, '');
 }

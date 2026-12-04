@@ -9,10 +9,16 @@ import { Log } from '@shared/angular/services/log/log';
 import { Workspace } from '@shared/angular/services/workspace/workspace';
 
 /**
+ * How long the `.studio` folder must be quiet before the settings are read again, in milliseconds.
+ */
+export const RELOAD_DELAY_MS: number = 250;
+
+/**
  * A workspace's team board settings (#1680): its committed `.studio/board.json`, read through the main
  * process — which confines the read to open workspaces, caps its size and checks it against its schema
- * — and read again whenever the workspace's `.studio` folder changes on disk, so a pulled or edited file
- * shows at once.
+ * — and read again once the workspace's `.studio` folder has changed on disk and settled, so a pulled
+ * or edited file shows at once. The main process opens the file again only when its size or
+ * modification time has changed.
  *
  * Reads nothing until the board is shown: {@link follow} starts reading and watching, and the function it
  * returns stops.
@@ -68,14 +74,24 @@ export class WorkspaceBoardSettings {
       return (): void => undefined;
     }
     void this.read(root);
-    return this.directoryWatch.watch(root, (event: DirectoryChangeEvent): void => {
-      if (
-        event.overflow ||
-        event.directories.some((path: string): boolean => isStudio(root, path))
-      ) {
-        void this.read(root);
-      }
-    });
+    let timer: number | undefined;
+    const unwatch: () => void = this.directoryWatch.watch(
+      root,
+      (event: DirectoryChangeEvent): void => {
+        if (
+          event.overflow ||
+          event.directories.some((path: string): boolean => isStudio(root, path))
+        ) {
+          // Why: a checkout or an install changes the folder many times in a row; read once it settles.
+          window.clearTimeout(timer);
+          timer = window.setTimeout((): void => void this.read(root), RELOAD_DELAY_MS);
+        }
+      },
+    );
+    return (): void => {
+      window.clearTimeout(timer);
+      unwatch();
+    };
   }
 
   /**

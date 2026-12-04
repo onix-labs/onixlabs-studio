@@ -183,13 +183,18 @@ export class AgentBoard {
   });
 
   /**
-   * Determines whether a card has a menu: one is offered, and it has something on it.
-   * @param card The card.
-   * @returns Returns true when it has.
+   * Gets the issues of the cards that have a menu — one is offered, and it has something on it —
+   * worked out once each time the board or what the menus offer changes, rather than on every check.
    */
-  protected hasMenu(card: BoardCard): boolean {
-    return this.menuItemsFor(card).length > 0;
-  }
+  protected readonly withMenu: Signal<ReadonlySet<number>> = computed((): ReadonlySet<number> =>
+    this.cardMenu() === null
+      ? new Set<number>()
+      : new Set<number>(
+          this.board()
+            .cards.filter((card: BoardCard): boolean => this.menuItemsFor(card).length > 0)
+            .map((card: BoardCard): number => card.issue),
+        ),
+  );
 
   /**
    * Passes on a command chosen from a card's menu, with the card.

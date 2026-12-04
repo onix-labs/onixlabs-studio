@@ -85,6 +85,16 @@ describe('parseBoardConfig (#1680)', () => {
         "Column 1's name must be one line of plain text.",
       ],
       [
+        'a column named with a bidirectional override',
+        [{ name: 'Done‮enod', stages: ['open'] }],
+        "Column 1's name must be one line of plain text.",
+      ],
+      [
+        'a column named with a bidirectional isolate',
+        [{ name: '⁦Done⁩', stages: ['open'] }],
+        "Column 1's name must be one line of plain text.",
+      ],
+      [
         'a column with too long a name',
         [{ name: 'x'.repeat(41), stages: ['open'] }],
         "Column 1's name is longer than 40 characters.",

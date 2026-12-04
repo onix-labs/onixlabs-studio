@@ -115,14 +115,15 @@
         </header>
         <div class="board__cards">
           @for (card of column.cards; track card.issue) {
+            @let menu = withMenu().has(card.issue);
             <app-agent-board-card
               [card]="card"
               [cdkContextMenuTriggerFor]="
                 cardMenu() === null ? null : (cardMenuPanel.panel() ?? null)
               "
               [appMenuSubject]="card"
-              [cdkContextMenuDisabled]="!hasMenu(card)"
-              [attr.tabindex]="cardMenu() === null ? null : 0"
+              [cdkContextMenuDisabled]="!menu"
+              [attr.tabindex]="menu ? 0 : null"
             />
           } @empty {
             <p class="board__column-empty">Nothing here</p>
