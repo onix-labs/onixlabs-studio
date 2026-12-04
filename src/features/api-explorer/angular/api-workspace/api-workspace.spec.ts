@@ -2391,6 +2391,32 @@ describe('ApiWorkspace', () => {
       expect([own, onFolder]).toEqual([2, API_DOCUMENT_VERSION]);
     });
 
+    it('resolve_aGraphqlRequest_isAPostCarryingItsSigning', () => {
+      const saved: ApiRequest = request({
+        url: 'https://api.test/graphql',
+        kind: 'graphql',
+        graphql: { query: '{ me { id } }', variables: '', operationName: '' },
+        auth: { kind: 'digest', username: 'ann', password: 'pw' },
+      });
+
+      const resolved: ResolvedHttpRequest = workspace.resolve(saved);
+
+      expect([resolved.method, resolved.signing?.kind]).toEqual(['POST', 'digest']);
+    });
+
+    it('prepareConnection_byTheUser_mayGetAToken', async () => {
+      const saved: ApiRequest = request({ url: 'https://api.test/events', auth: oauth2() });
+
+      const prepared: Awaited<ReturnType<ApiWorkspace['prepareConnection']>> =
+        await workspace.prepareConnection(saved);
+
+      expect(
+        'resolved' in prepared &&
+          prepared.resolved.signing?.kind === 'oauth2' &&
+          prepared.resolved.signing.acquire,
+      ).toBe(true);
+    });
+
     it('requestTexts_includeEveryTextOfTheAuth', () => {
       const saved: ApiRequest = request({ url: 'u', auth: oauth2() });
 

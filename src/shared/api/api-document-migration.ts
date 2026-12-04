@@ -4,7 +4,9 @@ import {
   ApiDocument,
   ApiEnvironment,
   ApiFolder,
+  ApiGraphql,
   ApiRequest,
+  ApiSavedMessage,
   HttpAuth,
   HttpField,
   HTTP_METHODS,
@@ -42,6 +44,49 @@ function migrateFolder(folder: ApiFolder): ApiFolder {
     ...optionalFields('headers', headers),
     ...optionalAuth(auth),
   };
+}
+
+/**
+ * Reads a GraphQL operation, keeping it only when each of its parts is text.
+ * @param value The operation as read.
+ * @returns Returns the operation, or undefined when it isn't one.
+ */
+function migrateGraphql(value: unknown): ApiGraphql | undefined {
+  if (typeof value !== 'object' || value === null) {
+    return undefined;
+  }
+  const { query, variables, operationName } = value as Record<string, unknown>;
+  if (typeof query !== 'string') {
+    return undefined;
+  }
+  return {
+    query,
+    variables: typeof variables === 'string' ? variables : '',
+    operationName: typeof operationName === 'string' ? operationName : '',
+  };
+}
+
+/**
+ * Reads a WebSocket request's saved messages, dropping any that aren't one.
+ * @param value The messages as read.
+ * @returns Returns the messages, or undefined when there were none to read.
+ */
+function migrateMessages(value: unknown): readonly ApiSavedMessage[] | undefined {
+  if (!Array.isArray(value)) {
+    return undefined;
+  }
+  return value.filter((entry: unknown): entry is ApiSavedMessage => {
+    if (typeof entry !== 'object' || entry === null) {
+      return false;
+    }
+    const { id, name, format, text } = entry as Record<string, unknown>;
+    return (
+      typeof id === 'string' &&
+      typeof name === 'string' &&
+      (format === 'text' || format === 'json' || format === 'binary') &&
+      typeof text === 'string'
+    );
+  });
 }
 
 /**
@@ -231,23 +276,32 @@ function migrateMethod(request: ApiRequest): HttpMethod {
 
 /**
  * Reads a request, dropping a certificate check, redirect limit, HTTP/2 switch or variable list that
- * is not one, and a method that is not one, and cleaning its auth.
+ * is not one, a method that is not one, and a GraphQL operation or saved messages that are
+ * malformed, and cleaning its auth. A kind is kept whenever it is text, even one this build doesn't
+ * know, so a request from a newer build survives being opened and saved here.
  * @param request The request as read.
  * @returns Returns the request.
  */
 function migrateRequest(request: ApiRequest): ApiRequest {
-  const { verifyTls, maxRedirects, allowHttp2, variables, ...rest } = request;
+  const { verifyTls, maxRedirects, allowHttp2, variables, kind, graphql, messages, ...rest } =
+    request;
   const limit: boolean =
     typeof maxRedirects === 'number' &&
     Number.isInteger(maxRedirects) &&
     maxRedirects >= MIN_REDIRECT_LIMIT &&
     maxRedirects <= MAX_REDIRECT_LIMIT;
+  const operation: ApiGraphql | undefined = migrateGraphql(graphql);
+  const saved: readonly ApiSavedMessage[] | undefined = migrateMessages(messages);
   return {
     ...rest,
     method: migrateMethod(request),
     // A scheme this build knows is cleaned; one from a newer build is kept as it is, so saving here
     // doesn't lose it.
     auth: sanitizeAuth(request.auth) ?? request.auth,
+    // Read as text rather than as a kind this build knows: a newer build's must be kept as it is.
+    ...(typeof kind === 'string' && (kind as string) !== '' ? { kind } : {}),
+    ...(operation === undefined ? {} : { graphql: operation }),
+    ...(saved === undefined ? {} : { messages: saved }),
     ...(typeof verifyTls === 'boolean' ? { verifyTls } : {}),
     ...(limit ? { maxRedirects } : {}),
     ...(typeof allowHttp2 === 'boolean' ? { allowHttp2 } : {}),
@@ -260,7 +314,9 @@ function migrateRequest(request: ApiRequest): ApiRequest {
  *
  * Version 1 is read unchanged: version 2 only added fields, all optional — a collection's TLS and
  * proxy, and a request's certificate check, redirect limit and HTTP/2 switch. The variable scopes of
- * #1667 are optional fields too, cleaned here because a file can come from anyone. A document newer
+ * #1667 are optional fields too, cleaned here because a file can come from anyone. So are a
+ * request's kind, its GraphQL operation and its saved messages (#1673), which need no version of
+ * their own: an older build reads such a request as plain HTTP and keeps them. A document newer
  * than this build is not passed here; the caller leaves it to the text editor, which is what an
  * older build does with a version 2 file.
  * @param document A document of this build's version or older, its shape already checked.

@@ -7,7 +7,7 @@ import type {
 } from '@shared/api/api-client-types';
 import type { OAuth2Grant } from '@shared/api/api-auth-types';
 import { isOnlyVariables } from '../api-variables/only-variables';
-import { CollectionTree, foldersIn, named, requestsIn } from './collection-tree';
+import { asHttpTree, CollectionTree, foldersIn, named, requestsIn } from './collection-tree';
 
 /**
  * Writes a collection as a Postman collection (format 2.1), for taking it to Postman or to anything
@@ -272,7 +272,9 @@ function itemsIn(tree: CollectionTree, parentId: string, seen: Set<string>): Jso
  * @param postmanId The identifier the collection is given.
  * @returns Returns the collection.
  */
-export function toPostman(tree: CollectionTree, postmanId: string): Json {
+export function toPostman(collection: CollectionTree, postmanId: string): Json {
+  // A Postman 2.1 collection has no WebSocket requests: they are left out.
+  const tree: CollectionTree = asHttpTree(collection).tree;
   return {
     info: { _postman_id: postmanId, name: tree.collection.name, schema: POSTMAN_SCHEMA },
     item: itemsIn(tree, tree.collection.id, new Set<string>([tree.collection.id])),

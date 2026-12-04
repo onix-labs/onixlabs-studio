@@ -13,7 +13,11 @@ import {
 import {
   ApiEnvironment,
   ApiFolder,
+  ApiGraphql,
   ApiRequest,
+  ApiRequestKind,
+  isApiRequestKind,
+  requestKindOf,
   HttpBody,
   HttpBodyKind,
   HttpField,
@@ -333,11 +337,19 @@ export class ApiAgentCapabilities {
       requests: this.workspace.requestsIn(folder.id).map((request: ApiRequest): unknown => ({
         id: request.id,
         name: request.name,
+        kind: requestKindOf(request),
         method: request.method,
         url: maskDotenvNames(request.url),
         description: request.description,
         auth: request.auth.kind,
         variables: this.names(request.variables),
+        ...(request.graphql === undefined
+          ? {}
+          : {
+              query: request.graphql.query,
+              graphql_variables: request.graphql.variables,
+              operation_name: request.graphql.operationName,
+            }),
       })),
     };
   }
@@ -363,6 +375,7 @@ export class ApiAgentCapabilities {
       headers: this.toFields(args['headers']),
       params: this.toFields(args['params']),
       body: this.toBody(args['body'], args['body_kind']),
+      ...this.toKind(args, undefined),
     });
     // The agent wrote it: sending .env values or globals with it asks first, whoever presses Send.
     this.workspace.distrust(request.id);
@@ -396,6 +409,7 @@ export class ApiAgentCapabilities {
       ...(args['body'] === undefined && args['body_kind'] === undefined
         ? {}
         : { body: this.toBody(args['body'] ?? existing.body.text, args['body_kind']) }),
+      ...this.toKind(args, existing),
     };
     this.workspace.updateRequest(id, changes);
     this.workspace.distrust(id);
@@ -417,6 +431,14 @@ export class ApiAgentCapabilities {
     const request: ApiRequest | undefined = this.workspace.request(id);
     if (request === undefined) {
       return { ok: false, error: `No saved request has the id ${id}.` };
+    }
+    const kind: string = requestKindOf(request);
+    if (kind !== 'http' && kind !== 'graphql') {
+      // An event stream or a socket stays open and keeps talking; that isn't a call the agent makes.
+      return {
+        ok: false,
+        error: `This is a ${kind} request. Event streams and WebSockets are opened by the user from the request's tab; the agent can create and change them but not open them.`,
+      };
     }
     // A request that asks the user something, or reads the .env file, is the user's to send: an agent
     // that could would choose the question put to them, or have a .env value echoed back (#1667).
@@ -556,6 +578,50 @@ export class ApiAgentCapabilities {
       );
     }
     return roots[0] ?? this.workspace.addCollection('My API');
+  }
+
+  /**
+   * Reads the request kind and GraphQL operation the agent gave (#1673). A GraphQL request's query,
+   * variables and operation name are taken whichever are given, the rest kept from the request.
+   * @param args The tool's arguments.
+   * @param existing The request being changed, or undefined for a new one.
+   * @returns Returns the changes: none when the agent gave neither a kind nor an operation.
+   */
+  private toKind(
+    args: Record<string, unknown>,
+    existing: ApiRequest | undefined,
+  ): Partial<Pick<ApiRequest, 'kind' | 'graphql'>> {
+    const kind: ApiRequestKind | undefined = isApiRequestKind(args['kind'])
+      ? args['kind']
+      : undefined;
+    const named: boolean = kind !== undefined;
+    const operation: boolean =
+      args['query'] !== undefined ||
+      args['graphql_variables'] !== undefined ||
+      args['operation_name'] !== undefined;
+    const graphql: boolean = kind === 'graphql' || (!named && operation);
+    if (!named && !operation) {
+      return {};
+    }
+    const before: ApiGraphql = existing?.graphql ?? { query: '', variables: '', operationName: '' };
+    return {
+      ...(named ? { kind: kind === 'http' ? undefined : kind } : {}),
+      ...(graphql
+        ? {
+            graphql: {
+              query: args['query'] === undefined ? before.query : this.text(args['query']),
+              variables:
+                args['graphql_variables'] === undefined
+                  ? before.variables
+                  : this.text(args['graphql_variables']),
+              operationName:
+                args['operation_name'] === undefined
+                  ? before.operationName
+                  : this.text(args['operation_name']),
+            },
+          }
+        : {}),
+    };
   }
 
   /**
