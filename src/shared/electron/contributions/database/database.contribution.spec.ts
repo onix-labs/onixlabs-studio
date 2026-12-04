@@ -5,6 +5,8 @@ import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DatabaseChannel } from '@shared/api/database-channels';
 import type {
   CompletionName,
+  EditOutcome,
+  EditRequest,
   ExplainOutcome,
   ConnectOutcome,
   DatabaseEngineInfo,
@@ -233,6 +235,7 @@ describe('DatabaseContribution', () => {
         DatabaseChannel.Names,
         DatabaseChannel.Transaction,
         DatabaseChannel.Explain,
+        DatabaseChannel.Edit,
         DatabaseChannel.SecretsMachineSealing,
         DatabaseChannel.SecretsUnlock,
         DatabaseChannel.SecretsSeal,
@@ -525,6 +528,84 @@ describe('DatabaseContribution', () => {
     expect(
       await fake.invoke(DatabaseChannel.Explain, { session: 'nope', text: 'select 1' }),
     ).toMatchObject({ failed: true, message: 'The connection is closed. Connect again.' });
+  });
+
+  /**
+   * Builds an edit request the protocol allows, against a session.
+   * @param session The host's session id.
+   * @param apply Whether to apply it.
+   * @returns Returns the request.
+   */
+  function editRequest(session: string, apply: boolean): EditRequest {
+    return {
+      session,
+      table: { schema: 'main', name: 'customers' },
+      updates: [{ key: [{ column: 'id', value: 1 }], values: [{ column: 'name', value: 'Ada' }] }],
+      apply,
+    };
+  }
+
+  it('edit_forwardsACheckedRequest_toTheEngineHoldingTheSession', async () => {
+    // #1100.
+    sqlite.engineInfo = engineInfo(['edit']);
+    const answer: EditOutcome = { statements: [], applied: true, failed: false };
+    sqlite.answers['edit'] = (): Promise<unknown> => Promise.resolve({ ok: true, result: answer });
+    const session: string = await connect();
+
+    const outcome: EditOutcome = await fake.invoke<EditOutcome>(DatabaseChannel.Edit, {
+      ...editRequest(session, true),
+      sql: 'drop table customers',
+    });
+
+    expect(outcome).toEqual(answer);
+    expect(sqlite.calls.at(-1)).toEqual({
+      op: 'edit',
+      params: editRequest('engine-session', true),
+    });
+  });
+
+  it('edit_refusesARequestTheProtocolDoesNotAllow_withoutAskingTheEngine', async () => {
+    sqlite.engineInfo = engineInfo(['edit']);
+    const session: string = await connect();
+
+    const outcome: EditOutcome = await fake.invoke<EditOutcome>(DatabaseChannel.Edit, {
+      ...editRequest(session, true),
+      updates: [{ key: [], values: [{ column: 'name', value: 'Ada' }] }],
+    });
+
+    expect(outcome).toMatchObject({ applied: false, failed: true });
+    expect(sqlite.ops()).not.toContain('edit');
+  });
+
+  it('edit_saysItCannot_forAnEngineWithoutTheCapability_orAClosedSession', async () => {
+    // An engine plugin older than protocol 1.6 never declares `edit`, so its results stay read-only.
+    sqlite.engineInfo = engineInfo(['cancel', 'explain']);
+    const session: string = await connect();
+
+    expect(await fake.invoke(DatabaseChannel.Edit, editRequest(session, true))).toMatchObject({
+      applied: false,
+      failed: true,
+      message: 'This engine cannot edit rows.',
+    });
+    expect(sqlite.ops()).not.toContain('edit');
+    expect(await fake.invoke(DatabaseChannel.Edit, editRequest('nope', true))).toMatchObject({
+      failed: true,
+      message: 'The connection is closed. Connect again.',
+    });
+  });
+
+  it('edit_answersAFailure_whenThePluginCannotBeReached', async () => {
+    sqlite.engineInfo = engineInfo(['edit']);
+    sqlite.answers['edit'] = (): Promise<unknown> =>
+      Promise.resolve({ ok: false, error: 'The sqlite engine stopped.' });
+    const session: string = await connect();
+
+    expect(await fake.invoke(DatabaseChannel.Edit, editRequest(session, false))).toEqual({
+      statements: [],
+      applied: false,
+      failed: true,
+      message: 'The sqlite engine stopped.',
+    });
   });
 
   it('names_answersNone_forASessionThatIsClosed_orAPluginThatCannotBeReached', async () => {

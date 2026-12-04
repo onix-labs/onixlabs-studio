@@ -9,12 +9,15 @@ import {
   ConnectOutcome,
   DatabaseEngineInfo,
   DatabaseValue,
+  EditOutcome,
+  EditRequest,
   ExecuteOutcome,
   ExecuteRequest,
   ExpandOutcome,
   FetchRequest,
   NamesRequest,
   NodeActionOutcome,
+  parseEditRequest,
   ExplainOutcome,
   ExplainRequest,
   TransactionOutcome,
@@ -166,6 +169,10 @@ export class DatabaseContribution implements MainContribution {
       DatabaseChannel.Explain,
       (_event: IpcMainInvokeEvent, ...args: unknown[]): Promise<ExplainOutcome> =>
         this.explain(args[0] as ExplainRequest),
+    );
+    context.handle(
+      DatabaseChannel.Edit,
+      (_event: IpcMainInvokeEvent, ...args: unknown[]): Promise<EditOutcome> => this.edit(args[0]),
     );
     context.handle(
       DatabaseChannel.Names,
@@ -495,6 +502,44 @@ export class DatabaseContribution implements MainContribution {
   }
 
   /**
+   * Previews or applies cell edits, for an engine that declares `edit`. The renderer is not trusted,
+   * and an edit writes, so the request is checked against the protocol before it goes anywhere; one
+   * that does not pass, an engine that cannot edit, or a session that has closed answers that it
+   * cannot rather than failing the request. What was changed is logged, never the values.
+   * @param value The request, naming this host's session, as the renderer sent it.
+   * @returns Returns a promise resolving what the edit came to.
+   */
+  private async edit(value: unknown): Promise<EditOutcome> {
+    const request: EditRequest | null = parseEditRequest(value);
+    if (request === null) {
+      return failedEdit('Studio could not read this edit, so nothing was changed.');
+    }
+    const target: { client: DatabaseEngineClient; open: OpenSession } | null = this.target(
+      request.session,
+    );
+    if (target === null) {
+      return failedEdit('The connection is closed. Connect again.');
+    }
+    const info: DatabaseEngineInfo | null = await target.client.info();
+    if (info?.capabilities.includes('edit') !== true) {
+      return failedEdit('This engine cannot edit rows.');
+    }
+    const outcome: DatabaseEngineOutcome<EditOutcome> = await target.client.call('edit', {
+      ...request,
+      session: target.open.session,
+    });
+    if (request.apply) {
+      this.context?.log.info('Edited rows', {
+        engine: target.open.engine,
+        table: request.table.name,
+        rows: request.updates.length,
+        applied: outcome.ok && outcome.result.applied,
+      });
+    }
+    return outcome.ok ? outcome.result : failedEdit(outcome.error);
+  }
+
+  /**
    * Lists names to complete with, for an engine that declares `completion`; none otherwise, and none
    * for a session that has closed — a completion is never worth an error.
    * @param request The request, naming this host's session.
@@ -558,6 +603,15 @@ function failedExecution(id: string, message: string): ExecuteOutcome {
     failed: true,
     cancelled: false,
   };
+}
+
+/**
+ * Builds the outcome of an edit that could not be made at all.
+ * @param message Why.
+ * @returns Returns the outcome.
+ */
+function failedEdit(message: string): EditOutcome {
+  return { statements: [], applied: false, failed: true, message };
 }
 
 /**

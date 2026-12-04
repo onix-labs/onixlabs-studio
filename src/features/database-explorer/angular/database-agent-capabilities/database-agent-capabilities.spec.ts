@@ -313,6 +313,15 @@ describe('DatabaseAgentCapabilities', () => {
     );
   });
 
+  it('constructor_givesTheAgentNoWayToEditOrApplyResultCells', () => {
+    // #1100: cell edits are the user's alone, applied from the review in the results grid.
+    expect(
+      [...runtime.capabilities.keys()].filter((name: string): boolean =>
+        /edit|apply|update_?rows|cell/i.test(name),
+      ),
+    ).toEqual([]);
+  });
+
   // --- Scope ---
 
   it('dispatch_fromAnotherSurface_isUnavailable', async () => {
