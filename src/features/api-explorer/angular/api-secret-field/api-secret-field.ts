@@ -77,9 +77,10 @@ export class ApiSecretField {
   private pending: ReturnType<typeof setTimeout> | undefined;
 
   /**
-   * Holds what is waiting to be kept, or undefined when nothing is.
+   * Holds what is waiting to be kept and the key it was typed under, or undefined when nothing is:
+   * the key as it was then, so a field reused for another row can't keep it under that row's key.
    */
-  private unsaved: string | undefined;
+  private unsaved: { readonly key: string; readonly value: string } | undefined;
 
   /**
    * Gets the texts the template shows.
@@ -140,7 +141,7 @@ export class ApiSecretField {
    */
   protected type(value: string): void {
     this.value.set(value);
-    this.unsaved = value;
+    this.unsaved = { key: this.secretKey(), value };
     clearTimeout(this.pending);
     this.pending = setTimeout((): void => {
       void this.flush();
@@ -172,10 +173,10 @@ export class ApiSecretField {
   private async flush(): Promise<void> {
     clearTimeout(this.pending);
     this.pending = undefined;
-    const value: string | undefined = this.unsaved;
+    const unsaved: { readonly key: string; readonly value: string } | undefined = this.unsaved;
     this.unsaved = undefined;
-    if (value !== undefined) {
-      await this.secrets.store(this.secretKey(), value);
+    if (unsaved !== undefined) {
+      await this.secrets.store(unsaved.key, unsaved.value);
     }
   }
 }

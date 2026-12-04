@@ -3,7 +3,13 @@ import { Log } from '@shared/angular/services/log/log';
 import { Notifications } from '@shared/angular/services/notifications/notifications';
 import type { ApiPassphraseKeeping, ApiPassphraseStatus } from '@shared/api/api-client-channels';
 import type { HttpAuth, HttpField } from '@shared/api/api-client-types';
-import { authField, authSecretFields, fillAuthSecrets } from '@shared/api/api-secrets';
+import {
+  authField,
+  authSecretFields,
+  documentPrefixOf,
+  documentSecretPrefix,
+  fillAuthSecrets,
+} from '@shared/api/api-secrets';
 import { ApiHttp } from '../api-http/api-http';
 
 /**
@@ -67,6 +73,84 @@ export class ApiSecrets {
   public readonly persistent: Signal<boolean | null> = this.persistentSignal.asReadonly();
 
   /**
+   * Holds what every keychain call waits for first: the question whether a document opened from a
+   * file may use the secrets of its id, while it is open.
+   */
+  private ready: Promise<void> = Promise.resolve();
+
+  /**
+   * Holds the prefixes of the documents whose keys may not be used: an id the user wouldn't let a file
+   * share. A call naming one of them does nothing.
+   */
+  private readonly refused: Set<string> = new Set<string>();
+
+  /**
+   * Holds whether the user has been told this computer keeps secrets only until Studio quits.
+   */
+  private toldOfSession: boolean = false;
+
+  /**
+   * Holds every keychain call until something is settled: whether a document opened from a file may
+   * use its id's secrets. A call made meanwhile, by typing into a secret field, say, waits, and does
+   * nothing if the id is then refused.
+   * @param until Settles once the question is answered.
+   */
+  public hold(until: Promise<void>): void {
+    const before: Promise<void> = this.ready;
+    this.ready = Promise.all([before, until]).then((): void => undefined);
+  }
+
+  /**
+   * Refuses every key of a document from now on, as {@link hold} explains.
+   * @param prefix The document's key prefix.
+   */
+  public refuse(prefix: string): void {
+    this.refused.add(prefix);
+  }
+
+  /**
+   * Asks the main process whether a value kept now is kept across launches.
+   * @returns Returns a promise resolving true when it is.
+   */
+  public async persistentNow(): Promise<boolean> {
+    try {
+      const persistent: boolean = (await this.http.secretStatus([])).persistent;
+      this.persistentSignal.set(persistent);
+      return persistent;
+    } catch (error: unknown) {
+      this.log.error('api-explorer.secrets', 'Could not ask whether secrets persist', error);
+      return false;
+    }
+  }
+
+  /**
+   * Has the main process forget every secret a document keeps.
+   * @param documentId The document's own id.
+   * @returns Returns a promise resolving how many were forgotten.
+   */
+  public async forgetDocument(documentId: string): Promise<number> {
+    await this.ready;
+    const forgotten: number = await this.http.forgetDocumentSecrets(documentId);
+    const prefix: string = documentSecretPrefix(documentId);
+    this.keptSignal.update(
+      (current: ReadonlySet<string>): ReadonlySet<string> =>
+        new Set<string>([...current].filter((key: string): boolean => !key.startsWith(prefix))),
+    );
+    return forgotten;
+  }
+
+  /**
+   * Waits for {@link hold}, and says whether a key may be used once it has.
+   * @param key The key.
+   * @returns Returns a promise resolving true when it may.
+   */
+  private async allowed(key: string): Promise<boolean> {
+    await this.ready;
+    const prefix: string | undefined = documentPrefixOf(key);
+    return prefix === undefined || !this.refused.has(prefix);
+  }
+
+  /**
    * Gets what is known of a secret's value on this computer.
    * @param key The secret's key.
    * @returns Returns `kept`, `missing`, or `unknown` before it has been asked about.
@@ -120,12 +204,18 @@ export class ApiSecrets {
    */
   public async store(key: string, value: string): Promise<boolean> {
     try {
+      if (!(await this.allowed(key))) {
+        return false;
+      }
       const keeping: ApiPassphraseKeeping | null = await this.http.setSecret(key, value);
       if (keeping === null) {
         return false;
       }
       this.persistentSignal.set(keeping === 'stored');
       this.mark(key, value !== '');
+      if (keeping === 'session' && value !== '') {
+        this.tellOfSession();
+      }
       return true;
     } catch (error: unknown) {
       this.log.error('api-explorer.secrets', 'Could not keep a secret', error);
@@ -145,7 +235,13 @@ export class ApiSecrets {
    */
   public async read(keys: readonly string[]): Promise<ReadonlyMap<string, string>> {
     try {
-      const values: ReadonlyMap<string, string> = await this.http.readSecrets(keys);
+      const usable: string[] = [];
+      for (const key of keys) {
+        if (await this.allowed(key)) {
+          usable.push(key);
+        }
+      }
+      const values: ReadonlyMap<string, string> = await this.http.readSecrets(usable);
       for (const key of keys) {
         this.mark(key, values.has(key));
       }
@@ -164,7 +260,15 @@ export class ApiSecrets {
    */
   public async copy(pairs: readonly (readonly [string, string])[]): Promise<void> {
     try {
-      await this.http.copySecrets(pairs);
+      await this.ready;
+      await this.http.copySecrets(
+        pairs.filter(
+          ([from, to]: readonly [string, string]): boolean =>
+            ![from, to].some((key: string): boolean =>
+              this.refused.has(documentPrefixOf(key) ?? ''),
+            ),
+        ),
+      );
       await this.refresh(pairs.map(([, to]: readonly [string, string]): string => to));
     } catch (error: unknown) {
       this.log.error('api-explorer.secrets', 'Could not copy secrets', error);
@@ -188,6 +292,15 @@ export class ApiSecrets {
     const was: ReadonlyMap<string, HttpField> = new Map<string, HttpField>(
       change.before.map((row: HttpField): [string, HttpField] => [row.id, row]),
     );
+    // A secret row deleted takes its value out of the keychain with it.
+    const kept: ReadonlySet<string> = new Set<string>(
+      change.after.map((row: HttpField): string => row.id),
+    );
+    for (const row of change.before) {
+      if (row.secret === true && !kept.has(row.id)) {
+        void this.store(change.keyOf(row.id), '');
+      }
+    }
     return change.after.map((row: HttpField): HttpField => {
       if (row.secret === true) {
         if (row.value === '') {
@@ -249,6 +362,22 @@ export class ApiSecrets {
       restore(value);
       await this.store(key, '');
     }
+  }
+
+  /**
+   * Tells the user, once a tab, that this computer keeps secrets only until Studio quits: a Linux
+   * desktop without a keyring Studio can use.
+   */
+  private tellOfSession(): void {
+    if (this.toldOfSession) {
+      return;
+    }
+    this.toldOfSession = true;
+    this.notifications.notify({
+      severity: 'warning',
+      title: $localize`:Notification when a secret is kept in memory because the computer has no keychain Studio can use:Kept only until Studio quits on this computer`,
+      detail: $localize`:Detail of the notification when secrets are kept only until Studio quits:This computer has no keychain Studio can use, so secrets are kept in memory and asked for again after Studio restarts.`,
+    });
   }
 
   /**

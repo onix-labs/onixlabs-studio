@@ -15,7 +15,7 @@ import {
   MIN_REDIRECT_LIMIT,
 } from './api-client-types';
 import { sanitizeCollectionProxy } from './api-proxy';
-import { AUTH_SECRET_FIELDS, fillAuthSecrets } from './api-secrets';
+import { AUTH_SECRET_FIELDS, fillAuthSecrets, isDocumentId } from './api-secrets';
 import { sanitizeCollectionTls } from './api-tls';
 
 /**
@@ -269,20 +269,13 @@ function migrateRequest(request: ApiRequest): ApiRequest {
 }
 
 /**
- * The longest document identifier kept from a file.
- */
-const MAX_DOCUMENT_ID_LENGTH: number = 200;
-
-/**
  * Reads a document's own identifier, giving one to a document that has none (a file from before
  * #1665) or one that isn't an identifier.
  * @param id The identifier as read.
  * @returns Returns the identifier.
  */
 function documentId(id: unknown): string {
-  return typeof id === 'string' && id.trim() !== '' && id.length <= MAX_DOCUMENT_ID_LENGTH
-    ? id
-    : crypto.randomUUID();
+  return isDocumentId(id) ? id : crypto.randomUUID();
 }
 
 /**

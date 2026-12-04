@@ -100,6 +100,46 @@ export function documentSecretKey(
 }
 
 /**
+ * Gets what every key of a document's secrets starts with, so they can be counted or forgotten
+ * together.
+ * @param documentId The document's own identifier.
+ * @returns Returns the prefix.
+ */
+export function documentSecretPrefix(documentId: string): string {
+  return `doc/${part(documentId)}/`;
+}
+
+/**
+ * Gets the prefix of the document a key belongs to.
+ * @param key A key from {@link documentSecretKey} or {@link globalSecretKey}.
+ * @returns Returns the document's prefix, or undefined for a global's key.
+ */
+export function documentPrefixOf(key: string): string | undefined {
+  const parts: readonly string[] = key.split('/');
+  return parts[0] === 'doc' && parts.length > 2 ? `doc/${parts[1]}/` : undefined;
+}
+
+/**
+ * The most secrets one document may keep: far more than any real collection has, and a bound on
+ * what a file, or a renderer, can make the keychain hold.
+ */
+export const MAX_SECRETS_PER_DOCUMENT: number = 500;
+
+/**
+ * The longest document identifier accepted, as the migration keeps them.
+ */
+export const MAX_DOCUMENT_ID_LENGTH: number = 200;
+
+/**
+ * Determines whether a value is a document's own identifier: text of a sensible length.
+ * @param value The value.
+ * @returns Returns true when it is one.
+ */
+export function isDocumentId(value: unknown): value is string {
+  return typeof value === 'string' && value.trim() !== '' && value.length <= MAX_DOCUMENT_ID_LENGTH;
+}
+
+/**
  * Names the keychain entry of a secret global variable, which belongs to no document.
  * @param rowId The variable's row identifier.
  * @returns Returns the key.

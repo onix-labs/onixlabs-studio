@@ -223,3 +223,17 @@ export function markedSecret(
     })),
   };
 }
+
+/**
+ * Names a candidate by where it is and what it holds, so one found again after the keychain was
+ * written can be told from one edited meanwhile.
+ * @param candidate The candidate.
+ * @returns Returns the name.
+ */
+export function credentialKey(candidate: ApiCredential): string {
+  const where: string =
+    candidate.kind === 'auth'
+      ? `auth\n${candidate.ownerId}\n${candidate.field}`
+      : `${candidate.scope}\n${candidate.ownerId}\n${candidate.rowId}`;
+  return `${where}\n${candidate.value}`;
+}

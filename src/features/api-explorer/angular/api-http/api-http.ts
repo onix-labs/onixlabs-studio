@@ -3,6 +3,7 @@ import { Log } from '@shared/angular/services/log/log';
 import { Bridge } from '@shared/api/bridge';
 import {
   ApiClientChannel,
+  ApiDocumentClaim,
   ApiPassphraseKeeping,
   ApiPassphraseStatus,
 } from '@shared/api/api-client-channels';
@@ -229,6 +230,49 @@ export class ApiHttp {
     if (pairs.length > 0) {
       await this.bridge?.invoke<void>(ApiClientChannel.CopySecrets, pairs);
     }
+  }
+
+  /**
+   * Has the main process forget every secret a document keeps.
+   * @param documentId The document's own id.
+   * @returns Returns a promise resolving how many were forgotten; none outside Electron.
+   */
+  public async forgetDocumentSecrets(documentId: string): Promise<number> {
+    return (
+      (await this.bridge?.invoke<number>(ApiClientChannel.ForgetDocumentSecrets, documentId)) ?? 0
+    );
+  }
+
+  /**
+   * Records where a document's id was opened or saved, and learns whether another file shares it.
+   * @param documentId The document's own id.
+   * @param path Where it was opened or saved.
+   * @param mode Whether it was opened or saved.
+   * @returns Returns a promise resolving what main knows of the id; new outside Electron.
+   */
+  public async claimDocument(
+    documentId: string,
+    path: string,
+    mode: 'open' | 'save',
+  ): Promise<ApiDocumentClaim> {
+    return (
+      (await this.bridge?.invoke<ApiDocumentClaim>(
+        ApiClientChannel.ClaimDocument,
+        documentId,
+        path,
+        mode,
+      )) ?? { status: 'new' }
+    );
+  }
+
+  /**
+   * Records that the user let a document share the secrets of another file with its id.
+   * @param documentId The document's own id.
+   * @param path Where it was opened.
+   * @returns Returns a promise resolving once recorded.
+   */
+  public async shareDocument(documentId: string, path: string): Promise<void> {
+    await this.bridge?.invoke<void>(ApiClientChannel.ShareDocument, documentId, path);
   }
 }
 
