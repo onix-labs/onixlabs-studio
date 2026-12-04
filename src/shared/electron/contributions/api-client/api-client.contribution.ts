@@ -1,6 +1,14 @@
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import type { IpcMainEvent, IpcMainInvokeEvent } from 'electron';
+import type {
+  IpcMainEvent,
+  IpcMainInvokeEvent,
+  OpenDialogReturnValue,
+  WebContents,
+} from 'electron';
+import type { ApiImportOutcome } from '@shared/api/api-import-types';
+import { showOpenDialog } from '../../dialog-parent';
+import { importFile } from './import/api-import';
 import {
   ApiClientChannel,
   ApiPassphraseKeeping,
@@ -115,6 +123,29 @@ function electronSecrets(fileName: string): ApiPassphrases {
 }
 
 /**
+ * Asks the user for a file to import.
+ * @param sender The window that asked, which the dialog is shown over.
+ * @returns Returns a promise resolving the chosen file's path, or null when the user cancelled.
+ */
+export type ImportPicker = (sender: WebContents) => Promise<string | null>;
+
+/**
+ * Asks for a file to import in the system's open dialog, over the window that asked.
+ * @param sender The window that asked.
+ * @returns Returns a promise resolving the chosen file's path, or null.
+ */
+async function dialogImportPicker(sender: WebContents): Promise<string | null> {
+  const result: OpenDialogReturnValue = await showOpenDialog(sender, undefined, {
+    properties: ['openFile'],
+    filters: [
+      { name: 'API Files', extensions: ['json', 'yaml', 'yml', 'har'] },
+      { name: 'All Files', extensions: ['*'] },
+    ],
+  });
+  return result.canceled || result.filePaths.length === 0 ? null : result.filePaths[0];
+}
+
+/**
  * The largest response body read into memory unless a request says otherwise, in bytes. A request that
  * returns more than this is truncated rather than allowed to exhaust the main process — the API
  * Explorer is for inspecting responses, not for downloading files.
@@ -168,20 +199,28 @@ export class ApiClientContribution implements MainContribution {
   private readonly transport: ApiTransport;
 
   /**
+   * Holds what asks the user for a file to import.
+   */
+  private readonly pickImport: ImportPicker;
+
+  /**
    * Initializes a new instance of the {@link ApiClientContribution} class.
    * @param transport Sends a request and reads its response; by default Node's client, reading
    * certificate files from disk and their passphrases from {@link passphrases}, and proxy passwords
    * from {@link proxyPasswords}.
    * @param passphrases Keeps the passphrases; by default in the system's secure storage.
    * @param proxyPasswords Keeps the proxy passwords; by default in the system's secure storage.
+   * @param pickImport Asks the user for a file to import; by default the system's open dialog.
    */
   public constructor(
     transport?: ApiTransport,
     passphrases?: ApiPassphrases,
     proxyPasswords?: ApiPassphrases,
+    pickImport?: ImportPicker,
   ) {
     this.passphrases = passphrases ?? electronSecrets(PASSPHRASE_FILE);
     this.proxyPasswords = proxyPasswords ?? electronSecrets(PROXY_PASSWORD_FILE);
+    this.pickImport = pickImport ?? dialogImportPicker;
     this.transport =
       transport ??
       createApiTransport(
@@ -300,6 +339,32 @@ export class ApiClientContribution implements MainContribution {
         }
         await this.proxyPasswords.forget(key);
         context.log.info('Forgot a proxy password', { proxy: key });
+      },
+    );
+
+    // The renderer sends nothing: the file is the one the user picks in main's own dialog, so a
+    // renderer can't name a path for main to read.
+    context.handle(
+      ApiClientChannel.Import,
+      async (event: IpcMainInvokeEvent): Promise<ApiImportOutcome> => {
+        const path: string | null = await this.pickImport(event.sender);
+        if (path === null) {
+          return { kind: 'cancelled' };
+        }
+        const outcome: ApiImportOutcome = await importFile(path);
+        context.log.info('Imported a file', {
+          path,
+          ...(outcome.kind === 'imported'
+            ? {
+                format: outcome.result.format,
+                ...outcome.result.counts,
+                notes: outcome.result.notes.length + outcome.result.moreNotes,
+              }
+            : outcome.kind === 'failed'
+              ? { failed: outcome.code, detail: outcome.detail }
+              : {}),
+        });
+        return outcome;
       },
     );
 

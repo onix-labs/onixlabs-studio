@@ -1,6 +1,10 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+// The import's open dialog is replaced in each test; Electron itself is never reached.
+vi.mock('electron', () => ({ BrowserWindow: {}, dialog: {} }));
 import { ApiClientChannel } from '@shared/api/api-client-channels';
 import { HttpOutcome, ResolvedHttpRequest } from '@shared/api/api-client-types';
+import type { ApiImportOutcome } from '@shared/api/api-import-types';
 import { ContributionListener, ContributionLogger, InvokeHandler } from '../main-contribution';
 import { ApiPassphraseStatus } from '@shared/api/api-client-channels';
 import { ApiClientContribution } from './api-client.contribution';
@@ -442,5 +446,64 @@ describe('ApiClientContribution', () => {
 
     expect(sent?.proxy).toEqual({ mode: 'custom', address: 'p:1', bypass: '', username: 'ann' });
     expect(JSON.stringify(sent)).not.toContain('hunter2');
+  });
+
+  describe('import', () => {
+    /**
+     * Holds the windows the open dialog was shown over.
+     */
+    let asked: unknown[];
+
+    /**
+     * Activates a contribution whose open dialog answers with a path.
+     * @param chosen The path the dialog answers with, or null for a cancel.
+     */
+    function activateWith(chosen: string | null): void {
+      asked = [];
+      const contribution: ApiClientContribution = new ApiClientContribution(
+        transport,
+        passphrases,
+        proxyPasswords,
+        (sender: unknown): Promise<string | null> => {
+          asked.push(sender);
+          return Promise.resolve(chosen);
+        },
+      );
+      context = new FakeContext();
+      contribution.activate(context);
+    }
+
+    it('import_readsTheFileTheUserChose_andNothingTheRendererNames', async () => {
+      activateWith(
+        'src/shared/electron/contributions/api-client/import/fixtures/postman-collection.json',
+      );
+      const sender: object = { id: 1 };
+
+      const outcome: ApiImportOutcome = (await context.handlers.get(ApiClientChannel.Import)!(
+        { sender } as never,
+        '/etc/passwd',
+      )) as ApiImportOutcome;
+
+      expect(asked).toEqual([sender]);
+      expect(outcome).toMatchObject({ kind: 'imported', result: { name: 'Orders API' } });
+      expect(context.logged.join('\n')).toContain('Imported a file');
+    });
+
+    it('import_whenTheDialogIsCancelled_readsNothing', async () => {
+      activateWith(null);
+
+      expect(await context.handlers.get(ApiClientChannel.Import)!({ sender: {} } as never)).toEqual(
+        { kind: 'cancelled' },
+      );
+    });
+
+    it('import_ofAFileThatIsNotOne_saysWhy', async () => {
+      activateWith('package.json');
+
+      expect(
+        await context.handlers.get(ApiClientChannel.Import)!({ sender: {} } as never),
+      ).toMatchObject({ kind: 'failed', code: 'not-recognised' });
+      expect(context.logged.join('\n')).toContain('not-recognised');
+    });
   });
 });

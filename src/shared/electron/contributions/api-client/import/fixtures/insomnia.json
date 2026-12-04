@@ -1,0 +1,117 @@
+{
+  "_type": "export",
+  "__export_format": 4,
+  "__export_date": "2026-01-01T00:00:00.000Z",
+  "__export_source": "insomnia.desktop.app:v2023.5.8",
+  "resources": [
+    {
+      "_id": "wrk_1",
+      "parentId": null,
+      "name": "Weather",
+      "description": "",
+      "scope": "collection",
+      "_type": "workspace"
+    },
+    {
+      "_id": "env_base",
+      "parentId": "wrk_1",
+      "name": "Base Environment",
+      "data": { "base_url": "https://weather.example.com", "api": { "version": "v2" } },
+      "_type": "environment"
+    },
+    {
+      "_id": "env_prod",
+      "parentId": "env_base",
+      "name": "Production",
+      "data": { "token": "{{ _.secret_token }}" },
+      "_type": "environment"
+    },
+    {
+      "_id": "env_local",
+      "parentId": "env_base",
+      "name": "Local",
+      "data": { "base_url": "http://localhost:3000", "token": "dev" },
+      "_type": "environment"
+    },
+    {
+      "_id": "jar_1",
+      "parentId": "wrk_1",
+      "name": "Default Jar",
+      "cookies": [{ "key": "session", "value": "abc", "domain": "weather.example.com" }],
+      "_type": "cookie_jar"
+    },
+    {
+      "_id": "fld_1",
+      "parentId": "wrk_1",
+      "name": "Forecasts",
+      "environment": { "days": "3" },
+      "metaSortKey": -2,
+      "_type": "request_group"
+    },
+    {
+      "_id": "req_2",
+      "parentId": "fld_1",
+      "name": "Daily forecast",
+      "method": "GET",
+      "url": "{{ _.base_url }}/{{ _.api.version }}/forecast",
+      "parameters": [
+        { "name": "days", "value": "{{ _.days }}" },
+        { "name": "units", "value": "metric", "disabled": true }
+      ],
+      "headers": [{ "name": "X-Trace", "value": "{% uuid 'v4' %}" }],
+      "authentication": { "type": "bearer", "token": "{{ _.token }}" },
+      "preRequestScript": "insomnia.environment.set('x', 1);",
+      "metaSortKey": -1,
+      "_type": "request"
+    },
+    {
+      "_id": "req_1",
+      "parentId": "fld_1",
+      "name": "Current weather",
+      "method": "GET",
+      "url": "{{ _.base_url }}/now",
+      "authentication": {
+        "type": "apikey",
+        "key": "appid",
+        "value": "{{ _.token }}",
+        "addTo": "queryParams"
+      },
+      "metaSortKey": -3,
+      "_type": "request"
+    },
+    {
+      "_id": "req_3",
+      "parentId": "wrk_1",
+      "name": "Report",
+      "method": "POST",
+      "url": "{{ _.base_url }}/reports",
+      "body": {
+        "mimeType": "application/x-www-form-urlencoded",
+        "params": [
+          { "name": "city", "value": "Leeds" },
+          { "name": "note", "value": "wet", "disabled": true }
+        ]
+      },
+      "metaSortKey": 1,
+      "_type": "request"
+    },
+    {
+      "_id": "req_4",
+      "parentId": "wrk_1",
+      "name": "Alerts feed",
+      "method": "POST",
+      "url": "{{ _.base_url }}/alerts",
+      "body": { "mimeType": "application/vnd.api+json", "text": "{\"data\": []}" },
+      "authentication": { "type": "digest", "username": "u", "password": "p" },
+      "metaSortKey": 2,
+      "_type": "request"
+    },
+    {
+      "_id": "greq_1",
+      "parentId": "wrk_1",
+      "name": "Stream",
+      "url": "grpc.example.com:443",
+      "_type": "grpc_request"
+    }
+  ]
+}
