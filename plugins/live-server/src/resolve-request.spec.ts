@@ -77,6 +77,19 @@ describe('resolveRequest (#1062)', () => {
     });
   });
 
+  it('redirects_onlyWithinTheSite_whateverEncodedSlashesOrBackslashesAskFor', async () => {
+    // An encoded slash must not rebuild the `//` the segments were split on, and browsers read a
+    // Location of `/\host` as `//host`, so a backslash is refused rather than redirected.
+    fs.mkdirSync(path.join(root, 'example.com'), { recursive: true });
+    fs.mkdirSync(path.join(root, '\\evil.example'), { recursive: true });
+    const encodedSlashes: ResolvedRequest = await resolveRequest(root, '/%2F%2Fexample.com');
+    expect(encodedSlashes.kind).toBe('redirect');
+    const location: string = encodedSlashes.kind === 'redirect' ? encodedSlashes.location : '';
+    expect(new URL(location, 'http://127.0.0.1:5500/').host).toBe('127.0.0.1:5500');
+    expect(await resolveRequest(root, '/%5Cevil.example')).toEqual({ kind: 'forbidden' });
+    expect(await resolveRequest(root, '/\\evil.example')).toEqual({ kind: 'forbidden' });
+  });
+
   it('lists_noFolder_withoutAnIndexPage', async () => {
     expect(await resolveRequest(root, '/empty/')).toEqual({ kind: 'not-found' });
   });
