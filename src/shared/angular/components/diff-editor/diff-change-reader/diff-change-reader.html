@@ -20,8 +20,8 @@
       variant="none"
       size="small"
       [icon]="Icon.ARROW_UP"
-      ariaLabel="Previous Change (Shift+F7)"
-      tooltip="Previous Change (⇧F7)"
+      [ariaLabel]="previousLabel()"
+      [tooltip]="previousLabel()"
       [disabled]="view().total === 0"
       (click)="previous.emit()"
     />
@@ -29,8 +29,8 @@
       variant="none"
       size="small"
       [icon]="Icon.ARROW_DOWN"
-      ariaLabel="Next Change (F7)"
-      tooltip="Next Change (F7)"
+      [ariaLabel]="nextLabel()"
+      [tooltip]="nextLabel()"
       [disabled]="view().total === 0"
       (click)="next.emit()"
     />

@@ -236,7 +236,7 @@ export class MarkdownRibbon {
           {
             id: 'markdown.save',
             label: 'Save',
-            accelerator: 'CmdOrCtrl+S',
+            binding: 'markdown.save',
             run: (): void => this.onSave(),
           },
           MENU_SEPARATOR,
@@ -278,13 +278,13 @@ export class MarkdownRibbon {
           {
             id: 'markdown.bold',
             label: 'Bold',
-            accelerator: 'CmdOrCtrl+B',
+            binding: 'markdown.bold',
             run: (): void => this.onBold(),
           },
           {
             id: 'markdown.italic',
             label: 'Italic',
-            accelerator: 'CmdOrCtrl+I',
+            binding: 'markdown.italic',
             run: (): void => this.onItalic(),
           },
           {
@@ -314,7 +314,7 @@ export class MarkdownRibbon {
           {
             id: 'markdown.link',
             label: 'Link',
-            accelerator: 'CmdOrCtrl+K',
+            binding: 'markdown.link',
             run: (): void => this.onLink(),
           },
           { id: 'markdown.image', label: 'Image', run: (): void => this.onImage() },

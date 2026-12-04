@@ -1,6 +1,10 @@
 @for (group of groups(); track group.view) {
-  <!-- One capability per page, so the page's breadcrumb names the view; no heading of its own. -->
+  <!-- One capability per page, so the page's breadcrumb names the view; a heading only where the
+       page holds more than one view's shortcuts (Code's, with the text editor's). -->
   <section class="keyboard__group" [attr.aria-label]="group.view">
+    @if (groups().length > 1) {
+      <h3 class="keyboard__view">{{ group.view }}</h3>
+    }
     @for (binding of group.bindings; track binding.id) {
       <div class="keyboard__row">
         <span class="keyboard__description">{{ binding.description }}</span>

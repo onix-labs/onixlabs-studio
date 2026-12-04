@@ -10,9 +10,19 @@ import type { DirectEditorProps, EditorView } from '@milkdown/kit/prose/view';
 import type { FileWriteResult } from '@shared/api/file-channels';
 
 import { FileSystem } from '../../services/file-system/file-system';
+import { KeybindingCatalogueEntry } from '../../services/keybindings/keybinding-catalogue';
+import { Keybindings } from '../../services/keybindings/keybindings';
 import { Settings } from '../../services/settings/settings';
 import { drainMilkdownTimers } from '../../testing/drain-milkdown-timers';
 import { MarkdownEditor } from './markdown-editor';
+
+/**
+ * Catalogues the save command a host names, as the markdown feature catalogues `markdown.save`.
+ */
+const SAVE_ENTRY: KeybindingCatalogueEntry = {
+  view: 'Markdown Editor',
+  bindings: [{ id: 'test.save', description: 'Save', chord: 'Mod+S' }],
+};
 
 /**
  * Boots a markdown-editor fixture with the given content and waits for its Crepe editor to become
@@ -809,20 +819,70 @@ describe('MarkdownEditor', () => {
     });
   });
 
-  it('saveChord_emitsSaveRequested_andConsumesTheEvent', async () => {
-    const { fixture, saveRequests } = await bootEditor('content\n');
-    const container: HTMLElement | null = (fixture.nativeElement as HTMLElement).querySelector(
-      '.editor-container',
-    );
+  /**
+   * Catalogues a save command for the pane to read its chord from, as the markdown feature does.
+   */
+  function catalogueSave(): Keybindings {
+    const keybindings: Keybindings = TestBed.inject(Keybindings);
+    keybindings.contribute(SAVE_ENTRY);
+    return keybindings;
+  }
+
+  /**
+   * Presses a key inside the editor's ProseMirror surface.
+   * @param fixture The booted editor.
+   * @param init The key press.
+   * @returns Returns the dispatched event.
+   */
+  function pressInEditor(
+    fixture: ComponentFixture<MarkdownEditor>,
+    init: KeyboardEventInit,
+  ): KeyboardEvent {
     const event: KeyboardEvent = new KeyboardEvent('keydown', {
-      key: 's',
-      metaKey: true,
       bubbles: true,
       cancelable: true,
+      ...init,
     });
-    container?.querySelector('.ProseMirror')?.dispatchEvent(event);
+    (fixture.nativeElement as HTMLElement)
+      .querySelector('.editor-container .ProseMirror')
+      ?.dispatchEvent(event);
+    return event;
+  }
+
+  it('saveChord_emitsSaveRequested_andConsumesTheEvent', async () => {
+    catalogueSave();
+    const { fixture, saveRequests } = await bootEditor('content\n');
+    fixture.componentRef.setInput('saveCommand', 'test.save');
+
+    const event: KeyboardEvent = pressInEditor(fixture, { key: 's', ctrlKey: true });
+
     expect(saveRequests()).toBe(1);
     expect(event.defaultPrevented).toBe(true);
+    fixture.destroy();
+  });
+
+  it('saveChord_followsTheChordTheUserSet (#1036)', async () => {
+    catalogueSave().setOverride('test.save', 'Mod+Alt+S');
+    const { fixture, saveRequests } = await bootEditor('content\n');
+    fixture.componentRef.setInput('saveCommand', 'test.save');
+
+    pressInEditor(fixture, { key: 's', ctrlKey: true });
+    pressInEditor(fixture, { key: 's', ctrlKey: true, altKey: true });
+
+    expect(saveRequests()).toBe(1);
+    fixture.destroy();
+    // The override persists in the settings store, which outlives the test.
+    window.localStorage.removeItem('settings');
+  });
+
+  it('saveChord_withNoSaveCommand_isLeftToTheWindow', async () => {
+    catalogueSave();
+    const { fixture, saveRequests } = await bootEditor('content\n');
+
+    const event: KeyboardEvent = pressInEditor(fixture, { key: 's', ctrlKey: true });
+
+    expect(saveRequests()).toBe(0);
+    expect(event.defaultPrevented).toBe(false);
     fixture.destroy();
   });
 

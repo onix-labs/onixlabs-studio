@@ -376,6 +376,40 @@ describe('AppMenu', () => {
     expect(closed).toBe(1);
     expect(printed).toBe(0);
   });
+
+  it('dispatchChord_whenAnEditorAlreadyActedOnThePress_runsNothing (#1036)', () => {
+    // ProseMirror bolds on Ctrl+B and prevents the default without stopping the event; the menu's
+    // Bold on the same chord would undo it.
+    let closed: number = 0;
+    menu.contribute(
+      'core',
+      [
+        {
+          id: 'file',
+          label: 'File',
+          items: [
+            {
+              id: 'core.file.closeTab',
+              label: 'Close Tab',
+              binding: 'app.closeTab',
+              run: (): void => void (closed += 1),
+            },
+          ],
+        },
+      ],
+      CORE_PRIORITY,
+    );
+    TestBed.tick();
+    const handled: KeyboardEvent = new KeyboardEvent('keydown', {
+      key: 'w',
+      ctrlKey: true,
+      cancelable: true,
+    });
+    handled.preventDefault();
+
+    expect(menu.dispatchChord(handled)).toBe(false);
+    expect(closed).toBe(0);
+  });
 });
 
 describe('AppMenu over the bridge', () => {

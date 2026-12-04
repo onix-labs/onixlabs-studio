@@ -51,8 +51,8 @@ enum ChordClaim {
  *
  * An entry's shortcut comes from the keyboard catalogue: it names a catalogued command as its
  * `binding`, and the menu shows and binds that command's effective chord, so a shortcut changed in
- * Settings changes the menu with it. Only a chord the user cannot change (one an embedded editor
- * owns, or a native editing role) is written as a fixed `accelerator`. The same catalogued chords are
+ * Settings changes the menu with it. Only a chord the user cannot change (a native editing role) is
+ * written as a fixed `accelerator` (#1036). The same catalogued chords are
  * matched from the window's key listener ({@link dispatchChord}) too, which is what makes the menu's
  * shortcuts work on Windows and Linux, where there is no native menu bar to bind them.
  *
@@ -232,7 +232,10 @@ export class AppMenu {
    * @returns Returns true when a command ran, so the caller can suppress the event's default.
    */
   public dispatchChord(event: KeyboardEvent): boolean {
-    if (this.suspensions() > 0) {
+    // An embedded editor that acted on the press itself has said so (ProseMirror bolds on ⌘B and
+    // prevents the default without stopping the event), so the menu's entry for the same chord must
+    // not act a second time and undo it.
+    if (this.suspensions() > 0 || event.defaultPrevented) {
       return false;
     }
     const chord: string | null = this.keybindings.chordFromEvent(event);

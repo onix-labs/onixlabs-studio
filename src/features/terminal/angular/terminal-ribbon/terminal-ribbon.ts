@@ -211,7 +211,7 @@ export class TerminalRibbon {
           {
             id: 'terminal.find',
             label: 'Find',
-            accelerator: 'CmdOrCtrl+F',
+            binding: 'terminal.find',
             run: (): void => this.onFind(),
           },
           { id: 'terminal.clear', label: 'Clear', run: (): void => this.onClear() },

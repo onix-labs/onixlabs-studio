@@ -24,8 +24,9 @@ export interface MenuEntry {
 
   /**
    * Gets a fixed accelerator shown against the entry, in Electron's notation. Only for a chord the
-   * user cannot change — one an embedded editor owns (Monaco's Find, Milkdown's Bold), or a native
-   * editing role. A command the user can rebind names its {@link binding} instead.
+   * user cannot change: a native editing role (Undo, Cut, Copy, Paste). Every other command names its
+   * {@link binding} instead (#1036), even one an embedded editor also serves (Monaco's Find,
+   * Milkdown's Bold), so the menu follows the shortcut set in Settings.
    */
   readonly accelerator?: string;
 

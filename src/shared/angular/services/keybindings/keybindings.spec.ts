@@ -486,3 +486,61 @@ describe('Keybindings on macOS', () => {
     ).toBe(false);
   });
 });
+
+describe('Keybindings per platform (#1036)', () => {
+  /**
+   * The catalogue: a command with a Linux chord of its own, and a Mod+Shift-only command whose macOS
+   * default is a bare ⌘ chord, as the terminal's Find is.
+   */
+  const ENTRY: KeybindingCatalogueEntry = {
+    view: 'Terminal',
+    modShiftOnly: true,
+    bindings: [
+      {
+        id: 'terminal.format',
+        description: 'Format',
+        chord: 'Mod+Shift+F',
+        linuxChord: 'Mod+Shift+I',
+      },
+      { id: 'terminal.find', description: 'Find', chord: 'Mod+Shift+F', macChord: 'Mod+F' },
+    ],
+  };
+
+  /**
+   * Builds the registry on one platform.
+   * @param platform The host platform.
+   * @returns Returns the registry.
+   */
+  function build(platform: string): Keybindings {
+    TestBed.configureTestingModule({
+      providers: [{ provide: Studio, useValue: { platform } }, provideKeybindingCatalogue(ENTRY)],
+    });
+    return TestBed.inject(Keybindings);
+  }
+
+  afterEach((): void => {
+    window.localStorage.removeItem('settings');
+  });
+
+  it('takesTheLinuxChord_asTheDefaultOnLinuxOnly', (): void => {
+    expect(build('linux').chordFor('terminal.format')).toBe('Mod+Shift+I');
+    TestBed.resetTestingModule();
+    expect(build('win32').chordFor('terminal.format')).toBe('Mod+Shift+F');
+    TestBed.resetTestingModule();
+    expect(build('darwin').chordFor('terminal.format')).toBe('Mod+Shift+F');
+  });
+
+  it('validateOverride_acceptsACommandsOwnDefault_evenWhereItsViewWouldRefuseIt', (): void => {
+    const keybindings: Keybindings = build('darwin');
+
+    expect(keybindings.validateOverride('terminal.find', 'Mod+F')).toBeNull();
+    expect(keybindings.validateOverride('terminal.find', 'Mod+G')).not.toBeNull();
+    expect(keybindings.validateOverride('terminal.format', 'Mod+F')).not.toBeNull();
+  });
+
+  it('validateOverride_offAMac_stillRefusesTheBareChord', (): void => {
+    const keybindings: Keybindings = build('win32');
+
+    expect(keybindings.validateOverride('terminal.find', 'Mod+F')).not.toBeNull();
+  });
+});

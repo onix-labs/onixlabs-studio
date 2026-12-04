@@ -27,9 +27,11 @@ export interface EditorKeybinding {
 /**
  * Catalogues every shortcut Studio binds inside its editors (#1036, phase 1): the commands that replaced
  * Monaco's own widgets (#946) — find, go to, navigation, hover and problems, quick fix, rename,
- * completions, the context menu — and the diff editor's difference steps. Before this they were Monaco
- * keybinding rules written in code, so they could not be rebound, were missing from the shortcuts
- * overlay and ignored overrides. The defaults are the chords those rules had, F-keys included.
+ * completions, the context menu — the diff editor's difference steps, and the Monaco editing commands
+ * Studio's menus show a shortcut for (Format Document, Format Selection, Toggle Line Comment). Before
+ * this they were Monaco keybinding rules written in code, so they could not be rebound and ignored
+ * overrides. The defaults are the chords those rules had, F-keys and Linux's own chord included.
+ * Monaco's other built-in editing keys (⌘D, ⌥↑ and the rest) stay Monaco's.
  *
  * A command with a second chord (F8 and ⌥F8) has a second entry, so each can be rebound or cleared on
  * its own. Keys that only move within an open completion list or signature card (↑ ↓ PgUp PgDn Enter
@@ -95,6 +97,14 @@ export const EDITOR_KEYBINDINGS: KeybindingCatalogueEntry = {
       chord: 'Mod+Shift+Space',
     },
     { id: 'editor.showContextMenu', description: 'Show the context menu', chord: 'Shift+F10' },
+    {
+      id: 'editor.formatDocument',
+      description: 'Format the document',
+      chord: 'Shift+Alt+F',
+      linuxChord: 'Mod+Shift+I',
+    },
+    { id: 'editor.formatSelection', description: 'Format the selection', chord: 'Mod+K Mod+F' },
+    { id: 'editor.toggleComment', description: 'Comment or uncomment the line', chord: 'Mod+/' },
     { id: 'diff.nextDifference', description: 'Go to the next difference', chord: 'F7' },
     {
       id: 'diff.previousDifference',
@@ -103,6 +113,70 @@ export const EDITOR_KEYBINDINGS: KeybindingCatalogueEntry = {
     },
   ],
 };
+
+/**
+ * Binds one Monaco instance's editor commands to the chords the keybinding registry holds (#1036), and
+ * binds them afresh when a chord changes. Each instance (the main window's, each child window's) has
+ * its own keybinding service, so each has its own binder.
+ */
+export class EditorKeybindingBinder {
+  /**
+   * Holds the Monaco instance whose keybinding service the rules are added to.
+   */
+  private readonly monaco: typeof MonacoApi;
+
+  /**
+   * Holds the editor commands the instance's installers registered.
+   */
+  private readonly bindings: readonly EditorKeybinding[];
+
+  /**
+   * Reads the chord in effect for a catalogued command: empty for none, null when not catalogued.
+   */
+  private readonly chordOf: (id: string) => string | null;
+
+  /**
+   * Holds the rules currently binding the commands, or null before the first {@link apply}.
+   */
+  private rules: MonacoApi.IDisposable | null = null;
+
+  /**
+   * Initializes a new instance of the {@link EditorKeybindingBinder} class.
+   * @param monaco The Monaco instance.
+   * @param bindings The editor commands its installers registered.
+   * @param chordOf Reads the chord in effect for a catalogued command, as the registry resolves it.
+   */
+  public constructor(
+    monaco: typeof MonacoApi,
+    bindings: readonly EditorKeybinding[],
+    chordOf: (id: string) => string | null,
+  ) {
+    this.monaco = monaco;
+    this.bindings = bindings;
+    this.chordOf = chordOf;
+  }
+
+  /**
+   * Replaces the instance's rules for the commands with ones made from the chords now in effect. The
+   * old rules are disposed rather than overridden with removals: a removal would stay in Monaco's
+   * registry, and would silently remove the same chord if the user later bound it back. A command
+   * with no chord, or one Monaco cannot express, gets no rule.
+   */
+  public apply(): void {
+    this.rules?.dispose();
+    const rules: MonacoApi.editor.IKeybindingRule[] = [];
+    for (const binding of this.bindings) {
+      const keybinding: number | null = toMonacoKeybinding(
+        this.monaco,
+        this.chordOf(binding.id) ?? '',
+      );
+      if (keybinding !== null) {
+        rules.push({ keybinding, command: binding.command, when: binding.when });
+      }
+    }
+    this.rules = this.monaco.editor.addKeybindingRules(rules);
+  }
+}
 
 /**
  * Names the keys a normalized chord may end in that are not a letter, a digit or a function key, by

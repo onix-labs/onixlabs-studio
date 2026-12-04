@@ -988,8 +988,13 @@ export class ImageView implements OnInit, OnDestroy {
    * @returns Returns true when the chord was handled.
    */
   private handleKey(event: KeyboardEvent): boolean {
-    const mod: boolean = event.metaKey || event.ctrlKey;
-    if (this.keybindings.matches(event, 'image.zoomIn') || (mod && event.key === '+')) {
+    // ⌘+ (Ctrl++) is the same key as ⌘= with Shift held, so it zooms in too — while Zoom In is still
+    // on that key; a chord the user moved it to is the only one.
+    const plus: boolean =
+      (event.metaKey || event.ctrlKey) &&
+      event.key === '+' &&
+      this.keybindings.chordFor('image.zoomIn') === 'Mod+=';
+    if (this.keybindings.matches(event, 'image.zoomIn') || plus) {
       this.zoomIn();
     } else if (this.keybindings.matches(event, 'image.zoomOut')) {
       this.zoomOut();
