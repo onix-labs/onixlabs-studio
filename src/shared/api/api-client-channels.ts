@@ -57,6 +57,14 @@ export enum ApiClientChannel {
    * Forgets the password of a proxy's username (invoke).
    */
   ForgetProxyPassword = 'api-client:forget-proxy-password',
+
+  /**
+   * Reads the `.env` file beside an API document (invoke), for its `{{process.env.NAME}}` references.
+   * Takes the document's absolute path and whether the values are wanted, and resolves an
+   * `ApiDotenv`: the names alone unless the values were asked for, which is only at send time. The
+   * file is read here and nowhere else, never written, and only up to `MAX_DOTENV_BYTES`.
+   */
+  Dotenv = 'api-client:dotenv',
 }
 
 /**

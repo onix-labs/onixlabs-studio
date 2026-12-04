@@ -19,6 +19,7 @@ import { ApiWorkspace } from '../../api-workspace/api-workspace';
 import { ApiTreeState } from '../../api-tree-state/api-tree-state';
 import { Notifications } from '@shared/angular/services/notifications/notifications';
 import { ApiExplorerPanel } from './api-explorer-panel';
+import type { ApiDotenv } from '@shared/api/api-dotenv';
 
 /**
  * A stand-in engine, so the panel's tests never reach a socket.
@@ -48,6 +49,13 @@ class FakeHttp {
    */
   public cancel(): void {
     // Intentionally empty.
+  }
+  /**
+   * Finds no .env file: there is none beside a test's document.
+   * @returns Returns that there is none.
+   */
+  public dotenv(): Promise<ApiDotenv> {
+    return Promise.resolve({ found: false, entries: {} });
   }
 
   /**
@@ -279,7 +287,7 @@ describe('ApiExplorerPanel', () => {
       expect(component.contextMenuFor(rowFor('Environments'))).toEqual([]);
     });
 
-    it('contextMenuFor_aCollection_offersNewRequestNewFolderRenameTlsProxyAndDelete', () => {
+    it('contextMenuFor_aCollection_offersNewRequestNewFolderRenameScopeTlsProxyAndDelete', () => {
       const collection: ApiFolder = workspace.addCollection('Orders');
       fixture.detectChanges();
 
@@ -287,6 +295,7 @@ describe('ApiExplorerPanel', () => {
         'new-request',
         'new-folder',
         'rename',
+        'scope',
         'tls',
         'proxy',
         'delete',
@@ -602,7 +611,7 @@ describe('ApiExplorerPanel', () => {
       expect(labels()).toContain('Ping');
     });
 
-    it('contextMenuFor_aFolder_offersNewRequestNewFolderRenameAndDelete_butNoTlsOrProxy', () => {
+    it('contextMenuFor_aFolder_offersNewRequestNewFolderRenameScopeAndDelete_butNoTlsOrProxy', () => {
       nest();
 
       expect(
@@ -610,7 +619,7 @@ describe('ApiExplorerPanel', () => {
           .contextMenuFor(rowFor('Orders'))
           .filter((item: MenuItem): boolean => item.separator !== true)
           .map((item: MenuItem): string => item.id),
-      ).toEqual(['new-request', 'new-folder', 'rename', 'delete']);
+      ).toEqual(['new-request', 'new-folder', 'rename', 'scope', 'delete']);
     });
 
     it('onContextAction_newFolder_opensTheDialogForThatFolder', () => {

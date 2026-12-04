@@ -20,6 +20,8 @@ import { ApiCertificates } from '@shared/angular/services/api-certificates/api-c
 import { ApiHttp } from '../api-http/api-http';
 import { ApiTls } from '../api-tls/api-tls';
 import { ApiWorkspace, newField } from './api-workspace';
+import type { ApiDotenv } from '@shared/api/api-dotenv';
+import { ApiVariablePrompts } from '../api-variable-prompts/api-variable-prompts';
 
 /**
  * A stand-in engine recording what it was asked to send, so the tests assert on the resolved request
@@ -68,6 +70,36 @@ class FakeHttp {
    */
   public cancel(id: string): void {
     this.cancelled.push(id);
+  }
+
+  /**
+   * Holds the `.env` file beside the document, or null for none.
+   */
+  public dotenvEntries: Record<string, string> | null = null;
+
+  /**
+   * Holds, for each read of the `.env` file, whether the values were asked for.
+   */
+  public readonly dotenvReads: boolean[] = [];
+
+  /**
+   * Reads the configured `.env` file, its values only when asked for, as the main process does.
+   * @param _path The document's path.
+   * @param withValues Whether the values are wanted.
+   * @returns Returns what the file holds.
+   */
+  public dotenv(_path: string, withValues: boolean): Promise<ApiDotenv> {
+    this.dotenvReads.push(withValues);
+    const entries: Record<string, string> = this.dotenvEntries ?? {};
+    return Promise.resolve({
+      found: this.dotenvEntries !== null,
+      entries: Object.fromEntries(
+        Object.entries(entries).map(([name, value]: [string, string]): [string, string] => [
+          name,
+          withValues ? value : '',
+        ]),
+      ),
+    });
   }
 }
 
@@ -1458,6 +1490,334 @@ describe('ApiWorkspace', () => {
 
       expect(workspace.history()[0].sent).toBeUndefined();
       expect(JSON.stringify(workspace.history())).not.toContain('secret');
+    });
+  });
+
+  describe('variable scopes (#1667)', () => {
+    /**
+     * The scopes a variable can be defined in, for the precedence table.
+     */
+    type Where =
+      | 'runtime'
+      | 'request'
+      | 'folder'
+      | 'outerFolder'
+      | 'environment'
+      | 'baseEnvironment'
+      | 'collection'
+      | 'global';
+
+    /**
+     * A request two folders deep in a collection, with an active environment that builds on another,
+     * and a variable `v` defined in the scopes named, each to its scope's own name.
+     * @param where The scopes `v` is defined in.
+     * @returns Returns the request.
+     */
+    function scoped(where: readonly Where[]): ApiRequest {
+      const has: (scope: Where) => readonly HttpField[] = (scope: Where): readonly HttpField[] =>
+        where.includes(scope) ? [newField('v', scope)] : [];
+      const collection: ApiFolder = workspace.addCollection('Shop');
+      const outer: ApiFolder = workspace.addFolder(collection.id, 'Orders')!;
+      const inner: ApiFolder = workspace.addFolder(outer.id, 'Refunds')!;
+      workspace.setFolderVariables(collection.id, has('collection'));
+      workspace.setFolderVariables(outer.id, has('outerFolder'));
+      workspace.setFolderVariables(inner.id, has('folder'));
+      const base: ApiEnvironment = workspace.addEnvironment('Base', has('baseEnvironment'));
+      const environment: ApiEnvironment = workspace.addEnvironment('Dev', has('environment'));
+      workspace.setEnvironmentBase(environment.id, base.id);
+      workspace.activateEnvironment(environment.id);
+      workspace.setGlobalVariables(has('global'));
+      workspace.clearRuntimeVariables();
+      if (where.includes('runtime')) {
+        workspace.setRuntimeVariable('v', 'runtime');
+      }
+      return workspace.addRequest(inner.id, { url: '{{v}}', variables: has('request') });
+    }
+
+    const everywhere: readonly Where[] = [
+      'runtime',
+      'request',
+      'folder',
+      'outerFolder',
+      'environment',
+      'baseEnvironment',
+      'collection',
+      'global',
+    ];
+
+    it.each([
+      { where: everywhere, wins: 'runtime' },
+      { where: everywhere.slice(1), wins: 'request' },
+      { where: everywhere.slice(2), wins: 'folder' },
+      { where: everywhere.slice(3), wins: 'outerFolder' },
+      { where: everywhere.slice(4), wins: 'environment' },
+      { where: everywhere.slice(5), wins: 'baseEnvironment' },
+      { where: everywhere.slice(6), wins: 'collection' },
+      { where: everywhere.slice(7), wins: 'global' },
+      { where: ['global', 'runtime'] as readonly Where[], wins: 'runtime' },
+      { where: ['collection', 'environment'] as readonly Where[], wins: 'environment' },
+      { where: ['collection', 'folder'] as readonly Where[], wins: 'folder' },
+      { where: ['global', 'request'] as readonly Where[], wins: 'request' },
+      { where: [] as readonly Where[], wins: '{{v}}' },
+    ])('substitute_whenDefinedIn $where, isWonBy $wins', ({ where, wins }) => {
+      const saved: ApiRequest = scoped(where);
+
+      expect(workspace.substitute('{{v}}', saved)).toBe(wins);
+      expect(workspace.resolve(saved).url).toBe(wins);
+    });
+
+    it('precedence_saysWhereTheWinningValueCameFrom', () => {
+      const saved: ApiRequest = scoped(['outerFolder', 'collection']);
+
+      const [use] = workspace.variableUses([saved.url], saved);
+
+      expect(use.resolved).toMatchObject({ origin: 'folder', label: 'Shop / Orders' });
+    });
+
+    it('setEnvironmentBase_refusesALoop_andTheChainStillEnds', () => {
+      const a: ApiEnvironment = workspace.addEnvironment('A', [newField('x', 'a')]);
+      const b: ApiEnvironment = workspace.addEnvironment('B', [newField('y', 'b')]);
+
+      expect(workspace.setEnvironmentBase(a.id, b.id)).toBe(true);
+      expect(workspace.setEnvironmentBase(b.id, a.id)).toBe(false);
+      expect(workspace.setEnvironmentBase(a.id, a.id)).toBe(false);
+      workspace.activateEnvironment(a.id);
+
+      expect(workspace.substitute('{{x}}{{y}}')).toBe('ab');
+    });
+
+    it('setEnvironmentBase_withNull_removesTheBase', () => {
+      const a: ApiEnvironment = workspace.addEnvironment('A');
+      const b: ApiEnvironment = workspace.addEnvironment('B');
+      workspace.setEnvironmentBase(a.id, b.id);
+
+      workspace.setEnvironmentBase(a.id, null);
+
+      expect(
+        workspace.environments().find((e: ApiEnvironment) => e.id === a.id),
+      ).not.toHaveProperty('baseId');
+    });
+
+    it('addRequest_inheritsItsAuth_byDefault', () => {
+      expect(request({}).auth).toEqual({ kind: 'inherit' });
+    });
+
+    it('resolve_ofARequestThatInherits_sendsItsCollectionsAuth_withItsVariables', () => {
+      const collection: ApiFolder = workspace.addCollection('Shop');
+      workspace.setFolderAuth(collection.id, { kind: 'bearer', token: '{{token}}' });
+      workspace.setFolderVariables(collection.id, [newField('token', 'abc')]);
+      const saved: ApiRequest = workspace.addRequest(collection.id, { url: 'https://shop.test' });
+
+      expect(workspace.resolve(saved).headers['Authorization']).toBe('Bearer abc');
+      expect(workspace.effectiveAuth(saved).from?.id).toBe(collection.id);
+    });
+
+    it('resolve_ofARequestThatInherits_takesTheNearestFoldersAuth', () => {
+      const collection: ApiFolder = workspace.addCollection('Shop');
+      const folder: ApiFolder = workspace.addFolder(collection.id, 'Admin')!;
+      const inner: ApiFolder = workspace.addFolder(folder.id, 'Users')!;
+      workspace.setFolderAuth(collection.id, { kind: 'bearer', token: 'outer' });
+      workspace.setFolderAuth(folder.id, { kind: 'basic', username: 'u', password: 'p' });
+      workspace.setFolderAuth(inner.id, { kind: 'inherit' });
+      const saved: ApiRequest = workspace.addRequest(inner.id, { url: 'https://shop.test' });
+
+      expect(workspace.resolve(saved).headers['Authorization']).toBe(`Basic ${btoa('u:p')}`);
+      expect(inner.auth).toBeUndefined();
+    });
+
+    it('resolve_ofARequestWithItsOwnAuth_ignoresTheCollections', () => {
+      const collection: ApiFolder = workspace.addCollection('Shop');
+      workspace.setFolderAuth(collection.id, { kind: 'bearer', token: 'collection' });
+      const saved: ApiRequest = workspace.addRequest(collection.id, {
+        url: 'https://shop.test',
+        auth: { kind: 'none' },
+      });
+
+      expect(workspace.resolve(saved).headers['Authorization']).toBeUndefined();
+    });
+
+    it('resolve_sendsTheHeadersOfItsFolders_theRequestsOwnWinning', () => {
+      const collection: ApiFolder = workspace.addCollection('Shop');
+      const folder: ApiFolder = workspace.addFolder(collection.id, 'Admin')!;
+      workspace.setFolderHeaders(collection.id, [
+        newField('X-Tenant', 'shop'),
+        newField('Accept', 'text/plain'),
+      ]);
+      workspace.setFolderHeaders(folder.id, [newField('X-Tenant', 'admin')]);
+      const saved: ApiRequest = workspace.addRequest(folder.id, {
+        url: 'https://shop.test',
+        headers: [newField('accept', 'application/json')],
+      });
+
+      expect(workspace.resolve(saved).headers).toEqual({
+        'X-Tenant': 'admin',
+        accept: 'application/json',
+      });
+    });
+
+    it('history_ofARequestThatInherits_leavesOutTheInheritedToken', async () => {
+      const collection: ApiFolder = workspace.addCollection('Shop');
+      workspace.setFolderAuth(collection.id, { kind: 'bearer', token: 'live-token' });
+      const saved: ApiRequest = workspace.addRequest(collection.id, { url: 'https://shop.test' });
+
+      await workspace.send(saved.id);
+
+      expect(http.sent[0].headers['Authorization']).toBe('Bearer live-token');
+      expect(JSON.stringify(workspace.history()[0])).not.toContain('live-token');
+      expect(workspace.history()[0].sent?.auth).toEqual({ kind: 'inherit' });
+    });
+
+    it('send_asksItsPromptsOnce_andUsesTheAnswers_withoutKeepingThem', async () => {
+      const prompts: ApiVariablePrompts = TestBed.inject(ApiVariablePrompts);
+      const ask: MockInstance<ApiVariablePrompts['ask']> = vi
+        .spyOn(prompts, 'ask')
+        .mockResolvedValue(new Map<string, string>([['One-time code', '424242']]));
+      const saved: ApiRequest = request({
+        url: 'https://shop.test/{{?One-time code}}',
+        headers: [newField('X-Code', '{{ ?One-time code }}')],
+      });
+
+      await workspace.send(saved.id);
+
+      expect(ask).toHaveBeenCalledWith(['One-time code']);
+      expect(http.sent[0].url).toBe('https://shop.test/424242');
+      expect(http.sent[0].headers['X-Code']).toBe('424242');
+      expect(JSON.stringify(workspace.toDocument())).not.toContain('424242');
+    });
+
+    it('send_whenItsPromptsAreCancelled_sendsNothing', async () => {
+      vi.spyOn(TestBed.inject(ApiVariablePrompts), 'ask').mockResolvedValue(null);
+      const saved: ApiRequest = request({ url: 'https://shop.test/{{?Code}}' });
+
+      const outcome: HttpOutcome | null = await workspace.send(saved.id);
+
+      expect(http.sent).toEqual([]);
+      expect(outcome).toMatchObject({ kind: 'failure', cancelled: true });
+      expect(workspace.inFlight().has(saved.id)).toBe(false);
+    });
+
+    it('send_cancelledWhileItsQuestionsAreOpen_neverGoesOut', async () => {
+      let answer: (answers: ReadonlyMap<string, string>) => void = (): void => undefined;
+      vi.spyOn(TestBed.inject(ApiVariablePrompts), 'ask').mockReturnValue(
+        new Promise<ReadonlyMap<string, string>>(
+          (resolve: (answers: ReadonlyMap<string, string>) => void): void => {
+            answer = resolve;
+          },
+        ),
+      );
+      const saved: ApiRequest = request({ url: 'https://shop.test/{{?Code}}' });
+
+      const pending: Promise<HttpOutcome | null> = workspace.send(saved.id);
+      expect(workspace.inFlight().has(saved.id)).toBe(true);
+      workspace.cancel(saved.id);
+      answer(new Map<string, string>([['Code', '1']]));
+
+      expect(await pending).toMatchObject({ kind: 'failure', cancelled: true });
+      expect(http.sent).toEqual([]);
+    });
+
+    it('send_readsTheDotenvValuesOnlyThen_andTheyNeverShow', async () => {
+      http.dotenvEntries = { API_KEY: 's3cret' };
+      workspace.load(emptyDocument(), '/work/shop.api.json');
+      await workspace.refreshDotenv();
+      const saved: ApiRequest = request({
+        url: 'https://shop.test',
+        headers: [newField('X-Key', '{{process.env.API_KEY}}')],
+      });
+
+      expect(workspace.dotenvNames()).toEqual(['API_KEY']);
+      expect(http.dotenvReads).not.toContain(true);
+      expect(workspace.preview('{{process.env.API_KEY}}', saved)).toBe('••••••');
+      expect(workspace.undefinedVariables(saved)).toEqual([]);
+
+      await workspace.send(saved.id);
+
+      expect(http.dotenvReads).toContain(true);
+      expect(http.sent[0].headers['X-Key']).toBe('s3cret');
+    });
+
+    it('send_withoutADotenvReference_neverReadsItsValues', async () => {
+      http.dotenvEntries = { API_KEY: 's3cret' };
+      workspace.load(emptyDocument(), '/work/shop.api.json');
+
+      await workspace.send(request({ url: 'https://shop.test' }).id);
+
+      expect(http.dotenvReads).not.toContain(true);
+    });
+
+    it('undefinedVariables_namesWhatHasNoValue_butNotPromptsOrDynamicVariables', () => {
+      const saved: ApiRequest = request({
+        url: '{{host}}/{{$guid}}/{{?Name}}/{{$nope}}',
+        auth: { kind: 'bearer', token: '{{token}}' },
+      });
+
+      expect(workspace.undefinedVariables(saved)).toEqual(['host', '$nope', 'token']);
+    });
+
+    it('runtimeAndGlobalVariables_areNeverWrittenToTheDocument', () => {
+      workspace.setRuntimeVariable('session', 'runtime-value');
+      workspace.setGlobalVariables([newField('shared', 'global-value')]);
+
+      const saved: string = JSON.stringify(workspace.toDocument());
+
+      expect(saved).not.toContain('runtime-value');
+      expect(saved).not.toContain('global-value');
+      expect(workspace.substitute('{{session}} {{shared}}')).toBe('runtime-value global-value');
+    });
+
+    it('globalVariables_areSeenByAnotherWorkspace', () => {
+      workspace.setGlobalVariables([newField('shared', 'yes')]);
+
+      const other: ApiWorkspace = TestBed.runInInjectionContext(
+        (): ApiWorkspace => new ApiWorkspace(),
+      );
+
+      expect(other.substitute('{{shared}}')).toBe('yes');
+    });
+
+    it('defineVariable_setsOrChangesTheVariableInTheScopeNamed', () => {
+      const saved: ApiRequest = scoped([]);
+      const path: readonly ApiFolder[] = workspace.folderPath(saved.parentId);
+      const environment: string = workspace.activeEnvironmentId()!;
+
+      workspace.defineVariable('collection', path[0].id, { name: 'c', value: '1' });
+      workspace.defineVariable('folder', path[2].id, { name: 'f', value: '2' });
+      workspace.defineVariable('request', saved.id, { name: 'r', value: '3' });
+      workspace.defineVariable('environment', environment, { name: 'e', value: '4' });
+      workspace.defineVariable('global', null, { name: 'g', value: '5' });
+      workspace.defineVariable('runtime', null, { name: 'x', value: '6' });
+      workspace.defineVariable('environment', environment, { name: 'e', value: '7' });
+
+      expect(
+        workspace.substitute('{{c}}{{f}}{{r}}{{e}}{{g}}{{x}}', workspace.request(saved.id)),
+      ).toBe('123756');
+      expect(workspace.defineVariable('request', 'gone', { name: 'r', value: '1' })).toBe(false);
+    });
+
+    it('setFolderVariables_withNone_removesTheListFromTheFile', () => {
+      const collection: ApiFolder = workspace.addCollection('Shop');
+      workspace.setFolderVariables(collection.id, [newField('a', '1')]);
+
+      workspace.setFolderVariables(collection.id, []);
+
+      expect(workspace.folders().find((f: ApiFolder) => f.id === collection.id)).not.toHaveProperty(
+        'variables',
+      );
+    });
+
+    it('variableNames_offersEveryScopesNames_theDynamicVariables_andTheDotenvNames', async () => {
+      http.dotenvEntries = { API_KEY: 'x' };
+      workspace.load(emptyDocument(), '/work/shop.api.json');
+      await workspace.refreshDotenv();
+      const saved: ApiRequest = scoped(['collection']);
+
+      const names: readonly string[] = workspace
+        .variableNames(saved)
+        .map((variable: { readonly name: string }): string => variable.name);
+
+      expect(names).toContain('v');
+      expect(names).toContain('$guid');
+      expect(names).toContain('process.env.API_KEY');
     });
   });
 });

@@ -43,9 +43,19 @@ interface ListResult {
   readonly collections: readonly unknown[];
 
   /**
-   * Gets the environments and their variables, with the active one marked.
+   * Gets the environments and the names of their variables, with the active one marked.
    */
   readonly environments: readonly unknown[];
+
+  /**
+   * Gets the names of the global variables, which every API document sees.
+   */
+  readonly globals: readonly string[];
+
+  /**
+   * Gets the names of the runtime variables set this session.
+   */
+  readonly runtime: readonly string[];
 }
 
 /**
@@ -76,6 +86,11 @@ interface WriteResult {
    * Gets the name of the environment a variable was set in.
    */
   readonly environment?: string;
+
+  /**
+   * Gets the scope a variable was set in.
+   */
+  readonly scope?: string;
 }
 
 /**
@@ -200,8 +215,13 @@ export class ApiAgentCapabilities {
   }
 
   /**
-   * Lists the collections — each with its folders, as deep as they go, and its requests — and the
-   * environments.
+   * Lists the collections — each with its folders, as deep as they go, and its requests — the
+   * environments, and the global and runtime variables.
+   *
+   * Variables are listed by name and scope, never by value (#1667): any of them may hold a token, and
+   * a value handed to the agent is a value in the conversation, in its logs and with its provider.
+   * The agent references a variable as `{{name}}` and the send substitutes it; it never needs to see
+   * what it is. Nor does it learn of the `.env` file at all.
    * @returns Returns the {@link ListResult}.
    */
   private list(): ListResult {
@@ -216,14 +236,23 @@ export class ApiAgentCapabilities {
         id: environment.id,
         name: environment.name,
         active: environment.id === activeId,
-        variables: environment.variables
-          .filter((variable: HttpField): boolean => variable.enabled)
-          .map((variable: HttpField): unknown => ({
-            name: variable.name,
-            value: variable.value,
-          })),
+        ...(environment.baseId === undefined ? {} : { buildsOn: environment.baseId }),
+        variables: this.names(environment.variables),
       })),
+      globals: this.names(this.workspace.globalVariables()),
+      runtime: [...this.workspace.runtimeVariables().keys()],
     };
+  }
+
+  /**
+   * Names the variables in use in a list, for the agent: names only, never values.
+   * @param fields The rows.
+   * @returns Returns the names of the enabled, named rows.
+   */
+  private names(fields: readonly HttpField[] | undefined): readonly string[] {
+    return (fields ?? [])
+      .filter((field: HttpField): boolean => field.enabled && field.name.trim() !== '')
+      .map((field: HttpField): string => field.name);
   }
 
   /**
@@ -240,6 +269,9 @@ export class ApiAgentCapabilities {
     return {
       id: folder.id,
       name: folder.name,
+      variables: this.names(folder.variables),
+      headers: this.names(folder.headers),
+      auth: folder.auth?.kind ?? 'inherit',
       folders: this.workspace
         .foldersIn(folder.id)
         .filter((child: ApiFolder): boolean => !seen.has(child.id))
@@ -250,6 +282,8 @@ export class ApiAgentCapabilities {
         method: request.method,
         url: request.url,
         description: request.description,
+        auth: request.auth.kind,
+        variables: this.names(request.variables),
       })),
     };
   }
@@ -356,7 +390,9 @@ export class ApiAgentCapabilities {
   }
 
   /**
-   * Sets a variable in the active environment, creating an environment when none is active.
+   * Sets a variable: in the active environment (creating one when none is active), or — when the
+   * agent says `runtime` — for this session only, winning over every other scope and never saved,
+   * which is where a token the agent obtained belongs.
    * @param input The tool's arguments.
    * @returns Returns the {@link WriteResult}.
    */
@@ -367,6 +403,12 @@ export class ApiAgentCapabilities {
       return { ok: false, error: 'A variable needs a name.' };
     }
     const value: string = this.text(args['value']);
+    if (args['scope'] === 'runtime') {
+      this.workspace.setRuntimeVariable(name, value);
+      this.log.info('api-explorer.agent', 'Agent set a runtime variable', { name });
+      return { ok: true, scope: 'runtime' };
+    }
+
     const active: ApiEnvironment =
       this.workspace.activeEnvironment() ?? this.workspace.addEnvironment('Default');
     const existing: readonly HttpField[] = active.variables;
@@ -378,7 +420,7 @@ export class ApiAgentCapabilities {
       : [...existing, newField(name, value)];
     this.workspace.setVariables(active.id, variables);
     this.log.info('api-explorer.agent', 'Agent set an environment variable', { name });
-    return { ok: true, environment: active.name };
+    return { ok: true, environment: active.name, scope: 'environment' };
   }
 
   /**

@@ -3,6 +3,7 @@ import { ApiEnvironment, ApiFolder, HttpField, HttpOutcome } from '@shared/api/a
 import { ApiHttp } from '../api-http/api-http';
 import { ApiWorkspace } from '../api-workspace/api-workspace';
 import { ApiPrompts } from './api-prompts';
+import type { ApiDotenv } from '@shared/api/api-dotenv';
 
 /**
  * A stand-in engine, so nothing here reaches a socket.
@@ -21,6 +22,13 @@ class FakeHttp {
    */
   public cancel(): void {
     // Intentionally empty.
+  }
+  /**
+   * Finds no .env file: there is none beside a test's document.
+   * @returns Returns that there is none.
+   */
+  public dotenv(): Promise<ApiDotenv> {
+    return Promise.resolve({ found: false, entries: {} });
   }
 }
 

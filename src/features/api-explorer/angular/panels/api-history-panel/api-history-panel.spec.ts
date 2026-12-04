@@ -12,6 +12,7 @@ import { ApiHttp } from '../../api-http/api-http';
 import { ApiRequestOpener } from '../../api-request-opener/api-request-opener';
 import { ApiWorkspace } from '../../api-workspace/api-workspace';
 import { ApiHistoryPanel } from './api-history-panel';
+import type { ApiDotenv } from '@shared/api/api-dotenv';
 
 /**
  * A stand-in engine that answers every send with an empty 200, so no test reaches a socket.
@@ -42,6 +43,13 @@ class FakeHttp {
    */
   public cancel(): void {
     // Intentionally empty.
+  }
+  /**
+   * Finds no .env file: there is none beside a test's document.
+   * @returns Returns that there is none.
+   */
+  public dotenv(): Promise<ApiDotenv> {
+    return Promise.resolve({ found: false, entries: {} });
   }
 
   /**

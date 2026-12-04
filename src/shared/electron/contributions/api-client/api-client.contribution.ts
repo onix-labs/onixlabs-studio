@@ -1,4 +1,4 @@
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile, rm, writeFile, type FileHandle } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { IpcMainEvent, IpcMainInvokeEvent } from 'electron';
 import {
@@ -9,10 +9,12 @@ import {
 import {
   HttpFailure,
   HttpOutcome,
+  isApiDocumentName,
   MAX_REDIRECT_LIMIT,
   MIN_REDIRECT_LIMIT,
   ResolvedHttpRequest,
 } from '@shared/api/api-client-types';
+import { ApiDotenv, DOTENV_FILE_NAME, MAX_DOTENV_BYTES, parseDotenv } from '@shared/api/api-dotenv';
 import { isProxyCredentialKey } from '@shared/api/api-proxy';
 import { isAbsoluteFilePath } from '@shared/api/api-tls';
 import { ContributionContext, MainContribution } from '../main-contribution';
@@ -60,6 +62,49 @@ const MAX_STATUS_PATHS: number = 200;
  */
 function isSecretPath(value: unknown): value is string {
   return typeof value === 'string' && value.length <= MAX_PATH_LENGTH && isAbsoluteFilePath(value);
+}
+
+/**
+ * What is reported of a document with no `.env` file beside it, or one that can't be read.
+ */
+const NO_DOTENV: ApiDotenv = { found: false, entries: {} };
+
+/**
+ * Reads the `.env` file beside an API document. Only a file of that name in the document's own
+ * folder, only an ordinary file, and only up to {@link MAX_DOTENV_BYTES}: the path comes from the
+ * renderer, so it decides which document, never which file.
+ * @param documentPath The API document's absolute path.
+ * @param withValues Whether the values are wanted, or the names alone.
+ * @returns Returns a promise resolving what the file holds, or that there is none.
+ */
+export async function readDotenv(documentPath: string, withValues: boolean): Promise<ApiDotenv> {
+  let handle: FileHandle | undefined;
+  try {
+    handle = await open(join(dirname(documentPath), DOTENV_FILE_NAME), 'r');
+    const stats: { isFile(): boolean; size: number } = await handle.stat();
+    if (!stats.isFile() || stats.size > MAX_DOTENV_BYTES) {
+      return NO_DOTENV;
+    }
+    const buffer: Buffer = Buffer.alloc(stats.size);
+    const { bytesRead } = await handle.read(buffer, 0, stats.size, 0);
+    const entries: ReadonlyMap<string, string> = parseDotenv(
+      buffer.subarray(0, bytesRead).toString('utf8'),
+    );
+    return {
+      found: true,
+      entries: Object.fromEntries(
+        [...entries].map(([name, value]: [string, string]): [string, string] => [
+          name,
+          withValues ? value : '',
+        ]),
+      ),
+    };
+  } catch {
+    // No file, or one that can't be opened: either way there is nothing to substitute from.
+    return NO_DOTENV;
+  } finally {
+    await handle?.close();
+  }
 }
 
 /**
@@ -300,6 +345,24 @@ export class ApiClientContribution implements MainContribution {
         }
         await this.proxyPasswords.forget(key);
         context.log.info('Forgot a proxy password', { proxy: key });
+      },
+    );
+
+    context.handle(
+      ApiClientChannel.Dotenv,
+      async (_event: IpcMainInvokeEvent, ...args: unknown[]): Promise<ApiDotenv> => {
+        const [path, withValues]: unknown[] = args;
+        if (!isSecretPath(path) || !isApiDocumentName(path)) {
+          throw new Error('Not an API document');
+        }
+        const dotenv: ApiDotenv = await readDotenv(path, withValues === true);
+        // Where it was looked for and how many names it has; never a value.
+        context.log.info('Read a .env file', {
+          path,
+          found: dotenv.found,
+          names: Object.keys(dotenv.entries).length,
+        });
+        return dotenv;
       },
     );
 

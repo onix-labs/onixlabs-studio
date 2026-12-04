@@ -973,7 +973,7 @@ export async function createApiTools(context: AgentRunContext): Promise<ToolSet>
   const readTools: ToolSet = {
     [LIST_API_REQUESTS]: tool({
       description:
-        "List the API Explorer's collections, the folders inside them, saved requests and environments.",
+        "List the API Explorer's collections, the folders inside them, saved requests and environments, with variable names (never values).",
       inputSchema: z.object({}),
       execute: (): Promise<string> => listApiRequests(context),
     }),
@@ -1045,13 +1045,22 @@ export async function createApiTools(context: AgentRunContext): Promise<ToolSet>
     }),
     [SET_API_VARIABLE]: tool({
       description:
-        "Set a variable in the API Explorer's active environment, so requests can reference it as {{name}}.",
+        "Set a variable in the API Explorer's active environment, or for this session only, so requests can reference it as {{name}}.",
       inputSchema: z.object({
         name: z.string().min(1).describe('The variable name.'),
         value: z.string().describe('The variable value.'),
+        scope: z
+          .enum(['environment', 'runtime'])
+          .optional()
+          .describe(
+            'Where it is set: the active environment (saved with the document; the default) or runtime (this session only, never saved; for a token you obtained).',
+          ),
       }),
-      execute: (args: { name: string; value: string }): Promise<string> =>
-        setApiVariable(context, args.name, args.value),
+      execute: (args: {
+        name: string;
+        value: string;
+        scope?: 'environment' | 'runtime';
+      }): Promise<string> => setApiVariable(context, args.name, args.value, args.scope),
     }),
   };
 }

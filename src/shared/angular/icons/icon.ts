@@ -1878,6 +1878,12 @@ export class Icon {
   public static readonly API_ENVIRONMENT: Icon = new Icon('ph-duotone ph-stack');
 
   /**
+   * Gets the icon of an API variable: Set as Variable, and a collection's or folder's variables,
+   * headers and auth.
+   */
+  public static readonly API_VARIABLE: Icon = new Icon('ph-duotone ph-brackets-curly');
+
+  /**
    * Gets the icon of the API send history.
    */
   public static readonly API_HISTORY: Icon = new Icon('ph-duotone ph-clock-counter-clockwise');

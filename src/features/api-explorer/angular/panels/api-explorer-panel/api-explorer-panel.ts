@@ -35,6 +35,7 @@ import { ApiAddedFolder, ApiWorkspace } from '../../api-workspace/api-workspace'
 import { ApiTreeState } from '../../api-tree-state/api-tree-state';
 import { Notifications } from '@shared/angular/services/notifications/notifications';
 import { ApiTls } from '../../api-tls/api-tls';
+import { ApiScopeEditor } from '../../api-scope-editor/api-scope-editor';
 import { DELETE_CHORD, RENAME_CHORD } from '@shared/angular/services/keybindings/row-chords';
 
 /**
@@ -55,6 +56,7 @@ const ACTION_ACTIVATE: string = 'activate';
 const ACTION_EDIT_VARIABLES: string = 'edit-variables';
 const ACTION_TLS: string = 'tls';
 const ACTION_PROXY: string = 'proxy';
+const ACTION_SCOPE: string = 'scope';
 
 /**
  * A row awaiting a rename or a delete, remembered while its dialog is open.
@@ -260,6 +262,12 @@ export class ApiExplorerPanel {
    * Holds the TLS dialogs, so a collection's menu can raise its own.
    */
   private readonly tls: ApiTls = inject(ApiTls);
+
+  /**
+   * Holds the variable dialogs, so a collection's or folder's menu can open its variables, headers
+   * and auth.
+   */
+  private readonly scopes: ApiScopeEditor = inject(ApiScopeEditor);
 
   /**
    * Holds the icon tokens used by the template.
@@ -578,6 +586,7 @@ export class ApiExplorerPanel {
         return [
           ...this.addItems(),
           { id: ACTION_RENAME, label: 'Rename', icon: Icon.PENCIL, chord: RENAME_CHORD },
+          this.scopeItem(),
           {
             id: ACTION_TLS,
             label: $localize`:Context menu command that opens a collection's client certificates and authorities:TLS Settings…`,
@@ -595,6 +604,7 @@ export class ApiExplorerPanel {
         return [
           ...this.addItems(),
           { id: ACTION_RENAME, label: 'Rename', icon: Icon.PENCIL, chord: RENAME_CHORD },
+          this.scopeItem(),
           { id: 'api-menu.sep', label: '', separator: true },
           this.deleteItem(),
         ];
@@ -616,6 +626,18 @@ export class ApiExplorerPanel {
         return [];
     }
   };
+
+  /**
+   * Builds the command that opens a collection's or folder's variables, headers and auth.
+   * @returns Returns the command.
+   */
+  private scopeItem(): MenuItem {
+    return {
+      id: ACTION_SCOPE,
+      label: $localize`:Context menu command that opens a collection's or folder's variables, headers and auth:Variables, Headers and Auth…`,
+      icon: Icon.API_VARIABLE,
+    };
+  }
 
   /**
    * Builds the commands that add inside a collection or folder.
@@ -670,6 +692,10 @@ export class ApiExplorerPanel {
       case ACTION_PROXY:
         this.tls.editProxy(selection.row.id);
         return;
+      case ACTION_SCOPE:
+        this.scopes.editFolder(selection.row.id);
+        return;
+
       case ACTION_RENAME:
         this.renameName.set(data.label);
         this.renameTarget.set(target);

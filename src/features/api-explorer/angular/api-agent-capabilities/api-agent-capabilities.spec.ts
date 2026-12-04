@@ -18,8 +18,9 @@ import {
 } from '@shared/api/api-client-types';
 import { ApiHttp } from '../api-http/api-http';
 import { ApiRequestOpener } from '../api-request-opener/api-request-opener';
-import { ApiWorkspace } from '../api-workspace/api-workspace';
+import { ApiWorkspace, newField } from '../api-workspace/api-workspace';
 import { ApiAgentCapabilities } from './api-agent-capabilities';
+import type { ApiDotenv } from '@shared/api/api-dotenv';
 
 /**
  * A stand-in runtime capturing the capabilities registered against it.
@@ -85,6 +86,13 @@ class FakeHttp {
    */
   public cancel(): void {
     // Nothing to cancel in the fake.
+  }
+  /**
+   * Finds no .env file: there is none beside a test's document.
+   * @returns Returns that there is none.
+   */
+  public dotenv(): Promise<ApiDotenv> {
+    return Promise.resolve({ found: false, entries: {} });
   }
 }
 
@@ -346,6 +354,45 @@ describe('ApiAgentCapabilities', () => {
 
     expect(result['ok']).toBe(true);
     expect(workspace.substitute('{{token}}')).toBe('secret');
+  });
+
+  it('setVariable_inTheRuntimeScope_winsForThisSession_butIsNeverSaved (#1667)', async () => {
+    const result: Record<string, unknown> = await invoke(SET_API_VARIABLE, {
+      name: 'token',
+      value: 'session-token',
+      scope: 'runtime',
+    });
+
+    expect(result).toEqual({ ok: true, scope: 'runtime' });
+    expect(workspace.substitute('{{token}}')).toBe('session-token');
+    expect(JSON.stringify(workspace.toDocument())).not.toContain('session-token');
+  });
+
+  it('list_namesVariablesAndTheirScopes_butNeverAValue (#1667)', async () => {
+    const collection: ApiFolder = workspace.addCollection('Shop');
+    workspace.setFolderVariables(collection.id, [newField('collectionSecret', 'value-1')]);
+    workspace.setFolderHeaders(collection.id, [newField('X-Key', 'value-2')]);
+    workspace.setFolderAuth(collection.id, { kind: 'bearer', token: 'value-3' });
+    workspace.addRequest(collection.id, { variables: [newField('requestSecret', 'value-4')] });
+    workspace.addEnvironment('Prod', [newField('envSecret', 'value-5')]);
+    workspace.setGlobalVariables([newField('globalSecret', 'value-6')]);
+    workspace.setRuntimeVariable('runtimeSecret', 'value-7');
+
+    const result: Record<string, unknown> = await invoke(LIST_API_REQUESTS);
+    const listed: string = JSON.stringify(result);
+
+    expect(listed).not.toMatch(/value-\d/);
+    for (const name of [
+      'collectionSecret',
+      'X-Key',
+      'requestSecret',
+      'envSecret',
+      'globalSecret',
+      'runtimeSecret',
+    ]) {
+      expect(listed).toContain(name);
+    }
+    expect(listed).toContain('"auth":"bearer"');
   });
 
   it('setVariable_whenTheNameAlreadyExists_replacesItRatherThanDuplicatingIt', async () => {

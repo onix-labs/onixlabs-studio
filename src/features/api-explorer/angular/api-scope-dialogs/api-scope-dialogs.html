@@ -1,0 +1,212 @@
+<!-- A collection's or folder's variables, the headers it sends with every request beneath it, and the
+     auth those requests inherit. Edited in place, as a request is. -->
+<app-modal
+  [open]="folder() !== null"
+  [width]="44"
+  [frameless]="true"
+  [ariaLabel]="text['folderLabel']"
+  (dismiss)="editor.closeFolder()"
+>
+  <ng-template appModalContent>
+    <div class="api-scope" data-testid="folder-scope">
+      <h2
+        class="api-explorer__dialog-title"
+        i18n="Title of a collection's or folder's variables, headers and auth dialog, naming it"
+      >
+        Variables, Headers and Auth for {{ folderName() }}
+      </h2>
+      @if (folder()?.parentId === null) {
+        <p class="api-explorer__dialog-message" i18n="Explains a collection's variables dialog">
+          Every request in the collection sees these. An environment's variables win over the
+          collection's, and a folder's or request's win over both.
+        </p>
+      } @else {
+        <p class="api-explorer__dialog-message" i18n="Explains a folder's variables dialog">
+          Every request in the folder sees these. They win over the environment's and the
+          collection's, and a request's own win over them.
+        </p>
+      }
+
+      <app-tab-list
+        [ariaLabel]="text['folderLabel']"
+        [tabs]="sectionTabs"
+        [value]="section()"
+        (valueChange)="section.set($any($event))"
+      />
+
+      <div class="api-scope__section">
+        @switch (section()) {
+          @case ('variables') {
+            <app-property-grid
+              [rows]="folder()?.variables ?? []"
+              [nameHeader]="text['variable']"
+              [valueHeader]="text['value']"
+              [namePlaceholder]="text['variable']"
+              [valueCompleter]="completer"
+              [ariaLabel]="text['variables']"
+              (rowChange)="editFolderList('variables', $event)"
+              (add)="addFolderRow('variables', $event)"
+              (remove)="removeFolderRow('variables', $event)"
+            />
+          }
+          @case ('headers') {
+            <app-property-grid
+              [rows]="folder()?.headers ?? []"
+              [nameHeader]="text['header']"
+              [valueHeader]="text['value']"
+              [valueCompleter]="completer"
+              [ariaLabel]="text['headers']"
+              (rowChange)="editFolderList('headers', $event)"
+              (add)="addFolderRow('headers', $event)"
+              (remove)="removeFolderRow('headers', $event)"
+            />
+            <p class="api-scope__note" i18n="Explains a folder's headers">
+              Sent with every request beneath it. A request's own header of the same name wins.
+            </p>
+          }
+          @case ('auth') {
+            <app-api-auth-editor
+              [auth]="folderAuth()"
+              [inheritLabel]="inheritLabel()"
+              [inheritedFrom]="inherited().from"
+              [inheritedKind]="inherited().kind"
+              [completer]="completer"
+              (kindChange)="setFolderAuthKind($event)"
+              (fieldsChange)="updateFolderAuth($event)"
+            />
+            <p class="api-scope__note" i18n="Explains a folder's auth">
+              Requests beneath it whose auth is Inherit from Parent are sent with this, so a token
+              is set once here.
+            </p>
+          }
+        }
+      </div>
+
+      <app-button-row class="api-explorer__dialog-actions">
+        <app-button
+          variant="solid"
+          data-testid="folder-scope-done"
+          [label]="text['done']"
+          (click)="editor.closeFolder()"
+        />
+      </app-button-row>
+    </div>
+  </ng-template>
+</app-modal>
+
+<!-- The global variables: kept in Studio rather than in a file, and seen by every API document. -->
+<app-modal
+  [open]="editor.globals()"
+  [width]="40"
+  [frameless]="true"
+  [ariaLabel]="text['globalsLabel']"
+  (dismiss)="editor.closeGlobals()"
+>
+  <ng-template appModalContent>
+    <div class="api-scope" data-testid="global-variables">
+      <h2 class="api-explorer__dialog-title" i18n="Title of the global variables dialog">
+        Global Variables
+      </h2>
+      <p class="api-explorer__dialog-message" i18n="Explains the global variables dialog">
+        Every API document sees these, and every other scope wins over them. Studio keeps them on
+        this computer, never in a file.
+      </p>
+      <app-property-grid
+        [rows]="workspace.globalVariables()"
+        [nameHeader]="text['variable']"
+        [valueHeader]="text['value']"
+        [namePlaceholder]="text['variable']"
+        [ariaLabel]="text['globalsLabel']"
+        (rowChange)="editGlobal($event)"
+        (add)="addGlobal($event)"
+        (remove)="removeGlobal($event)"
+      />
+      <app-button-row class="api-explorer__dialog-actions">
+        <app-button variant="solid" [label]="text['done']" (click)="editor.closeGlobals()" />
+      </app-button-row>
+    </div>
+  </ng-template>
+</app-modal>
+
+<!-- Set as Variable: the chosen text becomes a variable's value, and a reference takes its place. -->
+<app-modal
+  [open]="editor.setAs() !== null"
+  [width]="28"
+  [frameless]="true"
+  [ariaLabel]="text['setAsLabel']"
+  (dismiss)="editor.endSetAs()"
+>
+  <ng-template appModalContent>
+    <div data-testid="set-as-variable">
+      <h2 class="api-explorer__dialog-title" i18n="Title of the Set as Variable dialog">
+        Set as Variable
+      </h2>
+      <p class="api-explorer__dialog-message" i18n="Explains the Set as Variable dialog">
+        The text becomes the variable's value, and a reference to the variable takes its place.
+      </p>
+      <app-text-field
+        class="api-explorer__dialog-field"
+        variant="floating"
+        data-testid="set-as-name"
+        [label]="text['name']"
+        [value]="setAsName()"
+        (valueChange)="setAsName.set($event)"
+        (enter)="confirmSetAs()"
+        (escape)="editor.endSetAs()"
+      />
+      <app-dropdown
+        class="api-explorer__dialog-field"
+        [label]="text['scope']"
+        [fullWidth]="true"
+        [options]="setAsOptions()"
+        [value]="setAsScope()"
+        (valueChange)="setAsScope.set($event)"
+      />
+      <app-button-row class="api-explorer__dialog-actions">
+        <app-button
+          variant="solid"
+          [label]="text['set']"
+          [disabled]="!setAsValid()"
+          (click)="confirmSetAs()"
+        />
+        <app-button variant="none" [label]="text['cancel']" (click)="editor.endSetAs()" />
+      </app-button-row>
+    </div>
+  </ng-template>
+</app-modal>
+
+<!-- The questions a request's {{ '{{?Question}}' }} prompts ask when it is sent. The answers go to
+     that send and nowhere else. -->
+<app-modal
+  [open]="prompts.questions() !== null"
+  [width]="28"
+  [frameless]="true"
+  [ariaLabel]="text['promptLabel']"
+  (dismiss)="prompts.reply(null)"
+>
+  <ng-template appModalContent>
+    <div data-testid="variable-prompts">
+      <h2 class="api-explorer__dialog-title" i18n="Title of the dialog asking for prompt variables">
+        Values for This Request
+      </h2>
+      <p class="api-explorer__dialog-message" i18n="Explains the prompt variables dialog">
+        This request asks for these each time it is sent. They aren't saved anywhere.
+      </p>
+      @for (question of prompts.questions() ?? []; track question) {
+        <app-text-field
+          class="api-explorer__dialog-field"
+          variant="floating"
+          [label]="question"
+          [value]="answers().get(question) ?? ''"
+          (valueChange)="answer(question, $event)"
+          (enter)="sendAnswers()"
+          (escape)="prompts.reply(null)"
+        />
+      }
+      <app-button-row class="api-explorer__dialog-actions">
+        <app-button variant="solid" [label]="text['send']" (click)="sendAnswers()" />
+        <app-button variant="none" [label]="text['cancel']" (click)="prompts.reply(null)" />
+      </app-button-row>
+    </div>
+  </ng-template>
+</app-modal>
