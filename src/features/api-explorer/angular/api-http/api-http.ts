@@ -12,6 +12,7 @@ import {
 import { HttpFailure, HttpOutcome, ResolvedHttpRequest } from '@shared/api/api-client-types';
 import { ApiDotenv } from '@shared/api/api-dotenv';
 import type { ApiImportOutcome } from '@shared/api/api-import-types';
+import type { ApiScriptOutcome, ApiScriptRun } from '@shared/api/api-scripts';
 
 /**
  * The renderer client for the API Explorer's request engine: a thin, typed wrapper over the generic
@@ -77,6 +78,34 @@ export class ApiHttp {
   public cancel(id: string): void {
     this.log.debug('api-explorer.http', 'Cancelling request', { id });
     this.bridge?.send(ApiClientChannel.Cancel, id);
+  }
+
+  /**
+   * Runs a request's script, and checks its assertions, in the main process's sandbox.
+   * @param run The run.
+   * @returns Returns a promise resolving what the run came to; it never rejects. Outside Electron, or
+   * when the bridge fails, the outcome says the script couldn't run.
+   */
+  public async runScript(run: ApiScriptRun): Promise<ApiScriptOutcome> {
+    const unrun: (error: string) => ApiScriptOutcome = (error: string): ApiScriptOutcome => ({
+      tests: [],
+      assertions: [],
+      console: [],
+      consoleCut: false,
+      runtime: {},
+      edits: [],
+      error,
+    });
+    this.log.debug('api-explorer.http', 'Running a request script', { phase: run.phase });
+    try {
+      return (
+        (await this.bridge?.invoke<ApiScriptOutcome>(ApiClientChannel.RunScript, run)) ??
+        unrun('Scripts and tests run only in the desktop application.')
+      );
+    } catch (error: unknown) {
+      this.log.error('api-explorer.http', 'Could not run a request script', error);
+      return unrun(error instanceof Error ? error.message : String(error));
+    }
   }
 
   /**

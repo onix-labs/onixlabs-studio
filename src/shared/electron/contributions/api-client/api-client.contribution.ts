@@ -42,12 +42,14 @@ import {
 } from '@shared/api/api-client-types';
 import { ApiDotenv, DOTENV_FILE_NAME, MAX_DOTENV_BYTES, parseDotenv } from '@shared/api/api-dotenv';
 import { isProxyCredentialKey } from '@shared/api/api-proxy';
+import { ApiScriptOutcome, ApiScriptRun, sanitizeScriptRun } from '@shared/api/api-scripts';
 import { isAbsoluteFilePath } from '@shared/api/api-tls';
 import { ContributionContext, MainContribution } from '../main-contribution';
 import { isSessionDocument } from '../../session-documents';
 import { ApiPassphrases, SecretFile, SecretStorage } from './api-client-passphrases';
 import { systemLookup } from './api-client-proxy';
 import { PassphraseNeededError, readCertificateFile } from './api-client-tls';
+import { defaultScriptRunner, ScriptRunner } from './api-script-runner';
 import {
   ApiTransport,
   createApiTransport,
@@ -494,6 +496,11 @@ export class ApiClientContribution implements MainContribution {
   private readonly pickImport: ImportPicker;
 
   /**
+   * Holds what runs a request script: on a worker thread of its own, by default.
+   */
+  private readonly runScript: ScriptRunner;
+
+  /**
    * Holds the OAuth 2.0 tokens got this session, in memory only.
    */
   private readonly tokens: ApiOAuth2Tokens;
@@ -511,6 +518,7 @@ export class ApiClientContribution implements MainContribution {
    * @param passphrases Keeps the passphrases; by default in the system's secure storage.
    * @param proxyPasswords Keeps the proxy passwords; by default in the system's secure storage.
    * @param pickImport Asks the user for a file to import; by default the system's open dialog.
+   * @param runScript Runs a request script; by default on a worker thread in QuickJS.
    * @param auth Opens the browser for OAuth 2.0 and gives signatures their time and nonces; by
    * default the system browser, the clock and random bytes.
    */
@@ -519,12 +527,14 @@ export class ApiClientContribution implements MainContribution {
     passphrases?: ApiPassphrases,
     proxyPasswords?: ApiPassphrases,
     pickImport?: ImportPicker,
+    runScript?: ScriptRunner,
     auth: ApiAuthServices = {},
   ) {
     this.signingServices = auth;
     this.passphrases = passphrases ?? electronSecrets(PASSPHRASE_FILE);
     this.proxyPasswords = proxyPasswords ?? electronSecrets(PROXY_PASSWORD_FILE);
     this.pickImport = pickImport ?? dialogImportPicker;
+    this.runScript = runScript ?? defaultScriptRunner();
     this.transport =
       transport ??
       createApiTransport(
@@ -755,6 +765,28 @@ export class ApiClientContribution implements MainContribution {
             : outcome.kind === 'failed'
               ? { failed: outcome.code, detail: outcome.detail }
               : {}),
+        });
+        return outcome;
+      },
+    );
+
+    context.handle(
+      ApiClientChannel.RunScript,
+      async (_event: IpcMainInvokeEvent, ...args: unknown[]): Promise<ApiScriptOutcome> => {
+        const run: ApiScriptRun | undefined = sanitizeScriptRun(args[0]);
+        if (run === undefined) {
+          throw new Error('Not a script run');
+        }
+        const outcome: ApiScriptOutcome = await this.runScript(run);
+        // How it went, never what it saw or set: a script handles tokens.
+        context.log.info('Ran a request script', {
+          phase: run.phase,
+          tests: outcome.tests.length,
+          assertions: outcome.assertions.length,
+          failed: [...outcome.tests, ...outcome.assertions].filter(
+            (result: { readonly passed: boolean }): boolean => !result.passed,
+          ).length,
+          stopped: outcome.error !== undefined,
         });
         return outcome;
       },

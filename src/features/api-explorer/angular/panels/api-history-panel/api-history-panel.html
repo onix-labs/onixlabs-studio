@@ -46,6 +46,14 @@
             @if (protocol(entry); as protocol) {
               <span class="history__meta" data-testid="history-protocol">{{ protocol }}</span>
             }
+            @if (testsText(entry); as tests) {
+              <span
+                class="history__meta history__tests"
+                data-testid="history-tests"
+                [attr.data-passed]="testsPassed(entry)"
+                >{{ tests }}</span
+              >
+            }
             <span class="history__meta">{{ duration(entry) }} ms</span>
             <span class="history__meta">{{ entry.at | date: 'HH:mm:ss' }}</span>
           </div>

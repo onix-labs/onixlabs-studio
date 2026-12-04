@@ -12,6 +12,7 @@ import type {
   HttpOAuth2Auth,
   ResolvedSigning,
 } from './api-auth-types';
+import type { ApiAssertion, ApiTestReport } from './api-scripts';
 
 /**
  * The HTTP methods the API Explorer can send. Deliberately the common set rather than every method
@@ -476,6 +477,22 @@ export interface ApiRequest {
    * Allow HTTP/2 says.
    */
   readonly allowHttp2?: boolean;
+
+  /**
+   * Gets the checks made of the response after each send, or undefined for none.
+   */
+  readonly assertions?: readonly ApiAssertion[];
+
+  /**
+   * Gets the script run before the request is sent, which may change it, or undefined for none.
+   */
+  readonly preRequestScript?: string;
+
+  /**
+   * Gets the script run after the response arrives, whose `test(…)` calls are the request's tests, or
+   * undefined for none.
+   */
+  readonly postResponseScript?: string;
 }
 
 /**
@@ -956,6 +973,12 @@ export interface ApiHistoryEntry {
    * the session only.
    */
   readonly sent?: ApiSentRequest;
+
+  /**
+   * Gets how the send's assertions and tests came out, or undefined when it had none. Results only:
+   * no console output, and no value from the response once kept across launches.
+   */
+  readonly tests?: ApiTestReport;
 }
 
 /**

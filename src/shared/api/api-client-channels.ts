@@ -127,6 +127,14 @@ export enum ApiClientChannel {
    * Forgets the token kept for an OAuth 2.0 auth (invoke).
    */
   OAuth2Forget = 'api-client:oauth2-forget',
+
+  /**
+   * Runs a request's pre-request or post-response script, and checks its assertions (invoke). Takes
+   * an `ApiScriptRun` and resolves an `ApiScriptOutcome`. The script runs in a fresh QuickJS sandbox
+   * that reaches nothing of the main process's but the script API; it is stopped at a time and a
+   * memory limit.
+   */
+  RunScript = 'api-client:run-script',
 }
 
 /**
