@@ -12,10 +12,43 @@
   [placeholder]="shownPlaceholder()"
   [disabled]="disabled()"
   [attr.aria-label]="ariaLabel()"
+  [attr.aria-autocomplete]="completer() === null ? null : 'list'"
+  [attr.aria-expanded]="completer() === null ? null : completions() !== null"
+  [attr.aria-controls]="completions() === null ? null : listId"
+  [attr.aria-activedescendant]="activeOptionId()"
   (input)="onInput($event)"
   (keydown)="onKeydown($event)"
-  (blur)="blurred.emit()"
+  (blur)="onBlur()"
 />
+<!-- The suggestions, drawn in the viewport rather than in the field's box so a grid cell or a panel
+     that clips its overflow can't cut them off. A press on one is kept from taking focus, so the field
+     is still focused when the suggestion is taken. -->
+@if (completions(); as open) {
+  <ul
+    class="text-field__completions"
+    role="listbox"
+    [id]="listId"
+    [style.top.px]="open.top"
+    [style.left.px]="open.left"
+    [style.min-inline-size.px]="open.width"
+  >
+    @for (item of open.items; track item.label; let index = $index) {
+      <li
+        class="text-field__completion"
+        role="option"
+        [id]="listId + '-' + index"
+        [class.text-field__completion--active]="index === open.active"
+        [attr.aria-selected]="index === open.active"
+        (mousedown)="onCompletionPress($event, index)"
+      >
+        <span class="text-field__completion-label">{{ item.label }}</span>
+        @if (item.detail) {
+          <span class="text-field__completion-detail">{{ item.detail }}</span>
+        }
+      </li>
+    }
+  </ul>
+}
 @if (variant() === 'floating') {
   <label class="text-field__floating-label" [for]="controlId">{{ label() }}</label>
 }

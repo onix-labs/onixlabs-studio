@@ -12,7 +12,10 @@ import {
 } from '@angular/core';
 import { Button } from '@shared/angular/components/forms/button/button';
 import { Checkbox } from '@shared/angular/components/forms/checkbox/checkbox';
-import { TextField } from '@shared/angular/components/forms/text-field/text-field';
+import {
+  TextField,
+  TextFieldCompleter,
+} from '@shared/angular/components/forms/text-field/text-field';
 import { Icon } from '@shared/angular/icons/icon';
 
 /**
@@ -139,6 +142,13 @@ export class PropertyGrid {
    * do. Grids whose rows are always live (a plain settings list) turn the column off.
    */
   public readonly checkable: InputSignal<boolean> = input<boolean>(true);
+
+  /**
+   * Gets what offers suggestions in the value cells as the user types — the variables a request can
+   * reference, say — or null for none.
+   */
+  public readonly valueCompleter: InputSignal<TextFieldCompleter | null> =
+    input<TextFieldCompleter | null>(null);
 
   /**
    * Gets the label describing the grid to assistive technology.
