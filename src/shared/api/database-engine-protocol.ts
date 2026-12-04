@@ -22,11 +22,17 @@
 // facts), with the engine's raw plan beside it. Studio only asks an engine that declares `explain`, so
 // a 1.4 engine is still spoken to.
 
+// 1.6 (#1100) adds the `edit` capability and request: a result read from one table whose primary key
+// it holds says so (`ResultSet.editable`), and `edit` changes cells of its rows with parameterised
+// UPDATEs the engine writes in its own dialect, either only to preview them or to apply them in one
+// transaction. Studio only offers editing for an engine that declares `edit`, so an older engine's
+// results stay read-only.
+
 /**
  * The protocol version this build speaks. A plugin answering with a different major version is
  * refused; a newer minor is accepted, and its additions go unused.
  */
-export const DATABASE_ENGINE_PROTOCOL: string = '1.5';
+export const DATABASE_ENGINE_PROTOCOL: string = '1.6';
 
 /**
  * The capabilities an engine may declare. A closed list: Studio only offers what it knows how to
@@ -41,9 +47,18 @@ export const DATABASE_ENGINE_PROTOCOL: string = '1.5';
  *   commit or roll back (protocol 1.4).
  * - `explain` — the engine can say how it would run a statement, as a tree of plan steps, through the
  *   `explain` request (protocol 1.5, #1099).
+ * - `edit` — a result read from one table with a primary key can have its cells changed, through the
+ *   `edit` request (protocol 1.6, #1100).
  */
 export type DatabaseEngineCapability =
-  'cancel' | 'multipleDatabases' | 'script' | 'graph' | 'completion' | 'transactions' | 'explain';
+  | 'cancel'
+  | 'multipleDatabases'
+  | 'script'
+  | 'graph'
+  | 'completion'
+  | 'transactions'
+  | 'explain'
+  | 'edit';
 
 /**
  * The kinds of connection field an engine may ask for. A closed list, rendered by Studio's own form
@@ -468,6 +483,193 @@ export interface ResultSet {
    * Gets the line in the document the statement that produced this result started on, 1-based.
    */
   readonly line: number;
+
+  /**
+   * Gets where the result's rows can be changed, when every column traced to a table is traced to the
+   * same one and the result holds that table's whole primary key (protocol 1.6, for an engine that
+   * declares `edit`). Absent for a result that cannot be edited.
+   */
+  readonly editable?: ResultEditable;
+}
+
+/**
+ * A table, as an edit names it (protocol 1.6).
+ */
+export interface EditTable {
+  /**
+   * Gets the schema the table is in, when the engine has schemas (`public`, `main`, `dbo`).
+   */
+  readonly schema?: string;
+
+  /**
+   * Gets the table's name.
+   */
+  readonly name: string;
+}
+
+/**
+ * Where a result's rows can be changed (protocol 1.6): the table they were read from, which result
+ * column reads which of its columns, and which result columns hold its primary key.
+ */
+export interface ResultEditable {
+  /**
+   * Gets the table the rows were read from.
+   */
+  readonly table: EditTable;
+
+  /**
+   * Gets, for each result column in order, the table column it reads, or null for one that cannot be
+   * changed: an expression, another table's column, or a second copy of a column already listed.
+   */
+  readonly columns: readonly (string | null)[];
+
+  /**
+   * Gets the indexes of the result columns holding the table's primary key, in the key's own order.
+   */
+  readonly key: readonly number[];
+}
+
+/**
+ * A value an edit writes or matches (protocol 1.6): the scalar kinds of {@link DatabaseValue}. A
+ * binary, JSON, list, map or graph value is never edited.
+ */
+export type EditValue =
+  | null
+  | boolean
+  | number
+  | string
+  | { readonly type: 'bigint'; readonly value: string }
+  | { readonly type: 'temporal'; readonly value: string };
+
+/**
+ * One column of a row and its value, in an edit (protocol 1.6).
+ */
+export interface EditColumnValue {
+  /**
+   * Gets the table column's name, as {@link ResultEditable.columns} gave it.
+   */
+  readonly column: string;
+
+  /**
+   * Gets the value.
+   */
+  readonly value: EditValue;
+}
+
+/**
+ * One row's changes (protocol 1.6): which row, by its primary key as it was read, and the new values
+ * of the cells that change. It becomes one UPDATE, whose WHERE matches the key.
+ */
+export interface RowUpdate {
+  /**
+   * Gets the row's primary key as the query read it: every key column, in the key's order.
+   */
+  readonly key: readonly EditColumnValue[];
+
+  /**
+   * Gets the cells to change and their new values; never empty.
+   */
+  readonly values: readonly EditColumnValue[];
+}
+
+/**
+ * Asks an engine to change rows of a table (protocol 1.6), for an engine that declares `edit`: to say
+ * what it would run, or to run it.
+ */
+export interface EditRequest {
+  /**
+   * Gets the session.
+   */
+  readonly session: string;
+
+  /**
+   * Gets the database the table is in, for an engine that reaches several.
+   */
+  readonly database?: string;
+
+  /**
+   * Gets the table.
+   */
+  readonly table: EditTable;
+
+  /**
+   * Gets the rows' changes, one UPDATE each, in order.
+   */
+  readonly updates: readonly RowUpdate[];
+
+  /**
+   * Gets whether to run the statements, in one transaction, rather than only answer what they are.
+   */
+  readonly apply: boolean;
+}
+
+/**
+ * One parameter of an edit's statement, as the engine binds it (protocol 1.6).
+ */
+export interface EditParameter {
+  /**
+   * Gets the parameter's placeholder as the statement's text writes it (`$1`, `?1`, `@p1`).
+   */
+  readonly name: string;
+
+  /**
+   * Gets the value bound to it.
+   */
+  readonly value: EditValue;
+}
+
+/**
+ * One statement an edit runs (protocol 1.6): its text, with every value a placeholder, and the values
+ * bound to them. A value is never written into the text.
+ */
+export interface EditStatement {
+  /**
+   * Gets the statement's text.
+   */
+  readonly text: string;
+
+  /**
+   * Gets its parameters, in placeholder order.
+   */
+  readonly parameters: readonly EditParameter[];
+}
+
+/**
+ * What an edit came to (protocol 1.6). A database error is an answer, never a failed request. When
+ * applying fails — an error, or a statement that changed no row or more than one — the whole
+ * transaction is rolled back and nothing is changed.
+ */
+export interface EditOutcome {
+  /**
+   * Gets the statements, one per row update in the request's order: those it would run, or ran.
+   */
+  readonly statements: readonly EditStatement[];
+
+  /**
+   * Gets whether they were run and committed.
+   */
+  readonly applied: boolean;
+
+  /**
+   * Gets whether the edit could not be made, or was rolled back.
+   */
+  readonly failed: boolean;
+
+  /**
+   * Gets why, when it failed, fit to show.
+   */
+  readonly message?: string;
+
+  /**
+   * Gets the index of the row update that failed, when one did.
+   */
+  readonly failedUpdate?: number;
+
+  /**
+   * Gets how many rows that update's statement changed, when it ran but changed no row or more than
+   * one, which is what stopped the edit.
+   */
+  readonly affectedRows?: number;
 }
 
 /**
@@ -836,6 +1038,14 @@ export interface DatabaseEngineOperations {
    * failed request.
    */
   readonly explain: { readonly params: ExplainRequest; readonly result: ExplainOutcome };
+
+  /**
+   * Changes cells of a table's rows by their primary keys (protocol 1.6, #1100), for an engine that
+   * declares `edit`: answers the parameterised statements it would run, and when asked to apply them
+   * runs them in one transaction, rolling back unless each changed exactly one row. A database error
+   * is part of the outcome, never a failed request.
+   */
+  readonly edit: { readonly params: EditRequest; readonly result: EditOutcome };
 }
 
 /**
@@ -1052,4 +1262,107 @@ export type DatabaseEngineResponse<Op extends DatabaseEngineOp = DatabaseEngineO
 export function isCompatibleDatabaseEngineProtocol(version: string): boolean {
   const major: string | undefined = version.split('.')[0];
   return major !== undefined && major === DATABASE_ENGINE_PROTOCOL.split('.')[0];
+}
+
+/**
+ * Reads an edit request from what arrived over a process boundary, keeping only what the protocol
+ * allows: a session, an optional database, a named table, and row updates whose every key and value is
+ * a named column holding an {@link EditValue}. Both ends check, since an edit writes: main before it
+ * forwards a renderer's request, and an engine's host before it runs one.
+ * @param value What arrived.
+ * @returns Returns the request, or null when it is not one.
+ */
+export function parseEditRequest(value: unknown): EditRequest | null {
+  if (!isRecord(value) || typeof value['session'] !== 'string' || !isRecord(value['table'])) {
+    return null;
+  }
+  const table: Record<string, unknown> = value['table'];
+  const database: unknown = value['database'];
+  const updates: unknown = value['updates'];
+  if (
+    typeof table['name'] !== 'string' ||
+    table['name'] === '' ||
+    (table['schema'] !== undefined && typeof table['schema'] !== 'string') ||
+    (database !== undefined && typeof database !== 'string') ||
+    !Array.isArray(updates) ||
+    !updates.every(isRowUpdate)
+  ) {
+    return null;
+  }
+  return {
+    session: value['session'],
+    ...(typeof database === 'string' ? { database } : {}),
+    table: {
+      ...(typeof table['schema'] === 'string' ? { schema: table['schema'] } : {}),
+      name: table['name'],
+    },
+    updates,
+    apply: value['apply'] === true,
+  };
+}
+
+/**
+ * Determines whether a value is a plain record.
+ * @param value The value.
+ * @returns Returns true for a non-null object that is not an array.
+ */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Determines whether a value is a row update: a non-empty key and non-empty values, each a named
+ * column with an {@link EditValue}.
+ * @param value The value.
+ * @returns Returns true for a {@link RowUpdate}.
+ */
+function isRowUpdate(value: unknown): value is RowUpdate {
+  if (!isRecord(value)) {
+    return false;
+  }
+  const key: unknown = value['key'];
+  const values: unknown = value['values'];
+  return (
+    Array.isArray(key) &&
+    Array.isArray(values) &&
+    key.length > 0 &&
+    values.length > 0 &&
+    key.every(isEditColumnValue) &&
+    values.every(isEditColumnValue)
+  );
+}
+
+/**
+ * Determines whether a value is a column and its value.
+ * @param value The value.
+ * @returns Returns true for an {@link EditColumnValue}.
+ */
+function isEditColumnValue(value: unknown): value is EditColumnValue {
+  return (
+    isRecord(value) &&
+    typeof value['column'] === 'string' &&
+    value['column'] !== '' &&
+    isEditValue(value['value'])
+  );
+}
+
+/**
+ * Determines whether a value is one an edit may write or match: any {@link EditValue}, but no NaN or
+ * infinity, which no engine binds.
+ * @param value The value.
+ * @returns Returns true for an {@link EditValue}.
+ */
+export function isEditValue(value: unknown): value is EditValue {
+  if (value === null || typeof value === 'boolean' || typeof value === 'string') {
+    return true;
+  }
+  if (typeof value === 'number') {
+    return Number.isFinite(value);
+  }
+  return (
+    isRecord(value) &&
+    (value['type'] === 'bigint' || value['type'] === 'temporal') &&
+    typeof value['value'] === 'string' &&
+    Object.keys(value).length === 2
+  );
 }

@@ -9,6 +9,7 @@ import {
   ConnectOutcome,
   DatabaseEngineInfo,
   DatabaseNode,
+  EditOutcome,
   ExecuteOutcome,
   ExpandOutcome,
   isCompatibleDatabaseEngineProtocol,
@@ -164,6 +165,161 @@ describe('SQLite engine plugin contract', () => {
 
     expect(cancelled.cancelled).toBe(true);
     expect(after.resultSets[0].rows).toEqual([[3]]);
+  });
+
+  /**
+   * Runs a query and answers its outcome.
+   * @param session The session.
+   * @param text The query.
+   * @returns Returns a promise resolving the outcome.
+   */
+  async function run(session: string, text: string): Promise<ExecuteOutcome> {
+    return resultOf(
+      await client.call('execute', { id: `contract-${text}`, session, text, firstLine: 1 }),
+    );
+  }
+
+  it('saysWhereAResultReadFromOneKeyedTableCanBeEdited', TIMEOUT, async () => {
+    const session: string = await connect();
+
+    const outcome: ExecuteOutcome = await run(
+      session,
+      'select name, id, length(name) as size, name from customers;',
+    );
+
+    expect(outcome.resultSets[0].editable).toEqual({
+      table: { schema: 'main', name: 'customers' },
+      columns: ['name', 'id', null, null],
+      key: [1],
+    });
+  });
+
+  it('leavesAResultWithoutItsKey_orFromTwoTables_readOnly', TIMEOUT, async () => {
+    const session: string = await connect();
+
+    const keyless: ExecuteOutcome = await run(session, 'select name from customers;');
+    const joined: ExecuteOutcome = await run(
+      session,
+      'select a.id, b.name from customers a join customers b on b.id = a.id;',
+    );
+    const computed: ExecuteOutcome = await run(session, 'select 1 as id;');
+
+    expect(keyless.resultSets[0].editable).toBeUndefined();
+    expect(joined.resultSets[0].editable).toBeUndefined();
+    expect(computed.resultSets[0].editable).toBeUndefined();
+  });
+
+  it('previewsAnEdit_withoutRunningIt', TIMEOUT, async () => {
+    const session: string = await connect();
+
+    const outcome: EditOutcome = resultOf(
+      await client.call('edit', {
+        session,
+        table: { schema: 'main', name: 'customers' },
+        updates: [
+          { key: [{ column: 'id', value: 1 }], values: [{ column: 'name', value: 'Ada L.' }] },
+        ],
+        apply: false,
+      }),
+    );
+    const after: ExecuteOutcome = await run(session, 'select name from customers where id = 1;');
+
+    expect(outcome).toEqual({
+      statements: [
+        {
+          text: 'UPDATE "main"."customers" SET "name" = ?1 WHERE "id" = ?2',
+          parameters: [
+            { name: '?1', value: 'Ada L.' },
+            { name: '?2', value: 1 },
+          ],
+        },
+      ],
+      applied: false,
+      failed: false,
+    });
+    expect(after.resultSets[0].rows).toEqual([['Ada']]);
+  });
+
+  it('appliesAnEditInOneTransaction', TIMEOUT, async () => {
+    const session: string = await connect();
+
+    const outcome: EditOutcome = resultOf(
+      await client.call('edit', {
+        session,
+        table: { schema: 'main', name: 'customers' },
+        updates: [
+          { key: [{ column: 'id', value: 2 }], values: [{ column: 'name', value: 'Grace H.' }] },
+          { key: [{ column: 'id', value: 3 }], values: [{ column: 'name', value: 'Edsger D.' }] },
+        ],
+        apply: true,
+      }),
+    );
+    const after: ExecuteOutcome = await run(session, 'select name from customers order by id;');
+
+    expect(outcome.applied).toBe(true);
+    expect(after.resultSets[0].rows).toEqual([['Ada'], ['Grace H.'], ['Edsger D.']]);
+  });
+
+  it('rollsBackEveryUpdate_whenOneRowIsGone', TIMEOUT, async () => {
+    const session: string = await connect();
+
+    const outcome: EditOutcome = resultOf(
+      await client.call('edit', {
+        session,
+        table: { schema: 'main', name: 'customers' },
+        updates: [
+          { key: [{ column: 'id', value: 1 }], values: [{ column: 'name', value: 'Changed' }] },
+          { key: [{ column: 'id', value: 99 }], values: [{ column: 'name', value: 'Nobody' }] },
+        ],
+        apply: true,
+      }),
+    );
+    const after: ExecuteOutcome = await run(session, 'select name from customers where id = 1;');
+
+    expect(outcome).toEqual(
+      expect.objectContaining({ applied: false, failed: true, failedUpdate: 1, affectedRows: 0 }),
+    );
+    expect(after.resultSets[0].rows).toEqual([['Ada']]);
+  });
+
+  it('rollsBackOnADatabaseError_andSaysWhy', TIMEOUT, async () => {
+    const session: string = await connect();
+
+    const outcome: EditOutcome = resultOf(
+      await client.call('edit', {
+        session,
+        table: { schema: 'main', name: 'customers' },
+        updates: [
+          { key: [{ column: 'id', value: 1 }], values: [{ column: 'name', value: 'Changed' }] },
+          { key: [{ column: 'id', value: 2 }], values: [{ column: 'name', value: null }] },
+        ],
+        apply: true,
+      }),
+    );
+    const after: ExecuteOutcome = await run(session, 'select name from customers where id = 1;');
+
+    expect(outcome).toEqual(
+      expect.objectContaining({
+        applied: false,
+        failed: true,
+        failedUpdate: 1,
+        message: expect.stringContaining('NOT NULL') as unknown,
+      }),
+    );
+    expect(after.resultSets[0].rows).toEqual([['Ada']]);
+  });
+
+  it('refusesAnEditTheProtocolDoesNotAllow', TIMEOUT, async () => {
+    const session: string = await connect();
+
+    const outcome: DatabaseEngineOutcome<EditOutcome> = await client.call('edit', {
+      session,
+      table: { name: 'customers' },
+      updates: [{ key: [], values: [{ column: 'name', value: 'x' }] }],
+      apply: true,
+    });
+
+    expect(outcome.ok).toBe(false);
   });
 });
 

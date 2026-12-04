@@ -7,6 +7,10 @@ import {
   DatabaseNode,
   DatabaseNodeAction,
   DatabaseValue,
+  EditOutcome,
+  EditParameter,
+  EditRequest,
+  EditStatement,
   ExecuteRequest,
   ExplainOutcome,
   NamesScope,
@@ -16,10 +20,12 @@ import {
   ResultColumn,
   ResultColumnKey,
   ResultColumnKeyKind,
+  ResultEditable,
   TransactionAction,
   TransactionOutcome,
   TreeOptions,
 } from '../../protocol/database/protocol';
+import { applyStatements, updateStatements } from '../../protocol/database/edits';
 import { countNewlines, splitStatements } from '../../protocol/database/statements';
 import {
   bigintValue,
@@ -35,6 +41,14 @@ import {
   quoteIdentifier,
   text,
 } from '../../protocol/database/engine';
+import {
+  EDITABLE_TABLE_SQL,
+  editableFromCatalogue,
+  POSTGRES_DIALECT,
+  postgresBinding,
+  relationReads,
+  singleTable,
+} from './postgres-edits';
 import { postgresPlanTree } from './postgres-plan';
 
 /**
@@ -54,6 +68,13 @@ const INT8_OID: number = 20;
  * never fills.
  */
 const EXPLAIN_LOCK_TIMEOUT: string = "set lock_timeout = '30s'";
+
+/**
+ * Bounds how long an edit waits for a row another transaction has locked: an edit is a few single-row
+ * updates, so a long wait means a transaction holding the row, and the edit fails and rolls back
+ * rather than leaving Apply spinning.
+ */
+const EDIT_LOCK_TIMEOUT: string = "set lock_timeout = '10s'";
 
 /**
  * The type oid of `text[]`, whose parser reads an array's items as the server wrote them.
@@ -161,6 +182,7 @@ export class PostgresEngine implements DatabaseEngine {
       'completion',
       'transactions',
       'explain',
+      'edit',
     ],
     connectionFields: [
       {
@@ -749,6 +771,9 @@ class PostgresSession implements EngineSession {
               client,
               result.fields,
             );
+            const editable: ResultEditable | undefined = this.settings.readOnly
+              ? undefined
+              : await this.editable(client, result.fields, statement.text);
             resultSets.push({
               columns: result.fields.map((field: pg.FieldDef): ResultColumn => {
                 const own: readonly ResultColumnKey[] | undefined = keys.get(
@@ -762,6 +787,7 @@ class PostgresSession implements EngineSession {
               }),
               rows,
               line: statement.line,
+              ...(editable === undefined ? {} : { editable }),
             });
             messages.push({
               severity: result.rows.length > rows.length ? 'warning' : 'info',
@@ -941,6 +967,55 @@ class PostgresSession implements EngineSession {
         }
       }
       return { plans, failed: false };
+    } finally {
+      await client.end().catch((): void => undefined);
+    }
+  }
+
+  /**
+   * Answers the UPDATEs an edit would run, or runs them in one transaction over a short-lived client
+   * of its own, so neither the tree's client nor an open manual transaction is touched. Lock waits are
+   * bounded, so a row another transaction holds fails the edit rather than hanging it.
+   * @param request The edit.
+   * @returns Returns a promise resolving what it came to.
+   */
+  public async edit(request: EditRequest): Promise<EditOutcome> {
+    const statements: readonly EditStatement[] = updateStatements(
+      POSTGRES_DIALECT,
+      request.table,
+      request.updates,
+    );
+    if (!request.apply) {
+      return { statements, applied: false, failed: false };
+    }
+    let client: pg.Client;
+    try {
+      client = await this.newClient(request.database ?? this.settings.database);
+    } catch (error: unknown) {
+      return { statements, applied: false, failed: true, message: describeError(error) };
+    }
+    try {
+      return await applyStatements(statements, {
+        begin: async (): Promise<void> => {
+          await client.query(EDIT_LOCK_TIMEOUT);
+          await client.query('begin');
+        },
+        run: async (statement: EditStatement): Promise<number> => {
+          const result: pg.QueryResult = await client.query({
+            text: statement.text,
+            values: statement.parameters.map((parameter: EditParameter) =>
+              postgresBinding(parameter.value),
+            ),
+          });
+          return result.rowCount ?? 0;
+        },
+        commit: async (): Promise<void> => {
+          await client.query('commit');
+        },
+        rollback: async (): Promise<void> => {
+          await client.query('rollback');
+        },
+      });
     } finally {
       await client.end().catch((): void => undefined);
     }
@@ -1234,6 +1309,45 @@ class PostgresSession implements EngineSession {
       );
     }
     return keys;
+  }
+
+  /**
+   * Works out where a result's rows can be changed: when its columns were all read from one table, and
+   * the statement's plan reads that table once and nothing else, the catalogue says whether it is a
+   * table an UPDATE changes and whether the result holds its whole primary key. Best effort: a plan or
+   * catalogue that cannot be read leaves the result read-only.
+   * @param client The client the statement ran on.
+   * @param fields The result's fields.
+   * @param sql The statement, planned again (never run) to count the tables it reads.
+   * @returns Returns a promise resolving where the rows can be changed, or undefined.
+   */
+  private async editable(
+    client: pg.Client,
+    fields: readonly pg.FieldDef[],
+    sql: string,
+  ): Promise<ResultEditable | undefined> {
+    const table: number | undefined = singleTable(fields);
+    if (table === undefined) {
+      return undefined;
+    }
+    try {
+      const plan: pg.QueryArrayResult = await client.query({
+        text: `explain (format json) ${sql}`,
+        rowMode: 'array',
+      });
+      const cell: unknown = plan.rows[0]?.[0];
+      if (relationReads(typeof cell === 'string' ? JSON.parse(cell) : cell) !== 1) {
+        return undefined;
+      }
+      const result: pg.QueryArrayResult = await client.query({
+        text: EDITABLE_TABLE_SQL,
+        values: [table],
+        rowMode: 'array',
+      });
+      return editableFromCatalogue(fields, result.rows[0]);
+    } catch {
+      return undefined;
+    }
   }
 
   /**

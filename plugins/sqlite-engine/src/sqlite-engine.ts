@@ -1,10 +1,15 @@
-import { DatabaseSync, SQLOutputValue, StatementSync } from 'node:sqlite';
+import { DatabaseSync, SQLInputValue, SQLOutputValue, StatementSync } from 'node:sqlite';
 import {
   CompletionName,
   ConnectionValues,
   DatabaseEngineInfo,
   DatabaseNode,
   DatabaseValue,
+  EditOutcome,
+  EditParameter,
+  EditRequest,
+  EditStatement,
+  EditValue,
   ExecuteRequest,
   ExplainOutcome,
   NamesScope,
@@ -14,6 +19,7 @@ import {
   TransactionOutcome,
   TreeOptions,
 } from '../../protocol/database/protocol';
+import { applyStatements, EditDialect, updateStatements } from '../../protocol/database/edits';
 import { splitStatements } from '../../protocol/database/statements';
 import { SqliteRunner } from './sqlite-runner';
 import { sqlitePlanTree, SqlitePlanRow } from './sqlite-plan';
@@ -74,7 +80,7 @@ export class SqliteEngine implements DatabaseEngine {
     displayName: 'SQLite',
     language: 'sql',
     queryExtension: 'sql',
-    capabilities: ['cancel', 'script', 'completion', 'transactions', 'explain'],
+    capabilities: ['cancel', 'script', 'completion', 'transactions', 'explain', 'edit'],
     connectionFields: [
       {
         id: 'file',
@@ -117,6 +123,32 @@ export class SqliteEngine implements DatabaseEngine {
       return Promise.reject(new Error(describeError(error)));
     }
   }
+}
+
+/**
+ * How SQLite writes an edit's names and placeholders: double-quoted identifiers, and numbered `?NNN`
+ * parameters, which bind in order and read in a preview as which value goes where.
+ */
+export const SQLITE_DIALECT: EditDialect = {
+  quote: quoteIdentifier,
+  placeholder: (index: number): string => `?${index}`,
+};
+
+/**
+ * Converts an edit's value into what `node:sqlite` binds: SQLite has no boolean, so a boolean binds as
+ * 1 or 0, as SQLite stores one; a big integer binds as one, never rounded through a number; and a date
+ * or time binds as the text it was read as.
+ * @param value The value.
+ * @returns Returns the value to bind.
+ */
+export function sqliteBinding(value: EditValue): SQLInputValue {
+  if (typeof value === 'boolean') {
+    return value ? 1 : 0;
+  }
+  if (value === null || typeof value === 'number' || typeof value === 'string') {
+    return value;
+  }
+  return value.type === 'bigint' ? BigInt(value.value) : value.value;
 }
 
 /**
@@ -412,6 +444,57 @@ class SqliteSession implements EngineSession {
       }
     }
     return Promise.resolve({ plans, failed: false });
+  }
+
+  /**
+   * Answers the UPDATEs an edit would run, or runs them in one transaction on the plugin's own
+   * connection. An edit is a handful of single-row updates by primary key, quick enough not to need the
+   * runner; and the runner's connection may hold a transaction the user left open, which an edit must
+   * not commit. A write lock that transaction holds makes the edit wait (the busy timeout), then fail
+   * and roll back.
+   * @param request The edit.
+   * @returns Returns a promise resolving what it came to.
+   */
+  public edit(request: EditRequest): Promise<EditOutcome> {
+    const statements: readonly EditStatement[] = updateStatements(
+      SQLITE_DIALECT,
+      request.table,
+      request.updates,
+    );
+    if (!request.apply) {
+      return Promise.resolve({ statements, applied: false, failed: false });
+    }
+    return applyStatements(statements, {
+      begin: (): Promise<void> => this.exec('begin'),
+      run: (statement: EditStatement): Promise<number> => {
+        const result: { changes: number | bigint } = this.database
+          .prepare(statement.text)
+          .run(
+            ...statement.parameters.map((parameter: EditParameter): SQLInputValue =>
+              sqliteBinding(parameter.value),
+            ),
+          );
+        return Promise.resolve(Number(result.changes));
+      },
+      commit: (): Promise<void> => this.exec('commit'),
+      rollback: (): Promise<void> =>
+        this.database.isTransaction ? this.exec('rollback') : Promise.resolve(),
+    });
+  }
+
+  /**
+   * Runs a statement on the plugin's own connection, as a promise, so a synchronous throw becomes a
+   * rejection.
+   * @param sql The statement.
+   * @returns Returns a promise resolving once it has run.
+   */
+  private exec(sql: string): Promise<void> {
+    try {
+      this.database.exec(sql);
+      return Promise.resolve();
+    } catch (error: unknown) {
+      return Promise.reject(error instanceof Error ? error : new Error(String(error)));
+    }
   }
 
   /**
