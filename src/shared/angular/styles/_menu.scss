@@ -287,9 +287,17 @@
 // A shortcut hint, right-aligned the same way and muted like a status; held apart from the label so
 // a column of hints reads as one, and never wrapped, since half a chord is no hint at all.
 .app-menu-panel__item-shortcut {
+  display: inline-flex;
+  align-items: center;
   margin-inline-start: 1.5rem;
   color: var(--form-muted-foreground-color);
   white-space: nowrap;
+
+  // A key drawn as an icon (Return) stays muted with the rest of the hint, whatever a row's tone
+  // does to its leading glyph.
+  & app-icon.app-menu-panel__item-shortcut-key {
+    color: inherit;
+  }
 }
 
 // A row that is a binary switch draws the checkbox control's box in place of an icon, so a menu

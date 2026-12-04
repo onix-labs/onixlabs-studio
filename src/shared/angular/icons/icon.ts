@@ -1769,6 +1769,12 @@ export class Icon {
   public static readonly KEYBOARD: Icon = new Icon('ph ph-keyboard');
 
   /**
+   * Gets the Return key, drawn in a menu's shortcut hint in place of the ↩ character, which macOS
+   * renders as a colour emoji.
+   */
+  public static readonly KEY_RETURN: Icon = new Icon('ph ph-key-return');
+
+  /**
    * Gets the icon heading each skill in the Skills list (regular weight matches the accordion caret).
    */
   public static readonly SKILL: Icon = new Icon('ph ph-sparkle');

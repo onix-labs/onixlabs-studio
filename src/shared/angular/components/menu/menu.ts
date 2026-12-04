@@ -168,6 +168,11 @@ export class Menu {
   protected readonly Icon: typeof Icon = Icon;
 
   /**
+   * Gets the symbol a Mac shortcut hint writes for the Return key, which the template draws as an icon.
+   */
+  protected readonly RETURN_SYMBOL: string = '↩';
+
+  /**
    * Holds the keybindings, which write a row's chord as the platform does.
    */
   private readonly keybindings: Keybindings = inject(Keybindings);
@@ -184,6 +189,16 @@ export class Menu {
     return item.chord === undefined
       ? undefined
       : this.keybindings.formatChord(this.keybindings.normalizeChord(item.chord));
+  }
+
+  /**
+   * Splits a shortcut hint around the Return key's symbol, so the template can draw that key as an
+   * icon: macOS renders the ↩ character as a colour emoji, out of place beside the other key symbols.
+   * @param shortcut The hint, as {@link shortcutOf} gives it.
+   * @returns Returns the hint's pieces in order, each either text or {@link RETURN_SYMBOL} alone.
+   */
+  protected shortcutParts(shortcut: string): readonly string[] {
+    return shortcut.split(/(↩)/u).filter((part: string): boolean => part !== '');
   }
 
   /**

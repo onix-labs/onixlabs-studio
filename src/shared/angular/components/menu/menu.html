@@ -55,7 +55,16 @@
               <span class="app-menu-panel__item-status">{{ status }}</span>
             }
             @if (shortcutOf(item); as shortcut) {
-              <span class="app-menu-panel__item-shortcut" aria-hidden="true">{{ shortcut }}</span>
+              <!-- The Return key is drawn as an icon: macOS renders the ↩ character as an emoji. -->
+              <span class="app-menu-panel__item-shortcut" aria-hidden="true">
+                @for (part of shortcutParts(shortcut); track $index) {
+                  @if (part === RETURN_SYMBOL) {
+                    <app-icon class="app-menu-panel__item-shortcut-key" [icon]="Icon.KEY_RETURN" />
+                  } @else {
+                    <span>{{ part }}</span>
+                  }
+                }
+              </span>
             }
             @if (children) {
               <app-icon class="app-menu-panel__item-caret" [icon]="Icon.CARET_RIGHT" />
