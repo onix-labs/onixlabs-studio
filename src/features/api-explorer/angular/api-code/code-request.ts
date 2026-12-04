@@ -281,7 +281,9 @@ class CodeResolver {
         }
         return undefined;
       }
+      // The caller hands over the auth a request inherits, so `inherit` here has nothing above it.
       case 'none':
+      case 'inherit':
         return undefined;
     }
   }

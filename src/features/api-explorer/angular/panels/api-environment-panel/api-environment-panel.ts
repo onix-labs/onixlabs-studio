@@ -10,6 +10,7 @@ import {
   Signal,
 } from '@angular/core';
 import { Button } from '@shared/angular/components/forms/button/button';
+import { SettingRow } from '@shared/angular/components/forms/setting-row/setting-row';
 import { Dropdown, DropdownOption } from '@shared/angular/components/forms/dropdown/dropdown';
 import { Menu, MenuItem } from '@shared/angular/components/menu/menu';
 import { PanelToolbar } from '@shared/angular/components/panel-toolbar/panel-toolbar';
@@ -22,8 +23,10 @@ import { Icon } from '@shared/angular/icons/icon';
 import { DockPanel } from '@shared/angular/services/dock-layout/dock-panel';
 import { FileSystem } from '@shared/angular/services/file-system/file-system';
 import { ApiEnvironment, HttpField } from '@shared/api/api-client-types';
+import { canBuildOn } from '@shared/api/api-variables';
 import { ApiEnvironmentEditor } from '../../api-environment-editor/api-environment-editor';
 import { ApiPrompts } from '../../api-prompts/api-prompts';
+import { ApiScopeEditor } from '../../api-scope-editor/api-scope-editor';
 import { ApiWorkspace } from '../../api-workspace/api-workspace';
 
 /**
@@ -35,6 +38,11 @@ const DUPLICATE: string = 'environment.duplicate';
  * Identifies Delete on the strip's menu.
  */
 const DELETE: string = 'environment.delete';
+
+/**
+ * Identifies Global Variables on the strip's menu.
+ */
+const GLOBALS: string = 'environment.globals';
 
 /**
  * The variable editor for an environment — the values every `{{token}}` in a request resolves against
@@ -52,7 +60,7 @@ const DELETE: string = 'environment.delete';
  */
 @Component({
   selector: 'app-api-environment-panel',
-  imports: [Button, CdkMenuTrigger, Dropdown, Menu, PanelToolbar, PropertyGrid],
+  imports: [Button, CdkMenuTrigger, Dropdown, Menu, PanelToolbar, PropertyGrid, SettingRow],
   templateUrl: './api-environment-panel.html',
   styleUrl: './api-environment-panel.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -89,6 +97,11 @@ export class ApiEnvironmentPanel {
   private readonly fileSystem: FileSystem = inject(FileSystem);
 
   /**
+   * Holds the variable dialogs, whose global variables the strip's menu opens.
+   */
+  private readonly scopes: ApiScopeEditor = inject(ApiScopeEditor);
+
+  /**
    * Holds the icon tokens used by the template.
    */
   protected readonly Icon: typeof Icon = Icon;
@@ -103,8 +116,23 @@ export class ApiEnvironmentPanel {
    * Gets the texts of the strip, marked here because a binding can't be.
    */
   protected readonly text: Readonly<
-    Record<'picker' | 'placeholder' | 'active' | 'activeOn' | 'activeOff', string>
+    Record<
+      | 'picker'
+      | 'placeholder'
+      | 'active'
+      | 'activeOn'
+      | 'activeOff'
+      | 'base'
+      | 'baseDescription'
+      | 'noBase'
+      | 'globals',
+      string
+    >
   > = {
+    base: $localize`:Label of the picker choosing the environment another builds on:Builds On`,
+    baseDescription: $localize`:Description of the Builds On picker:A variable this environment doesn't define is taken from this one.`,
+    noBase: $localize`:Builds On choice for an environment that builds on no other:Nothing`,
+    globals: $localize`:Menu command that opens the global API variables:Global Variables…`,
     picker: $localize`:Accessible name of the list that picks which environment's variables are edited:Environment to edit`,
     placeholder: $localize`:Shown in the environment picker before an environment is chosen to edit:Choose an environment`,
     active: $localize`:Button that makes the environment being edited the one requests are sent with:Active`,
@@ -129,6 +157,31 @@ export class ApiEnvironmentPanel {
   );
 
   /**
+   * Gets the environments the one being edited can build on: any but itself and those that already
+   * build on it, which would make a loop.
+   */
+  protected readonly baseOptions: Signal<readonly DropdownOption[]> = computed(
+    (): readonly DropdownOption[] => {
+      const editing: ApiEnvironment | null = this.editor.editing();
+      const environments: readonly ApiEnvironment[] = this.workspace.environments();
+      return [
+        { value: '', label: this.text.noBase },
+        ...environments
+          .filter(
+            (environment: ApiEnvironment): boolean =>
+              editing !== null &&
+              environment.id !== editing.id &&
+              canBuildOn(environments, editing.id, environment.id),
+          )
+          .map((environment: ApiEnvironment): DropdownOption => ({
+            value: environment.id,
+            label: environment.name,
+          })),
+      ];
+    },
+  );
+
+  /**
    * Gets whether the environment being edited is the active one.
    */
   protected readonly editingActive: Signal<boolean> = computed((): boolean => {
@@ -144,6 +197,7 @@ export class ApiEnvironmentPanel {
     const none: boolean = this.editor.editing() === null;
     return [
       { id: DUPLICATE, label: 'Duplicate', icon: Icon.COPY, disabled: none },
+      { id: GLOBALS, label: this.text.globals, icon: Icon.API_VARIABLE },
       { id: 'environment.sep', label: '', separator: true },
       { id: DELETE, label: 'Delete', icon: Icon.TRASH, disabled: none },
     ];
@@ -178,6 +232,10 @@ export class ApiEnvironmentPanel {
    * @param id The chosen item's identifier.
    */
   protected async onMenu(id: string): Promise<void> {
+    if (id === GLOBALS) {
+      this.scopes.editGlobals();
+      return;
+    }
     const environment: ApiEnvironment | null = this.editor.editing();
     if (environment === null) {
       return;
@@ -205,7 +263,19 @@ export class ApiEnvironmentPanel {
   }
 
   /**
+   * Makes the environment being edited build on another, or on none.
+   * @param baseId The chosen environment's identifier, or an empty string for none.
+   */
+  protected chooseBase(baseId: string): void {
+    const environment: ApiEnvironment | null = this.editor.editing();
+    if (environment !== null) {
+      this.workspace.setEnvironmentBase(environment.id, baseId === '' ? null : baseId);
+    }
+  }
+
+  /**
    * Applies an edit to one variable, dropping a row the user has blanked out entirely.
+
    * @param edit The edit reported by the grid.
    */
   protected updateVariable(edit: PropertyGridEdit): void {

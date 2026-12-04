@@ -1,0 +1,17 @@
+// The scheme picker over its fields, stacked at a form's width.
+.auth-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  max-inline-size: 40rem;
+
+  app-text-field {
+    inline-size: 100%;
+  }
+}
+
+.auth-editor__note {
+  margin: 0;
+  font-size: 0.75rem;
+  color: var(--form-muted-foreground-color);
+}

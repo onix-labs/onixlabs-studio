@@ -1,0 +1,61 @@
+<div class="auth-editor">
+  <app-dropdown
+    data-testid="auth-scheme"
+    [options]="options()"
+    [value]="auth().kind"
+    [ariaLabel]="text.scheme"
+    (valueChange)="kindChange.emit($event)"
+  />
+
+  @switch (auth().kind) {
+    @case ('inherit') {
+      <p class="auth-editor__note" data-testid="auth-inherited">{{ inheritNote() }}</p>
+    }
+    @case ('bearer') {
+      <app-text-field
+        data-testid="auth-token"
+        [value]="field('token')"
+        [placeholder]="text.token"
+        [ariaLabel]="text.token"
+        [completer]="completer()"
+        (valueChange)="change('token', $event)"
+      />
+    }
+    @case ('basic') {
+      <app-text-field
+        [value]="field('username')"
+        [placeholder]="text.username"
+        [ariaLabel]="text.username"
+        [completer]="completer()"
+        (valueChange)="change('username', $event)"
+      />
+      <app-password-field
+        [value]="field('password')"
+        [placeholder]="text.password"
+        (valueChange)="change('password', $event)"
+      />
+    }
+    @case ('api-key') {
+      <app-text-field
+        [value]="field('key')"
+        [placeholder]="text.key"
+        [ariaLabel]="text.key"
+        [completer]="completer()"
+        (valueChange)="change('key', $event)"
+      />
+      <app-text-field
+        [value]="field('value')"
+        [placeholder]="text.value"
+        [ariaLabel]="text.value"
+        [completer]="completer()"
+        (valueChange)="change('value', $event)"
+      />
+      <app-dropdown
+        [options]="apiKeyInOptions"
+        [value]="field('in')"
+        [ariaLabel]="text.in"
+        (valueChange)="change('in', $event)"
+      />
+    }
+  }
+</div>

@@ -881,6 +881,22 @@ describe('studio tools', () => {
       });
       expect(await setApiVariable(contextOf().context, 'host', 'x')).toContain('could not be set');
     });
+
+    it('setApiVariable_inTheRuntimeScope_saysItIsNotSaved (#1667)', async () => {
+      const done: { context: AgentRunContext; calls: BridgeCall[] } = contextOf(
+        {},
+        {},
+        { ok: true, scope: 'runtime' },
+      );
+
+      expect(await setApiVariable(done.context, 'token', 'x', 'runtime')).toBe(
+        'Set {{token}} for this session; it is not saved.',
+      );
+      expect(done.calls[0]).toEqual({
+        capability: SET_API_VARIABLE,
+        input: { name: 'token', value: 'x', scope: 'runtime' },
+      });
+    });
   });
 
   describe('documents the agent opened', () => {

@@ -253,9 +253,13 @@ export interface HttpBody {
  * How a request authenticates. Modelled as a discriminated union so the editor renders only the
  * inputs a scheme actually needs, and so a scheme added later (OAuth 2, AWS SigV4) is a new member
  * rather than a widening of an options bag.
+ *
+ * `inherit` takes the auth of the nearest folder or collection above that has one of its own, so a
+ * token is set once on the collection rather than on every request. With none above, it is `none`.
  */
 export type HttpAuth =
   | { readonly kind: 'none' }
+  | { readonly kind: 'inherit' }
   | { readonly kind: 'bearer'; readonly token: string }
   | { readonly kind: 'basic'; readonly username: string; readonly password: string }
   | {
@@ -315,6 +319,12 @@ export interface ApiRequest {
    * Gets how the request authenticates.
    */
   readonly auth: HttpAuth;
+
+  /**
+   * Gets the request's own variables, which win over every scope but the runtime's, or undefined for
+   * none.
+   */
+  readonly variables?: readonly HttpField[];
 
   /**
    * Gets a free-text description. The agent writes what an endpoint does here when it adds one, so
@@ -380,6 +390,25 @@ export interface ApiFolder {
    * Folders have none.
    */
   readonly proxy?: ApiCollectionProxy;
+
+  /**
+   * Gets the variables of the collection or folder, seen by every request beneath it, or undefined for
+   * none. A folder's win over the environment's; a collection's lose to it, so an environment can
+   * override a collection's default.
+   */
+  readonly variables?: readonly HttpField[];
+
+  /**
+   * Gets the headers sent with every request beneath it, or undefined for none. A request's own header
+   * of the same name wins, and a nearer folder's wins over a farther one's.
+   */
+  readonly headers?: readonly HttpField[];
+
+  /**
+   * Gets the auth a request beneath it that inherits its auth is sent with, or undefined (or
+   * `inherit`) to pass the question up to the folder above.
+   */
+  readonly auth?: HttpAuth;
 }
 
 /**
@@ -402,6 +431,12 @@ export interface ApiEnvironment {
    * Gets the environment's variables.
    */
   readonly variables: readonly HttpField[];
+
+  /**
+   * Gets the identifier of the environment this one builds on, or undefined for none. A variable this
+   * one doesn't define is looked for there, and then in the one that builds on, and so on.
+   */
+  readonly baseId?: string;
 }
 
 /**
@@ -463,6 +498,11 @@ export interface ApiDocument {
  * The schema version this application writes. Version 2 added a collection's TLS and a request's
  * certificate check and redirect limit, and a collection's proxy, all optional, so a version 1
  * document reads as it is.
+ *
+ * Variable scopes (#1667) — a collection's, a folder's and a request's variables, a folder's headers
+ * and auth, an environment's base, and the `inherit` auth — are optional fields on objects that every
+ * build keeps whole, so they did not need a new version: a build from before them opens the file,
+ * keeps them through an edit and a save, and only doesn't use them.
  */
 export const API_DOCUMENT_VERSION: number = 2;
 
@@ -554,6 +594,12 @@ export interface ResolvedHttpRequest {
    * Gets whether HTTP/2 is used when an HTTPS server offers it by ALPN, or undefined to allow it.
    */
   readonly allowHttp2?: boolean;
+
+  /**
+   * Gets whether a redirect is followed only to the origin it came from: true when the send carries
+   * `.env` values or global variables, which were allowed for its host alone.
+   */
+  readonly sameOriginRedirects?: boolean;
 }
 
 /**
@@ -660,6 +706,12 @@ export interface HttpResponse {
    * kept by builds that didn't record it.
    */
   readonly protocol?: string;
+
+  /**
+   * Gets where a redirect to another origin led that wasn't followed, because the send carried values
+   * from this computer allowed for its own host alone; absent otherwise.
+   */
+  readonly heldRedirect?: string;
 }
 
 /**

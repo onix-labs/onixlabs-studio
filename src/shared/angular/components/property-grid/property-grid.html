@@ -41,6 +41,7 @@
         <app-text-field
           variant="none"
           [value]="row.value"
+          [completer]="valueCompleter()"
           [placeholder]="draft ? valuePlaceholder() : ''"
           [ariaLabel]="draft ? 'New ' + valueHeader() : valueHeader()"
           (valueChange)="write(row, { value: $event })"

@@ -45,6 +45,7 @@ import { trashOrRemove } from './trash-or-remove';
 import { WorkspaceContext } from './workspace-context';
 import { decodeText, hasUtf16ByteOrderMark, type DecodedText } from './text-encoding';
 import { textReadPolicy, type TextReadPolicy } from './text-file-limit';
+import { recordSessionDocument } from './session-documents';
 
 /**
  * Specifies the sort order placing directories before files.
@@ -1107,6 +1108,7 @@ export class WorkspaceManager {
       return { kind: 'binary', path: filePath };
     }
     const decoded: DecodedText = decodeText(await fs.readFile(filePath), policy.decode);
+    recordSessionDocument(filePath);
     logger.trace(
       'WorkspaceManager.readFileSelection',
       `Read text file ${filePath} (${stats.size} bytes, ${decoded.encoding})`,

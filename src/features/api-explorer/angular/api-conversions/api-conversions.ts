@@ -271,6 +271,9 @@ export class ApiConversions {
     // the Settings tab is: text pasted from a page, or a command the agent chose, is not a decision
     // the user made, so the first send asks before skipping the certificate check.
     this.workspace.updateRequest(added.id, imported.request);
+    // Pasted, or the agent's: not something the user wrote, so its first send with .env values or
+    // globals asks first.
+    this.workspace.distrust(added.id);
     this.log.info('api-explorer.conversions', 'Imported a cURL command', {
       id: added.id,
       ignored: imported.ignored.length,
@@ -294,7 +297,21 @@ export class ApiConversions {
     const info: CodeLanguageInfo | undefined = codeLanguage(language);
     return request === undefined || info === undefined
       ? undefined
-      : this.write(request, info, variables);
+      : this.write(this.effective(request), info, variables);
+  }
+
+  /**
+   * Gives a request the auth and headers it is sent with — those it inherits from its collection and
+   * folders as well as its own — so the code sends what Send does.
+   * @param request The request.
+   * @returns Returns the copy.
+   */
+  private effective(request: ApiRequest): ApiRequest {
+    return {
+      ...request,
+      auth: this.workspace.effectiveAuth(request).auth,
+      headers: this.workspace.effectiveHeaders(request),
+    };
   }
 
   /**
@@ -310,7 +327,7 @@ export class ApiConversions {
     const info: CodeLanguageInfo | undefined = codeLanguage(language);
     return request === undefined || info === undefined
       ? undefined
-      : this.write(withoutCredentials(request), info, 'keep');
+      : this.write(withoutCredentials(this.effective(request)), info, 'keep');
   }
 
   /**
@@ -406,14 +423,19 @@ export class ApiConversions {
   }
 
   /**
-   * Gets the active environment's values, by name.
+   * Gets the active environment's values, by name. A name that reads as a `.env`, prompt or dynamic
+   * reference is left out, so none of those is ever written into code (#1667): `.env` values and
+   * prompt answers only exist at send time.
    * @returns Returns the values; none when no environment is active.
    */
   private environmentValues(): ReadonlyMap<string, string> {
     const environment: ApiEnvironment | null = this.workspace.activeEnvironment();
     return new Map<string, string>(
       (environment?.variables ?? [])
-        .filter((variable: HttpField): boolean => variable.enabled)
+        .filter(
+          (variable: HttpField): boolean =>
+            variable.enabled && !/^(?:process\.env\.|[?$])/.test(variable.name.trim()),
+        )
         .map((variable: HttpField): [string, string] => [variable.name, variable.value]),
     );
   }
@@ -430,6 +452,7 @@ export class ApiConversions {
       return;
     }
     const { name, ...values }: CurlImport['request'] = imported.request;
+    this.workspace.distrust(requestId);
     this.workspace.updateRequest(requestId, {
       ...values,
       // Named even when the command leaves them out, so what the request had before goes with it.

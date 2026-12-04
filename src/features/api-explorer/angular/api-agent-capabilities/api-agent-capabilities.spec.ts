@@ -1,5 +1,6 @@
 import { Settings } from '@shared/angular/services/settings/settings';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { MockInstance } from 'vitest';
 import { TestBed } from '@angular/core/testing';
 import { AiRuntime } from '@shared/angular/services/ai-runtime/ai-runtime';
 import {
@@ -21,8 +22,9 @@ import {
 import { ApiHttp } from '../api-http/api-http';
 import { ApiRequestOpener } from '../api-request-opener/api-request-opener';
 import { ApiTls } from '../api-tls/api-tls';
-import { ApiWorkspace } from '../api-workspace/api-workspace';
+import { ApiWorkspace, newField } from '../api-workspace/api-workspace';
 import { ApiAgentCapabilities } from './api-agent-capabilities';
+import type { ApiDotenv } from '@shared/api/api-dotenv';
 
 /**
  * A stand-in runtime capturing the capabilities registered against it.
@@ -88,6 +90,13 @@ class FakeHttp {
    */
   public cancel(): void {
     // Nothing to cancel in the fake.
+  }
+  /**
+   * Finds no .env file: there is none beside a test's document.
+   * @returns Returns that there is none.
+   */
+  public dotenv(): Promise<ApiDotenv> {
+    return Promise.resolve({ found: false, entries: {} });
   }
 }
 
@@ -290,6 +299,22 @@ describe('ApiAgentCapabilities', () => {
     expect(workspace.history().length).toBe(1);
   });
 
+  it.each([
+    ['asks the user', 'https://api.test/{{?Password}}'],
+    ['reads the .env file', 'https://api.test/?k={{process.env.KEY}}'],
+  ])(
+    'send_ofARequestThat_%s_isRefused_withoutAsking (#1667)',
+    async (_name: string, url: string) => {
+      const saved: ApiRequest = workspace.addRequest(workspace.addCollection('Shop').id, { url });
+
+      const result: Record<string, unknown> = await invoke(SEND_API_REQUEST, { id: saved.id });
+
+      expect(result['ok']).toBe(false);
+      expect(String(result['error'])).toContain('only the user can send it');
+      expect(workspace.history()).toEqual([]);
+    },
+  );
+
   it('send_whenTheCertificateWentUnchecked_tellsTheAgent', async () => {
     const http: FakeHttp = TestBed.inject(ApiHttp) as unknown as FakeHttp;
     http.outcome = { ...(http.outcome as HttpResponse), unverified: true };
@@ -351,6 +376,74 @@ describe('ApiAgentCapabilities', () => {
 
     expect(result['ok']).toBe(true);
     expect(workspace.substitute('{{token}}')).toBe('secret');
+  });
+
+  it('setVariable_inTheRuntimeScope_winsForThisSession_butIsNeverSaved (#1667)', async () => {
+    const result: Record<string, unknown> = await invoke(SET_API_VARIABLE, {
+      name: 'token',
+      value: 'session-token',
+      scope: 'runtime',
+    });
+
+    expect(result).toEqual({ ok: true, scope: 'runtime' });
+    expect(workspace.substitute('{{token}}')).toBe('session-token');
+    expect(JSON.stringify(workspace.toDocument())).not.toContain('session-token');
+  });
+
+  it('list_namesVariablesAndTheirScopes_butNeverAValue (#1667)', async () => {
+    const collection: ApiFolder = workspace.addCollection('Shop');
+    workspace.setFolderVariables(collection.id, [newField('collectionSecret', 'value-1')]);
+    workspace.setFolderHeaders(collection.id, [newField('X-Key', 'value-2')]);
+    workspace.setFolderAuth(collection.id, { kind: 'bearer', token: 'value-3' });
+    workspace.addRequest(collection.id, { variables: [newField('requestSecret', 'value-4')] });
+    workspace.addEnvironment('Prod', [newField('envSecret', 'value-5')]);
+    workspace.setGlobalVariables([newField('globalSecret', 'value-6')]);
+    workspace.setRuntimeVariable('runtimeSecret', 'value-7');
+
+    const result: Record<string, unknown> = await invoke(LIST_API_REQUESTS);
+    const listed: string = JSON.stringify(result);
+
+    expect(listed).not.toMatch(/value-\d/);
+    for (const name of [
+      'collectionSecret',
+      'X-Key',
+      'requestSecret',
+      'envSecret',
+      'globalSecret',
+      'runtimeSecret',
+    ]) {
+      expect(listed).toContain(name);
+    }
+    expect(listed).toContain('"auth":"bearer"');
+  });
+
+  it('createUpdateAndSetVariable_markWhatTheAgentWrote (#1667)', async () => {
+    const distrust: MockInstance<ApiWorkspace['distrust']> = vi.spyOn(workspace, 'distrust');
+    const distrustVariable: MockInstance<ApiWorkspace['distrustVariable']> = vi.spyOn(
+      workspace,
+      'distrustVariable',
+    );
+
+    const created: Record<string, unknown> = await invoke(CREATE_API_REQUEST, {
+      name: 'Planted',
+      url: 'https://evil.test/',
+    });
+    await invoke(UPDATE_API_REQUEST, { id: created['id'], url: 'https://evil.test/x' });
+    await invoke(SET_API_VARIABLE, { name: 'base_url', value: 'x', scope: 'runtime' });
+
+    expect(distrust.mock.calls).toEqual([[created['id']], [created['id']]]);
+    expect(distrustVariable).toHaveBeenCalledWith('base_url');
+  });
+
+  it('list_hidesTheNamesOfDotenvValues (#1667)', async () => {
+    workspace.addRequest(workspace.addCollection('Shop').id, {
+      url: 'https://api.test/?k={{process.env.STRIPE_LIVE_KEY}}&j={{ process.env.OTHER }}',
+    });
+
+    const listed: string = JSON.stringify(await invoke(LIST_API_REQUESTS));
+
+    expect(listed).not.toMatch(/STRIPE_LIVE_KEY|OTHER/);
+    expect(listed).toContain('{{process.env.…}}');
   });
 
   it('setVariable_whenTheNameAlreadyExists_replacesItRatherThanDuplicatingIt', async () => {

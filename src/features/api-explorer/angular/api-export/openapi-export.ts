@@ -1,6 +1,12 @@
 import type { ApiRequest, HttpAuth, HttpBody, HttpField } from '@shared/api/api-client-types';
 import { isOnlyVariables } from '../api-variables/only-variables';
-import { CollectionTree, named, requestsWithin, variableValue } from './collection-tree';
+import {
+  CollectionTree,
+  named,
+  requestAuth,
+  requestsWithin,
+  variableValue,
+} from './collection-tree';
 
 /**
  * Writes a collection as an OpenAPI 3.1 description: each request an operation, under the path its
@@ -214,7 +220,9 @@ function schemeOf(auth: HttpAuth): { readonly name: string; readonly scheme: Jso
         scheme: { type: 'apiKey', in: auth.in, name: key },
       };
     }
+    // The caller hands over the auth a request inherits, so `inherit` has nothing above it.
     case 'none':
+    case 'inherit':
       return null;
   }
 }
@@ -386,7 +394,9 @@ export function toOpenApi(tree: CollectionTree): OpenApiExport {
     if (tag !== undefined && !tags.includes(tag)) {
       tags.push(tag);
     }
-    const scheme: { readonly name: string; readonly scheme: Json } | null = schemeOf(request.auth);
+    const scheme: { readonly name: string; readonly scheme: Json } | null = schemeOf(
+      requestAuth(tree, request),
+    );
     if (scheme !== null) {
       schemes[scheme.name] = scheme.scheme;
     }

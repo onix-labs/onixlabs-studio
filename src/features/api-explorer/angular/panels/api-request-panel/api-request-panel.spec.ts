@@ -3,10 +3,16 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import type * as MonacoApi from 'monaco-editor';
 import type { MockInstance } from 'vitest';
 import type { ApiRequest, HttpOutcome, HttpResponse } from '@shared/api/api-client-types';
+import {
+  type ApiVariableReference,
+  type ApiVariableSources,
+  referencesIn,
+  substituteVariables,
+} from '@shared/api/api-variables';
 import { Settings } from '@shared/angular/services/settings/settings';
 import { ApiFind } from '../../api-find/api-find';
 import { ApiRequestOpener } from '../../api-request-opener/api-request-opener';
-import { ApiWorkspace } from '../../api-workspace/api-workspace';
+import { ApiVariableUse, ApiWorkspace } from '../../api-workspace/api-workspace';
 import { ApiRequestPanel } from './api-request-panel';
 
 /**
@@ -20,7 +26,14 @@ interface PanelHandlers {
   outcome(): HttpOutcome | null;
   response(): HttpResponse | null;
   responseVisible(): boolean;
-  resolvedUrl(): string;
+  resolvedUrl(): readonly { text: string; title: string; missing: boolean }[];
+  undefinedVariables(): string;
+  variableUses(): readonly ApiVariableUse[];
+  inheritedAuth(): { kind: string | null; from: string | null };
+  setAsVariable(): void;
+  editVariable(edit: object): void;
+  addVariable(row: object): void;
+  removeVariable(id: string): void;
   send(): void;
   rename(name: string): void;
   updateField(list: string, edit: object): void;
@@ -75,6 +88,78 @@ class FakeWorkspace {
 
   public substitute(text: string): string {
     return this.variables.get(text) ?? text;
+  }
+
+  /**
+   * Gets the scopes the fake resolves against: one environment, named by the active one, holding
+   * {@link values}. Reads the active environment, so a preview tracks it.
+   * @returns Returns the sources.
+   */
+  private sources(): ApiVariableSources {
+    return {
+      layers: [
+        {
+          scope: 'environment',
+          label: this.activeEnvironment() ?? '',
+          variables: [...this.values].map(([name, value]: [string, string]) => ({ name, value })),
+        },
+      ],
+    };
+  }
+
+  public values: Map<string, string> = new Map<string, string>();
+
+  public preview(text: string): string {
+    return substituteVariables(text, this.sources(), { preview: true });
+  }
+
+  public variableUses(texts: readonly string[]): readonly ApiVariableUse[] {
+    const sources: ApiVariableSources = this.sources();
+    return texts
+      .flatMap((text: string): readonly ApiVariableReference[] => referencesIn(text))
+      .map((reference: ApiVariableReference): ApiVariableUse => {
+        const value: string | undefined = this.values.get(reference.name);
+        return {
+          reference,
+          resolved:
+            value === undefined || sources.layers.length === 0
+              ? undefined
+              : {
+                  name: reference.name,
+                  value,
+                  origin: 'environment',
+                  label: this.activeEnvironment() ?? '',
+                  secret: false,
+                },
+        };
+      });
+  }
+
+  public undefinedVariables(request: ApiRequest): readonly string[] {
+    this.activeEnvironment();
+    return referencesIn(request.url)
+      .map((reference: ApiVariableReference): string => reference.name)
+      .filter((name: string): boolean => !this.values.has(name));
+  }
+
+  public requestTexts(request: ApiRequest): readonly string[] {
+    return [request.url];
+  }
+
+  public effectiveAuth(request: ApiRequest): { auth: ApiRequest['auth']; from: null } {
+    return { auth: request.auth, from: null };
+  }
+
+  public folderPath(): readonly never[] {
+    return [];
+  }
+
+  public request(id: string): ApiRequest | undefined {
+    return this.requests().find((candidate: ApiRequest): boolean => candidate.id === id);
+  }
+
+  public variableNames(): readonly never[] {
+    return [];
   }
 
   public async send(id: string): Promise<null> {
@@ -187,19 +272,74 @@ describe('ApiRequestPanel', () => {
   });
 
   describe('the url preview', () => {
-    it('resolvedUrl_showsOnlyWhenAVariableChangedIt', () => {
-      expect(panel.resolvedUrl()).toBe('');
+    /**
+     * Gets the preview as the text it shows.
+     * @returns Returns the text.
+     */
+    function shown(): string {
+      return panel
+        .resolvedUrl()
+        .map((piece: { text: string }): string => piece.text)
+        .join('');
+    }
 
-      workspace.variables.set(request.url, 'https://x.test/things');
+    it('resolvedUrl_ofAnUndefinedVariable_showsItAsWritten_markedMissing_andWarns', () => {
+      expect(shown()).toBe('{{base}}/things');
+      expect(panel.resolvedUrl()[0]).toMatchObject({ missing: true });
+      expect(panel.resolvedUrl()[0].title).toContain('base');
+      expect(panel.undefinedVariables()).toBe('{{base}}');
+    });
+
+    it('resolvedUrl_showsTheValue_withAHoverSayingWhereItCameFrom', () => {
+      workspace.values.set('base', 'https://x.test');
       workspace.activeEnvironment.set('production');
 
-      expect(panel.resolvedUrl()).toBe('https://x.test/things');
+      expect(shown()).toBe('https://x.test/things');
+      expect(panel.resolvedUrl()[0]).toMatchObject({ missing: false });
+      expect(panel.resolvedUrl()[0].title).toBe(
+        'base = https://x.test — From the environment production',
+      );
+      expect(panel.undefinedVariables()).toBe('');
+    });
+
+    it('resolvedUrl_ofAUrlWithNoReference_isEmpty', () => {
+      workspace.updateRequest(request.id, { url: 'https://plain.test' });
+
+      expect(panel.resolvedUrl()).toEqual([]);
     });
 
     it('resolvedUrl_ofARequestThatHasGone_isEmpty', () => {
       workspace.requests.set([]);
 
-      expect(panel.resolvedUrl()).toBe('');
+      expect(panel.resolvedUrl()).toEqual([]);
+    });
+  });
+
+  describe('its own variables (#1667)', () => {
+    it('variables_areAdded_edited_andRemoved_onTheRequest', () => {
+      panel.addVariable({ id: 'v1', name: 'page', value: '1' });
+      panel.editVariable({ id: 'v1', value: '2' });
+
+      expect(panel.request()?.variables).toEqual([
+        { id: 'v1', name: 'page', value: '2', enabled: true },
+      ]);
+
+      panel.removeVariable('v1');
+
+      expect(panel.request()?.variables).toEqual([]);
+    });
+
+    it('variableUses_listsEachReferenceTheRequestMakes', () => {
+      expect(panel.variableUses().map((use: ApiVariableUse): string => use.reference.name)).toEqual(
+        ['base'],
+      );
+    });
+
+    it('authKind_inherit_isOffered_andSaysNothingIsInheritedWhenNothingIsAbove', () => {
+      panel.setAuthKind('inherit');
+
+      expect(panel.request()?.auth).toEqual({ kind: 'inherit' });
+      expect(panel.inheritedAuth()).toEqual({ kind: null, from: null });
     });
   });
 

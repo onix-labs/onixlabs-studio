@@ -115,7 +115,10 @@ function authOf(auth: HttpAuth): Json {
   ): Json[] =>
     entries.map(([key, value]: [string, string]): Json => ({ key, value, type: 'string' }));
   switch (auth.kind) {
+    // A request that inherits writes no auth at all, which is how Postman says the same; a folder
+    // or collection that sets none never reaches here.
     case 'none':
+    case 'inherit':
       return { type: 'noauth' };
     case 'bearer':
       return { type: 'bearer', bearer: values([['token', auth.token]]) };
@@ -157,7 +160,7 @@ function requestItem(request: ApiRequest): Json {
       header: keyValues(request.headers),
       ...(body === undefined ? {} : { body }),
       url: urlOf(request),
-      auth: authOf(request.auth),
+      ...(request.auth.kind === 'inherit' ? {} : { auth: authOf(request.auth) }),
       ...(request.description.trim() === '' ? {} : { description: request.description }),
     },
     ...(Object.keys(behaviour).length === 0 ? {} : { protocolProfileBehavior: behaviour }),
@@ -176,7 +179,7 @@ function itemsIn(tree: CollectionTree, parentId: string, seen: Set<string>): Jso
     .filter((folder: ApiFolder): boolean => !seen.has(folder.id))
     .map((folder: ApiFolder): Json => {
       seen.add(folder.id);
-      return { name: folder.name, item: itemsIn(tree, folder.id, seen) };
+      return { name: folder.name, item: itemsIn(tree, folder.id, seen), ...scopeOf(folder) };
     });
   return [...folders, ...requestsIn(tree, parentId).map(requestItem)];
 }
@@ -191,5 +194,32 @@ export function toPostman(tree: CollectionTree, postmanId: string): Json {
   return {
     info: { _postman_id: postmanId, name: tree.collection.name, schema: POSTMAN_SCHEMA },
     item: itemsIn(tree, tree.collection.id, new Set<string>([tree.collection.id])),
+    ...scopeOf(tree.collection),
+  };
+}
+
+/**
+ * Writes what a collection or folder gives the requests beneath it that Postman has a place for:
+ * its auth, which they inherit, and — for a collection — its variables. Postman has no folder or
+ * collection headers, so those are left behind.
+ * @param folder The collection or folder.
+ * @returns Returns the fields to add to its Postman object.
+ */
+function scopeOf(folder: ApiFolder): Record<string, Json> {
+  const auth: HttpAuth | undefined = folder.auth;
+  const variables: readonly HttpField[] = (folder.variables ?? []).filter(
+    (row: HttpField): boolean => row.name.trim() !== '',
+  );
+  return {
+    ...(auth === undefined || auth.kind === 'inherit' ? {} : { auth: authOf(auth) }),
+    ...(folder.parentId !== null || variables.length === 0
+      ? {}
+      : {
+          variable: variables.map((row: HttpField): Json => ({
+            key: row.name,
+            value: row.value,
+            ...(row.enabled ? {} : { disabled: true }),
+          })),
+        }),
   };
 }

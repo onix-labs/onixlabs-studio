@@ -393,6 +393,69 @@ describe('toYaml', () => {
   });
 });
 
+describe('exports of inherited auth and collection variables (#1667)', () => {
+  const inheriting: CollectionTree = {
+    collection: {
+      ...COLLECTION,
+      auth: { kind: 'bearer', token: '{{token}}' },
+      variables: [row('region', 'eu')],
+    },
+    folders: [
+      { ...COLLECTION, auth: { kind: 'bearer', token: '{{token}}' } },
+      {
+        id: 'f',
+        parentId: 'c',
+        name: 'Orders',
+        auth: { kind: 'basic', username: 'u', password: '{{pw}}' },
+      },
+    ],
+    requests: [
+      request({
+        id: 'x',
+        parentId: 'f',
+        name: 'From the folder',
+        url: 'https://api.example.com/x',
+        auth: { kind: 'inherit' },
+      }),
+      request({
+        id: 'y',
+        parentId: 'c',
+        name: 'From the collection',
+        url: 'https://api.example.com/y',
+        auth: { kind: 'inherit' },
+      }),
+    ],
+    environment: null,
+  };
+
+  it('toOpenApi_givesARequestThatInherits_theSchemeItIsSentWith', () => {
+    const schemes: Record<string, unknown> = (
+      toOpenApi(inheriting).document['components'] as Record<string, Record<string, unknown>>
+    )['securitySchemes'];
+
+    expect(Object.keys(schemes).sort()).toEqual(['basicAuth', 'bearerAuth']);
+  });
+
+  it('toPostman_writesAuthWhereItIsSet_andLeavesItOffARequestThatInherits', () => {
+    const written: Record<string, unknown> = toPostman(inheriting, 'id-2') as Record<
+      string,
+      unknown
+    >;
+    const text: string = JSON.stringify(written);
+
+    expect(written['auth']).toMatchObject({ type: 'bearer' });
+    expect(written['variable']).toEqual([{ key: 'region', value: 'eu' }]);
+    const folder: Record<string, unknown> = (written['item'] as Record<string, unknown>[])[0];
+    expect(folder['auth']).toMatchObject({ type: 'basic' });
+    expect(text).not.toContain('"inherit"');
+    expect(
+      ((folder['item'] as Record<string, unknown>[])[0]['request'] as Record<string, unknown>)[
+        'auth'
+      ],
+    ).toBeUndefined();
+  });
+});
+
 describe('toOpenApi credentials', () => {
   it('credentialValues_areNotWritten_butTheirNamesAndVariablesAre', () => {
     const exported: OpenApiExport = toOpenApi({

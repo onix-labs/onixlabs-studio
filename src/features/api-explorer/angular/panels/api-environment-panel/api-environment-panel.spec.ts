@@ -178,13 +178,13 @@ describe('ApiEnvironmentPanel (#882)', () => {
     expect(pressed()).toBe('false');
   });
 
-  it('menu_isDisabled_whileNoEnvironmentIsEdited', () => {
+  it('menu_isDisabled_whileNoEnvironmentIsEdited_butForTheGlobalVariables', () => {
     workspace.activateEnvironment(null);
 
     const enabled: MenuItem[] = panel()
       .menuItems()
       .filter((item: MenuItem): boolean => item.separator !== true && item.disabled !== true);
-    expect(enabled).toEqual([]);
+    expect(enabled.map((item: MenuItem): string => item.id)).toEqual(['environment.globals']);
   });
 
   it('duplicate_copiesTheEditedEnvironment_andEditsTheCopy_withoutActivatingIt', async () => {

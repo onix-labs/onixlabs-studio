@@ -173,4 +173,99 @@ describe('migrateApiDocument', () => {
       { id: 'c2', parentId: null, name: 'Odd' },
     ]);
   });
+
+  describe('variable scopes (#1667)', () => {
+    it('migrateApiDocument_keepsVariablesHeadersAuthAndABase_whereTheyAreWhatTheyClaim', () => {
+      const after: ApiDocument = migrateApiDocument(
+        versionOne({
+          version: 2,
+          folders: [
+            {
+              id: 'c1',
+              parentId: null,
+              name: 'Shop',
+              variables: [{ id: 'v1', name: 'host', value: 'h', enabled: true }],
+              headers: [{ id: 'h1', name: 'X-Tenant', value: 'shop', enabled: false }],
+              auth: { kind: 'bearer', token: '{{token}}' },
+            },
+            { id: 'f1', parentId: 'c1', name: 'Orders', auth: { kind: 'inherit' } },
+          ],
+          requests: [
+            request({
+              auth: { kind: 'inherit' },
+              variables: [{ id: 'v2', name: 'page', value: '1', enabled: true }],
+            }),
+          ],
+          environments: [
+            { id: 'e1', name: 'Local', variables: [], baseId: 'e2' },
+            { id: 'e2', name: 'Base', variables: [] },
+          ],
+        }),
+      );
+
+      expect(after.folders[0]).toMatchObject({
+        variables: [{ id: 'v1', name: 'host', value: 'h', enabled: true }],
+        headers: [{ id: 'h1', name: 'X-Tenant', value: 'shop', enabled: false }],
+        auth: { kind: 'bearer', token: '{{token}}' },
+      });
+      expect(after.folders[1].auth).toEqual({ kind: 'inherit' });
+      expect(after.requests[0]).toMatchObject({
+        auth: { kind: 'inherit' },
+        variables: [{ id: 'v2', name: 'page', value: '1', enabled: true }],
+      });
+      expect(after.environments[0].baseId).toBe('e2');
+    });
+
+    it('migrateApiDocument_dropsWhatIsNotAVariableListAnAuthOrABase', () => {
+      const after: ApiDocument = migrateApiDocument(
+        versionOne({
+          folders: [
+            {
+              id: 'c1',
+              parentId: null,
+              name: 'Shop',
+              variables: 'nope' as never,
+              headers: [
+                { name: 1, value: 'x' },
+                { name: 'Kept', value: 'y' },
+              ] as never,
+              auth: { kind: 'oauth9' } as never,
+            },
+          ],
+          environments: [
+            { id: 'e1', name: 'Self', variables: [], baseId: 'e1' },
+            { id: 'e2', name: 'Odd', variables: [], baseId: 7 as never },
+          ],
+        }),
+      );
+
+      expect('variables' in after.folders[0]).toBe(false);
+      expect('auth' in after.folders[0]).toBe(false);
+      expect(after.folders[0].headers).toHaveLength(1);
+      expect(after.folders[0].headers?.[0]).toMatchObject({
+        name: 'Kept',
+        value: 'y',
+        enabled: true,
+      });
+      expect(typeof after.folders[0].headers?.[0].id).toBe('string');
+      expect('baseId' in after.environments[0]).toBe(false);
+      expect('baseId' in after.environments[1]).toBe(false);
+    });
+
+    it('migrateApiDocument_keepsAFieldItDoesNotKnowOnAVariable_soANewerFlagSurvives', () => {
+      const after: ApiDocument = migrateApiDocument(
+        versionOne({
+          requests: [
+            request({
+              variables: [
+                { id: 'v1', name: 'token', value: 'x', enabled: true, secret: true } as never,
+              ],
+            }),
+          ],
+        }),
+      );
+
+      expect(after.requests[0].variables?.[0]).toMatchObject({ secret: true });
+    });
+  });
 });

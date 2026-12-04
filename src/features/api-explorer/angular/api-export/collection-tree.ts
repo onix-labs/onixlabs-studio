@@ -2,8 +2,10 @@ import type {
   ApiEnvironment,
   ApiFolder,
   ApiRequest,
+  HttpAuth,
   HttpField,
 } from '@shared/api/api-client-types';
+import { effectiveAuth } from '../api-workspace/api-request-scopes';
 
 /**
  * A collection as an export reads it: the collection, everything inside it, and the environment its
@@ -99,4 +101,30 @@ export function variableValue(tree: CollectionTree, name: string): string | unde
  */
 export function named(rows: readonly HttpField[]): readonly HttpField[] {
   return rows.filter((row: HttpField): boolean => row.name.trim() !== '');
+}
+
+/**
+ * Gets the auth a request is sent with: its own, or what it inherits from the nearest folder or
+ * collection above it that sets one (#1667), so an export says what Send does.
+ * @param tree The collection.
+ * @param request The request.
+ * @returns Returns the auth; never `inherit`.
+ */
+export function requestAuth(tree: CollectionTree, request: ApiRequest): HttpAuth {
+  const path: ApiFolder[] = [];
+  const seen: Set<string> = new Set<string>();
+  let id: string | null = request.parentId;
+  while (id !== null && !seen.has(id)) {
+    seen.add(id);
+    const current: string = id;
+    const folder: ApiFolder | undefined = tree.folders.find(
+      (candidate: ApiFolder): boolean => candidate.id === current,
+    );
+    if (folder === undefined) {
+      break;
+    }
+    path.unshift(folder);
+    id = folder.parentId;
+  }
+  return effectiveAuth(request, path).auth;
 }
