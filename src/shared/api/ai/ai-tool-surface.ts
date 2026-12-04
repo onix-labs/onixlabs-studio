@@ -183,6 +183,18 @@ export const SEND_API_REQUEST: string = 'send_api_request';
 export const SET_API_VARIABLE: string = 'set_api_variable';
 
 /**
+ * The in-app capability that saves a cURL command as a request in the API Explorer and opens it,
+ * reporting the options it could not use. Adds to the collection as creating a request does.
+ */
+export const IMPORT_API_CURL: string = 'import_api_curl';
+
+/**
+ * The in-app capability that writes a saved request as code — cURL, JavaScript, Node.js, Python, Go,
+ * C#, Java or PowerShell — without sending it.
+ */
+export const SCRIPT_API_REQUEST: string = 'script_api_request';
+
+/**
  * The in-app capability that lists the Database Explorer's connections — their engines, whether each
  * is connected, and the server it reaches — so the agent knows what it can inspect.
  */

@@ -59,6 +59,15 @@
             data-testid="history-open-as-sent"
             (click)="openAsSent(entry)"
           />
+          <app-button
+            variant="none"
+            size="small"
+            [icon]="Icon.TERMINAL"
+            [ariaLabel]="text.copyAsCurl"
+            [tooltip]="text.copyAsCurlTitle"
+            data-testid="history-copy-curl"
+            (click)="copyAsCurl(entry)"
+          />
         </div>
         <p class="history__url" [title]="entry.url">{{ entry.url }}</p>
       </li>
