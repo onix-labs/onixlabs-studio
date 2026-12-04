@@ -218,6 +218,13 @@ export interface HttpField {
    * Gets whether the row is sent. Defaults to true for a row the user has typed into.
    */
   readonly enabled: boolean;
+
+  /**
+   * Gets a value indicating whether a variable's value is a secret, kept in this computer's keychain
+   * rather than in the file, or undefined for a plain row. A secret row's value is always empty here:
+   * the file records only that it is a secret.
+   */
+  readonly secret?: boolean;
 }
 
 /**
@@ -257,7 +264,7 @@ export interface HttpBody {
  * `inherit` takes the auth of the nearest folder or collection above that has one of its own, so a
  * token is set once on the collection rather than on every request. With none above, it is `none`.
  */
-export type HttpAuth =
+export type HttpAuth = (
   | { readonly kind: 'none' }
   | { readonly kind: 'inherit' }
   | { readonly kind: 'bearer'; readonly token: string }
@@ -267,7 +274,22 @@ export type HttpAuth =
       readonly key: string;
       readonly value: string;
       readonly in: 'header' | 'query';
-    };
+    }
+) &
+  HttpAuthSecrets;
+
+/**
+ * Defines which of an auth's fields are secrets, kept in this computer's keychain rather than in the
+ * file. Every scheme carries it the same way, so a scheme added later (OAuth 2's client secret, say)
+ * only has to name its secret fields in `AUTH_SECRET_FIELDS` (`api-secrets.ts`).
+ */
+export interface HttpAuthSecrets {
+  /**
+   * Gets the names of the fields whose values are secrets, or undefined for none. A secret field's
+   * value is always empty here.
+   */
+  readonly secrets?: readonly string[];
+}
 
 /**
  * A saved request as the user edits it — the unit the API Explorer stores, the well opens as a tab,
@@ -469,6 +491,13 @@ export interface ApiDocument {
   readonly kind: string;
 
   /**
+   * Gets the document's own identifier, which its secrets are kept in the keychain under, or
+   * undefined in a file written before #1665 (the migration gives it one). It lives in the file rather
+   * than being the file's path, so moving or renaming the file keeps its secrets.
+   */
+  readonly id?: string;
+
+  /**
    * Gets the schema version of the document.
    */
   readonly version: number;
@@ -503,6 +532,10 @@ export interface ApiDocument {
  * and auth, an environment's base, and the `inherit` auth — are optional fields on objects that every
  * build keeps whole, so they did not need a new version: a build from before them opens the file,
  * keeps them through an edit and a save, and only doesn't use them.
+ *
+ * Secrets (#1665) — a row's `secret` flag and an auth's `secrets` list — are the same kind of field.
+ * The document's `id` is new at the top level, which an older build drops when it saves: the file then
+ * gets a new id when this build next opens it, and its secrets show as missing and are asked for again.
  */
 export const API_DOCUMENT_VERSION: number = 2;
 
@@ -537,6 +570,12 @@ export interface ResolvedHttpRequest {
    * Gets the fully-substituted absolute URL, query string included.
    */
   readonly url: string;
+
+  /**
+   * Gets the URL as it may be written to the log: secrets and send-time values left as their
+   * `{{references}}`, or undefined when it is {@link url} itself.
+   */
+  readonly shownUrl?: string;
 
   /**
    * Gets the headers to send, as resolved name/value pairs.

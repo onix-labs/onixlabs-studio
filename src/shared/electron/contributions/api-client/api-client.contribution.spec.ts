@@ -506,4 +506,162 @@ describe('ApiClientContribution', () => {
       expect(context.logged.join('\n')).toContain('not-recognised');
     });
   });
+
+  describe('secrets (#1665)', () => {
+    /**
+     * Holds the encrypted file the secrets are kept in.
+     */
+    let secretFile: Buffer | null;
+
+    /**
+     * Holds the store the secrets are kept in.
+     */
+    let secrets: ApiPassphrases;
+
+    /**
+     * Gets a registered handler.
+     * @param channel The channel.
+     * @returns Returns the handler.
+     */
+    function handler(channel: ApiClientChannel): InvokeHandler {
+      return context.handlers.get(channel)!;
+    }
+
+    beforeEach(() => {
+      secretFile = null;
+      secrets = new ApiPassphrases(
+        (): Promise<SecretStorage> =>
+          Promise.resolve({
+            isEncryptionAvailable: (): boolean => true,
+            encryptString: (plaintext: string): Buffer =>
+              Buffer.from(
+                Buffer.from(plaintext, 'utf8').toString('base64').split('').reverse().join(''),
+              ),
+            decryptString: (encrypted: Buffer): string =>
+              Buffer.from(encrypted.toString().split('').reverse().join(''), 'base64').toString(
+                'utf8',
+              ),
+          }),
+        {
+          read: (): Promise<Buffer | null> => Promise.resolve(secretFile),
+          write: (data: Buffer): Promise<void> => {
+            secretFile = data;
+            return Promise.resolve();
+          },
+          remove: (): Promise<void> => {
+            secretFile = null;
+            return Promise.resolve();
+          },
+        },
+      );
+      const contribution: ApiClientContribution = new ApiClientContribution(
+        (sentRequest: TransportRequest): Promise<TransportResponse> => {
+          sent = sentRequest;
+          return transport(sentRequest);
+        },
+        passphrases,
+        proxyPasswords,
+        undefined,
+        secrets,
+      );
+      context = new FakeContext();
+      contribution.activate(context);
+    });
+
+    it('setSecret_keepsItEncrypted_andNeverLogsIt', async () => {
+      const key: string = 'doc/d1/environment/e1/v1';
+
+      expect(await handler(ApiClientChannel.SetSecret)({} as never, key, 's3cret-value')).toBe(
+        'stored',
+      );
+
+      expect(await secrets.get(key)).toBe('s3cret-value');
+      expect(secretFile?.toString('utf8')).not.toContain('s3cret-value');
+      expect(context.logged.join('\n')).not.toContain('s3cret-value');
+      expect(context.logged.join('\n')).not.toContain(key);
+    });
+
+    it('secretStatus_saysWhichAreKept_andNeverAValue', async () => {
+      await secrets.set('global/g1', 'kept-value');
+
+      const status: unknown = await handler(ApiClientChannel.SecretStatus)({} as never, [
+        'global/g1',
+        'global/g2',
+        '/not/a/key',
+      ]);
+
+      expect(status).toEqual({ persistent: true, kept: ['global/g1'] });
+    });
+
+    it('readSecrets_givesTheValuesKept_forValidKeysOnly', async () => {
+      await secrets.set('global/g1', 'kept-value');
+      await secrets.set('doc/d/auth/r/token', 'token-value');
+
+      const values: unknown = await handler(ApiClientChannel.ReadSecrets)({} as never, [
+        'global/g1',
+        'global/missing',
+        'doc/d/auth/r/token',
+        42,
+      ]);
+
+      expect(values).toEqual({ 'global/g1': 'kept-value', 'doc/d/auth/r/token': 'token-value' });
+      expect(context.logged.join('\n')).not.toContain('kept-value');
+    });
+
+    it('setSecret_withAnEmptyValue_forgetsIt', async () => {
+      await secrets.set('global/g1', 'kept-value');
+
+      await handler(ApiClientChannel.SetSecret)({} as never, 'global/g1', '');
+
+      expect(await secrets.get('global/g1')).toBeUndefined();
+    });
+
+    it.each([
+      ['a path', '/Users/ann/.ssh/id_rsa', 'x'],
+      ['a value that is not text', 'global/g1', 7],
+      ['a value too long', 'global/g1', 'x'.repeat(16_385)],
+    ])('setSecret_refuses_%s', async (_case: string, key: string, value: unknown) => {
+      await expect(
+        Promise.resolve(handler(ApiClientChannel.SetSecret)({} as never, key, value)),
+      ).rejects.toThrow();
+    });
+
+    it('copySecrets_copiesInMain_withoutAValueComingBack', async () => {
+      await secrets.set('doc/d/environment/e1/v1', 'kept-value');
+
+      const result: unknown = await handler(ApiClientChannel.CopySecrets)({} as never, [
+        ['doc/d/environment/e1/v1', 'doc/d/environment/e2/v1'],
+        ['/bad', 'global/x'],
+      ]);
+
+      expect(result).toBeUndefined();
+      expect(await secrets.get('doc/d/environment/e2/v1')).toBe('kept-value');
+      expect(await secrets.get('global/x')).toBeUndefined();
+    });
+
+    it('send_logsTheAddressAsWritten_soASecretInTheQueryIsNotLogged', async () => {
+      await send(
+        request({
+          url: 'https://api.test/thing?key=s3cret-value',
+          shownUrl: 'https://api.test/thing?key={{key}}',
+        }),
+      );
+
+      expect(sent?.url).toBe('https://api.test/thing?key=s3cret-value');
+      expect(context.logged.join('\n')).not.toContain('s3cret-value');
+    });
+
+    it('send_failing_logsTheAddressAsWritten', async () => {
+      transport = (): Promise<TransportResponse> => Promise.reject(new Error('refused'));
+
+      await send(
+        request({
+          url: 'https://api.test/thing?key=s3cret-value',
+          shownUrl: 'https://api.test/thing?key={{key}}',
+        }),
+      );
+
+      expect(context.logged.join('\n')).not.toContain('s3cret-value');
+    });
+  });
 });

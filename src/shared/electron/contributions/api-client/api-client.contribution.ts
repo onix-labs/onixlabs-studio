@@ -25,6 +25,7 @@ import {
 } from '@shared/api/api-client-types';
 import { ApiDotenv, DOTENV_FILE_NAME, MAX_DOTENV_BYTES, parseDotenv } from '@shared/api/api-dotenv';
 import { isProxyCredentialKey } from '@shared/api/api-proxy';
+import { isApiSecretKey, MAX_SECRET_KEYS, MAX_SECRET_VALUE_LENGTH } from '@shared/api/api-secrets';
 import { isAbsoluteFilePath } from '@shared/api/api-tls';
 import { ContributionContext, MainContribution } from '../main-contribution';
 import { isSessionDocument } from '../../session-documents';
@@ -43,6 +44,12 @@ const PASSPHRASE_FILE: string = 'api-client-passphrases.bin';
  * the two are named by different things (a file, a proxy) and can't be mistaken for each other.
  */
 const PROXY_PASSWORD_FILE: string = 'api-client-proxy-passwords.bin';
+
+/**
+ * The file in the profile the encrypted API secrets are kept in (#1665): the values of the variables
+ * and auth fields marked secret, by the document, scope and variable they belong to.
+ */
+const SECRET_FILE: string = 'api-client-secrets.bin';
 
 /**
  * The longest passphrase accepted, bounding what the renderer can hand over.
@@ -72,6 +79,44 @@ const MAX_STATUS_PATHS: number = 200;
  */
 function isSecretPath(value: unknown): value is string {
   return typeof value === 'string' && value.length <= MAX_PATH_LENGTH && isAbsoluteFilePath(value);
+}
+
+/**
+ * Keeps the secret keys among the values the renderer named, up to {@link MAX_SECRET_KEYS}.
+ * @param value What the renderer sent.
+ * @returns Returns the keys.
+ */
+function secretKeys(value: unknown): readonly string[] {
+  return Array.isArray(value) ? value.filter(isApiSecretKey).slice(0, MAX_SECRET_KEYS) : [];
+}
+
+/**
+ * Keeps the pairs of secret keys among the values the renderer named, up to {@link MAX_SECRET_KEYS}.
+ * @param value What the renderer sent.
+ * @returns Returns the `[from, to]` pairs.
+ */
+function secretKeyPairs(value: unknown): readonly (readonly [string, string])[] {
+  return Array.isArray(value)
+    ? value
+        .filter(
+          (pair: unknown): pair is [string, string] =>
+            Array.isArray(pair) &&
+            pair.length === 2 &&
+            isApiSecretKey(pair[0]) &&
+            isApiSecretKey(pair[1]),
+        )
+        .slice(0, MAX_SECRET_KEYS)
+    : [];
+}
+
+/**
+ * Gets the address of a request as it may be logged: the one the renderer wrote with its secrets left
+ * as references, when it sent one, else the address itself.
+ * @param request The request.
+ * @returns Returns the address.
+ */
+export function loggedUrl(request: ResolvedHttpRequest): string {
+  return typeof request.shownUrl === 'string' ? request.shownUrl : request.url;
 }
 
 /**
@@ -255,6 +300,11 @@ export class ApiClientContribution implements MainContribution {
   private readonly proxyPasswords: ApiPassphrases;
 
   /**
+   * Holds the values of the variables and auth fields marked secret, by `api-secrets.ts` key.
+   */
+  private readonly secrets: ApiPassphrases;
+
+  /**
    * Holds what sends a request and reads its response.
    */
   private readonly transport: ApiTransport;
@@ -272,15 +322,18 @@ export class ApiClientContribution implements MainContribution {
    * @param passphrases Keeps the passphrases; by default in the system's secure storage.
    * @param proxyPasswords Keeps the proxy passwords; by default in the system's secure storage.
    * @param pickImport Asks the user for a file to import; by default the system's open dialog.
+   * @param secrets Keeps the API secrets; by default in the system's secure storage.
    */
   public constructor(
     transport?: ApiTransport,
     passphrases?: ApiPassphrases,
     proxyPasswords?: ApiPassphrases,
     pickImport?: ImportPicker,
+    secrets?: ApiPassphrases,
   ) {
     this.passphrases = passphrases ?? electronSecrets(PASSPHRASE_FILE);
     this.proxyPasswords = proxyPasswords ?? electronSecrets(PROXY_PASSWORD_FILE);
+    this.secrets = secrets ?? electronSecrets(SECRET_FILE);
     this.pickImport = pickImport ?? dialogImportPicker;
     this.transport =
       transport ??
@@ -403,6 +456,8 @@ export class ApiClientContribution implements MainContribution {
       },
     );
 
+    this.activateSecrets(context);
+
     context.handle(
       ApiClientChannel.Dotenv,
       async (_event: IpcMainInvokeEvent, ...args: unknown[]): Promise<ApiDotenv> => {
@@ -453,6 +508,73 @@ export class ApiClientContribution implements MainContribution {
   }
 
   /**
+   * Wires the channels of the API secrets (#1665). Every key is checked to be one; what is logged is
+   * how many, never a key's value.
+   * @param context The surface the contribution reaches the application through.
+   */
+  private activateSecrets(context: ContributionContext): void {
+    context.handle(
+      ApiClientChannel.SecretStatus,
+      async (_event: IpcMainInvokeEvent, ...args: unknown[]): Promise<ApiPassphraseStatus> => ({
+        persistent: await this.secrets.persistent(),
+        kept: await this.secrets.kept(secretKeys(args[0])),
+      }),
+    );
+
+    context.handle(
+      ApiClientChannel.SetSecret,
+      async (_event: IpcMainInvokeEvent, ...args: unknown[]): Promise<ApiPassphraseKeeping> => {
+        const [key, value]: unknown[] = args;
+        if (
+          !isApiSecretKey(key) ||
+          typeof value !== 'string' ||
+          value.length > MAX_SECRET_VALUE_LENGTH
+        ) {
+          throw new Error('Not a secret');
+        }
+        if (value === '') {
+          await this.secrets.forget(key);
+          context.log.info('Forgot an API secret');
+          return (await this.secrets.persistent()) ? 'stored' : 'session';
+        }
+        const keeping: ApiPassphraseKeeping = await this.secrets.set(key, value);
+        context.log.info('Kept an API secret', { keeping });
+        return keeping;
+      },
+    );
+
+    context.handle(
+      ApiClientChannel.ReadSecrets,
+      async (_event: IpcMainInvokeEvent, ...args: unknown[]): Promise<Record<string, string>> => {
+        const values: Record<string, string> = {};
+        for (const key of secretKeys(args[0])) {
+          const value: string | undefined = await this.secrets.get(key);
+          if (value !== undefined) {
+            values[key] = value;
+          }
+        }
+        context.log.info('Read API secrets', { count: Object.keys(values).length });
+        return values;
+      },
+    );
+
+    context.handle(
+      ApiClientChannel.CopySecrets,
+      async (_event: IpcMainInvokeEvent, ...args: unknown[]): Promise<void> => {
+        let copied: number = 0;
+        for (const [from, to] of secretKeyPairs(args[0])) {
+          const value: string | undefined = await this.secrets.get(from);
+          if (value !== undefined) {
+            await this.secrets.set(to, value);
+            copied += 1;
+          }
+        }
+        context.log.info('Copied API secrets', { count: copied });
+      },
+    );
+  }
+
+  /**
    * Aborts every in-flight request, so a closed view or a quitting application leaves no socket open.
    */
   public dispose(): void {
@@ -489,7 +611,7 @@ export class ApiClientContribution implements MainContribution {
     const started: number = performance.now();
 
     try {
-      context.log.info('Sending request', { method: request.method, url: request.url });
+      context.log.info('Sending request', { method: request.method, url: loggedUrl(request) });
       const response: TransportResponse = await this.transport({
         method: request.method,
         url: request.url,
@@ -555,9 +677,9 @@ export class ApiClientContribution implements MainContribution {
     const aborted: boolean = error instanceof Error && error.name === 'AbortError';
     const message: string = this.describe(error);
     if (aborted) {
-      context.log.info('Request aborted', { url: request.url, message });
+      context.log.info('Request aborted', { url: loggedUrl(request), message });
     } else {
-      context.log.warn('Request failed', { url: request.url, message });
+      context.log.warn('Request failed', { url: loggedUrl(request), message });
     }
     return {
       kind: 'failure',

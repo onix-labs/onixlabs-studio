@@ -6,7 +6,8 @@ import { HttpField } from '@shared/api/api-client-types';
 
 /**
  * Applies a property grid's edit to one row of a list, dropping a row the user has blanked out
- * entirely, as every name/value grid in the API Explorer does.
+ * entirely, as every name/value grid in the API Explorer does. A secret row is never dropped that
+ * way: its value is in the keychain, not the row, so an empty row is not a blank one.
  * @param fields The rows.
  * @param edit The edit the grid reported.
  * @returns Returns the rows.
@@ -16,17 +17,33 @@ export function editField(
   edit: PropertyGridEdit,
 ): readonly HttpField[] {
   return fields
-    .map((field: HttpField): HttpField =>
-      field.id === edit.id
-        ? {
-            ...field,
-            ...(edit.name !== undefined ? { name: edit.name } : {}),
-            ...(edit.value !== undefined ? { value: edit.value } : {}),
-            ...(edit.enabled !== undefined ? { enabled: edit.enabled } : {}),
-          }
-        : field,
-    )
-    .filter((field: HttpField): boolean => field.name !== '' || field.value !== '');
+    .map((field: HttpField): HttpField => (field.id === edit.id ? applyEdit(field, edit) : field))
+    .filter(
+      (field: HttpField): boolean =>
+        field.name !== '' || field.value !== '' || field.secret === true,
+    );
+}
+
+/**
+ * Applies an edit to one row. A row made plain loses its flag rather than keeping a `false`, so the
+ * file says nothing of secrets about a row that isn't one.
+ * @param field The row.
+ * @param edit The edit.
+ * @returns Returns the row.
+ */
+function applyEdit(field: HttpField, edit: PropertyGridEdit): HttpField {
+  const edited: HttpField = {
+    ...field,
+    ...(edit.name !== undefined ? { name: edit.name } : {}),
+    ...(edit.value !== undefined ? { value: edit.value } : {}),
+    ...(edit.enabled !== undefined ? { enabled: edit.enabled } : {}),
+  };
+  if (edit.secret === undefined) {
+    return edited;
+  }
+  const plain: HttpField = { ...edited };
+  delete (plain as { secret?: boolean }).secret;
+  return edit.secret ? { ...plain, secret: true } : plain;
 }
 
 /**

@@ -1,6 +1,12 @@
 import { Service, Signal, signal, WritableSignal } from '@angular/core';
 
 /**
+ * Specifies what a set of questions asks for: the answers to a request's `{{?Question}}` prompts, or
+ * secrets this computer doesn't have (#1665).
+ */
+export type ApiPromptKind = 'prompts' | 'secrets';
+
+/**
  * Owns the questions a request's `{{?Question}}` references ask at send time: which are open, and how
  * the answers get back to the send that asked.
  *
@@ -21,6 +27,11 @@ export class ApiVariablePrompts {
   >(null);
 
   /**
+   * Holds what the open questions ask for.
+   */
+  private readonly kindSignal: WritableSignal<ApiPromptKind> = signal<ApiPromptKind>('prompts');
+
+  /**
    * Holds how the open questions are answered.
    */
   private answer: ((answers: ReadonlyMap<string, string> | null) => void) | null = null;
@@ -31,13 +42,24 @@ export class ApiVariablePrompts {
   public readonly questions: Signal<readonly string[] | null> = this.questionsSignal.asReadonly();
 
   /**
+   * Gets what the open questions ask for, which the dialog explains.
+   */
+  public readonly kind: Signal<ApiPromptKind> = this.kindSignal.asReadonly();
+
+  /**
    * Asks the user some questions. Questions still open are answered as cancelled first: only one set
    * is shown at a time.
    * @param questions The questions, each asked once.
+   * @param kind What they ask for: a request's prompts, kept nowhere, or secrets this computer
+   * doesn't have, kept in its keychain.
    * @returns Returns a promise resolving the answers by question, or null when the user cancelled.
    */
-  public ask(questions: readonly string[]): Promise<ReadonlyMap<string, string> | null> {
+  public ask(
+    questions: readonly string[],
+    kind: ApiPromptKind = 'prompts',
+  ): Promise<ReadonlyMap<string, string> | null> {
     this.answer?.(null);
+    this.kindSignal.set(kind);
     this.questionsSignal.set(questions);
     return new Promise<ReadonlyMap<string, string> | null>(
       (resolve: (answers: ReadonlyMap<string, string> | null) => void): void => {

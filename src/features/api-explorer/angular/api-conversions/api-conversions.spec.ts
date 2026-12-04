@@ -277,6 +277,44 @@ describe('ApiConversions', () => {
     expect(distrust).toHaveBeenCalledWith(imported.request.id);
   });
 
+  it('codeFor_writesSecretsAsPlaceholders_forTheUserAndTheAgent (#1665)', () => {
+    const environment: ApiEnvironment = workspace.addEnvironment('Live', [
+      newField('host', 'https://api.test'),
+      { id: 'k', name: 'key', value: '', enabled: true, secret: true },
+      newField('token', 'plain-token-variable'),
+    ]);
+    workspace.activateEnvironment(environment.id);
+    workspace.setFolderAuth(collection.id, { kind: 'bearer', token: '', secrets: ['token'] });
+    const request: ApiRequest = workspace.addRequest(collection.id, { url: '{{host}}/?k={{key}}' });
+
+    const forUser: string = conversions.codeFor(request.id, 'curl', 'substitute') ?? '';
+    const forAgent: string = conversions.codeForAgent(request.id, 'curl') ?? '';
+
+    expect(forUser).toContain('https://api.test/?k={{key}}');
+    expect(forUser).toContain('Bearer {{token}}');
+    expect(forUser).not.toContain('plain-token-variable');
+    expect(forAgent).toContain('Bearer {{token}}');
+  });
+
+  it('historyAsCurl_writesASecretAuthFieldAsItsPlaceholder (#1665)', () => {
+    const command: string = conversions.historyAsCurl({
+      id: 'h',
+      requestId: null,
+      name: 'Sent',
+      method: 'GET',
+      url: 'https://api.test/',
+      at: 0,
+      outcome: { kind: 'failure', id: 'h', message: '', cancelled: false, durationMs: 0 },
+      sent: {
+        headers: {},
+        body: null,
+        auth: { kind: 'basic', username: 'ann', password: '', secrets: ['password'] },
+      },
+    });
+
+    expect(command).toContain('ann:{{password}}');
+  });
+
   it('codeFor_writesTheAuthAndHeadersARequestInherits (#1667)', () => {
     workspace.setFolderAuth(collection.id, { kind: 'bearer', token: '{{token}}' });
     workspace.setFolderHeaders(collection.id, [newField('X-Tenant', 'shop')]);

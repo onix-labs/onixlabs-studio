@@ -1894,6 +1894,16 @@ export class Icon {
   public static readonly PASSWORD_HIDE: Icon = new Icon('ph ph-eye-slash');
 
   /**
+   * Gets the icon of a value marked secret, kept in the keychain rather than in a file.
+   */
+  public static readonly SECRET: Icon = new Icon('ph-fill ph-lock-key');
+
+  /**
+   * Gets the icon of the button that marks a value secret, on a value that isn't.
+   */
+  public static readonly NOT_SECRET: Icon = new Icon('ph ph-lock-key-open');
+
+  /**
    * Gets the icon of the API send history.
    */
   public static readonly API_HISTORY: Icon = new Icon('ph-duotone ph-clock-counter-clockwise');

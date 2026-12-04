@@ -478,8 +478,19 @@ export class ApiAgentCapabilities {
       return { ok: true, scope: 'runtime' };
     }
 
-    const active: ApiEnvironment =
-      this.workspace.activeEnvironment() ?? this.workspace.addEnvironment('Default');
+    const current: ApiEnvironment | null = this.workspace.activeEnvironment();
+    // A secret is the user's to set (#1665): the agent may neither see one nor replace it.
+    if (
+      current?.variables.some(
+        (variable: HttpField): boolean => variable.name === name && variable.secret === true,
+      ) === true
+    ) {
+      return {
+        ok: false,
+        error: `${name} is a secret, which only the user can set. Use scope "runtime" for a value you obtained, or ask the user.`,
+      };
+    }
+    const active: ApiEnvironment = current ?? this.workspace.addEnvironment('Default');
     const existing: readonly HttpField[] = active.variables;
     const has: boolean = existing.some((variable: HttpField): boolean => variable.name === name);
     const variables: readonly HttpField[] = has

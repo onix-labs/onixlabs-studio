@@ -59,6 +59,31 @@ export enum ApiClientChannel {
   ForgetProxyPassword = 'api-client:forget-proxy-password',
 
   /**
+   * Reports, for some secrets (keys from `api-secrets.ts`), which have a value kept, and whether one
+   * is kept across launches or only until Studio quits (invoke). Resolves an
+   * {@link ApiPassphraseStatus}; never a value.
+   */
+  SecretStatus = 'api-client:secret-status',
+
+  /**
+   * Keeps a secret's value under its key (invoke); an empty value forgets it. Resolves where it is
+   * kept, as {@link SetPassphrase} does.
+   */
+  SetSecret = 'api-client:set-secret',
+
+  /**
+   * Reads the values of some secrets (invoke), which the renderer asks for only to send a request or
+   * when the user reveals one. Resolves the values kept, by key; a key with none is left out.
+   */
+  ReadSecrets = 'api-client:read-secrets',
+
+  /**
+   * Copies secrets from one key to another (invoke), for a duplicated environment or request, without
+   * the values coming to the renderer. Takes a list of `[from, to]` pairs.
+   */
+  CopySecrets = 'api-client:copy-secrets',
+
+  /**
    * Reads the `.env` file beside an API document (invoke), for its `{{process.env.NAME}}` references.
    * Takes the document's absolute path and whether the values are wanted, and resolves an
    * `ApiDotenv`: the names alone unless the values were asked for, which is only at send time. The

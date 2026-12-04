@@ -76,6 +76,8 @@ import { ApiEnvironmentEditor } from '../api-environment-editor/api-environment-
 import { ApiPrompts } from '../api-prompts/api-prompts';
 import { ApiTreeState } from '../api-tree-state/api-tree-state';
 import { ApiHttp } from '../api-http/api-http';
+import { ApiSecrets } from '../api-secrets/api-secrets';
+import { ApiCredentialOffer } from '../api-secrets/api-credential-offer';
 import { ApiRequestOpener } from '../api-request-opener/api-request-opener';
 import { ApiWorkspace } from '../api-workspace/api-workspace';
 import { ApiTls } from '../api-tls/api-tls';
@@ -92,6 +94,9 @@ export const API_EXPLORER_TAB_SCOPE: TabScopedProviders = tabScopedProviders(():
   TabScopeOnce,
   // The API document model and its transport: one per tab, shared by every panel in it.
   ApiHttp,
+  // The secrets kept on this computer, and the offer to move credentials into them (#1665).
+  ApiSecrets,
+  ApiCredentialOffer,
   ApiWorkspace,
   ApiPrompts,
   // Which environment the Environment panel edits, which needn't be the active one (#1664).

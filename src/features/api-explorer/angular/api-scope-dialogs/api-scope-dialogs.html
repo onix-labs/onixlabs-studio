@@ -44,10 +44,17 @@
               [namePlaceholder]="text['variable']"
               [valueCompleter]="completer"
               [ariaLabel]="text['variables']"
+              [secretCell]="folderSecretCell"
               (rowChange)="editFolderList('variables', $event)"
               (add)="addFolderRow('variables', $event)"
               (remove)="removeFolderRow('variables', $event)"
             />
+            <ng-template #folderSecretCell let-row>
+              <app-api-secret-field
+                [secretKey]="workspace.variableSecretKey('folder', folder()?.id ?? '', row.id)"
+                [ariaLabel]="row.name"
+              />
+            </ng-template>
           }
           @case ('headers') {
             <app-property-grid
@@ -71,8 +78,10 @@
               [inheritedFrom]="inherited().from"
               [inheritedKind]="inherited().kind"
               [completer]="completer"
+              [secretKeyOf]="folderAuthSecretKey"
               (kindChange)="setFolderAuthKind($event)"
               (fieldsChange)="updateFolderAuth($event)"
+              (secretChange)="setFolderAuthSecret($event)"
             />
             <p class="api-scope__note" i18n="Explains a folder's auth">
               Requests beneath it whose auth is Inherit from Parent are sent with this, so a token
@@ -117,10 +126,17 @@
         [valueHeader]="text['value']"
         [namePlaceholder]="text['variable']"
         [ariaLabel]="text['globalsLabel']"
+        [secretCell]="globalSecretCell"
         (rowChange)="editGlobal($event)"
         (add)="addGlobal($event)"
         (remove)="removeGlobal($event)"
       />
+      <ng-template #globalSecretCell let-row>
+        <app-api-secret-field
+          [secretKey]="workspace.variableSecretKey('global', '', row.id)"
+          [ariaLabel]="row.name"
+        />
+      </ng-template>
       <app-button-row class="api-explorer__dialog-actions">
         <app-button variant="solid" [label]="text['done']" (click)="editor.closeGlobals()" />
       </app-button-row>
@@ -185,14 +201,33 @@
   (dismiss)="prompts.reply(null)"
 >
   <ng-template appModalContent>
-    <div data-testid="variable-prompts">
-      <h2 class="api-explorer__dialog-title" i18n="Title of the dialog asking for prompt variables">
-        Values for This Request
-      </h2>
-      <p class="api-explorer__dialog-message" i18n="Explains the prompt variables dialog">
-        This request asks for these each time it is sent. They're used for this send only, and
-        aren't kept in the document or in History.
-      </p>
+    <div data-testid="variable-prompts" [attr.data-kind]="prompts.kind()">
+      @if (prompts.kind() === 'secrets') {
+        <h2
+          class="api-explorer__dialog-title"
+          i18n="Title of the dialog asking for secrets that aren't kept on this computer"
+        >
+          Secrets Missing on This Computer
+        </h2>
+        <p
+          class="api-explorer__dialog-message"
+          i18n="Explains the dialog asking for secrets that aren't kept on this computer"
+        >
+          This request uses secrets that aren't kept on this computer yet. They'll be kept in its
+          keychain for next time, never in the document or in History.
+        </p>
+      } @else {
+        <h2
+          class="api-explorer__dialog-title"
+          i18n="Title of the dialog asking for prompt variables"
+        >
+          Values for This Request
+        </h2>
+        <p class="api-explorer__dialog-message" i18n="Explains the prompt variables dialog">
+          This request asks for these each time it is sent. They're used for this send only, and
+          aren't kept in the document or in History.
+        </p>
+      }
       @for (question of prompts.questions() ?? []; track question) {
         <app-password-field
           class="api-explorer__dialog-field"

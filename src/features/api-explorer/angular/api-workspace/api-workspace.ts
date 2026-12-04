@@ -72,12 +72,29 @@ import {
   promptQuestions,
   referencesDotenv,
   reachedVariables,
+  reachesSecret,
   referencesIn,
   resolveReference,
   substituteVariables,
   undefinedReferences,
 } from '@shared/api/api-variables';
+import {
+  type ApiSecretScope,
+  authSecretFields,
+  documentSecretKey,
+  fillAuthSecrets,
+  globalSecretKey,
+  withoutSecretValues,
+} from '@shared/api/api-secrets';
 import { ApiHttp } from '../api-http/api-http';
+import { ApiSecrets } from '../api-secrets/api-secrets';
+import { ApiCredentialOffer } from '../api-secrets/api-credential-offer';
+import {
+  type ApiCredential,
+  credentialCandidates,
+  markedSecret,
+} from '../api-secrets/credential-candidates';
+import { maskSecretValues, secretForms } from '../api-secrets/secret-masking';
 import { ApiTls } from '../api-tls/api-tls';
 import { ApiVariablePrompts } from '../api-variable-prompts/api-variable-prompts';
 import {
@@ -111,6 +128,18 @@ const MAX_ALLOWED_SECRET_HOSTS: number = 500;
  */
 const AGENT_MAY_NOT_SEND: string =
   'Not sent: this request asks the user for a value or reads the .env file, so only the user can send it. Ask them to press Send.';
+
+/**
+ * What the agent is told when a request it asked to send needs a secret this computer doesn't have.
+ */
+const AGENT_SECRET_MISSING: string =
+  "Not sent: a secret this request needs isn't kept on this computer, so only the user can send it. Ask them to press Send.";
+
+/**
+ * How many rounds a send reads secrets in: a secret's value can reference another secret, and each
+ * round reads those the last one found, to the depth the resolver follows references.
+ */
+const SECRET_ROUNDS: number = 10;
 
 /**
  * Names the server an address reaches, for remembering what may be sent to it.
@@ -204,6 +233,11 @@ export interface ApiSendValues {
    * Gets the values of the `.env` file beside the document, by name.
    */
   readonly dotenv?: ReadonlyMap<string, string>;
+
+  /**
+   * Gets the values of the secrets the send reaches, read from the keychain, by key.
+   */
+  readonly secrets?: ReadonlyMap<string, string>;
 }
 
 /**
@@ -323,6 +357,34 @@ export function newField(name: string = '', value: string = ''): HttpField {
 }
 
 /**
+ * Puts a value into one row of a list: how a secret made plain again gets its value back.
+ * @param fields The rows, or undefined.
+ * @param rowId The row's identifier.
+ * @param value The value.
+ * @returns Returns the rows.
+ */
+function withRowValue(
+  fields: readonly HttpField[] | undefined,
+  rowId: string,
+  value: string,
+): readonly HttpField[] {
+  return (fields ?? []).map((field: HttpField): HttpField =>
+    field.id === rowId ? { ...field, value } : field,
+  );
+}
+
+/**
+ * Puts a value into one of an auth's fields: how a secret field made plain again gets its value back.
+ * @param auth The auth.
+ * @param field The field.
+ * @param value The value.
+ * @returns Returns the auth; unchanged when its scheme has no such field.
+ */
+function withAuthValue(auth: HttpAuth, field: string, value: string): HttpAuth {
+  return field in auth ? { ...auth, [field]: value } : auth;
+}
+
+/**
  * The API Explorer's document model: the collections, requests, environments and history of one API
  * Explorer tab, the resolution of a saved request into something sendable, and the sending itself.
  *
@@ -393,6 +455,16 @@ export class ApiWorkspace {
   private readonly prompter: ApiVariablePrompts = inject(ApiVariablePrompts);
 
   /**
+   * Holds the secrets kept on this computer, and what moves values between the document and them.
+   */
+  private readonly secrets: ApiSecrets = inject(ApiSecrets);
+
+  /**
+   * Holds the one-time offer to move values that look like credentials into secrets.
+   */
+  private readonly credentialOffer: ApiCredentialOffer = inject(ApiCredentialOffer);
+
+  /**
    * Holds the structured logger.
    */
   private readonly log: Log = inject(Log);
@@ -437,6 +509,12 @@ export class ApiWorkspace {
    */
   public readonly dotenvNames: Signal<readonly string[] | null> =
     this.dotenvNamesSignal.asReadonly();
+
+  /**
+   * Holds the document's own identifier, which its secrets are kept in the keychain under: minted for
+   * a new document and read from the file of an opened one, so moving or renaming the file keeps them.
+   */
+  private documentIdValue: string = newId();
 
   /**
    * Holds the name this workspace's allows are remembered by while it is untitled.
@@ -619,6 +697,7 @@ export class ApiWorkspace {
       this.seed();
     }
     this.dirtySignal.set(false);
+    void this.secrets.refresh(this.secretKeys());
     // So a passphrase is not forgotten while one of this tab's collections still names its file.
     inject(DestroyRef).onDestroy(
       this.certificates.registerSecretPaths((): readonly string[] =>
@@ -668,6 +747,7 @@ export class ApiWorkspace {
    */
   public load(document: ApiDocument, path: string): void {
     this.tls.forgetAuthored();
+    this.documentIdValue = document.id ?? newId();
     this.foldersSignal.set(document.folders);
     this.requestsSignal.set(document.requests);
     this.environmentsSignal.set(document.environments);
@@ -682,6 +762,8 @@ export class ApiWorkspace {
     // Its .env names are read at its first send, not on opening: a document opened from anywhere
     // shouldn't have the file beside it read before the user has sent anything.
     this.dotenvNamesSignal.set(null);
+    // So the editors can say which secrets aren't kept on this computer before anything is sent.
+    void this.secrets.refresh(this.secretKeys());
     this.log.info('api-explorer.workspace', 'Loaded API document', {
       path,
       collections: document.folders.length,
@@ -718,18 +800,94 @@ export class ApiWorkspace {
 
   /**
    * Serialises the workspace as the document written to disk. History is excluded: it is a session's
-   * working record, not part of what a user saves.
+   * working record, not part of what a user saves. So is every secret's value, whatever the editor
+   * holds: the file records only which variables and auth fields are secrets.
    * @returns Returns the document.
    */
   public toDocument(): ApiDocument {
-    return {
+    return withoutSecretValues({
       kind: API_DOCUMENT_KIND,
       version: API_DOCUMENT_VERSION,
+      id: this.documentIdValue,
       folders: this.foldersSignal(),
       requests: this.requestsSignal(),
       environments: this.environmentsSignal(),
       activeEnvironmentId: this.activeEnvironmentIdSignal(),
-    };
+    });
+  }
+
+  /**
+   * Gets the document's own identifier, which its secrets are kept under.
+   * @returns Returns the identifier.
+   */
+  public documentId(): string {
+    return this.documentIdValue;
+  }
+
+  /**
+   * Names the keychain entry of a secret variable.
+   * @param scope The scope it is in.
+   * @param ownerId The environment, collection, folder or request holding it; ignored for a global.
+   * @param rowId Its row's identifier.
+   * @returns Returns the key.
+   */
+  public variableSecretKey(scope: ApiVariableScope, ownerId: string, rowId: string): string {
+    if (scope === 'global' || scope === 'runtime') {
+      return globalSecretKey(rowId);
+    }
+    // A collection is a folder with no parent: one scope for both, so the key never depends on where
+    // a folder sits in the tree.
+    const held: ApiSecretScope = scope === 'collection' ? 'folder' : scope;
+    return documentSecretKey(this.documentIdValue, held, ownerId, rowId);
+  }
+
+  /**
+   * Names the keychain entry of a secret auth field.
+   * @param ownerId The collection, folder or request whose auth it is.
+   * @param field The field.
+   * @returns Returns the key.
+   */
+  public authSecretKey(ownerId: string, field: string): string {
+    return documentSecretKey(this.documentIdValue, 'auth', ownerId, field);
+  }
+
+  /**
+   * Lists the keys of every secret this tab can see: the document's variables and auth fields marked
+   * secret, and the secret globals.
+   * @returns Returns the keys.
+   */
+  private secretKeys(): readonly string[] {
+    const rows: (
+      scope: ApiVariableScope,
+      ownerId: string,
+      fields: readonly HttpField[] | undefined,
+    ) => readonly string[] = (
+      scope: ApiVariableScope,
+      ownerId: string,
+      fields: readonly HttpField[] | undefined,
+    ): readonly string[] =>
+      (fields ?? [])
+        .filter((field: HttpField): boolean => field.secret === true)
+        .map((field: HttpField): string => this.variableSecretKey(scope, ownerId, field.id));
+    const auth: (ownerId: string, value: HttpAuth | undefined) => readonly string[] = (
+      ownerId: string,
+      value: HttpAuth | undefined,
+    ): readonly string[] =>
+      authSecretFields(value).map((field: string): string => this.authSecretKey(ownerId, field));
+    return [
+      ...this.environmentsSignal().flatMap((environment: ApiEnvironment): readonly string[] =>
+        rows('environment', environment.id, environment.variables),
+      ),
+      ...this.foldersSignal().flatMap((folder: ApiFolder): readonly string[] => [
+        ...rows(folder.parentId === null ? 'collection' : 'folder', folder.id, folder.variables),
+        ...auth(folder.id, folder.auth),
+      ]),
+      ...this.requestsSignal().flatMap((request: ApiRequest): readonly string[] => [
+        ...rows('request', request.id, request.variables),
+        ...auth(request.id, request.auth),
+      ]),
+      ...rows('global', '', this.globalsSignal()),
+    ];
   }
 
   /**
@@ -773,7 +931,42 @@ export class ApiWorkspace {
     this.filePathSignal.set(path);
     this.dirtySignal.set(false);
     this.log.info('api-explorer.workspace', 'Saved API document', { path });
+    this.credentialOffer.offer(this.documentIdValue, this.toDocument(), (): void => {
+      void this.moveCredentialsToSecrets();
+    });
     return true;
+  }
+
+  /**
+   * Moves every value that looks like a credential into the keychain and saves the document, so the
+   * file says only that they are secrets: what the offer after a first save does. Each value is kept
+   * before any is taken out of the document, so one the keychain refuses is never lost.
+   * @returns Returns a promise resolving true once moved and saved; false when nothing was moved, or
+   * a value couldn't be kept, or the save didn't happen.
+   */
+  public async moveCredentialsToSecrets(): Promise<boolean> {
+    const candidates: readonly ApiCredential[] = credentialCandidates(this.toDocument());
+    for (const candidate of candidates) {
+      const key: string =
+        candidate.kind === 'auth'
+          ? this.authSecretKey(candidate.ownerId, candidate.field)
+          : this.variableSecretKey(candidate.scope, candidate.ownerId, candidate.rowId);
+      if (!(await this.secrets.store(key, candidate.value))) {
+        return false;
+      }
+    }
+    if (candidates.length === 0) {
+      return false;
+    }
+    const marked: ApiDocument = markedSecret(this.toDocument(), candidates);
+    this.foldersSignal.set(marked.folders);
+    this.requestsSignal.set(marked.requests);
+    this.environmentsSignal.set(marked.environments);
+    this.persist();
+    this.log.info('api-explorer.workspace', 'Moved credentials into secrets', {
+      count: candidates.length,
+    });
+    return this.save();
   }
 
   /**
@@ -1069,12 +1262,62 @@ export class ApiWorkspace {
    * @param changes The fields to change.
    */
   public updateRequest(id: string, changes: Partial<ApiRequest>): void {
+    const before: ApiRequest | undefined = this.request(id);
+    const adopted: Partial<ApiRequest> =
+      before === undefined ? changes : this.adoptRequestSecrets(before, changes);
     this.requestsSignal.update((requests: readonly ApiRequest[]): readonly ApiRequest[] =>
       requests.map((request: ApiRequest): ApiRequest =>
-        request.id === id ? { ...request, ...changes } : request,
+        request.id === id ? { ...request, ...adopted } : request,
       ),
     );
     this.persist();
+  }
+
+  /**
+   * Moves the values of a request's variables and auth fields marked secret into the keychain, and
+   * back out of it for those made plain again.
+   * @param before The request before the change.
+   * @param changes The change.
+   * @returns Returns the change, secret values emptied.
+   */
+  private adoptRequestSecrets(
+    before: ApiRequest,
+    changes: Partial<ApiRequest>,
+  ): Partial<ApiRequest> {
+    const id: string = before.id;
+    return {
+      ...changes,
+      ...(changes.variables === undefined
+        ? {}
+        : {
+            variables: this.secrets.adoptRows({
+              before: before.variables ?? [],
+              after: changes.variables,
+              keyOf: (rowId: string): string => this.variableSecretKey('request', id, rowId),
+              restore: (rowId: string, value: string): void => {
+                const now: ApiRequest | undefined = this.request(id);
+                if (now !== undefined) {
+                  this.updateRequest(id, { variables: withRowValue(now.variables, rowId, value) });
+                }
+              },
+            }),
+          }),
+      ...(changes.auth === undefined
+        ? {}
+        : {
+            auth: this.secrets.adoptAuth({
+              before: before.auth,
+              after: changes.auth,
+              keyOf: (field: string): string => this.authSecretKey(id, field),
+              restore: (field: string, value: string): void => {
+                const now: ApiRequest | undefined = this.request(id);
+                if (now !== undefined) {
+                  this.updateRequest(id, { auth: withAuthValue(now.auth, field, value) });
+                }
+              },
+            }),
+          }),
+    };
   }
 
   /**
@@ -1109,6 +1352,18 @@ export class ApiWorkspace {
       return [...requests.slice(0, at + 1), copy, ...requests.slice(at + 1)];
     });
     this.persist();
+    void this.secrets.copy([
+      ...(original.variables ?? [])
+        .filter((field: HttpField): boolean => field.secret === true)
+        .map((field: HttpField): readonly [string, string] => [
+          this.variableSecretKey('request', original.id, field.id),
+          this.variableSecretKey('request', copy.id, field.id),
+        ]),
+      ...authSecretFields(original.auth).map((field: string): readonly [string, string] => [
+        this.authSecretKey(original.id, field),
+        this.authSecretKey(copy.id, field),
+      ]),
+    ]);
     // A copy of a request whose skipped check the user made or allowed is the user's too.
     if (
       original.verifyTls === false &&
@@ -1315,10 +1570,27 @@ export class ApiWorkspace {
    * @param variables The variables to store.
    */
   public setVariables(id: string, variables: readonly HttpField[]): void {
+    const before: readonly HttpField[] =
+      this.environmentsSignal().find(
+        (environment: ApiEnvironment): boolean => environment.id === id,
+      )?.variables ?? [];
+    const adopted: readonly HttpField[] = this.secrets.adoptRows({
+      before,
+      after: variables,
+      keyOf: (rowId: string): string => this.variableSecretKey('environment', id, rowId),
+      restore: (rowId: string, value: string): void => {
+        const now: ApiEnvironment | undefined = this.environmentsSignal().find(
+          (environment: ApiEnvironment): boolean => environment.id === id,
+        );
+        if (now !== undefined) {
+          this.setVariables(id, withRowValue(now.variables, rowId, value));
+        }
+      },
+    });
     this.environmentsSignal.update(
       (environments: readonly ApiEnvironment[]): readonly ApiEnvironment[] =>
         environments.map((environment: ApiEnvironment): ApiEnvironment =>
-          environment.id === id ? { ...environment, variables } : environment,
+          environment.id === id ? { ...environment, variables: adopted } : environment,
         ),
     );
     this.persist();
@@ -1372,6 +1644,14 @@ export class ApiWorkspace {
       },
     );
     this.persist();
+    void this.secrets.copy(
+      original.variables
+        .filter((field: HttpField): boolean => field.secret === true)
+        .map((field: HttpField): readonly [string, string] => [
+          this.variableSecretKey('environment', original.id, field.id),
+          this.variableSecretKey('environment', copy.id, field.id),
+        ]),
+    );
     return copy;
   }
 
@@ -1455,7 +1735,27 @@ export class ApiWorkspace {
    * @param variables The variables; none removes the list from the file.
    */
   public setFolderVariables(id: string, variables: readonly HttpField[]): void {
-    this.updateFolder(id, 'variables', variables.length === 0 ? undefined : variables);
+    const adopted: readonly HttpField[] = this.secrets.adoptRows({
+      before: this.folder(id)?.variables ?? [],
+      after: variables,
+      keyOf: (rowId: string): string => this.variableSecretKey('folder', id, rowId),
+      restore: (rowId: string, value: string): void => {
+        const now: ApiFolder | undefined = this.folder(id);
+        if (now !== undefined) {
+          this.setFolderVariables(id, withRowValue(now.variables, rowId, value));
+        }
+      },
+    });
+    this.updateFolder(id, 'variables', adopted.length === 0 ? undefined : adopted);
+  }
+
+  /**
+   * Finds a collection or folder.
+   * @param id Its identifier.
+   * @returns Returns it, or undefined when there is none.
+   */
+  private folder(id: string): ApiFolder | undefined {
+    return this.foldersSignal().find((folder: ApiFolder): boolean => folder.id === id);
   }
 
   /**
@@ -1473,7 +1773,25 @@ export class ApiWorkspace {
    * @param auth The auth, or undefined (or `inherit`) to pass the question up.
    */
   public setFolderAuth(id: string, auth: HttpAuth | undefined): void {
-    this.updateFolder(id, 'auth', auth === undefined || auth.kind === 'inherit' ? undefined : auth);
+    const adopted: HttpAuth | undefined =
+      auth === undefined
+        ? undefined
+        : this.secrets.adoptAuth({
+            before: this.folder(id)?.auth,
+            after: auth,
+            keyOf: (field: string): string => this.authSecretKey(id, field),
+            restore: (field: string, value: string): void => {
+              const now: HttpAuth | undefined = this.folder(id)?.auth;
+              if (now !== undefined) {
+                this.setFolderAuth(id, withAuthValue(now, field, value));
+              }
+            },
+          });
+    this.updateFolder(
+      id,
+      'auth',
+      adopted === undefined || adopted.kind === 'inherit' ? undefined : adopted,
+    );
   }
 
   /**
@@ -1505,7 +1823,16 @@ export class ApiWorkspace {
    * @param variables The variables.
    */
   public setGlobalVariables(variables: readonly HttpField[]): void {
-    this.globalsSignal.set(variables);
+    this.globalsSignal.set(
+      this.secrets.adoptRows({
+        before: this.globalsSignal(),
+        after: variables,
+        keyOf: (rowId: string): string => globalSecretKey(rowId),
+        restore: (rowId: string, value: string): void => {
+          this.setGlobalVariables(withRowValue(this.globalsSignal(), rowId, value));
+        },
+      }),
+    );
   }
 
   /**
@@ -1604,10 +1931,11 @@ export class ApiWorkspace {
 
   /**
    * Gathers everything a reference can resolve against: the scopes a request sees (or, with no
-   * request, the runtime, environment and global ones), and the `.env` file and prompt answers when
-   * given.
+   * request, the runtime, environment and global ones), and the `.env` file, prompt answers and
+   * secrets when given. A secret variable without a value given is seen with an empty one.
    * @param request The request, or undefined.
-   * @param values The answers to prompts and the `.env` values, for a send; omitted otherwise.
+   * @param values The answers to prompts, the `.env` values and the secrets, for a send; omitted
+   * otherwise.
    * @returns Returns the sources.
    */
   public variableSources(request?: ApiRequest, values: ApiSendValues = {}): ApiVariableSources {
@@ -1618,6 +1946,11 @@ export class ApiWorkspace {
         environments: environmentChain(this.environmentsSignal(), this.activeEnvironmentIdSignal()),
         runtime: this.runtimeSignal(),
         globals: this.globalsSignal(),
+        secrets: {
+          keyOf: (scope: ApiVariableScope, ownerId: string, rowId: string): string =>
+            this.variableSecretKey(scope, ownerId, rowId),
+          values: values.secrets ?? new Map<string, string>(),
+        },
       }),
       ...(values.dotenv === undefined ? {} : { dotenv: values.dotenv }),
       ...(values.prompts === undefined ? {} : { prompts: values.prompts }),
@@ -1784,20 +2117,20 @@ export class ApiWorkspace {
    */
   public resolve(request: ApiRequest, values: ApiSendValues = {}): ResolvedHttpRequest {
     const sources: ApiVariableSources = this.variableSources(request, values);
-    return this.build(
-      request,
-      (text: string): string => substituteVariables(text, sources),
-      newId(),
-    );
+    return this.build(request, (text: string): string => substituteVariables(text, sources), {
+      boundary: newId(),
+      auth: this.sendAuth(request, values.secrets),
+    });
   }
 
   /**
    * Resolves a request for a send twice over: as it goes out, and as it is kept in the history. The
-   * kept copy leaves every text that takes a prompt's answer or a `.env` value as written — those
-   * exist for the send alone, and the history is shown, kept across launches and opened as a request
-   * that may be saved to a file — and is otherwise exactly what went out, dynamic values included.
+   * kept copy leaves every text that takes a prompt's answer, a `.env` value or a secret as written —
+   * those exist for the send alone, and the history is shown, kept across launches and opened as a
+   * request that may be saved to a file — and is otherwise exactly what went out, dynamic values
+   * included. Its address is also what the log is given.
    * @param request The saved request.
-   * @param values The answers to its prompts and the `.env` values.
+   * @param values The answers to its prompts, the `.env` values and the secrets.
    * @returns Returns the request as sent and as kept.
    */
   private resolveForSend(
@@ -1816,31 +2149,48 @@ export class ApiWorkspace {
         made.set(text, value);
         return value;
       },
-      boundary,
+      { boundary, auth: this.sendAuth(request, values.secrets) },
     );
     const kept: ResolvedHttpRequest = this.build(
       request,
       (text: string): string =>
-        holdsSendTimeSecret(text, plain)
-          ? substituteVariables(text, plain)
+        holdsSendTimeSecret(text, plain) || reachesSecret([text], plain)
+          ? substituteVariables(text, plain, { keepSecrets: true })
           : (made.get(text) ?? substituteVariables(text, sources)),
-      boundary,
+      // The auth's secrets stay empty: what the auth put on the wire is left out of History anyway.
+      { boundary, auth: this.sendAuth(request) },
     );
-    return { sent, kept };
+    return { sent: { ...sent, shownUrl: kept.url }, kept };
+  }
+
+  /**
+   * Gets the auth a request is sent with, its secret fields filled from the values a send read, or
+   * empty without them.
+   * @param request The request.
+   * @param secrets The secrets' values, by key, or undefined.
+   * @returns Returns the auth.
+   */
+  private sendAuth(request: ApiRequest, secrets?: ReadonlyMap<string, string>): HttpAuth {
+    const { auth, from }: ApiEffectiveAuth = this.effectiveAuth(request);
+    const ownerId: string = from?.id ?? request.id;
+    return fillAuthSecrets(auth, (field: string): string | undefined =>
+      secrets?.get(this.authSecretKey(ownerId, field)),
+    );
   }
 
   /**
    * Builds the finished form of a request with a given way of substituting its texts.
    * @param request The saved request.
    * @param sub Substitutes one text.
-   * @param boundary The boundary a multipart body is written with.
+   * @param shape The boundary a multipart body is written with, and the auth it is sent with.
    * @returns Returns the resolved request.
    */
   private build(
     request: ApiRequest,
     sub: (text: string) => string,
-    boundary: string,
+    shape: { readonly boundary: string; readonly auth: HttpAuth },
   ): ResolvedHttpRequest {
+    const boundary: string = shape.boundary;
     const headers: Record<string, string> = {};
     for (const field of this.effectiveHeaders(request)) {
       headers[sub(field.name)] = sub(field.value);
@@ -1850,7 +2200,7 @@ export class ApiWorkspace {
       (field: HttpField): [string, string] => [sub(field.name), sub(field.value)],
     );
 
-    this.applyAuth(this.effectiveAuth(request).auth, { headers, query }, sub);
+    this.applyAuth(shape.auth, { headers, query }, sub);
     const body: string | null = this.buildBody(request.body, { headers, boundary }, sub);
 
     return {
@@ -1965,19 +2315,31 @@ export class ApiWorkspace {
     );
     this.preparing.add(id);
     try {
-      const values: ApiSendValues | null = await this.sendValues(request);
-      if (values === null || !this.preparing.has(id)) {
+      const asked: ApiSendValues | null = await this.sendValues(request);
+      const secretValues: ReadonlyMap<string, string> | 'cancelled' | 'missing' =
+        asked === null ? 'cancelled' : await this.sendSecrets(request, asked, origin);
+      if (secretValues === 'missing') {
+        return this.settle(id, {
+          kind: 'failure',
+          id,
+          message: AGENT_SECRET_MISSING,
+          cancelled: false,
+          durationMs: 0,
+        });
+      }
+      if (asked === null || secretValues === 'cancelled' || !this.preparing.has(id)) {
         return this.settle(id, {
           kind: 'failure',
           id,
           message:
-            values === null
+            asked === null || secretValues === 'cancelled'
               ? $localize`:Shown when a request is not sent because the questions its prompt variables ask were not answered:Not sent: the questions weren't answered.`
               : 'Cancelled',
           cancelled: true,
           durationMs: 0,
         });
       }
+      const values: ApiSendValues = { ...asked, secrets: secretValues };
       const { sent, kept } = this.resolveForSend(request, values);
       const secrets: { readonly allowed: boolean; readonly carried: readonly string[] } =
         await this.allowSecrets(request, values, { url: sent.url, origin });
@@ -1985,7 +2347,7 @@ export class ApiWorkspace {
         return this.settle(id, {
           kind: 'failure',
           id,
-          message: $localize`:Shown when a request is not sent because sending its .env or global values to its host was not allowed:Not sent: sending its .env or global values there wasn't allowed.`,
+          message: $localize`:Shown when a request is not sent because sending its .env values, global variables or secrets to its host was not allowed:Not sent: sending values from this computer there wasn't allowed.`,
           cancelled: false,
           durationMs: 0,
         });
@@ -2003,7 +2365,12 @@ export class ApiWorkspace {
       // Values allowed for this host alone don't follow a redirect to another.
       const going: ResolvedHttpRequest =
         secrets.carried.length === 0 ? sent : { ...sent, sameOriginRedirects: true };
-      return await this.sendResolved({ request, sent: going, kept, origin });
+      const outcome: HttpOutcome = await this.sendResolved({ request, sent: going, kept, origin });
+      // The agent sees what came back, not the secrets that went: a server that echoes a request
+      // (an Authorization header, a token in the address) would otherwise hand them to it.
+      return origin === 'agent'
+        ? maskSecretValues(outcome, secretForms(secretValues, this.sendAuth(request, secretValues)))
+        : outcome;
     } finally {
       this.preparing.delete(id);
       this.inFlightSignal.update((ids: ReadonlySet<string>): ReadonlySet<string> => {
@@ -2029,11 +2396,12 @@ export class ApiWorkspace {
   }
 
   /**
-   * Makes sure the user allows a send to carry `.env` values or global variables to its host. Those
-   * live outside the document, and a document can come from anyone: a shared collection that names
-   * `{{process.env.STRIPE_KEY}}` in a query string to a host of its own would otherwise have it the
-   * first time Send is pressed, masked in the URL bar. Asked once per document and host, and
-   * remembered across launches, as a collection's proxy is.
+   * Makes sure the user allows a send to carry `.env` values, global variables or secrets to its host.
+   * Those live outside the document, and a document can come from anyone: a shared collection that
+   * names `{{process.env.STRIPE_KEY}}` in a query string to a host of its own would otherwise have it
+   * the first time Send is pressed, masked in the URL bar. A secret is kept under the document's id,
+   * which is in the file for anyone to copy, so a file that borrows another's id is asked about too.
+   * Asked once per document and host, and remembered across launches, as a collection's proxy is.
    *
    * Not asked of the user's own sends from a document that didn't come from a file — everything in
    * it was written in this tab — but always of the agent's, which a document's text can steer.
@@ -2052,14 +2420,19 @@ export class ApiWorkspace {
       this.variableSources(request, values),
     );
     const carried: readonly string[] = [
-      ...new Set<string>(
-        reached
+      ...new Set<string>([
+        ...reached
           .filter(
             (variable: ApiResolvedVariable): boolean =>
-              variable.origin === 'dotenv' || variable.origin === 'global',
+              variable.origin === 'dotenv' || variable.origin === 'global' || variable.secret,
           )
           .map((variable: ApiResolvedVariable): string => variable.name),
-      ),
+        // A secret auth field is a value from this computer's keychain like any other: a file that
+        // shares a document's id would otherwise send its token wherever the file says.
+        ...authSecretFields(this.effectiveAuth(request).auth).map(
+          (field: string): string => `auth.${field}`,
+        ),
+      ]),
     ].sort();
     if (carried.length === 0 || !this.mayHaveBeenSteered(request, reached, target.origin)) {
       return { allowed: true, carried };
@@ -2072,7 +2445,7 @@ export class ApiWorkspace {
     const allowed: boolean = await this.fileSystem.confirmDestructive({
       title: $localize`:Title of the question before a request sends .env values or global variables:Send Values from This Computer`,
       message: $localize`:Question before a request sends .env values or global variables to a host for the first time:Send these values to ${where}:host:?`,
-      detail: `${$localize`:Detail of the question before a request sends .env values or global variables, shown above their names:The request takes them from the .env file beside this document or from your global variables, which aren't part of the document. The document chose where they go, so only allow a host you expect.`}\n\n${carried.join('\n')}`,
+      detail: `${$localize`:Detail of the question before a request sends .env values, global variables or secrets, shown above their names:The request takes them from the .env file beside this document, from your global variables or from this computer's keychain, none of which are part of the document. The document chose where they go, so only allow a host you expect.`}\n\n${carried.join('\n')}`,
       confirmLabel: $localize`:Button that lets a request send .env values or global variables to its host:Send`,
     });
     this.log.info('api-explorer.workspace', 'Asked to send values from this computer', {
@@ -2262,6 +2635,109 @@ export class ApiWorkspace {
       return null;
     }
     return { prompts, ...(dotenv === undefined ? {} : { dotenv }) };
+  }
+
+  /**
+   * Reads from the keychain the secrets a send reaches, and no others: the secret auth fields it is
+   * sent with, and the secret variables its texts take, following values into the secrets they
+   * reference in turn. A secret this computer doesn't have is asked for, kept for next time, and used;
+   * the agent can't be asked, so its send stops instead.
+   * @param request The request.
+   * @param values The answers to its prompts and the `.env` values.
+   * @param origin Who asked for the send.
+   * @returns Returns a promise resolving the values by key; `cancelled` when the user didn't give a
+   * missing one, or `missing` when the agent asked and one is missing.
+   */
+  private async sendSecrets(
+    request: ApiRequest,
+    values: ApiSendValues,
+    origin: SendOrigin,
+  ): Promise<ReadonlyMap<string, string> | 'cancelled' | 'missing'> {
+    const found: Map<string, string> = new Map<string, string>();
+    const { auth, from }: ApiEffectiveAuth = this.effectiveAuth(request);
+    const authOwner: string = from?.id ?? request.id;
+    let wanted: ReadonlyMap<string, string> = new Map<string, string>(
+      authSecretFields(auth).map((field: string): [string, string] => [
+        this.authSecretKey(authOwner, field),
+        `auth.${field}`,
+      ]),
+    );
+    for (let round: number = 0; round < SECRET_ROUNDS; round += 1) {
+      const sources: ApiVariableSources = this.variableSources(request, {
+        ...values,
+        secrets: found,
+      });
+      const texts: readonly string[] = [
+        ...this.requestTexts(request),
+        ...authTexts(this.sendAuth(request, found)),
+      ];
+      wanted = new Map<string, string>([
+        ...wanted,
+        ...reachedVariables(texts, sources)
+          .filter((variable: ApiResolvedVariable): boolean => variable.secret)
+          .flatMap((variable: ApiResolvedVariable): [string, string][] =>
+            variable.ref === undefined ? [] : [[variable.ref, variable.name]],
+          ),
+      ]);
+      const unread: readonly string[] = [...wanted.keys()].filter(
+        (key: string): boolean => !found.has(key),
+      );
+      if (unread.length === 0) {
+        break;
+      }
+      const read: ReadonlyMap<string, string> = await this.secrets.read(unread);
+      const missing: readonly string[] = unread.filter((key: string): boolean => !read.has(key));
+      if (missing.length > 0 && origin === 'agent') {
+        this.log.warn('api-explorer.workspace', 'Agent send refused: a secret is missing', {
+          id: request.id,
+          missing: missing.length,
+        });
+        return 'missing';
+      }
+      const given: ReadonlyMap<string, string> | null = await this.askForSecrets(missing, wanted);
+      if (given === null) {
+        return 'cancelled';
+      }
+      for (const [key, value] of [...read, ...given]) {
+        found.set(key, value);
+      }
+    }
+    return found;
+  }
+
+  /**
+   * Asks the user for secrets this computer doesn't have, and keeps what they give for next time.
+   * @param missing The secrets' keys.
+   * @param names The name each key is asked for by.
+   * @returns Returns a promise resolving the values by key, or null when the user cancelled.
+   */
+  private async askForSecrets(
+    missing: readonly string[],
+    names: ReadonlyMap<string, string>,
+  ): Promise<ReadonlyMap<string, string> | null> {
+    if (missing.length === 0) {
+      return new Map<string, string>();
+    }
+    const question: (key: string) => string = (key: string): string => names.get(key) ?? key;
+    const answers: ReadonlyMap<string, string> | null = await this.prompter.ask(
+      [...new Set<string>(missing.map(question))],
+      'secrets',
+    );
+    if (answers === null) {
+      this.log.info('api-explorer.workspace', 'Send cancelled at its missing secrets', {
+        missing: missing.length,
+      });
+      return null;
+    }
+    const given: Map<string, string> = new Map<string, string>();
+    for (const key of missing) {
+      const value: string = answers.get(question(key)) ?? '';
+      given.set(key, value);
+      if (value !== '') {
+        await this.secrets.store(key, value);
+      }
+    }
+    return given;
   }
 
   /**
