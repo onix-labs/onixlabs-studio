@@ -564,16 +564,17 @@ function refuseRepeatedHost(headers: OutgoingHttpHeaders): void {
  * Builds the TLS options that name a server and check its certificate against that name, wherever
  * the connection goes: through a tunnel, Node would otherwise check it against the proxy's name, and
  * directly, against a Host header the user typed.
- * @param identity The name.
+ * @param identity The URL's host name, without brackets: a name, or an IP address, which is sent
+ * with no server name (SNI has none for an address).
  * @returns Returns the options.
  */
-function identifiedAs(
+export function identifiedAs(
   identity: string,
 ): Pick<ConnectionOptions, 'servername' | 'checkServerIdentity'> {
   return {
-    // SNI names no address; an empty name, rather than none, stops Node's HTTPS client sending the
-    // host of a typed Host header instead.
-    servername: isIP(identity) === 0 ? identity : '',
+    // An empty name, rather than none, stops Node's HTTPS client sending the host of a typed Host
+    // header instead. A fully qualified name's final dot isn't part of the name SNI carries.
+    servername: isIP(identity) === 0 ? identity.replace(/\.$/, '') : '',
     checkServerIdentity: (_host: string, certificate: PeerCertificate): Error | undefined =>
       checkServerIdentity(identity, certificate),
   };
@@ -828,7 +829,14 @@ async function sendHop(
           signal,
         )
       : fromHttp1(
-          await exchange(secure, secure ? { ...options, ...target } : options, hop.body, signal),
+          await exchange(
+            secure,
+            // No agent, so no pool: Node's own keeps connections alive for the next send, and each
+            // send is to open its own, as it does over HTTP/2 and through a proxy.
+            { ...options, agent: false, ...(secure ? target : {}) },
+            hop.body,
+            signal,
+          ),
         );
   }
   const { endpoint } = route;
