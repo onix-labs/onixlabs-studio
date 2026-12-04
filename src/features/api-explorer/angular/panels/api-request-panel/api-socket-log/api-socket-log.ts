@@ -61,7 +61,8 @@ export class ApiSocketLog {
       | 'received'
       | 'binary'
       | 'unverified'
-      | 'unverifiedTitle',
+      | 'unverifiedTitle'
+      | 'cut',
       string
     >
   > = {
@@ -74,6 +75,7 @@ export class ApiSocketLog {
     sent: $localize`:Marks a WebSocket message the user sent:Sent`,
     received: $localize`:Marks a WebSocket message the server sent:Received`,
     binary: $localize`:Marks a binary WebSocket message, shown as base64:binary, base64`,
+    cut: $localize`:Marks an event or WebSocket message whose text was cut because it is long; the full size is shown beside it:only the first 64 KB shown`,
     unverified: $localize`:Mark on a response whose server certificate was not checked:certificate not verified`,
     unverifiedTitle: $localize`:Tooltip on the mark of a WebSocket whose server certificate was not checked:The server's certificate wasn't checked, by this request's Settings tab or by Accept Self-Signed Certificates in Settings.`,
   };

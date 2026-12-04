@@ -18,6 +18,7 @@ import {
 } from '../main-contribution';
 import {
   ApiClientContribution,
+  handshakeMismatch,
   isSocketMessage,
   withoutHandshakeHeaders,
 } from './api-client.contribution';
@@ -46,9 +47,9 @@ class FakeSender {
   public readonly pushed: { readonly channel: string; readonly args: unknown[] }[] = [];
 
   /**
-   * Holds the listeners for the window going.
+   * Holds the listeners, by event.
    */
-  private readonly gone: (() => void)[] = [];
+  private readonly listeners: Map<string, (() => void)[]> = new Map<string, (() => void)[]>();
 
   /**
    * Holds whether the window has gone.
@@ -73,23 +74,33 @@ class FakeSender {
   }
 
   /**
-   * Listens for the window going.
-   * @param _event Always `destroyed`.
+   * Listens for an event of the window.
+   * @param event The event.
    * @param listener The listener.
    */
-  public once(_event: string, listener: () => void): void {
-    this.gone.push(listener);
+  public on(event: string, listener: () => void): void {
+    this.listeners.set(event, [...(this.listeners.get(event) ?? []), listener]);
   }
 
   /**
-   * Stops listening for the window going.
-   * @param _event Always `destroyed`.
+   * Stops listening for an event of the window.
+   * @param event The event.
    * @param listener The listener.
    */
-  public off(_event: string, listener: () => void): void {
-    const at: number = this.gone.indexOf(listener);
-    if (at >= 0) {
-      this.gone.splice(at, 1);
+  public off(event: string, listener: () => void): void {
+    this.listeners.set(
+      event,
+      (this.listeners.get(event) ?? []).filter((known: () => void): boolean => known !== listener),
+    );
+  }
+
+  /**
+   * Raises an event of the window.
+   * @param event The event.
+   */
+  public emit(event: string): void {
+    for (const listener of this.listeners.get(event) ?? []) {
+      listener();
     }
   }
 
@@ -98,9 +109,7 @@ class FakeSender {
    */
   public destroy(): void {
     this.destroyed = true;
-    for (const listener of this.gone.splice(0)) {
-      listener();
-    }
+    this.emit('destroyed');
   }
 
   /**
@@ -111,7 +120,7 @@ class FakeSender {
   public updates<T>(channel: string): T[] {
     return this.pushed
       .filter((push: { readonly channel: string }): boolean => push.channel === channel)
-      .map((push: { readonly args: unknown[] }): T => push.args[1] as T);
+      .flatMap((push: { readonly args: unknown[] }): T[] => push.args[1] as T[]);
   }
 }
 
@@ -157,6 +166,7 @@ describe('ApiClientContribution streams and sockets', () => {
   let contribution: ApiClientContribution;
   let sender: FakeSender;
   let serverSockets: Duplex[];
+  let switchedClosed: boolean = false;
 
   beforeAll(async () => {
     serverSockets = [];
@@ -166,6 +176,15 @@ describe('ApiClientContribution streams and sockets', () => {
         response.write('event: tick\nid: 1\ndata: one\n\n');
         response.write(': still here\nretry: 500\ndata: two\n');
         response.end('data: lines\n\n');
+      } else if (request.url === '/switch') {
+        // A plain request answered as if it had asked to switch protocols.
+        serverSockets.push(request.socket);
+        request.socket.on('close', (): void => {
+          switchedClosed = true;
+        });
+        request.socket.write(
+          'HTTP/1.1 101 Switching Protocols\r\nUpgrade: other\r\nConnection: Upgrade\r\n\r\n',
+        );
       } else if (request.url === '/forever') {
         response.writeHead(200, { 'content-type': 'text/event-stream' });
         response.write('data: first\n\n');
@@ -188,12 +207,14 @@ describe('ApiClientContribution streams and sockets', () => {
           'Connection: Upgrade',
           `Sec-WebSocket-Accept: ${request.url === '/wrong' ? 'nope' : acceptFor(key)}`,
           `X-Seen-Auth: ${String(request.headers.authorization)}`,
+          ...(request.url === '/extension' ? ['Sec-WebSocket-Extensions: permessage-deflate'] : []),
+          ...(request.url === '/protocol' ? ['Sec-WebSocket-Protocol: evil'] : []),
           '',
           '',
         ].join('\r\n'),
       );
       socket.write(serverFrame(Opcode.Text, Buffer.from('welcome')));
-      const reader: FrameReader = new FrameReader(1 << 20);
+      const reader: FrameReader = new FrameReader(1 << 20, 'client');
       socket.on('data', (chunk: Buffer): void => {
         for (const frame of reader.push(chunk)) {
           if (frame.opcode === Opcode.Close) {
@@ -342,7 +363,7 @@ describe('ApiClientContribution streams and sockets', () => {
       data: new Uint8Array([1, 2]),
     });
     await until((): boolean => sender.updates(ApiClientChannel.SocketUpdate).length >= 3);
-    listeners.get(ApiClientChannel.SocketClose)!({} as never, 'w1');
+    listeners.get(ApiClientChannel.SocketClose)!({ sender } as never, 'w1');
     await until((): boolean => sender.updates(ApiClientChannel.SocketUpdate).length >= 4);
 
     const updates: ApiSocketUpdate[] = sender.updates<ApiSocketUpdate>(
@@ -388,6 +409,63 @@ describe('ApiClientContribution streams and sockets', () => {
     });
   });
 
+  it('closesTheConnection_whenAPlainRequestIsAnsweredWithA101', async () => {
+    switchedClosed = false;
+
+    const outcome: HttpOutcome = await invoke<HttpOutcome>(
+      ApiClientChannel.Send,
+      request(`http://${base}/switch`, { id: 'p1' }),
+    );
+
+    expect(outcome.kind).toBe('failure');
+    await until((): boolean => switchedClosed);
+  });
+
+  it('refusesAServerThatTurnsOnAnExtensionOrPicksAnUnofferedSubprotocol', async () => {
+    const extension: ApiSocketOpenOutcome = await invoke<ApiSocketOpenOutcome>(
+      ApiClientChannel.SocketOpen,
+      request(`ws://${base}/extension`),
+    );
+    const protocol: ApiSocketOpenOutcome = await invoke<ApiSocketOpenOutcome>(
+      ApiClientChannel.SocketOpen,
+      request(`ws://${base}/protocol`),
+    );
+
+    expect(extension.kind === 'failure' && extension.message).toMatch(/extension/);
+    expect(protocol.kind === 'failure' && protocol.message).toMatch(/subprotocol/);
+  });
+
+  it('letsOnlyTheWindowThatOpenedASocketUseIt', async () => {
+    await invoke(ApiClientChannel.SocketOpen, request(`ws://${base}/chat`, { id: 'w4' }));
+    const stranger: FakeSender = new FakeSender();
+
+    expect((): unknown =>
+      handlers.get(ApiClientChannel.SocketSend)!({ sender: stranger } as never, 'w4', {
+        type: 'text',
+        data: 'hi',
+      }),
+    ).toThrow(/not open/);
+    listeners.get(ApiClientChannel.SocketClose)!({ sender: stranger } as never, 'w4');
+    await invoke(ApiClientChannel.SocketSend, 'w4', { type: 'text', data: 'still mine' });
+
+    listeners.get(ApiClientChannel.SocketClose)!({ sender } as never, 'w4');
+  });
+
+  it('closesASocket_whenItsWindowReloads', async () => {
+    await invoke(ApiClientChannel.SocketOpen, request(`ws://${base}/chat`, { id: 'w5' }));
+
+    sender.emit('did-navigate');
+    await until((): boolean =>
+      sender
+        .updates<ApiSocketUpdate>(ApiClientChannel.SocketUpdate)
+        .some((update: ApiSocketUpdate): boolean => update.kind === 'closed'),
+    );
+
+    await expect(
+      invoke(ApiClientChannel.SocketSend, 'w5', { type: 'text', data: 'anyone?' }),
+    ).rejects.toThrow(/not open/);
+  });
+
   it('refusesAnAddressThatIsNotAWebSocketOne', async () => {
     expect(await invoke(ApiClientChannel.SocketOpen, request(`http://${base}/chat`))).toMatchObject(
       { kind: 'failure', message: 'A WebSocket address starts with ws:// or wss://' },
@@ -400,7 +478,23 @@ describe('ApiClientContribution streams and sockets', () => {
     await expect(
       invoke(ApiClientChannel.SocketSend, 'w3', { type: 'binary', data: 'x' }),
     ).rejects.toThrow(/Not a WebSocket message/);
-    listeners.get(ApiClientChannel.SocketClose)!({} as never, 'w3');
+    listeners.get(ApiClientChannel.SocketClose)!({ sender } as never, 'w3');
+  });
+});
+
+describe('ApiClientContribution, hardened (security review of #1710)', () => {
+  it('handshakeMismatch_refusesAnExtensionOrSubprotocolThatWasntOffered', () => {
+    expect(handshakeMismatch({}, { 'sec-websocket-extensions': 'permessage-deflate' })).toMatch(
+      /extension/,
+    );
+    expect(handshakeMismatch({}, { 'sec-websocket-protocol': 'chat' })).toMatch(/not offered/);
+    expect(
+      handshakeMismatch(
+        { 'Sec-WebSocket-Protocol': 'v1, chat' },
+        { 'sec-websocket-protocol': 'chat' },
+      ),
+    ).toBeNull();
+    expect(handshakeMismatch({}, {})).toBeNull();
   });
 });
 

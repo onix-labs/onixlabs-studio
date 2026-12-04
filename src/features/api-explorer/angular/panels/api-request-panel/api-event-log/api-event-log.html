@@ -41,6 +41,9 @@
           @if (event.retry !== undefined) {
             <span class="log__id">retry {{ event.retry }} ms</span>
           }
+          @if (event.truncated) {
+            <span class="log__id" data-testid="stream-cut">{{ text.cut }}</span>
+          }
           <pre class="log__data">{{ event.data }}</pre>
         </li>
       } @empty {

@@ -4,11 +4,12 @@ import {
   ApiSocketMessage,
   ApiSocketOpenOutcome,
   ApiSocketUpdate,
+  shownMessage,
 } from '@shared/api/api-client-streams';
 import { ApiMessageFormat, ApiRequest, ResolvedHttpRequest } from '@shared/api/api-client-types';
 import { ApiHttp } from '../api-http/api-http';
 import { ApiWorkspace } from '../api-workspace/api-workspace';
-import { closeWhenGone, connectionId } from './api-connections';
+import { closeWhenGone, connectionId, keepLatest } from './api-connections';
 
 /**
  * The most entries a socket's log keeps; the oldest are dropped first.
@@ -53,6 +54,11 @@ export interface SocketLogEntry {
    * Gets the message's size in bytes, or zero for a note.
    */
   readonly bytes: number;
+
+  /**
+   * Gets whether the message was cut to what is shown.
+   */
+  readonly truncated?: boolean;
 }
 
 /**
@@ -108,6 +114,42 @@ export interface SocketDraft {
    * Gets what is written.
    */
   readonly text: string;
+}
+
+/**
+ * Builds the log entry of a message.
+ * @param direction Which way it went.
+ * @param message The message, already cut to what is shown.
+ * @param at When, in epoch milliseconds.
+ * @param bytes Its whole size in bytes.
+ * @param truncated Whether it was cut.
+ * @returns Returns the entry, without its place.
+ */
+function logEntry(
+  direction: 'sent' | 'received',
+  message: ApiSocketMessage,
+  at: number,
+  bytes: number,
+  truncated: boolean,
+): Omit<SocketLogEntry, 'index'> {
+  return {
+    direction,
+    at,
+    binary: message.type === 'binary',
+    text: message.type === 'binary' ? toBase64(message.data) : message.data,
+    bytes,
+    ...(truncated ? { truncated: true } : {}),
+  };
+}
+
+/**
+ * Builds the log entry of a note on the connection.
+ * @param text The note.
+ * @param at When, in epoch milliseconds.
+ * @returns Returns the entry, without its place.
+ */
+function noteEntry(text: string, at: number): Omit<SocketLogEntry, 'index'> {
+  return { direction: 'note', at, binary: false, text, bytes: 0 };
 }
 
 /**
@@ -216,8 +258,8 @@ export class ApiSockets {
    */
   public constructor() {
     const stop: () => void = this.http.onSocketUpdate(
-      (id: string, update: ApiSocketUpdate): void => {
-        this.apply(id, update);
+      (id: string, updates: readonly ApiSocketUpdate[]): void => {
+        this.apply(id, updates);
       },
     );
     inject(DestroyRef).onDestroy(stop);
@@ -367,7 +409,7 @@ export class ApiSockets {
     } catch (error: unknown) {
       return error instanceof Error ? error.message : String(error);
     }
-    this.entry(requestId, 'sent', message, Date.now());
+    this.entry(requestId, message, Date.now());
     return null;
   }
 
@@ -402,58 +444,58 @@ export class ApiSockets {
   }
 
   /**
-   * Applies an update the engine pushed, to the socket it is for, if it is this tab's.
+   * Applies a batch of updates the engine pushed, to the socket it is for, if it is this tab's: the
+   * log is rebuilt once for the batch.
    * @param socketId The socket's id.
-   * @param update The update.
+   * @param updates The updates, oldest first.
    */
-  private apply(socketId: string, update: ApiSocketUpdate): void {
+  private apply(socketId: string, updates: readonly ApiSocketUpdate[]): void {
     const entry: [string, SocketState] | undefined = [...this.states().entries()].find(
       ([, state]: [string, SocketState]): boolean => state.socketId === socketId,
     );
     if (entry === undefined) {
       return;
     }
-    const [requestId, state] = entry;
-    if (update.kind === 'message') {
-      this.entry(requestId, 'received', update.message, update.at);
-      return;
+    const [requestId] = entry;
+    const added: Omit<SocketLogEntry, 'index'>[] = [];
+    let closed: boolean = false;
+    for (const update of updates) {
+      if (update.kind === 'message') {
+        added.push(
+          logEntry('received', update.message, update.at, update.bytes, update.truncated === true),
+        );
+        continue;
+      }
+      closed = true;
+      const reason: string = update.reason === '' ? '' : ` (${update.reason})`;
+      const code: number = update.code;
+      added.push(
+        noteEntry(
+          update.error === undefined
+            ? $localize`:Log entry when a WebSocket closed; the placeholders are the close code and the reason in brackets, if any:Closed with code ${code}:code:${reason}:reason:`
+            : $localize`:Log entry when a WebSocket closed because of a fault; the placeholders are the close code and what went wrong:Closed with code ${code}:code:: ${update.error}:error:`,
+          update.at,
+        ),
+      );
     }
-    this.set(requestId, { ...state, status: 'closed' });
-    const reason: string = update.reason === '' ? '' : ` (${update.reason})`;
-    const code: number = update.code;
-    this.note(
-      requestId,
-      update.error === undefined
-        ? $localize`:Log entry when a WebSocket closed; the placeholders are the close code and the reason in brackets, if any:Closed with code ${code}:code:${reason}:reason:`
-        : $localize`:Log entry when a WebSocket closed because of a fault; the placeholders are the close code and what went wrong:Closed with code ${code}:code:: ${update.error}:error:`,
-      update.at,
-    );
+    if (closed) {
+      const state: SocketState | undefined = this.stateOf(requestId);
+      if (state !== undefined) {
+        this.set(requestId, { ...state, status: 'closed' });
+      }
+    }
+    this.append(requestId, added);
   }
 
   /**
-   * Logs a message sent or received.
+   * Logs a message the user sent, cut to what is shown as a received one is.
    * @param requestId The request's id.
-   * @param direction Which way it went.
    * @param message The message.
    * @param at When, in epoch milliseconds.
    */
-  private entry(
-    requestId: string,
-    direction: 'sent' | 'received',
-    message: ApiSocketMessage,
-    at: number,
-  ): void {
-    const binary: boolean = message.type === 'binary';
-    this.append(requestId, {
-      direction,
-      at,
-      binary,
-      text: message.type === 'binary' ? toBase64(message.data) : message.data,
-      bytes:
-        message.type === 'binary'
-          ? message.data.byteLength
-          : new TextEncoder().encode(message.data).byteLength,
-    });
+  private entry(requestId: string, message: ApiSocketMessage, at: number): void {
+    const shown: ReturnType<typeof shownMessage> = shownMessage(message);
+    this.append(requestId, [logEntry('sent', shown.message, at, shown.bytes, shown.truncated)]);
   }
 
   /**
@@ -463,24 +505,34 @@ export class ApiSockets {
    * @param at When, in epoch milliseconds; now unless given.
    */
   private note(requestId: string, text: string, at: number = Date.now()): void {
-    this.append(requestId, { direction: 'note', at, binary: false, text, bytes: 0 });
+    this.append(requestId, [noteEntry(text, at)]);
   }
 
   /**
-   * Adds an entry to a request's log, dropping the oldest beyond the limit.
+   * Adds entries to a request's log, dropping the oldest beyond its limits.
    * @param requestId The request's id.
-   * @param entry The entry, without its place.
+   * @param entries The entries, without their places, oldest first.
    */
-  private append(requestId: string, entry: Omit<SocketLogEntry, 'index'>): void {
+  private append(requestId: string, entries: readonly Omit<SocketLogEntry, 'index'>[]): void {
     const state: SocketState | undefined = this.stateOf(requestId);
-    if (state === undefined) {
+    if (state === undefined || entries.length === 0) {
       return;
     }
-    const count: number = state.count + 1;
+    const numbered: SocketLogEntry[] = entries.map(
+      (entry: Omit<SocketLogEntry, 'index'>, offset: number): SocketLogEntry => ({
+        ...entry,
+        index: state.count + offset + 1,
+      }),
+    );
     this.set(requestId, {
       ...state,
-      count,
-      log: [...state.log, { ...entry, index: count }].slice(-MAX_SOCKET_ENTRIES),
+      count: state.count + entries.length,
+      log: keepLatest(
+        state.log,
+        numbered,
+        (entry: SocketLogEntry): number => entry.text.length,
+        MAX_SOCKET_ENTRIES,
+      ),
     });
   }
 

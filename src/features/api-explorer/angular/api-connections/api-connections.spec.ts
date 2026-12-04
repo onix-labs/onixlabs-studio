@@ -17,6 +17,7 @@ import {
 } from '@shared/api/api-client-types';
 import { ApiHttp } from '../api-http/api-http';
 import { ApiWorkspace } from '../api-workspace/api-workspace';
+import { keepLatest, MAX_LOG_LENGTH } from './api-connections';
 import { ApiEventStreams, EventStreamState } from './api-event-streams';
 import { ApiSockets, fromBase64, messageFor, SocketState, toBase64 } from './api-sockets';
 
@@ -70,12 +71,12 @@ class FakeHttp {
   /**
    * Holds the stream listener.
    */
-  private streamListener: ((id: string, update: ApiStreamUpdate) => void) | null = null;
+  private streamListener: ((id: string, updates: readonly ApiStreamUpdate[]) => void) | null = null;
 
   /**
    * Holds the socket listener.
    */
-  private socketListener: ((id: string, update: ApiSocketUpdate) => void) | null = null;
+  private socketListener: ((id: string, updates: readonly ApiSocketUpdate[]) => void) | null = null;
 
   /**
    * Records a stream, which runs until {@link end}.
@@ -111,7 +112,9 @@ class FakeHttp {
    * @param listener The listener.
    * @returns Returns a no-op.
    */
-  public onStreamUpdate(listener: (id: string, update: ApiStreamUpdate) => void): () => void {
+  public onStreamUpdate(
+    listener: (id: string, updates: readonly ApiStreamUpdate[]) => void,
+  ): () => void {
     this.streamListener = listener;
     return (): void => undefined;
   }
@@ -122,7 +125,7 @@ class FakeHttp {
    * @param update The update.
    */
   public pushStream(id: string, update: ApiStreamUpdate): void {
-    this.streamListener?.(id, update);
+    this.streamListener?.(id, [update]);
   }
 
   /**
@@ -159,9 +162,20 @@ class FakeHttp {
    * @param listener The listener.
    * @returns Returns a no-op.
    */
-  public onSocketUpdate(listener: (id: string, update: ApiSocketUpdate) => void): () => void {
+  public onSocketUpdate(
+    listener: (id: string, updates: readonly ApiSocketUpdate[]) => void,
+  ): () => void {
     this.socketListener = listener;
     return (): void => undefined;
+  }
+
+  /**
+   * Pushes a batch of socket updates.
+   * @param id The socket's id.
+   * @param updates The updates.
+   */
+  public pushSocketBatch(id: string, updates: readonly ApiSocketUpdate[]): void {
+    this.socketListener?.(id, updates);
   }
 
   /**
@@ -170,7 +184,7 @@ class FakeHttp {
    * @param update The update.
    */
   public pushSocket(id: string, update: ApiSocketUpdate): void {
-    this.socketListener?.(id, update);
+    this.socketListener?.(id, [update]);
   }
 }
 
@@ -342,6 +356,7 @@ describe('the API Explorer connections', () => {
         kind: 'message',
         message: { type: 'binary', data: new Uint8Array([1, 2]) },
         at: 9,
+        bytes: 2,
       });
       http.pushSocket(socketId, { kind: 'closed', code: 1000, reason: 'bye', at: 10 });
 
@@ -408,6 +423,40 @@ describe('the API Explorer connections', () => {
 
       expect(sockets.draftOf(request.id)).toEqual({ format: 'binary', text: 'AQI=' });
       expect(sockets.draftOf('other')).toEqual({ format: 'text', text: '' });
+    });
+  });
+
+  describe('the log limits', () => {
+    it('keepLatest_dropsTheOldestBeyondTheCountOrTheLength_butKeepsTheNewest', () => {
+      expect(keepLatest([1, 2, 3], [4, 5], (): number => 1, 3)).toEqual([3, 4, 5]);
+      const big: number = MAX_LOG_LENGTH / 2 + 1;
+      expect(keepLatest([big, big], [big], (entry: number): number => entry, 100)).toEqual([big]);
+      expect(keepLatest([], [MAX_LOG_LENGTH * 2], (entry: number): number => entry, 100)).toEqual([
+        MAX_LOG_LENGTH * 2,
+      ]);
+    });
+
+    it('appliesABatchOfSocketMessagesAtOnce', async () => {
+      workspace.updateRequest(request.id, { kind: 'websocket', url: 'wss://api.test/chat' });
+      const sockets: ApiSockets = TestBed.inject(ApiSockets);
+      await sockets.connect(request.id);
+      const before: number = sockets.stateOf(request.id)!.count;
+      const batch: ApiSocketUpdate[] = Array.from(
+        { length: 50 },
+        (_: unknown, index: number): ApiSocketUpdate => ({
+          kind: 'message',
+          message: { type: 'text', data: String(index) },
+          at: index,
+          bytes: 1,
+          ...(index === 49 ? { truncated: true } : {}),
+        }),
+      );
+
+      http.pushSocketBatch(http.opened[0].id, batch);
+
+      const state: SocketState = sockets.stateOf(request.id)!;
+      expect(state.count - before).toBe(50);
+      expect(state.log[state.log.length - 1]).toMatchObject({ text: '49', truncated: true });
     });
   });
 

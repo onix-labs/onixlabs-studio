@@ -40,6 +40,9 @@
           @if (entry.binary) {
             <span class="log__id">{{ text.binary }}</span>
           }
+          @if (entry.truncated) {
+            <span class="log__id" data-testid="socket-cut">{{ text.cut }}</span>
+          }
           <pre class="log__data">{{ entry.text }}</pre>
         }
       </li>

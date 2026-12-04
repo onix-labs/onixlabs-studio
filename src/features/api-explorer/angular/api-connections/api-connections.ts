@@ -5,6 +5,42 @@ import { ApiRequest } from '@shared/api/api-client-types';
 import { ApiWorkspace } from '../api-workspace/api-workspace';
 
 /**
+ * The most text one stream's or socket's log holds, in characters; the oldest entries are dropped to
+ * stay under it. Each entry is cut to `MAX_SHOWN_LENGTH` by the engine already, so the log stays
+ * readable however much a server sends.
+ */
+export const MAX_LOG_LENGTH: number = 4 * 1024 * 1024;
+
+/**
+ * Adds entries to a log, dropping the oldest beyond a count and beyond {@link MAX_LOG_LENGTH}. The log
+ * is rebuilt once for a whole batch, not once per entry.
+ * @param log The log, oldest first.
+ * @param added The entries to add, oldest first.
+ * @param lengthOf Measures an entry's text.
+ * @param maxCount The most entries kept.
+ * @returns Returns the log.
+ */
+export function keepLatest<T>(
+  log: readonly T[],
+  added: readonly T[],
+  lengthOf: (entry: T) => number,
+  maxCount: number,
+): readonly T[] {
+  const all: readonly T[] = [...log, ...added];
+  let start: number = Math.max(0, all.length - maxCount);
+  let length: number = 0;
+  for (let index: number = all.length - 1; index >= start; index -= 1) {
+    length += lengthOf(all[index]);
+    // The newest entry is always kept, however long.
+    if (length > MAX_LOG_LENGTH && index < all.length - 1) {
+      start = index + 1;
+      break;
+    }
+  }
+  return start === 0 ? all : all.slice(start);
+}
+
+/**
  * Makes a new connection id: the engine's key for a stream or socket, fresh for each, so one never
  * answers for another — even for the same request in another window.
  * @returns Returns the id.

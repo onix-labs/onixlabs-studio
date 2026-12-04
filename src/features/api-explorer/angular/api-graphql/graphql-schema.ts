@@ -191,19 +191,26 @@ function text(value: unknown): string {
 }
 
 /**
+ * The most wrappers a type reference is followed through: far more than any real schema nests, and a
+ * bound on what a hostile server's answer can make the reading do.
+ */
+const MAX_TYPE_DEPTH: number = 10;
+
+/**
  * Writes a type reference as GraphQL does: `[User!]!`.
  * @param ref The reference.
- * @returns Returns the text, or `?` for one that isn't a reference.
+ * @param depth How many wrappers have been followed to reach it.
+ * @returns Returns the text, or `?` for one that isn't a reference or nests too deep.
  */
-export function typeText(ref: TypeRef | null | undefined): string {
-  if (ref === null || ref === undefined) {
+export function typeText(ref: TypeRef | null | undefined, depth: number = 0): string {
+  if (ref === null || ref === undefined || depth >= MAX_TYPE_DEPTH) {
     return '?';
   }
   if (ref.kind === 'NON_NULL') {
-    return `${typeText(ref.ofType)}!`;
+    return `${typeText(ref.ofType, depth + 1)}!`;
   }
   if (ref.kind === 'LIST') {
-    return `[${typeText(ref.ofType)}]`;
+    return `[${typeText(ref.ofType, depth + 1)}]`;
   }
   return text(ref.name) || '?';
 }
@@ -215,7 +222,11 @@ export function typeText(ref: TypeRef | null | undefined): string {
  */
 function namedTypeOf(ref: TypeRef | null | undefined): string {
   let current: TypeRef | null | undefined = ref;
-  for (let depth: number = 0; current !== null && current !== undefined && depth < 10; depth += 1) {
+  for (
+    let depth: number = 0;
+    current !== null && current !== undefined && depth < MAX_TYPE_DEPTH;
+    depth += 1
+  ) {
     if (current.kind !== 'NON_NULL' && current.kind !== 'LIST') {
       return text(current.name);
     }

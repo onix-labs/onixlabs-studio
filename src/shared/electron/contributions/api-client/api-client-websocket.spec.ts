@@ -36,7 +36,7 @@ function serverFrame(opcode: number, payload: Buffer | string, fin: boolean = tr
  * @returns Returns its opcode and payload.
  */
 function clientFrame(frame: Buffer): { readonly opcode: number; readonly payload: Buffer } {
-  const reader: FrameReader = new FrameReader(1 << 20);
+  const reader: FrameReader = new FrameReader(1 << 20, 'client');
   const [read]: Frame[] = reader.push(frame);
   return { opcode: read.opcode, payload: read.payload };
 }
@@ -173,7 +173,50 @@ describe('FrameReader', () => {
   });
 });
 
+describe('FrameReader, hardened (security review of #1710)', () => {
+  it('refusesAMaskedServerFrame_asRfc6455Asks', () => {
+    const reader: FrameReader = new FrameReader(1024);
+
+    expect((): Frame[] => reader.push(encodeFrame(Opcode.Text, Buffer.from('hi')))).toThrow(
+      /masked/,
+    );
+  });
+
+  it('readsALargeFrameDrippedInSmallPieces_withoutCopyingItOverAndOver', () => {
+    const reader: FrameReader = new FrameReader(1 << 22);
+    const payload: Buffer = Buffer.alloc(1 << 21, 9);
+    const header: Buffer = Buffer.alloc(10);
+    header[0] = 0x82;
+    header[1] = 127;
+    header.writeBigUInt64BE(BigInt(payload.byteLength), 2);
+    const frame: Buffer = Buffer.concat([header, payload]);
+    const frames: Frame[] = [];
+    const started: number = performance.now();
+
+    for (let at: number = 0; at < frame.byteLength; at += 1024) {
+      frames.push(...reader.push(frame.subarray(at, at + 1024)));
+    }
+
+    expect(frames.length).toBe(1);
+    expect(frames[0].payload.equals(payload)).toBe(true);
+    expect(frames[0].size).toBe(frame.byteLength);
+    // Quadratic joining took seconds here; linear takes milliseconds.
+    expect(performance.now() - started).toBeLessThan(1500);
+  });
+});
+
 describe('readClose', () => {
+  it('refusesHalfACode_aCodeThatMayNotBeSent_andAReasonThatIsntUtf8', () => {
+    expect((): unknown => readClose(Buffer.from([0x03]))).toThrow(/half a code/);
+    for (const code of [0, 999, 1004, 1005, 1006, 1015, 1100, 2999, 5000]) {
+      const payload: Buffer = Buffer.alloc(2);
+      payload.writeUInt16BE(code, 0);
+      expect((): unknown => readClose(payload)).toThrow(FrameError);
+    }
+    expect((): unknown => readClose(Buffer.from([0x03, 0xe8, 0xff, 0xfe]))).toThrow(/UTF-8/);
+    expect(readClose(Buffer.from([0x0f, 0xa0])).code).toBe(4000);
+  });
+
   it('readsTheCodeAndReason_orNoStatusForAnEmptyPayload', () => {
     const payload: Buffer = Buffer.concat([Buffer.from([0x03, 0xe8]), Buffer.from('bye')]);
 
@@ -264,6 +307,64 @@ describe('WebSocketSession', () => {
       reason: '',
       error: 'A message was over the size limit',
     });
+  });
+
+  it('failsWith1002_whenTheServerMasksAFrame', async () => {
+    const { connection, closes, messages } = open();
+
+    connection.push(encodeFrame(Opcode.Text, Buffer.from('sneaky')));
+    await settle();
+
+    expect(messages).toEqual([]);
+    expect(readClose(clientFrame(connection.written[0]).payload).code).toBe(1002);
+    expect(closes[0].code).toBe(1002);
+  });
+
+  it('cutsOffAFloodOfEmptyContinuationFrames', async () => {
+    const { connection, closes } = open(Buffer.alloc(0), 1 << 20);
+
+    connection.push(serverFrame(Opcode.Text, 'a', false));
+    connection.push(
+      Buffer.concat(Array.from({ length: 5000 }, (): Buffer => serverFrame(0, '', false))),
+    );
+    await settle();
+
+    expect(closes[0]).toMatchObject({
+      code: 1009,
+      error: 'A message was split into too many frames',
+    });
+  });
+
+  it('countsFrameHeadsTowardTheSizeLimit', async () => {
+    const { connection, closes } = open(Buffer.alloc(0), 100);
+
+    connection.push(serverFrame(Opcode.Text, 'a', false));
+    connection.push(
+      Buffer.concat(Array.from({ length: 60 }, (): Buffer => serverFrame(0, '', false))),
+    );
+    await settle();
+
+    expect(closes[0]?.code).toBe(1009);
+  });
+
+  it('answersAnInvalidCloseCodeWith1002_ratherThanEchoingIt', async () => {
+    const { connection, closes } = open();
+
+    connection.push(serverFrame(Opcode.Close, Buffer.from([0x03, 0xed])));
+    await settle();
+
+    expect(readClose(clientFrame(connection.written[0]).payload).code).toBe(1002);
+    expect(closes[0].code).toBe(1002);
+  });
+
+  it('ignoresWhatTheServerSendsAfterBreakingTheProtocol', async () => {
+    const { connection, messages } = open();
+
+    connection.push(Buffer.concat([Buffer.from([0xc1, 0]), serverFrame(Opcode.Text, 'late')]));
+    connection.push(serverFrame(Opcode.Text, 'later'));
+    await settle();
+
+    expect(messages).toEqual([]);
   });
 
   it('reportsAnAbnormalClosure_whenTheConnectionIsLostWithoutAClose', async () => {

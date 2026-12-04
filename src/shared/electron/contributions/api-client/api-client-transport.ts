@@ -531,11 +531,13 @@ const UPGRADES: WeakMap<IncomingMessage, UpgradedConnection> = new WeakMap<
 /**
  * Sends a request over whatever connection its options say, resolving when its headers arrive. A
  * `101` answer to a request that asked to switch protocols resolves too, its connection kept for
- * {@link fromHttp1}: without a listener for it, Node would close the connection.
+ * {@link fromHttp1}. Only such a request listens for one: to any other, Node answers a `101` by
+ * closing the connection, so a server can't leave one half-open behind an ordinary send.
  * @param secure Whether Node's HTTPS client makes the connection, for a direct HTTPS hop.
  * @param options The request's options.
  * @param body The body.
  * @param signal Abandons the send.
+ * @param upgrade Whether the request asked to switch protocols.
  * @returns Returns a promise resolving the response.
  */
 function exchange(
@@ -543,6 +545,7 @@ function exchange(
   options: RequestOptions & ConnectionOptions,
   body: string | null,
   signal: AbortSignal,
+  upgrade: boolean,
 ): Promise<IncomingMessage> {
   return new Promise<IncomingMessage>(
     (resolve: (response: IncomingMessage) => void, reject: (reason: unknown) => void): void => {
@@ -551,11 +554,19 @@ function exchange(
         send.destroy(signal.reason as Error);
       });
       send.once('response', resolve);
-      send.once('upgrade', (response: IncomingMessage, socket: Duplex, head: Buffer): void => {
-        UPGRADES.set(response, { socket, head });
-        resolve(response);
-      });
+      if (upgrade) {
+        send.once('upgrade', (response: IncomingMessage, socket: Duplex, head: Buffer): void => {
+          UPGRADES.set(response, { socket, head });
+          resolve(response);
+        });
+      }
       send.once('error', reject);
+      // A `101` the request didn't ask for is answered by Node closing the connection without an
+      // error or a response: without this the send would wait for its timeout, or for good. (After
+      // an answer this does nothing; the promise is settled.)
+      send.once('close', (): void => {
+        reject(new Error('The connection closed before the server answered'));
+      });
       send.end(body ?? undefined);
     },
   );
@@ -867,7 +878,13 @@ async function exchangeNegotiated(
     return exchangeHttp2(socket, hop, options.headers as OutgoingHttpHeaders, signal);
   }
   return fromHttp1(
-    await exchange(false, { ...options, createConnection: (): Socket => socket }, hop.body, signal),
+    await exchange(
+      false,
+      { ...options, createConnection: (): Socket => socket },
+      hop.body,
+      signal,
+      hop.upgrade === true,
+    ),
   );
 }
 
@@ -937,6 +954,7 @@ async function sendHop(
             { ...options, agent: false, ...(secure ? target : {}) },
             hop.body,
             signal,
+            hop.upgrade === true,
           ),
         );
   }
@@ -1008,7 +1026,13 @@ async function sendHop(
     const connection: Socket = toServer(carried);
     options.createConnection = (): Socket => connection;
   }
-  const response: IncomingMessage = await exchange(false, options, hop.body, signal);
+  const response: IncomingMessage = await exchange(
+    false,
+    options,
+    hop.body,
+    signal,
+    hop.upgrade === true,
+  );
   if (!socks && !secure && response.statusCode === 407) {
     response.resume();
     throw proxyAuthenticationError(label, authorization !== null);
@@ -1283,6 +1307,11 @@ export function createApiTransport(
         continue;
       }
       const firstByteMs: number = performance.now() - started;
+      if (response.upgraded !== undefined && request.upgrade !== true) {
+        // Never asked for: nothing may be left holding the connection.
+        response.upgraded.socket.destroy();
+        throw new Error('The server switched protocols, which this request did not ask for');
+      }
       if (response.upgraded !== undefined) {
         return {
           status,

@@ -77,14 +77,16 @@ export class ApiHttp {
   }
 
   /**
-   * Listens to every stream's head and events.
-   * @param listener Hears the stream's id and the update.
+   * Listens to every stream's head and events, which come in batches.
+   * @param listener Hears the stream's id and a batch of updates, oldest first.
    * @returns Returns a function that stops listening.
    */
-  public onStreamUpdate(listener: (id: string, update: ApiStreamUpdate) => void): () => void {
+  public onStreamUpdate(
+    listener: (id: string, updates: readonly ApiStreamUpdate[]) => void,
+  ): () => void {
     return (
       this.bridge?.on(ApiClientChannel.StreamUpdate, (...args: unknown[]): void => {
-        listener(args[0] as string, args[1] as ApiStreamUpdate);
+        listener(args[0] as string, args[1] as readonly ApiStreamUpdate[]);
       }) ?? ((): void => undefined)
     );
   }
@@ -122,14 +124,16 @@ export class ApiHttp {
   }
 
   /**
-   * Listens to every WebSocket's messages and closing.
-   * @param listener Hears the socket's id and the update.
+   * Listens to every WebSocket's messages and closing, which come in batches.
+   * @param listener Hears the socket's id and a batch of updates, oldest first.
    * @returns Returns a function that stops listening.
    */
-  public onSocketUpdate(listener: (id: string, update: ApiSocketUpdate) => void): () => void {
+  public onSocketUpdate(
+    listener: (id: string, updates: readonly ApiSocketUpdate[]) => void,
+  ): () => void {
     return (
       this.bridge?.on(ApiClientChannel.SocketUpdate, (...args: unknown[]): void => {
-        listener(args[0] as string, args[1] as ApiSocketUpdate);
+        listener(args[0] as string, args[1] as readonly ApiSocketUpdate[]);
       }) ?? ((): void => undefined)
     );
   }

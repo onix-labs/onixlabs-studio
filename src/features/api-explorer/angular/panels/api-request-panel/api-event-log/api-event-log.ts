@@ -59,7 +59,8 @@ export class ApiEventLog {
       | 'noEvents'
       | 'noReconnect'
       | 'events'
-      | 'truncated',
+      | 'truncated'
+      | 'cut',
       string
     >
   > = {
@@ -73,6 +74,7 @@ export class ApiEventLog {
     noReconnect: $localize`:Tooltip explaining an ended event stream is not reconnected:Studio doesn't reconnect a stream that ends: start it again to read on.`,
     events: $localize`:Accessible name of an event stream's list of events:Events`,
     truncated: $localize`:Shown when an event stream stopped at the Maximum Response Size:Stopped at the size limit`,
+    cut: $localize`:Marks an event or WebSocket message whose text was cut because it is long; the full size is shown beside it:only the first 64 KB shown`,
   };
 
   /**

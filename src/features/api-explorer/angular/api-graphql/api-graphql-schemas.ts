@@ -75,12 +75,20 @@ export class ApiGraphqlSchemas {
   public async fetch(request: ApiRequest): Promise<void> {
     const key: string = this.keyOf(request);
     this.set(key, { kind: 'fetching' });
-    const outcome: HttpOutcome = await this.workspace.fetch({
-      ...request,
-      kind: 'graphql',
-      graphql: { query: INTROSPECTION_QUERY, variables: '', operationName: 'IntrospectionQuery' },
-    });
-    this.set(key, this.read(outcome));
+    try {
+      const outcome: HttpOutcome = await this.workspace.fetch({
+        ...request,
+        kind: 'graphql',
+        graphql: { query: INTROSPECTION_QUERY, variables: '', operationName: 'IntrospectionQuery' },
+      });
+      this.set(key, this.read(outcome));
+    } catch (error: unknown) {
+      // Never left fetching: the button would spin for good.
+      this.set(key, {
+        kind: 'failed',
+        message: error instanceof Error ? error.message : String(error),
+      });
+    }
     this.log.info('api-explorer.graphql', 'Fetched a schema', {
       url: key,
       state: this.states().get(key)?.kind,

@@ -31,8 +31,16 @@ export interface ServerSentEvent {
 }
 
 /**
+ * The most of one event's data, or one WebSocket message, the engine hands to the window, in UTF-16
+ * code units (or bytes, for binary): the log is for reading, and a server sending megabytes at a time
+ * mustn't be able to flood the window with them. Anything longer is cut, and says so.
+ */
+export const MAX_SHOWN_LENGTH: number = 64 * 1024;
+
+/**
  * What the engine pushes about a stream as it runs: the response's head when it arrives, then each
- * event in turn.
+ * event in turn. They are pushed in batches, as an array per push, so a busy stream is one message to
+ * the window every few milliseconds rather than one per event.
  */
 export type ApiStreamUpdate =
   | {
@@ -44,7 +52,12 @@ export type ApiStreamUpdate =
       readonly unverified: boolean;
       readonly streaming: boolean;
     }
-  | { readonly kind: 'event'; readonly event: ServerSentEvent; readonly at: number };
+  | {
+      readonly kind: 'event';
+      readonly event: ServerSentEvent;
+      readonly at: number;
+      readonly truncated?: boolean;
+    };
 
 /**
  * A message sent or received on a WebSocket: text, or bytes.
@@ -79,7 +92,13 @@ export type ApiSocketOpenOutcome =
  * closing, by either side or by a fault.
  */
 export type ApiSocketUpdate =
-  | { readonly kind: 'message'; readonly message: ApiSocketMessage; readonly at: number }
+  | {
+      readonly kind: 'message';
+      readonly message: ApiSocketMessage;
+      readonly at: number;
+      readonly bytes: number;
+      readonly truncated?: boolean;
+    }
   | {
       readonly kind: 'closed';
       readonly code: number;
@@ -87,6 +106,50 @@ export type ApiSocketUpdate =
       readonly error?: string;
       readonly at: number;
     };
+
+/**
+ * Cuts a server-sent event's data to what is shown.
+ * @param event The event.
+ * @returns Returns the event, and whether its data was cut.
+ */
+export function shownEvent(event: ServerSentEvent): {
+  readonly event: ServerSentEvent;
+  readonly truncated: boolean;
+} {
+  return event.data.length <= MAX_SHOWN_LENGTH
+    ? { event, truncated: false }
+    : { event: { ...event, data: event.data.slice(0, MAX_SHOWN_LENGTH) }, truncated: true };
+}
+
+/**
+ * Cuts a WebSocket message to what is shown.
+ * @param message The message.
+ * @returns Returns the message, its whole size in bytes, and whether it was cut.
+ */
+export function shownMessage(message: ApiSocketMessage): {
+  readonly message: ApiSocketMessage;
+  readonly bytes: number;
+  readonly truncated: boolean;
+} {
+  if (message.type === 'binary') {
+    const bytes: number = message.data.byteLength;
+    return bytes <= MAX_SHOWN_LENGTH
+      ? { message, bytes, truncated: false }
+      : {
+          message: { type: 'binary', data: message.data.slice(0, MAX_SHOWN_LENGTH) },
+          bytes,
+          truncated: true,
+        };
+  }
+  const bytes: number = new TextEncoder().encode(message.data).byteLength;
+  return message.data.length <= MAX_SHOWN_LENGTH
+    ? { message, bytes, truncated: false }
+    : {
+        message: { type: 'text', data: message.data.slice(0, MAX_SHOWN_LENGTH) },
+        bytes,
+        truncated: true,
+      };
+}
 
 /**
  * The byte-order mark an event stream may begin with, which is not part of its first field.

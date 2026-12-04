@@ -46,6 +46,11 @@ const INVALID_PAYLOAD: number = 1007;
 const MESSAGE_TOO_BIG: number = 1009;
 
 /**
+ * The most frames one message may be split into; a server sending endless continuations is cut off.
+ */
+const MAX_FRAGMENTS: number = 4096;
+
+/**
  * How long a close handshake is waited for before the connection is dropped, in milliseconds.
  */
 const CLOSE_TIMEOUT_MS: number = 5_000;
@@ -119,6 +124,11 @@ export interface Frame {
    * Gets the frame's payload, unmasked.
    */
   readonly payload: Buffer;
+
+  /**
+   * Gets how many bytes the whole frame took on the wire, head included.
+   */
+  readonly size: number;
 }
 
 /**
@@ -140,19 +150,43 @@ export class FrameError extends Error {
 }
 
 /**
+ * Whose frames a reader reads: a server's, which must not be masked (RFC 6455 §5.1), or a client's,
+ * which must be — as a test server reads them.
+ */
+export type FrameSender = 'server' | 'client';
+
+/**
+ * The most bytes a frame's head takes: two, eight more for the longest length, and four for a mask.
+ */
+const MAX_HEAD_BYTES: number = 14;
+
+/**
  * Reads frames from the bytes a connection delivers, in pieces cut anywhere.
+ *
+ * The pieces are kept as they came and joined once, when a frame's last byte has arrived: joining
+ * each piece onto everything unread would copy a large frame, dripped in small pieces, over and over
+ * (a 32 MiB frame in 16 KB pieces would be some 32 GB of copying on the main process's thread).
  */
 export class FrameReader {
   /**
-   * Holds the bytes not yet read as a frame.
+   * Holds the pieces not yet read as a frame, oldest first.
    */
-  private buffered: Buffer = Buffer.alloc(0);
+  private pieces: Buffer[] = [];
+
+  /**
+   * Holds how many bytes {@link pieces} hold.
+   */
+  private length: number = 0;
 
   /**
    * Initializes a new instance of the {@link FrameReader} class.
    * @param maxPayload The largest payload read; a frame claiming more is refused before it arrives.
+   * @param sender Whose frames are read; a server's unless a test reads a client's.
    */
-  public constructor(private readonly maxPayload: number) {}
+  public constructor(
+    private readonly maxPayload: number,
+    private readonly sender: FrameSender = 'server',
+  ) {}
 
   /**
    * Reads the next bytes.
@@ -161,49 +195,98 @@ export class FrameReader {
    * @throws {FrameError} When a frame breaks the protocol or is over the limit.
    */
   public push(chunk: Uint8Array): Frame[] {
-    this.buffered =
-      this.buffered.byteLength === 0 ? Buffer.from(chunk) : Buffer.concat([this.buffered, chunk]);
+    if (chunk.byteLength > 0) {
+      this.pieces.push(Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength));
+      this.length += chunk.byteLength;
+    }
     const frames: Frame[] = [];
     for (;;) {
-      const frame: { readonly frame: Frame; readonly used: number } | null = this.next();
+      const frame: Frame | null = this.next();
       if (frame === null) {
         return frames;
       }
-      frames.push(frame.frame);
-      this.buffered = this.buffered.subarray(frame.used);
+      frames.push(frame);
     }
   }
 
   /**
+   * Copies the first bytes buffered, without taking them.
+   * @param count How many, at most.
+   * @returns Returns them; fewer when fewer are buffered.
+   */
+  private peek(count: number): Buffer {
+    const wanted: number = Math.min(count, this.length);
+    const out: Buffer = Buffer.alloc(wanted);
+    let at: number = 0;
+    for (const piece of this.pieces) {
+      if (at >= wanted) {
+        break;
+      }
+      at += piece.copy(out, at, 0, Math.min(piece.byteLength, wanted - at));
+    }
+    return out;
+  }
+
+  /**
+   * Takes the first bytes buffered, joining the pieces they are in once.
+   * @param count How many; no more than are buffered.
+   * @returns Returns them.
+   */
+  private take(count: number): Buffer {
+    const out: Buffer = Buffer.alloc(count);
+    let at: number = 0;
+    while (at < count) {
+      const piece: Buffer = this.pieces[0];
+      const used: number = piece.copy(out, at, 0, Math.min(piece.byteLength, count - at));
+      at += used;
+      if (used === piece.byteLength) {
+        this.pieces.shift();
+      } else {
+        this.pieces[0] = piece.subarray(used);
+      }
+    }
+    this.length -= count;
+    return out;
+  }
+
+  /**
    * Reads one frame from the front of what is buffered.
-   * @returns Returns the frame and how many bytes it took, or null when it hasn't all arrived.
+   * @returns Returns the frame, or null when it hasn't all arrived.
    * @throws {FrameError} When it breaks the protocol or is over the limit.
    */
-  private next(): { readonly frame: Frame; readonly used: number } | null {
-    const bytes: Buffer = this.buffered;
-    if (bytes.byteLength < 2) {
+  private next(): Frame | null {
+    const head: Buffer = this.peek(MAX_HEAD_BYTES);
+    if (head.byteLength < 2) {
       return null;
     }
-    const fin: boolean = (bytes[0] & 0x80) !== 0;
-    if ((bytes[0] & 0x70) !== 0) {
+    const fin: boolean = (head[0] & 0x80) !== 0;
+    if ((head[0] & 0x70) !== 0) {
       // No extension was offered, so none may set a reserved bit.
       throw new FrameError('The server set a reserved bit in a frame', PROTOCOL_ERROR);
     }
-    const opcode: Opcode = bytes[0] & 0x0f;
-    const masked: boolean = (bytes[1] & 0x80) !== 0;
-    let length: number = bytes[1] & 0x7f;
+    const opcode: Opcode = head[0] & 0x0f;
+    const masked: boolean = (head[1] & 0x80) !== 0;
+    if (masked !== (this.sender === 'client')) {
+      throw new FrameError(
+        this.sender === 'server'
+          ? 'The server masked a frame, which a server must not do'
+          : 'The client sent a frame that was not masked',
+        PROTOCOL_ERROR,
+      );
+    }
+    let length: number = head[1] & 0x7f;
     let offset: number = 2;
     if (length === 126) {
-      if (bytes.byteLength < 4) {
+      if (head.byteLength < 4) {
         return null;
       }
-      length = bytes.readUInt16BE(2);
+      length = head.readUInt16BE(2);
       offset = 4;
     } else if (length === 127) {
-      if (bytes.byteLength < 10) {
+      if (head.byteLength < 10) {
         return null;
       }
-      const long: bigint = bytes.readBigUInt64BE(2);
+      const long: bigint = head.readBigUInt64BE(2);
       if (long > BigInt(this.maxPayload)) {
         throw new FrameError('A message was over the size limit', MESSAGE_TOO_BIG);
       }
@@ -220,33 +303,63 @@ export class FrameReader {
       throw new FrameError('A message was over the size limit', MESSAGE_TOO_BIG);
     }
     const maskBytes: number = masked ? 4 : 0;
-    if (bytes.byteLength < offset + maskBytes + length) {
+    const size: number = offset + maskBytes + length;
+    if (this.length < size) {
       return null;
     }
-    const payload: Buffer = Buffer.from(
-      bytes.subarray(offset + maskBytes, offset + maskBytes + length),
-    );
+    const whole: Buffer = this.take(size);
+    const payload: Buffer = whole.subarray(offset + maskBytes);
     if (masked) {
-      // A server mustn't mask; reading it anyway costs nothing and shows what it sent.
-      const key: Buffer = bytes.subarray(offset, offset + 4);
+      const key: Buffer = whole.subarray(offset, offset + 4);
       for (let index: number = 0; index < payload.byteLength; index += 1) {
         payload[index] ^= key[index % 4];
       }
     }
-    return { frame: { fin, opcode, payload }, used: offset + maskBytes + length };
+    return { fin, opcode, payload, size };
   }
+}
+
+/**
+ * Determines whether a close code may be sent on the wire (RFC 6455 §7.4): the defined ones except
+ * those reserved for reporting (1005, 1006, 1015) and 1004, and the ranges for libraries (3000–3999)
+ * and applications (4000–4999).
+ * @param code The code.
+ * @returns Returns true when it may.
+ */
+export function isValidCloseCode(code: number): boolean {
+  return (
+    (code >= 1000 && code <= 1003) ||
+    (code >= 1007 && code <= 1014) ||
+    (code >= 3000 && code <= 4999)
+  );
 }
 
 /**
  * Reads a close frame's payload: its code and reason.
  * @param payload The payload.
  * @returns Returns the code (1005, "no status", when it had none) and the reason.
+ * @throws {FrameError} When the payload is one byte, the code may not be sent, or the reason isn't
+ * UTF-8.
  */
 export function readClose(payload: Buffer): { readonly code: number; readonly reason: string } {
-  if (payload.byteLength < 2) {
+  if (payload.byteLength === 0) {
     return { code: 1005, reason: '' };
   }
-  return { code: payload.readUInt16BE(0), reason: payload.subarray(2).toString('utf8') };
+  if (payload.byteLength === 1) {
+    throw new FrameError('The server sent a close frame with half a code', PROTOCOL_ERROR);
+  }
+  const code: number = payload.readUInt16BE(0);
+  if (!isValidCloseCode(code)) {
+    throw new FrameError(`The server closed with a code it may not send (${code})`, PROTOCOL_ERROR);
+  }
+  try {
+    return {
+      code,
+      reason: new TextDecoder('utf-8', { fatal: true }).decode(payload.subarray(2)),
+    };
+  } catch {
+    throw new FrameError('The server sent a close reason that is not UTF-8', INVALID_PAYLOAD);
+  }
 }
 
 /**
@@ -293,6 +406,11 @@ export class WebSocketSession {
    * Holds how many bytes of a message still arriving have come.
    */
   private fragmentBytes: number = 0;
+
+  /**
+   * Holds whether what the server sends is still read: not once it has closed, or broken the protocol.
+   */
+  private reading: boolean = true;
 
   /**
    * Holds whether a close frame has been sent, so none is sent twice.
@@ -394,6 +512,9 @@ export class WebSocketSession {
    * @param chunk The bytes.
    */
   private read(chunk: Buffer): void {
+    if (!this.reading) {
+      return;
+    }
     let frames: Frame[];
     try {
       frames = this.reader.push(chunk);
@@ -402,7 +523,7 @@ export class WebSocketSession {
       return;
     }
     for (const frame of frames) {
-      if (this.ended) {
+      if (this.ended || !this.reading) {
         return;
       }
       try {
@@ -430,6 +551,7 @@ export class WebSocketSession {
         return;
       case Opcode.Close: {
         const { code, reason } = readClose(frame.payload);
+        this.reading = false;
         this.closing ??= { code, reason };
         // Echo the server's code, as RFC 6455 §5.5.1 asks, then let it close the connection.
         this.sendClose(code === 1005 ? NORMAL_CLOSURE : code, '');
@@ -464,9 +586,13 @@ export class WebSocketSession {
    * @throws {FrameError} When the message is over the limit, or text that isn't UTF-8.
    */
   private collect(frame: Frame): void {
-    this.fragmentBytes += frame.payload.byteLength;
+    // Each frame's head counts too, so a flood of empty continuations meets the limit as well.
+    this.fragmentBytes += frame.size;
     if (this.fragmentBytes > this.maxMessageBytes) {
       throw new FrameError('A message was over the size limit', MESSAGE_TOO_BIG);
+    }
+    if (this.fragments.length >= MAX_FRAGMENTS) {
+      throw new FrameError('A message was split into too many frames', MESSAGE_TOO_BIG);
     }
     this.fragments.push(frame.payload);
     if (!frame.fin) {
@@ -495,6 +621,8 @@ export class WebSocketSession {
    * @param error The fault.
    */
   private fail(error: unknown): void {
+    this.reading = false;
+    this.fragments = [];
     const message: string = error instanceof Error ? error.message : String(error);
     const code: number = error instanceof FrameError ? error.code : PROTOCOL_ERROR;
     this.closing ??= { code, reason: '', error: message };

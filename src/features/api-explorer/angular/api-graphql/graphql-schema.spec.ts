@@ -48,6 +48,12 @@ describe('typeText', () => {
       }),
     ).toBe('[Int!]');
     expect(typeText(undefined)).toBe('?');
+    // A hostile answer nesting wrappers without end is cut off rather than followed.
+    let deep: { kind: string; ofType?: unknown; name?: string } = { kind: 'SCALAR', name: 'Int' };
+    for (let index: number = 0; index < 10_000; index += 1) {
+      deep = { kind: 'LIST', ofType: deep };
+    }
+    expect(typeText(deep as never)).toBe('[[[[[[[[[[?]]]]]]]]]]');
   });
 });
 

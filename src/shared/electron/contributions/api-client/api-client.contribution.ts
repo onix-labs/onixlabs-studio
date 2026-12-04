@@ -13,6 +13,8 @@ import {
   ApiStreamUpdate,
   isEventStream,
   ServerSentEventParser,
+  shownEvent,
+  shownMessage,
 } from '@shared/api/api-client-streams';
 import {
   HttpFailure,
@@ -36,6 +38,7 @@ import {
   TransportResponse,
   UpgradedConnection,
 } from './api-client-transport';
+import { UpdateBatcher } from './api-client-batcher';
 import { acceptFor, WebSocketSession, webSocketKey } from './api-client-websocket';
 
 /**
@@ -178,6 +181,77 @@ export function withoutHandshakeHeaders(
 }
 
 /**
+ * An open WebSocket and the window that opened it, which alone may use it.
+ */
+interface OpenSocket {
+  /**
+   * Gets the socket.
+   */
+  readonly session: WebSocketSession;
+
+  /**
+   * Gets the window that opened it.
+   */
+  readonly owner: WebContents;
+}
+
+/**
+ * Calls back once when a window can no longer hear what a stream or socket of its pushes: it closes,
+ * reloads or navigates away, or its renderer crashes. A reloaded window starts with no record of
+ * them, so they would otherwise run on unseen.
+ * @param window The window.
+ * @param gone What to do.
+ * @returns Returns a function that stops listening.
+ */
+export function whenWindowGoes(window: WebContents, gone: () => void): () => void {
+  const events: readonly string[] = ['destroyed', 'did-navigate', 'render-process-gone'];
+  let called: boolean = false;
+  const once: () => void = (): void => {
+    if (!called) {
+      called = true;
+      stop();
+      gone();
+    }
+  };
+  const stop: () => void = (): void => {
+    for (const name of events) {
+      window.off(name as 'destroyed', once);
+    }
+  };
+  for (const name of events) {
+    window.on(name as 'destroyed', once);
+  }
+  return stop;
+}
+
+/**
+ * Checks what a server's handshake answer agreed to against what was offered: no extension was
+ * offered, so it may name none, and it may pick a subprotocol only from those the request named.
+ * @param requested The request's headers.
+ * @param answered The answer's headers, lower-cased.
+ * @returns Returns why the answer is refused, or null when it is fine.
+ */
+export function handshakeMismatch(
+  requested: Readonly<Record<string, string>>,
+  answered: Readonly<Record<string, string>>,
+): string | null {
+  if ((answered['sec-websocket-extensions'] ?? '').trim() !== '') {
+    return 'The server turned on a WebSocket extension that Studio did not offer';
+  }
+  const picked: string = (answered['sec-websocket-protocol'] ?? '').trim();
+  if (picked === '') {
+    return null;
+  }
+  const offered: readonly string[] = Object.entries(requested)
+    .filter(([name]: [string, string]): boolean => name.toLowerCase() === 'sec-websocket-protocol')
+    .flatMap(([, value]: [string, string]): string[] => value.split(','))
+    .map((value: string): string => value.trim());
+  return offered.includes(picked)
+    ? null
+    : `The server picked a subprotocol that was not offered (${picked})`;
+}
+
+/**
  * Determines whether a value the renderer sent is a WebSocket message no larger than a limit.
  * @param value The value.
  * @param limit The most bytes it may carry.
@@ -222,7 +296,7 @@ export class ApiClientContribution implements MainContribution {
   /**
    * The open WebSockets, keyed by the id the renderer opened them under.
    */
-  private readonly sockets: Map<string, WebSocketSession> = new Map<string, WebSocketSession>();
+  private readonly sockets: Map<string, OpenSocket> = new Map<string, OpenSocket>();
 
   /**
    * Holds the passphrases of client certificates' keys and PFX files.
@@ -303,28 +377,32 @@ export class ApiClientContribution implements MainContribution {
 
     context.handle(
       ApiClientChannel.SocketSend,
-      (_event: IpcMainInvokeEvent, ...args: unknown[]): void => {
+      (event: IpcMainInvokeEvent, ...args: unknown[]): void => {
         const [id, message]: unknown[] = args;
-        const session: WebSocketSession | undefined =
+        const open: OpenSocket | undefined =
           typeof id === 'string' ? this.sockets.get(id) : undefined;
-        if (session === undefined) {
+        // Only the window that opened a socket may use it. (A sender is always a window.)
+        if (open?.owner !== event.sender) {
           throw new Error('That WebSocket is not open');
         }
         if (!isSocketMessage(message, MAX_BODY_BYTES)) {
           throw new Error('Not a WebSocket message');
         }
-        session.send(message);
+        open.session.send(message);
       },
     );
 
-    context.on(ApiClientChannel.SocketClose, (_event: IpcMainEvent, ...args: unknown[]): void => {
+    context.on(ApiClientChannel.SocketClose, (event: IpcMainEvent, ...args: unknown[]): void => {
       const id: unknown = args[0];
       if (typeof id !== 'string') {
         return;
       }
-      // Still opening: abandon the handshake. Open: close it properly.
+      // Still opening: abandon the handshake. Open: close it properly, if it is the asker's.
       this.inFlight.get(id)?.abort();
-      this.sockets.get(id)?.close();
+      const open: OpenSocket | undefined = this.sockets.get(id);
+      if (open?.owner === event.sender) {
+        open.session.close();
+      }
     });
 
     context.handle(
@@ -424,8 +502,8 @@ export class ApiClientContribution implements MainContribution {
       controller.abort();
     }
     this.inFlight.clear();
-    for (const session of this.sockets.values()) {
-      session.destroy();
+    for (const open of this.sockets.values()) {
+      open.session.destroy();
     }
     this.sockets.clear();
   }
@@ -461,22 +539,24 @@ export class ApiClientContribution implements MainContribution {
     let streamed: number = 0;
     let streaming: boolean = false;
     const started: number = performance.now();
-    const push: (update: ApiStreamUpdate) => void = (update: ApiStreamUpdate): void => {
-      if (!sender.isDestroyed()) {
-        sender.send(ApiClientChannel.StreamUpdate, request.id, update);
-      }
-    };
-    const onGone: () => void = (): void => {
+    const batch: UpdateBatcher<ApiStreamUpdate> = new UpdateBatcher<ApiStreamUpdate>(
+      (updates: ApiStreamUpdate[]): void => {
+        if (!sender.isDestroyed()) {
+          sender.send(ApiClientChannel.StreamUpdate, request.id, updates);
+        }
+      },
+    );
+    const stopWatching: () => void = whenWindowGoes(sender, (): void => {
       controller.abort();
-    };
-    sender.once('destroyed', onGone);
+    });
     try {
       context.log.info('Opening event stream', { method: request.method, url: request.url });
       const response: TransportResponse = await this.transport({
         ...this.transportRequest(request, controller.signal),
         stream: (head: TransportHead): ((chunk: Uint8Array) => void) | null => {
           streaming = isEventStream(head.headers['content-type']);
-          push({ kind: 'head', ...head, streaming });
+          batch.push({ kind: 'head', ...head, streaming });
+          batch.flush();
           if (!streaming) {
             return null;
           }
@@ -486,7 +566,7 @@ export class ApiClientContribution implements MainContribution {
           return (chunk: Uint8Array): void => {
             streamed += chunk.byteLength;
             for (const event of parser.push(decoder.decode(chunk, { stream: true }))) {
-              push({ kind: 'event', event, at: Date.now() });
+              batch.push({ kind: 'event', ...shownEvent(event), at: Date.now() });
             }
           };
         },
@@ -507,7 +587,8 @@ export class ApiClientContribution implements MainContribution {
       return this.toFailure(request, error, performance.now() - started, context);
     } finally {
       clearTimeout(timeout);
-      sender.off('destroyed', onGone);
+      batch.flush();
+      stopWatching();
       this.inFlight.delete(request.id);
     }
   }
@@ -558,6 +639,9 @@ export class ApiClientContribution implements MainContribution {
             controller.abort(new Error(`Timed out after ${request.timeoutMs}ms`));
           }, request.timeoutMs)
         : undefined;
+    const stopWatching: () => void = whenWindowGoes(sender, (): void => {
+      controller.abort();
+    });
     try {
       context.log.info('Opening WebSocket', { url: request.url });
       const response: TransportResponse = await this.transport({
@@ -594,6 +678,11 @@ export class ApiClientContribution implements MainContribution {
         upgraded.socket.destroy();
         return failure("The server's answer didn't open a WebSocket properly");
       }
+      const mismatch: string | null = handshakeMismatch(request.headers, response.headers);
+      if (mismatch !== null) {
+        upgraded.socket.destroy();
+        return failure(mismatch);
+      }
       if (sender.isDestroyed()) {
         upgraded.socket.destroy();
         return failure('The window closed', true);
@@ -617,13 +706,15 @@ export class ApiClientContribution implements MainContribution {
       return failure(outcome.message, outcome.cancelled);
     } finally {
       clearTimeout(timeout);
+      stopWatching();
       this.inFlight.delete(request.id);
     }
   }
 
   /**
-   * Takes on an open WebSocket: its messages and its close go to the window that opened it, and it is
-   * closed when that window goes.
+   * Takes on an open WebSocket: its messages and its close go to the window that opened it, gathered
+   * into batches and each cut to what is shown, and it is closed when that window closes, reloads or
+   * crashes. Only that window may send on it or close it.
    * @param id The socket's id.
    * @param upgraded The connection the server handed over.
    * @param maxMessageBytes The largest message read.
@@ -637,38 +728,40 @@ export class ApiClientContribution implements MainContribution {
     sender: WebContents,
     context: ContributionContext,
   ): void {
-    const push: (update: ApiSocketUpdate) => void = (update: ApiSocketUpdate): void => {
-      if (!sender.isDestroyed()) {
-        sender.send(ApiClientChannel.SocketUpdate, id, update);
-      }
-    };
-    const onGone: () => void = (): void => {
-      this.sockets.get(id)?.destroy();
-    };
+    const batch: UpdateBatcher<ApiSocketUpdate> = new UpdateBatcher<ApiSocketUpdate>(
+      (updates: ApiSocketUpdate[]): void => {
+        if (!sender.isDestroyed()) {
+          sender.send(ApiClientChannel.SocketUpdate, id, updates);
+        }
+      },
+    );
+    const stopWatching: () => void = whenWindowGoes(sender, (): void => {
+      this.sockets.get(id)?.session.destroy();
+    });
     const session: WebSocketSession = new WebSocketSession(
       upgraded.socket,
       upgraded.head,
       maxMessageBytes,
       {
         message: (message: ApiSocketMessage): void => {
-          push({ kind: 'message', message, at: Date.now() });
+          batch.push({ kind: 'message', ...shownMessage(message), at: Date.now() });
         },
         closed: (code: number, reason: string, error?: string): void => {
           this.sockets.delete(id);
-          sender.off('destroyed', onGone);
+          stopWatching();
           context.log.info('WebSocket closed', { id, code });
-          push({
+          batch.push({
             kind: 'closed',
             code,
             reason,
             ...(error === undefined ? {} : { error }),
             at: Date.now(),
           });
+          batch.flush();
         },
       },
     );
-    this.sockets.set(id, session);
-    sender.once('destroyed', onGone);
+    this.sockets.set(id, { session, owner: sender });
     context.log.info('WebSocket open', { id });
   }
 

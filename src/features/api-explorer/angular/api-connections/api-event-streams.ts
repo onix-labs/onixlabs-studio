@@ -4,7 +4,7 @@ import { ApiStreamUpdate, ServerSentEvent } from '@shared/api/api-client-streams
 import { ApiRequest, HttpOutcome, ResolvedHttpRequest } from '@shared/api/api-client-types';
 import { ApiHttp } from '../api-http/api-http';
 import { ApiWorkspace } from '../api-workspace/api-workspace';
-import { closeWhenGone, connectionId } from './api-connections';
+import { closeWhenGone, connectionId, keepLatest } from './api-connections';
 
 /**
  * The most events a stream's log keeps; the oldest are dropped first, so a chatty stream left running
@@ -25,6 +25,11 @@ export interface StreamedEvent extends ServerSentEvent {
    * Gets when it arrived, in epoch milliseconds.
    */
   readonly at: number;
+
+  /**
+   * Gets whether its data was cut to what is shown.
+   */
+  readonly truncated?: boolean;
 }
 
 /**
@@ -57,7 +62,7 @@ export interface EventStreamState {
   readonly head?: StreamHead;
 
   /**
-   * Gets the events so far, oldest first, up to {@link MAX_STREAM_EVENTS}.
+   * Gets the events so far, oldest first, up to {@link MAX_STREAM_EVENTS} and `MAX_LOG_LENGTH`.
    */
   readonly events: readonly StreamedEvent[];
 
@@ -110,8 +115,8 @@ export class ApiEventStreams {
    */
   public constructor() {
     const stop: () => void = this.http.onStreamUpdate(
-      (id: string, update: ApiStreamUpdate): void => {
-        this.apply(id, update);
+      (id: string, updates: readonly ApiStreamUpdate[]): void => {
+        this.apply(id, updates);
       },
     );
     inject(DestroyRef).onDestroy(stop);
@@ -228,11 +233,12 @@ export class ApiEventStreams {
   }
 
   /**
-   * Applies an update the engine pushed, to the stream it is for, if it is this tab's.
+   * Applies a batch of updates the engine pushed, to the stream it is for, if it is this tab's: the
+   * log is rebuilt once for the batch, its oldest events dropped beyond the log's limits.
    * @param streamId The stream's id.
-   * @param update The update.
+   * @param updates The updates, oldest first.
    */
-  private apply(streamId: string, update: ApiStreamUpdate): void {
+  private apply(streamId: string, updates: readonly ApiStreamUpdate[]): void {
     const entry: [string, EventStreamState] | undefined = [...this.states().entries()].find(
       ([, state]: [string, EventStreamState]): boolean => state.streamId === streamId,
     );
@@ -240,16 +246,31 @@ export class ApiEventStreams {
       return;
     }
     const [requestId, state] = entry;
-    if (update.kind === 'head') {
-      this.set(requestId, { ...state, head: update });
-      return;
+    let head: StreamHead | undefined = state.head;
+    let count: number = state.count;
+    const added: StreamedEvent[] = [];
+    for (const update of updates) {
+      if (update.kind === 'head') {
+        head = update;
+      } else {
+        count += 1;
+        added.push({
+          ...update.event,
+          index: count,
+          at: update.at,
+          ...(update.truncated === true ? { truncated: true } : {}),
+        });
+      }
     }
-    const count: number = state.count + 1;
     this.set(requestId, {
       ...state,
+      ...(head === undefined ? {} : { head }),
       count,
-      events: [...state.events, { ...update.event, index: count, at: update.at }].slice(
-        -MAX_STREAM_EVENTS,
+      events: keepLatest(
+        state.events,
+        added,
+        (event: StreamedEvent): number => event.data.length + event.event.length + event.id.length,
+        MAX_STREAM_EVENTS,
       ),
     });
   }
