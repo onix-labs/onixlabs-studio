@@ -279,6 +279,69 @@ describe('runScriptInSandbox', () => {
       expect(outcome.error).toBe('The script ran for longer than 0.2 s and was stopped.');
     });
 
+    it('aHugeArgumentToACryptoHelper_isRefused_atOnce', async () => {
+      const started: number = Date.now();
+
+      const outcome: ApiScriptOutcome = await post(
+        `const s = 'x'.repeat(8e6); for (let i = 0; i < 1000; i++) crypto.hmac('sha256', s, s);`,
+      );
+
+      expect(outcome.error).toContain('1 MiB');
+      expect(Date.now() - started).toBeLessThan(3000);
+    });
+
+    it('aLoopOfCryptoCalls_isStoppedAtTheTimeLimit_evenWhenItCatchesTheRefusal', async () => {
+      const started: number = Date.now();
+
+      const outcome: ApiScriptOutcome = await runScriptInSandbox(
+        run({
+          script: `const s = 'x'.repeat(1024 * 1024);
+            while (true) { try { crypto.base64Encode(s); crypto.sha256(s); } catch (e) {} }`,
+        }),
+        { timeMs: 300, memoryBytes: 32 * 1024 * 1024 },
+      );
+
+      expect(outcome.error).toBe('The script ran for longer than 0.3 s and was stopped.');
+      expect(Date.now() - started).toBeLessThan(3000);
+    });
+
+    it('aLoopOfHugeConsoleLines_stopsCopyingOnceTheConsoleIsFull', async () => {
+      const started: number = Date.now();
+
+      const outcome: ApiScriptOutcome = await runScriptInSandbox(
+        run({ script: `const s = 'x'.repeat(14e6); while (true) console.log(s);` }),
+        { timeMs: 300, memoryBytes: 32 * 1024 * 1024 },
+      );
+
+      expect(outcome.error).toBe('The script ran for longer than 0.3 s and was stopped.');
+      expect(outcome.console.length).toBeLessThanOrEqual(200);
+      expect(Date.now() - started).toBeLessThan(3000);
+    });
+
+    it('aLineThatGetsPastThePreludesCut_isNeverCopiedOut', async () => {
+      const outcome: ApiScriptOutcome = await post(
+        `String.prototype.slice = function () { return this; }; console.log('x'.repeat(8e6));`,
+      );
+
+      expect(outcome.console).toEqual([
+        { level: 'log', text: '(a line of 8000001 characters, too long to show)' },
+      ]);
+      expect(outcome.consoleCut).toBe(true);
+    });
+
+    it('aHeaderWithALineBreakOrABadName_isDropped', async () => {
+      const outcome: ApiScriptOutcome = await runScriptInSandbox(
+        run({
+          phase: 'pre',
+          response: undefined,
+          script: `req.setHeader('X-Ok', 'fine'); req.setHeader('X-Bad', 'a\\r\\nInjected: 1');
+            req.setHeader('Bad Name', 'x');`,
+        }),
+      );
+
+      expect(outcome.edits).toEqual([{ kind: 'header', name: 'X-Ok', value: 'fine' }]);
+    });
+
     it('eachRun_getsAFreshContext', async () => {
       await post(`globalThis.leak = 'left behind';`);
 

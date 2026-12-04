@@ -342,6 +342,12 @@ export interface ApiTestReport {
    * Gets true when the request's scripts weren't run because the user didn't allow them.
    */
   readonly notAllowed?: boolean;
+
+  /**
+   * Gets true when the request's scripts weren't run because they are too long to show in a question
+   * and the user hasn't read them in the Scripts tab.
+   */
+  readonly unread?: boolean;
 }
 
 /**

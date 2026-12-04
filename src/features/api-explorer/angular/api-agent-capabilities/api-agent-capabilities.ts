@@ -507,6 +507,9 @@ export class ApiAgentCapabilities {
         ([phase, error]: [string, string]): string => `the ${phase} script stopped: ${error}`,
       ),
       ...(report.notAllowed === true ? ["the scripts didn't run: the user didn't allow them"] : []),
+      ...(report.unread === true
+        ? ["the scripts didn't run: they are too long to ask about until the user reads them"]
+        : []),
     ];
     return { tests: { passed, total, failures } };
   }

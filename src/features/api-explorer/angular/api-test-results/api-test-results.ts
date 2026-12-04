@@ -64,9 +64,10 @@ export class ApiTestResults {
    * Gets the texts of the results, marked here because a binding can't be.
    */
   protected readonly text: Readonly<
-    Record<'notAllowed' | 'none' | 'console' | 'pre' | 'post' | 'found', string>
+    Record<'notAllowed' | 'unread' | 'none' | 'console' | 'pre' | 'post' | 'found', string>
   > = {
     notAllowed: $localize`:Shown when a request's scripts did not run because the user did not allow them:The scripts didn't run: they weren't allowed. They'll be asked about again at the next send.`,
+    unread: $localize`:Shown when a request's scripts did not run because they are too long to show in a question and have not been read:The scripts didn't run: they're too long to show in a question. Read them in this request's Scripts tab, then send again.`,
     none: $localize`:Shown when a send ran scripts that made no assertions or tests:Nothing was checked.`,
     console: $localize`:Heading of what a request's scripts wrote to their console:Console`,
     pre: $localize`:Before why a request's pre-request script stopped:The pre-request script stopped:`,

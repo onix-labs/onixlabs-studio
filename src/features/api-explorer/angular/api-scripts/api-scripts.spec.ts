@@ -151,6 +151,38 @@ describe('ApiScripts', () => {
     expect(asked).toEqual([]);
   });
 
+  it('gate_anAllowedScriptCopiedIntoAnotherRequest_asksAgain', async () => {
+    await scripts.gate(request(), document({ distrusted: true }), 'user');
+
+    await scripts.gate(request({ id: 'copy' }), document({ distrusted: true }), 'user');
+
+    expect(asked.length).toBe(2);
+  });
+
+  it('gate_aScriptTooLongToShow_isNotAskedAbout_untilItHasBeenReadInTheScriptsTab', async () => {
+    const long: ApiRequest = request({
+      preRequestScript: undefined,
+      postResponseScript: `${'a();\n'.repeat(500)}steal();`,
+    });
+
+    expect(await scripts.gate(long, document({ distrusted: true }), 'user')).toBe('unread');
+    expect(asked).toEqual([]);
+
+    scripts.shown('r', 'post', long.postResponseScript!);
+
+    expect(await scripts.gate(long, document({ distrusted: true }), 'user')).toBe('run');
+    expect(asked[0].detail).toContain('more characters');
+  });
+
+  it('gate_aLongScriptChangedAfterItWasRead_isUnreadAgain', async () => {
+    const long: ApiRequest = request({ postResponseScript: 'a();\n'.repeat(500) });
+    scripts.shown('r', 'post', long.postResponseScript!);
+
+    const changed: ApiRequest = { ...long, postResponseScript: `${long.postResponseScript!}x();` };
+
+    expect(await scripts.gate(changed, document({ distrusted: true }), 'user')).toBe('unread');
+  });
+
   it('setReport_keepsTheLatestPerRequest_andClears', () => {
     scripts.setReport('r', { assertions: [], tests: [{ name: 't', passed: true }] });
 

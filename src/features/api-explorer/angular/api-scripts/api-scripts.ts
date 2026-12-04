@@ -59,9 +59,10 @@ export interface ApiScriptDocument {
 
 /**
  * Specifies whether a request's scripts may run for a send: there are none, they may, the user said
- * no, or the agent asked for the send and the user hasn't allowed them.
+ * no, they are too long to show in a question and the user hasn't read them in the Scripts tab, or
+ * the agent asked for the send and the user hasn't allowed them.
  */
-export type ApiScriptGate = 'none' | 'run' | 'declined' | 'refused';
+export type ApiScriptGate = 'none' | 'run' | 'declined' | 'unread' | 'refused';
 
 /**
  * Owns a tab's request scripts (#1669): who wrote each, whether it may run, running it in the main
@@ -104,6 +105,12 @@ export class ApiScripts {
   private readonly own: Map<string, string> = new Map<string, string>();
 
   /**
+   * Holds the scripts the user has had in front of them in the Scripts tab, by request and phase:
+   * a script too long for a question is allowed only once it has been shown there in full.
+   */
+  private readonly read: Map<string, string> = new Map<string, string>();
+
+  /**
    * Holds the last send's results, by request id.
    */
   private readonly reportsSignal: WritableSignal<ReadonlyMap<string, ApiTestReport>> = signal<
@@ -125,6 +132,16 @@ export class ApiScripts {
    */
   public authored(requestId: string, phase: ApiScriptPhase, script: string): void {
     this.own.set(this.ownKey(requestId, phase), script);
+  }
+
+  /**
+   * Records that a script was shown in full in the request's Scripts tab.
+   * @param requestId The request.
+   * @param phase When the script runs.
+   * @param script The script as shown.
+   */
+  public shown(requestId: string, phase: ApiScriptPhase, script: string): void {
+    this.read.set(this.ownKey(requestId, phase), script);
   }
 
   /**
@@ -191,10 +208,16 @@ export class ApiScripts {
       });
       return 'refused';
     }
-    const allowed: boolean =
-      document.fromFile && !document.distrusted
-        ? await this.askAboutDocument(document)
-        : await this.askAboutRequest(request, unallowed, document.key);
+    const whole: boolean = document.fromFile && !document.distrusted;
+    if (!whole && !this.readable(request, unallowed)) {
+      this.log.info('api-explorer.scripts', 'Scripts too long to ask about, and not yet read', {
+        id: request.id,
+      });
+      return 'unread';
+    }
+    const allowed: boolean = whole
+      ? await this.askAboutDocument(document)
+      : await this.askAboutRequest(request, unallowed, document.key);
     this.log.info('api-explorer.scripts', 'Asked whether scripts may run', {
       id: request.id,
       document: document.fromFile && !document.distrusted,
@@ -215,7 +238,7 @@ export class ApiScripts {
   /**
    * Gets the answers allowing scripts to run, remembered across launches, so a Save As can carry them
    * to the document's new path.
-   * @returns Returns their keys: the document's, `#`, and the script's fingerprint.
+   * @returns Returns their keys: the document's, the request's and the script's fingerprint.
    */
   public allowedScripts(): WritableSignal<readonly string[]> {
     return this.remembered.acrossLaunches<readonly string[]>('apiExplorer.allowedScripts', []);
@@ -240,11 +263,29 @@ export class ApiScripts {
       if (this.own.get(this.ownKey(request.id, phase)) === script) {
         continue;
       }
-      if (!remembered.has(`${key}#${await scriptFingerprint(phase, script)}`)) {
+      if (!remembered.has(await this.allowKey(key, request.id, phase, script))) {
         found.push(phase);
       }
     }
     return found;
+  }
+
+  /**
+   * Determines whether the scripts a question would ask about can be read in full: each fits in the
+   * question, or was shown in full in the request's Scripts tab as it reads now. A question that
+   * showed part of a script would allow what the user never saw.
+   * @param request The request.
+   * @param phases The phases asked about.
+   * @returns Returns true when they can.
+   */
+  private readable(request: ApiRequest, phases: readonly ApiScriptPhase[]): boolean {
+    return phases.every((phase: ApiScriptPhase): boolean => {
+      const script: string = scriptOf(request, phase);
+      return (
+        script.length <= MAX_SHOWN_SCRIPT_CHARS ||
+        this.read.get(this.ownKey(request.id, phase)) === script
+      );
+    });
   }
 
   /**
@@ -285,7 +326,11 @@ export class ApiScripts {
           phase === 'pre'
             ? $localize`:Heading of a request's pre-request script, shown in a question:Pre-request script:`
             : $localize`:Heading of a request's post-response script, shown in a question:Post-response script:`;
-        return `${heading}\n${clip(scriptOf(request, phase), MAX_SHOWN_SCRIPT_CHARS)}`;
+        const script: string = scriptOf(request, phase);
+        const more: number = script.length - MAX_SHOWN_SCRIPT_CHARS;
+        return more <= 0
+          ? `${heading}\n${script}`
+          : `${heading}\n${clip(script, MAX_SHOWN_SCRIPT_CHARS)}\n${$localize`:After the start of a long script in a question; the placeholder is how many characters are not shown:(${more}:count: more characters, which you've read in the Scripts tab)`}`;
       })
       .join('\n\n');
     const name: string = request.name;
@@ -316,7 +361,7 @@ export class ApiScripts {
     for (const request of requests) {
       for (const phase of phases) {
         if (hasScript(request, phase)) {
-          keys.push(`${key}#${await scriptFingerprint(phase, scriptOf(request, phase))}`);
+          keys.push(await this.allowKey(key, request.id, phase, scriptOf(request, phase)));
         }
       }
     }
@@ -327,6 +372,24 @@ export class ApiScripts {
     if (added.length > 0) {
       remembered.set([...remembered(), ...added].slice(-MAX_ALLOWED_SCRIPTS));
     }
+  }
+
+  /**
+   * Names an answer allowing a script: the document, the request, and the script's fingerprint. The
+   * request is part of it so an allowed script copied into another request asks again.
+   * @param key The document's key.
+   * @param requestId The request.
+   * @param phase When the script runs.
+   * @param script The script.
+   * @returns Returns a promise resolving the key.
+   */
+  private async allowKey(
+    key: string,
+    requestId: string,
+    phase: ApiScriptPhase,
+    script: string,
+  ): Promise<string> {
+    return `${key}#${requestId}#${await scriptFingerprint(phase, script)}`;
   }
 
   /**

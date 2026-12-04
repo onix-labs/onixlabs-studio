@@ -1852,18 +1852,23 @@ export class ApiWorkspace {
   }
 
   /**
-   * Resolves a request for a send twice over: as it goes out, and as it is kept in the history. The
+   * Resolves a request for a send three times over: as it goes out, as it is kept in the history, and
+   * as its post-response script sees it. The
    * kept copy leaves every text that takes a prompt's answer or a `.env` value as written — those
    * exist for the send alone, and the history is shown, kept across launches and opened as a request
    * that may be saved to a file — and is otherwise exactly what went out, dynamic values included.
    * @param request The saved request.
    * @param values The answers to its prompts and the `.env` values.
-   * @returns Returns the request as sent and as kept.
+   * @returns Returns the request as sent, as kept, and as a script sees it.
    */
   private resolveForSend(
     request: ApiRequest,
     values: ApiSendValues,
-  ): { readonly sent: ResolvedHttpRequest; readonly kept: ResolvedHttpRequest } {
+  ): {
+    readonly sent: ResolvedHttpRequest;
+    readonly kept: ResolvedHttpRequest;
+    readonly scripted: ResolvedHttpRequest;
+  } {
     const sources: ApiVariableSources = this.variableSources(request, values);
     const plain: ApiVariableSources = this.variableSources(request);
     const made: Map<string, string> = new Map<string, string>();
@@ -1886,7 +1891,43 @@ export class ApiWorkspace {
           : (made.get(text) ?? substituteVariables(text, sources)),
       boundary,
     );
-    return { sent, kept };
+    // What a post-response script sees: every value from this computer — a global, a .env value, a
+    // prompt's answer — left as written, so a script can't copy one into a runtime variable and have
+    // the next request carry it anywhere without the question #1667 asks.
+    const own: ApiVariableSources = documentSources(plain);
+    const scripted: ResolvedHttpRequest = this.build(
+      request,
+      (text: string): string =>
+        this.reachesThisComputer(text, sources, plain)
+          ? substituteVariables(text, own)
+          : (made.get(text) ?? substituteVariables(text, sources)),
+      boundary,
+    );
+    return { sent, kept, scripted };
+  }
+
+  /**
+   * Determines whether a text takes a value from this computer rather than from the document: a
+   * global variable, a `.env` value or a prompt's answer, directly or through a variable's value.
+   * @param text The text.
+   * @param sources The send's sources.
+   * @param plain The sources without the send's prompt answers and `.env` values.
+   * @returns Returns true when it does.
+   */
+  private reachesThisComputer(
+    text: string,
+    sources: ApiVariableSources,
+    plain: ApiVariableSources,
+  ): boolean {
+    return (
+      holdsSendTimeSecret(text, plain) ||
+      reachedVariables([text], sources).some(
+        (variable: ApiResolvedVariable): boolean =>
+          variable.origin === 'global' ||
+          variable.origin === 'dotenv' ||
+          variable.origin === 'prompt',
+      )
+    );
   }
 
   /**
@@ -2132,7 +2173,8 @@ export class ApiWorkspace {
    * Runs a request's post-response script, when it has one and may, and checks its assertions.
    * @param request The request as it was sent.
    * @param outcome What came back.
-   * @param entry The send's history entry, whose request the script sees.
+   * @param entry The send as a script sees it: a history entry built with every value from this
+   * computer left as written.
    * @param gate Whether its scripts may run.
    * @returns Returns a promise resolving the outcome, or null when there was nothing to run.
    */
@@ -2214,7 +2256,7 @@ export class ApiWorkspace {
         durationMs: 0,
       });
     }
-    const { sent, kept } = this.resolveForSend(request, values);
+    const { sent, kept, scripted } = this.resolveForSend(request, values);
     const secrets: { readonly allowed: boolean; readonly carried: readonly string[] } =
       await this.allowSecrets(request, values, {
         url: sent.url,
@@ -2241,6 +2283,7 @@ export class ApiWorkspace {
       request,
       sent: going,
       kept,
+      scripted,
       origin,
       scripts: { gate: scripts.gate, pre: scripts.pre },
     });
@@ -2416,7 +2459,8 @@ export class ApiWorkspace {
    * Sends a request once it is resolved, unless the agent asked for it and may not reach its address,
    * runs its post-response script and assertions, and records the outcome and the results against
    * the request, and in the history as it is kept.
-   * @param send The request as saved, as it goes out, and as it is kept; who asked; and whether its
+   * @param send The request as saved, as it goes out, as it is kept, and as a script sees it; who
+   * asked; and whether its
    * scripts may run, with the pre-request script's outcome.
    * @returns Returns a promise resolving the outcome.
    */
@@ -2424,10 +2468,11 @@ export class ApiWorkspace {
     readonly request: ApiRequest;
     readonly sent: ResolvedHttpRequest;
     readonly kept: ResolvedHttpRequest;
+    readonly scripted: ResolvedHttpRequest;
     readonly origin: SendOrigin;
     readonly scripts: { readonly gate: ApiScriptGate; readonly pre: ApiScriptOutcome | null };
   }): Promise<HttpOutcome> {
-    const { request, sent: resolved, kept, origin, scripts } = send;
+    const { request, sent: resolved, kept, scripted, origin, scripts } = send;
     if (origin === 'agent' && !this.mayAgentReach(resolved.url)) {
       this.log.warn('api-explorer.workspace', 'Agent send blocked by network locations', {
         id: request.id,
@@ -2456,13 +2501,14 @@ export class ApiWorkspace {
     const post: ApiScriptOutcome | null = await this.runPostResponse(
       request,
       outcome,
-      entry,
+      this.historyEntry(request, scripted, at, outcome),
       scripts.gate,
     );
     const report: ApiTestReport | undefined = testReport({
       pre: scripts.pre,
       post,
       notAllowed: scripts.gate === 'declined',
+      unread: scripts.gate === 'unread',
     });
     this.scripts.setReport(request.id, report);
     this.record(report === undefined ? entry : { ...entry, tests: report });

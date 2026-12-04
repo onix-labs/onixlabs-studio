@@ -5,13 +5,19 @@
       {{ text.notAllowed }}
     </p>
   }
+  @if (report().unread) {
+    <p class="results__note" data-testid="scripts-unread">
+      <app-icon [icon]="Icon.WARNING" />
+      {{ text.unread }}
+    </p>
+  }
   @for (error of errors(); track error.label) {
     <p class="results__error" data-testid="script-error">
       <app-icon [icon]="Icon.WARNING" />
       {{ error.label }} {{ error.reason }}
     </p>
   }
-  @if (lines().length === 0 && errors().length === 0 && !report().notAllowed) {
+  @if (lines().length === 0 && errors().length === 0 && !report().notAllowed && !report().unread) {
     <p class="results__note">{{ text.none }}</p>
   }
   @if (lines().length > 0) {

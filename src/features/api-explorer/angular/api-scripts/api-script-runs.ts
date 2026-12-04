@@ -15,6 +15,7 @@ import {
   ApiScriptRequest,
   ApiScriptResponse,
   ApiTestReport,
+  ApiTestResult,
   MAX_SCRIPT_BODY_CHARS,
 } from '@shared/api/api-scripts';
 import {
@@ -252,9 +253,11 @@ export function testReport(runs: {
   readonly pre: ApiScriptOutcome | null;
   readonly post: ApiScriptOutcome | null;
   readonly notAllowed: boolean;
+  readonly unread?: boolean;
 }): ApiTestReport | undefined {
   const { pre, post, notAllowed } = runs;
-  if (pre === null && post === null && !notAllowed) {
+  const unread: boolean = runs.unread === true;
+  if (pre === null && post === null && !notAllowed && !unread) {
     return undefined;
   }
   const console: ApiTestReport['console'] = [...(pre?.console ?? []), ...(post?.console ?? [])];
@@ -268,12 +271,14 @@ export function testReport(runs: {
     ...(console.length === 0 ? {} : { console }),
     ...(Object.keys(errors).length === 0 ? {} : { errors }),
     ...(notAllowed ? { notAllowed: true } : {}),
+    ...(unread ? { unread: true } : {}),
   };
 }
 
 /**
- * Drops from a report what isn't kept across launches: the console, and each assertion's value from
- * the response.
+ * Drops from a report what isn't kept across launches: the console, each assertion's value from the
+ * response, a failed test's message and why a script stopped. Those can hold what a script read or
+ * threw (`expected "eyJ…" to equal …`), so only the names and whether each passed are kept.
  * @param report The report.
  * @returns Returns the report as kept.
  */
@@ -287,9 +292,19 @@ export function keptReport(report: ApiTestReport): ApiTestReport {
       passed: result.passed,
       ...(result.message === undefined ? {} : { message: result.message }),
     })),
-    tests: report.tests,
-    ...(report.errors === undefined ? {} : { errors: report.errors }),
+    tests: report.tests.map((result: ApiTestResult): ApiTestResult => ({
+      name: result.name,
+      passed: result.passed,
+    })),
+    ...(report.errors === undefined
+      ? {}
+      : {
+          errors: Object.fromEntries(
+            Object.keys(report.errors).map((phase: string): [string, string] => [phase, '']),
+          ),
+        }),
     ...(report.notAllowed === true ? { notAllowed: true } : {}),
+    ...(report.unread === true ? { unread: true } : {}),
   };
 }
 

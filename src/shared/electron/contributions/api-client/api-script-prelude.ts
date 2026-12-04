@@ -4,7 +4,11 @@
 //
 // The host gives it three things and nothing else: `__input` (the run, as JSON text), `__log` (a
 // console line) and `__crypto` (hashing, HMAC, UUIDs and base64, done by the host). It takes them off
-// the global object before the user's script runs, so the script reaches only the API below.
+// the global object before the user's script runs, so the script reaches the host only through the API
+// below. That is not a wall: a script can change a built-in prototype (String.prototype.slice, say)
+// that the API calls, and so hand the host callbacks what it likes. That is harmless by design: every
+// callback checks what it is given (type, length, the run's deadline) as if the script had called it
+// directly.
 
 /**
  * The prelude. It defines `req`, `res`, `variables`, `crypto`, `console`, `test` and a chai-style
@@ -24,6 +28,7 @@ export const SCRIPT_PRELUDE: string = String.raw`
   var MAX_VALUE = input.limits.value;
   var MAX_TESTS = input.limits.tests;
   var MAX_SHOWN = input.limits.shown;
+  var MAX_LINE = input.limits.line;
   var tests = [];
   var runtime = {};
   var runtimeCount = 0;
@@ -65,7 +70,8 @@ export const SCRIPT_PRELUDE: string = String.raw`
     return function () {
       var parts = [];
       for (var i = 0; i < arguments.length; i++) parts.push(plain(arguments[i]));
-      hostLog(level, parts.join(' '));
+      var line = parts.join(' ');
+      hostLog(level, line.length > MAX_LINE ? line.slice(0, MAX_LINE) + '…' : line);
     };
   }
 
@@ -318,6 +324,7 @@ export const SCRIPT_PRELUDE: string = String.raw`
   globalThis.crypto = {
     sha256: digest('sha256'),
     sha1: digest('sha1'),
+    sha384: digest('sha384'),
     sha512: digest('sha512'),
     md5: digest('md5'),
     hmac: digest('hmac'),

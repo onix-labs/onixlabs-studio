@@ -78,6 +78,7 @@ import { ApiConversions } from '../../api-conversions/api-conversions';
 import { ApiTestsEditor } from '../../api-tests-editor/api-tests-editor';
 import { ApiTestResults } from '../../api-test-results/api-test-results';
 import { reportCounts } from '../../api-scripts/api-script-runs';
+import { ApiScripts } from '../../api-scripts/api-scripts';
 import type { ApiScriptPhase, ApiTestReport } from '@shared/api/api-scripts';
 import { diagnosticsForBody } from './api-body-diagnostics';
 import { languageForBodyKind, languageForContentType } from './api-body-language';
@@ -242,6 +243,11 @@ export class ApiRequestPanel {
   private readonly find: ApiFind = inject(ApiFind);
 
   /**
+   * Holds the request scripts, told when a script has been shown in full in the Scripts tab.
+   */
+  private readonly scripts: ApiScripts = inject(ApiScripts);
+
+  /**
    * Holds the variable dialogs, which Set as Variable opens.
    */
   private readonly scopes: ApiScopeEditor = inject(ApiScopeEditor);
@@ -333,7 +339,12 @@ export class ApiRequestPanel {
       return false;
     }
     const { passed, total } = reportCounts(report);
-    return passed === total && report.errors === undefined && report.notAllowed !== true;
+    return (
+      passed === total &&
+      report.errors === undefined &&
+      report.notAllowed !== true &&
+      report.unread !== true
+    );
   });
 
   /**
@@ -658,6 +669,15 @@ export class ApiRequestPanel {
       const request: ApiRequest | undefined = this.request();
       const markers: readonly CodeFieldMarker[] = this.bodyMarkers();
       this.publish?.(request === undefined ? [] : diagnosticsForBody(request, markers));
+    });
+    // A script too long for the question that allows it is allowed only once it has been in front of
+    // the user here, as it reads now.
+    effect((): void => {
+      const request: ApiRequest | undefined = this.request();
+      if (this.section() === 'scripts' && request !== undefined) {
+        this.scripts.shown(request.id, 'pre', request.preRequestScript ?? '');
+        this.scripts.shown(request.id, 'post', request.postResponseScript ?? '');
+      }
     });
     inject(DestroyRef).onDestroy(unregister);
   }

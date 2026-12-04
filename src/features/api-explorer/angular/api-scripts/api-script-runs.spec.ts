@@ -208,12 +208,20 @@ describe('api script runs', () => {
           actual: 'secret-token',
         },
       ],
-      tests: [{ name: 't', passed: true }],
+      tests: [
+        { name: 't', passed: true },
+        { name: 'u', passed: false, message: 'expected "secret-token" to equal "x"' },
+      ],
       console: [{ level: 'log', text: 'secret-token' }],
+      errors: { post: 'Error: secret-token (line 2)' },
     });
 
     expect(JSON.stringify(kept)).not.toContain('secret-token');
-    expect(kept.tests).toEqual([{ name: 't', passed: true }]);
+    expect(kept.tests).toEqual([
+      { name: 't', passed: true },
+      { name: 'u', passed: false },
+    ]);
+    expect(kept.errors).toEqual({ post: '' });
   });
 
   it('scriptFingerprint_differsByPhaseAndText', async () => {

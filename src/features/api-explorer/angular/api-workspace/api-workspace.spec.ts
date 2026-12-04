@@ -2271,6 +2271,46 @@ describe('ApiWorkspace', () => {
       expect(JSON.stringify(http.runs[0].request)).not.toContain('live-token');
     });
 
+    it('send_aScriptSeesEveryValueFromThisComputerAsWritten_andTheDocumentsOwnFilledIn', async () => {
+      workspace.setGlobalVariables([
+        newField('globalKey', 'global-secret'),
+        newField('g', 'global-query'),
+      ]);
+      workspace.setRuntimeVariable('own', 'document-value');
+      http.dotenvEntries = { API_KEY: 'dotenv-secret' };
+      vi.spyOn(TestBed.inject(ApiVariablePrompts), 'ask').mockResolvedValue(
+        new Map<string, string>([['Code', 'prompt-secret']]),
+      );
+      const checked: ApiRequest = scripted(
+        {
+          url: 'https://api.test/items?key={{g}}&own={{own}}',
+          headers: [
+            newField('X-Api-Key', '{{globalKey}}'),
+            newField('X-Env', '{{process.env.API_KEY}}'),
+            newField('X-Code', '{{?Code}}'),
+            newField('X-Own', '{{own}}'),
+          ],
+        },
+        { post: 'console.log(req.headers)' },
+      );
+      workspace.load(
+        { ...emptyDocument(), folders: workspace.folders(), requests: workspace.requests() },
+        '/work/secrets.api.json',
+      );
+      workspace.setScript(checked.id, 'post', 'console.log(req.headers)');
+
+      await workspace.send(checked.id);
+
+      const seen: string = JSON.stringify(http.runs.at(-1)?.request);
+      expect(http.sent[0].headers['X-Api-Key']).toBe('global-secret');
+      expect(seen).not.toContain('global-secret');
+      expect(seen).not.toContain('global-query');
+      expect(seen).not.toContain('dotenv-secret');
+      expect(seen).not.toContain('prompt-secret');
+      expect(seen).toContain('{{globalKey}}');
+      expect(seen).toContain('document-value');
+    });
+
     it('send_aDocumentFromAFile_asksBeforeItsScriptsRun_once', async () => {
       workspace.load(
         {
