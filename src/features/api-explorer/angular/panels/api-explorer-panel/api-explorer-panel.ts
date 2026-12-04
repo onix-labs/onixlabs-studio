@@ -35,6 +35,7 @@ import { ApiAddedFolder, ApiWorkspace } from '../../api-workspace/api-workspace'
 import { ApiTreeState } from '../../api-tree-state/api-tree-state';
 import { Notifications } from '@shared/angular/services/notifications/notifications';
 import { ApiTls } from '../../api-tls/api-tls';
+import { ApiImports } from '../../api-imports/api-imports';
 import { DELETE_CHORD, RENAME_CHORD } from '@shared/angular/services/keybindings/row-chords';
 
 /**
@@ -44,10 +45,13 @@ const ACTION_NEW_COLLECTION: string = 'new-collection';
 const ACTION_NEW_FOLDER: string = 'new-folder';
 const ACTION_NEW_ENVIRONMENT: string = 'new-environment';
 const ACTION_NEW_REQUEST: string = 'new-request';
+const ACTION_IMPORT_FILE: string = 'import-file';
 
 /**
  * The commands offered by a row's context menu.
  */
+const ACTION_EXPORT_OPENAPI: string = 'export-openapi';
+const ACTION_EXPORT_POSTMAN: string = 'export-postman';
 const ACTION_RENAME: string = 'rename';
 const ACTION_DUPLICATE: string = 'duplicate';
 const ACTION_DELETE: string = 'delete';
@@ -262,6 +266,11 @@ export class ApiExplorerPanel {
   private readonly tls: ApiTls = inject(ApiTls);
 
   /**
+   * Holds the imports and exports the toolbar's and a collection's menus start.
+   */
+  private readonly imports: ApiImports = inject(ApiImports);
+
+  /**
    * Holds the icon tokens used by the template.
    */
   protected readonly Icon: typeof Icon = Icon;
@@ -346,9 +355,14 @@ export class ApiExplorerPanel {
   /**
    * Gets the texts of the new commands, marked here because a binding can't be.
    */
-  protected readonly text: Readonly<Record<'newFolder' | 'editVariables', string>> = {
+  protected readonly text: Readonly<
+    Record<'newFolder' | 'editVariables' | 'importFile' | 'exportOpenApi' | 'exportPostman', string>
+  > = {
     newFolder: $localize`:Command that names and adds a folder inside an API collection or folder:New Folder`,
     editVariables: $localize`:Context menu command that opens an environment's variables without making it active:Edit Variables`,
+    importFile: $localize`:Menu command that imports a Postman, Insomnia, OpenAPI, HAR or OpenCollection file into the API Explorer:Import from File…`,
+    exportOpenApi: $localize`:Context menu command that saves an API collection as an OpenAPI description:Export as OpenAPI…`,
+    exportPostman: $localize`:Context menu command that saves an API collection as a Postman collection:Export as Postman Collection…`,
   };
 
   /**
@@ -371,6 +385,8 @@ export class ApiExplorerPanel {
       icon: Icon.API_REQUEST,
       disabled: !this.canAddRequest(),
     },
+    { id: 'api-menu.more-sep', label: '', separator: true },
+    { id: ACTION_IMPORT_FILE, label: this.text.importFile, icon: Icon.DOWNLOAD },
   ]);
 
   /**
@@ -588,6 +604,9 @@ export class ApiExplorerPanel {
             label: $localize`:Context menu command that opens how a collection's requests reach their servers:Proxy Settings…`,
             icon: Icon.API_PROXY,
           },
+          { id: 'api-menu.export-sep', label: '', separator: true },
+          { id: ACTION_EXPORT_OPENAPI, label: this.text.exportOpenApi, icon: Icon.UPLOAD_SIMPLE },
+          { id: ACTION_EXPORT_POSTMAN, label: this.text.exportPostman, icon: Icon.UPLOAD_SIMPLE },
           { id: 'api-menu.sep', label: '', separator: true },
           this.deleteItem(),
         ];
@@ -669,6 +688,12 @@ export class ApiExplorerPanel {
         return;
       case ACTION_PROXY:
         this.tls.editProxy(selection.row.id);
+        return;
+      case ACTION_EXPORT_OPENAPI:
+        void this.imports.exportCollection(selection.row.id, 'openapi');
+        return;
+      case ACTION_EXPORT_POSTMAN:
+        void this.imports.exportCollection(selection.row.id, 'postman');
         return;
       case ACTION_RENAME:
         this.renameName.set(data.label);
@@ -805,6 +830,9 @@ export class ApiExplorerPanel {
         return;
       case ACTION_NEW_REQUEST:
         this.addRequest();
+        return;
+      case ACTION_IMPORT_FILE:
+        void this.imports.importFile();
         return;
     }
   }

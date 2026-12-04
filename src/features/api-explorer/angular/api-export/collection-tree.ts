@@ -1,0 +1,102 @@
+import type {
+  ApiEnvironment,
+  ApiFolder,
+  ApiRequest,
+  HttpField,
+} from '@shared/api/api-client-types';
+
+/**
+ * A collection as an export reads it: the collection, everything inside it, and the environment its
+ * variables are read from.
+ */
+export interface CollectionTree {
+  /**
+   * Gets the collection.
+   */
+  readonly collection: ApiFolder;
+
+  /**
+   * Gets every folder of the workspace; only those inside the collection are read.
+   */
+  readonly folders: readonly ApiFolder[];
+
+  /**
+   * Gets every request of the workspace; only those inside the collection are read.
+   */
+  readonly requests: readonly ApiRequest[];
+
+  /**
+   * Gets the active environment, or null.
+   */
+  readonly environment: ApiEnvironment | null;
+}
+
+/**
+ * Lists the folders directly inside a collection or folder, in order.
+ * @param tree The collection.
+ * @param parentId The collection's or folder's identifier.
+ * @returns Returns the folders.
+ */
+export function foldersIn(tree: CollectionTree, parentId: string): readonly ApiFolder[] {
+  return tree.folders.filter((folder: ApiFolder): boolean => folder.parentId === parentId);
+}
+
+/**
+ * Lists the requests directly inside a collection or folder, in order.
+ * @param tree The collection.
+ * @param parentId The collection's or folder's identifier.
+ * @returns Returns the requests.
+ */
+export function requestsIn(tree: CollectionTree, parentId: string): readonly ApiRequest[] {
+  return tree.requests.filter((request: ApiRequest): boolean => request.parentId === parentId);
+}
+
+/**
+ * Lists every request in a collection, however deep, each with the names of the folders it is in
+ * below the collection. A folder that a broken file makes its own ancestor is visited once.
+ * @param tree The collection.
+ * @returns Returns the requests and their folders' names, in the tree's order.
+ */
+export function requestsWithin(
+  tree: CollectionTree,
+): readonly { readonly request: ApiRequest; readonly folders: readonly string[] }[] {
+  const out: { request: ApiRequest; folders: readonly string[] }[] = [];
+  const seen: Set<string> = new Set<string>([tree.collection.id]);
+  const visit: (parentId: string, names: readonly string[]) => void = (
+    parentId: string,
+    names: readonly string[],
+  ): void => {
+    for (const folder of foldersIn(tree, parentId)) {
+      if (!seen.has(folder.id)) {
+        seen.add(folder.id);
+        visit(folder.id, [...names, folder.name]);
+      }
+    }
+    for (const request of requestsIn(tree, parentId)) {
+      out.push({ request, folders: names });
+    }
+  };
+  visit(tree.collection.id, []);
+  return out;
+}
+
+/**
+ * Finds a variable's value in the environment.
+ * @param tree The collection.
+ * @param name The variable's name.
+ * @returns Returns the value, or undefined when the environment has no such variable in use.
+ */
+export function variableValue(tree: CollectionTree, name: string): string | undefined {
+  return tree.environment?.variables.find(
+    (variable: HttpField): boolean => variable.enabled && variable.name === name,
+  )?.value;
+}
+
+/**
+ * Keeps the rows that have a name.
+ * @param rows The rows.
+ * @returns Returns them.
+ */
+export function named(rows: readonly HttpField[]): readonly HttpField[] {
+  return rows.filter((row: HttpField): boolean => row.name.trim() !== '');
+}

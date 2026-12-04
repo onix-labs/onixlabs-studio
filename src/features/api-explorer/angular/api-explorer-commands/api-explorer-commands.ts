@@ -64,6 +64,11 @@ export interface ApiExplorerCommandHandler {
   newEnvironment(): void;
 
   /**
+   * Asks for a file from another API tool and imports it.
+   */
+  importFile(): void;
+
+  /**
    * Activates the next environment, so the user can switch where requests go from the keyboard or the
    * API menu without reaching for the tree.
    */
@@ -176,6 +181,13 @@ export class ApiExplorerCommands {
    */
   public newEnvironment(): void {
     this.handler()?.newEnvironment();
+  }
+
+  /**
+   * Asks for a file from another API tool and imports it.
+   */
+  public importFile(): void {
+    this.handler()?.importFile();
   }
 
   /**

@@ -59,6 +59,14 @@ export class ApiExplorerRibbon {
   private readonly commands: ApiExplorerCommands = inject(ApiExplorerCommands);
 
   /**
+   * Gets the Import group's texts, marked here because a binding can't be.
+   */
+  protected readonly importText: Readonly<Record<'group' | 'file', string>> = {
+    group: $localize`:Title of the API Explorer ribbon group that imports requests:Import`,
+    file: $localize`:API Explorer ribbon button that imports a Postman, Insomnia, OpenAPI, HAR or OpenCollection file:From File`,
+  };
+
+  /**
    * Gets the extra actions offered by the Save menu button's dropdown.
    */
   protected readonly saveItems: readonly RibbonMenuItem[] = [
@@ -80,6 +88,11 @@ export class ApiExplorerRibbon {
             label: 'Save',
             binding: 'api.save',
             run: (): void => this.onSave(),
+          },
+          {
+            id: 'api.importFile',
+            label: $localize`:Menu command that imports a Postman, Insomnia, OpenAPI, HAR or OpenCollection file into the API Explorer:Import from File…`,
+            run: (): void => this.onImportFile(),
           },
         ],
       },
@@ -159,5 +172,12 @@ export class ApiExplorerRibbon {
    */
   protected onNewEnvironment(): void {
     this.commands.newEnvironment();
+  }
+
+  /**
+   * Asks for a file from another API tool and imports it.
+   */
+  protected onImportFile(): void {
+    this.commands.importFile();
   }
 }
