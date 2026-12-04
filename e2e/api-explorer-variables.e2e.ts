@@ -165,8 +165,8 @@ test.describe('the API Explorer variable scopes', () => {
     const sent: Locator = await sendWhoAmI(page);
 
     await expect(sent.locator('.request__payload')).toContainText('Bearer from-dotenv');
-    // A file's request sending a .env value is asked about first, naming where it goes.
+    // A file's request sending a .env value is asked about first, naming the scheme, host and port it goes to.
     const asked: readonly string[] = await messageBoxesAsked(app);
-    expect(asked).toEqual([`Send these values to ${new URL(url).host}?`]);
+    expect(asked).toEqual([`Send these values to ${new URL(url).origin}?`]);
   });
 });
