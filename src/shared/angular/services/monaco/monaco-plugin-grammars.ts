@@ -49,6 +49,16 @@ const CORE_GRAMMARS: ReadonlyMap<string, () => MonacoApi.languages.IMonarchLangu
 ]);
 
 /**
+ * Gets the definition of the grammar core registers for a language, read by a language's own syntax
+ * colours (#1003) for the token names it gives.
+ * @param language The Monaco language identifier.
+ * @returns Returns a fresh copy of the definition, or undefined when core registers none for it.
+ */
+export function coreGrammar(language: string): MonacoApi.languages.IMonarchLanguage | undefined {
+  return CORE_GRAMMARS.get(language)?.();
+}
+
+/**
  * Brings one Monaco instance's plugin grammars in line with the grammars installed now (#765).
  *
  * A plugin grammar is registered as a Monarch tokens provider for its language, which takes precedence

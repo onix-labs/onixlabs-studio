@@ -83,6 +83,7 @@ import {
   DEFAULT_LIGHT_SYNTAX_THEME,
   syntaxThemeOptions,
 } from '@shared/angular/services/monaco/syntax-themes';
+import type { SyntaxColourOverrides } from '@shared/angular/services/monaco/syntax-colour-overrides';
 import { isSettingsOwned } from './settings-schema';
 import type { ChoiceOption, SectionDef, SettingDef, SettingsOwnedDef } from './settings-schema';
 import {
@@ -653,6 +654,7 @@ export interface SettingsValues {
   readonly 'textEditor.global.accentSelection': boolean;
   readonly 'textEditor.syntaxColours.light': string;
   readonly 'textEditor.syntaxColours.dark': string;
+  readonly 'textEditor.syntaxColours.languages': SyntaxColourOverrides;
   readonly 'textEditor.global.wordWrap': boolean;
   readonly 'textEditor.global.stickyScroll': boolean;
   readonly 'textEditor.global.formatOnType': boolean;
@@ -2574,6 +2576,15 @@ export const SETTINGS_REGISTRY: readonly SectionDef[] = [
         description: $localize`:Setting description:The colours code is drawn in while Studio is in dark mode. The editor's background, selection and current line keep Studio's own colours.`,
         control: { kind: 'select', options: syntaxThemeOptions('dark') },
         default: DEFAULT_DARK_SYNTAX_THEME,
+      },
+      {
+        // Drawn by its own list editor below the section (#1003): a language's own colours, for each
+        // kind of code, over the theme in force in either mode.
+        key: 'textEditor.syntaxColours.languages',
+        title: $localize`:Setting title, colours the user chose for one programming language's code:Syntax Colours by Language`,
+        description: $localize`:Setting description for Syntax Colours by Language:Your own colours for one language's code, in light and dark mode. Anything you leave alone uses the colours above.`,
+        control: { kind: 'custom', component: 'syntax-colour-overrides' },
+        default: {},
       },
       {
         key: 'textEditor.global.currentLineHighlight',

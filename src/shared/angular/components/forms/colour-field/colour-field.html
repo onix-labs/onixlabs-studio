@@ -1,0 +1,13 @@
+<button
+  #button
+  type="button"
+  class="colour-field"
+  [class.colour-field--unset]="value() === null"
+  [attr.aria-label]="ariaLabel()"
+  aria-haspopup="dialog"
+  [disabled]="disabled()"
+  (click)="open()"
+>
+  <span class="colour-field__swatch" aria-hidden="true" [style.background]="shown()"></span>
+  <span class="colour-field__text">{{ text() }}</span>
+</button>

@@ -1,0 +1,77 @@
+<div class="syntax-colours">
+  <app-setting-row [label]="title" [description]="description" />
+
+  <div class="syntax-colours__add">
+    <app-dropdown
+      class="syntax-colours__picker"
+      ariaLabel="Language"
+      i18n-ariaLabel="programming-language|Picker of a language to give syntax colours of its own"
+      placeholder="Language"
+      i18n-placeholder="programming-language|Picker of a language to give syntax colours of its own"
+      data-testid="syntax-colours-language-picker"
+      [options]="languages()"
+      [value]="languageDraft()"
+      (valueChange)="languageDraft.set($event)"
+    />
+    <app-button
+      variant="ghost"
+      label="Add"
+      i18n-label="Adds the picked language to the list of languages with their own syntax colours"
+      [icon]="Icon.PLUS"
+      [disabled]="languageDraft() === ''"
+      data-testid="syntax-colours-add"
+      (click)="add()"
+    />
+  </div>
+
+  @for (row of rows(); track row.language) {
+    <section
+      class="syntax-colours__language"
+      data-testid="syntax-colours-language"
+      [attr.data-language]="row.language"
+      [attr.aria-label]="row.name"
+    >
+      <div class="syntax-colours__header">
+        <span class="syntax-colours__name">{{ row.name }}</span>
+        <app-button
+          variant="none"
+          size="small"
+          [icon]="Icon.CLOSE"
+          [ariaLabel]="row.removeLabel"
+          data-testid="syntax-colours-remove"
+          (click)="remove(row.language)"
+        />
+      </div>
+      <div class="syntax-colours__grid">
+        @for (cell of row.cells; track cell.category) {
+          <span class="syntax-colours__label">{{ cell.label }}</span>
+          <app-colour-field
+            unsetLabel="Theme"
+            i18n-unsetLabel="Shown for a colour left to the theme"
+            [value]="cell.colour"
+            [placeholder]="cell.themeColour"
+            [ariaLabel]="cell.fieldLabel"
+            [attr.data-category]="cell.category"
+            (valueChange)="setColour(row.language, cell.category, $event)"
+          />
+          @if (cell.colour !== null) {
+            <app-button
+              variant="none"
+              size="small"
+              label="Use the theme"
+              i18n-label="Sends a language's colour back to the theme's"
+              [ariaLabel]="cell.resetLabel"
+              (click)="setColour(row.language, cell.category, null)"
+            />
+          } @else {
+            <span></span>
+          }
+        }
+      </div>
+    </section>
+  } @empty {
+    <p class="syntax-colours__empty" i18n="Shown when no language has syntax colours of its own">
+      None yet, so every language uses the colours above.
+    </p>
+  }
+</div>

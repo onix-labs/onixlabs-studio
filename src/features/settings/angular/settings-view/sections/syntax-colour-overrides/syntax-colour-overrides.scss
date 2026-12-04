@@ -1,0 +1,59 @@
+.syntax-colours {
+  display: flex;
+  flex-direction: column;
+
+  &__add {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0 0 8px;
+  }
+
+  &__picker {
+    flex: 0 0 12rem;
+  }
+
+  // A listed language reads as a card, as File Associations' entries do: its name and remove button,
+  // then a row for each kind of code.
+  &__language {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin: 0 0 8px;
+    padding: 6px 6px 8px 10px;
+    border: 0.0625rem solid var(--settings-border-color);
+    border-radius: calc(0.375rem * var(--border-radius-multiplier));
+    corner-shape: var(--app-corner-shape, squircle);
+    background: var(--settings-control-background-color);
+  }
+
+  &__header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  &__name {
+    font-size: 12px;
+    font-weight: 600;
+  }
+
+  // The kinds line up: name, colour, and the way back to the theme's colour when one is set.
+  &__grid {
+    display: grid;
+    grid-template-columns: 6rem auto 1fr;
+    align-items: center;
+    gap: 4px 8px;
+    justify-items: start;
+  }
+
+  &__label {
+    font-size: 12px;
+  }
+
+  &__empty {
+    margin: 0 0 12px;
+    color: var(--settings-muted-foreground-color);
+    font-size: 12px;
+  }
+}
