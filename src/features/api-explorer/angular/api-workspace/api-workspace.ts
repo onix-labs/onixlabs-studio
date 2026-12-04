@@ -110,6 +110,21 @@ import {
 } from '../api-secrets/carried-values';
 import { ApiTls } from '../api-tls/api-tls';
 import { ApiVariablePrompts } from '../api-variable-prompts/api-variable-prompts';
+import { type ApiScriptDocument, type ApiScriptGate, ApiScripts } from '../api-scripts/api-scripts';
+import {
+  applyEdits,
+  documentSources,
+  hasAssertions,
+  hasScript,
+  keptReport,
+  preRequestView,
+  responseView,
+  scriptVariables,
+  sentView,
+  substitutedAssertions,
+  testReport,
+} from '../api-scripts/api-script-runs';
+import type { ApiScriptOutcome, ApiScriptPhase, ApiTestReport } from '@shared/api/api-scripts';
 import {
   type ApiEffectiveAuth,
   authTexts,
@@ -153,6 +168,12 @@ const AGENT_SECRET_MISSING: string =
  * round reads those the last one found, to the depth the resolver follows references.
  */
 const SECRET_ROUNDS: number = 10;
+
+/**
+ * What the agent is told when it asks to send a request whose scripts the user hasn't allowed.
+ */
+const AGENT_SCRIPTS_NOT_ALLOWED: string =
+  "Not sent: this request has scripts the user hasn't allowed to run. Ask them to press Send; do not try to work around this.";
 
 /**
  * Names the server an address reaches, for remembering what may be sent to it.
@@ -280,8 +301,8 @@ export interface ApiAddedFolder {
 }
 
 /**
- * Drops what a kept history entry has no room for: a response's body, and the headers and body that
- * were sent. The auth's own header and query value are already out of the entry (see
+ * Drops what a kept history entry has no room for: a response's body, the headers and body that
+ * were sent, and its scripts' console and the values its assertions read. The auth's own header and query value are already out of the entry (see
  * {@link ApiWorkspace.historyEntry}); the rest of what was sent stays in the session, since a header
  * the user wrote by hand may hold a substituted secret of its own.
  * @param entry The entry.
@@ -296,6 +317,7 @@ function withoutBody(entry: ApiHistoryEntry): ApiHistoryEntry {
     url: entry.url,
     at: entry.at,
     outcome: entry.outcome,
+    ...(entry.tests === undefined ? {} : { tests: keptReport(entry.tests) }),
   };
   return kept.outcome.kind === 'response'
     ? { ...kept, outcome: { ...kept.outcome, body: '' } }
@@ -476,6 +498,11 @@ export class ApiWorkspace {
    * Holds the one-time offer to move values that look like credentials into secrets.
    */
   private readonly credentialOffer: ApiCredentialOffer = inject(ApiCredentialOffer);
+
+  /**
+   * Holds the request scripts: who wrote each, whether it may run, and running it.
+   */
+  private readonly scripts: ApiScripts = inject(ApiScripts);
 
   /**
    * Holds the structured logger.
@@ -1326,6 +1353,15 @@ export class ApiWorkspace {
       ...(values.variables === undefined || values.variables.length === 0
         ? {}
         : { variables: values.variables }),
+      ...(values.assertions === undefined || values.assertions.length === 0
+        ? {}
+        : { assertions: values.assertions }),
+      ...(values.preRequestScript === undefined || values.preRequestScript === ''
+        ? {}
+        : { preRequestScript: values.preRequestScript }),
+      ...(values.postResponseScript === undefined || values.postResponseScript === ''
+        ? {}
+        : { postResponseScript: values.postResponseScript }),
     };
     this.requestsSignal.update((requests: readonly ApiRequest[]): readonly ApiRequest[] => [
       ...requests,
@@ -1460,6 +1496,30 @@ export class ApiWorkspace {
             }),
           }),
     };
+  }
+
+  /**
+   * Sets one of a request's scripts as the user typed it in its editor: a script the user wrote runs
+   * without asking.
+   * @param id The request identifier.
+   * @param phase When the script runs.
+   * @param script The script.
+   */
+  public setScript(id: string, phase: ApiScriptPhase, script: string): void {
+    this.scripts.authored(id, phase, script);
+    this.updateRequest(
+      id,
+      phase === 'pre' ? { preRequestScript: script } : { postResponseScript: script },
+    );
+  }
+
+  /**
+   * Gets the results of a request's latest send's assertions and tests.
+   * @param id The request identifier.
+   * @returns Returns the results, or undefined when its latest send had none to run.
+   */
+  public testReport(id: string): ApiTestReport | undefined {
+    return this.scripts.reports().get(id);
   }
 
   /**
@@ -2277,19 +2337,24 @@ export class ApiWorkspace {
   }
 
   /**
-   * Resolves a request for a send twice over: as it goes out, and as it is kept in the history. The
-   * kept copy leaves every text that takes a prompt's answer, a `.env` value or a secret as written —
-   * those exist for the send alone, and the history is shown, kept across launches and opened as a
-   * request that may be saved to a file — and is otherwise exactly what went out, dynamic values
-   * included. Its address is also what the log is given.
+   * Resolves a request for a send three times over: as it goes out, as it is kept in the history, and
+   * as its post-response script sees it. The
+   * kept copy leaves every text that takes a prompt's answer, a `.env` value or a secret as
+   * written — those
+   * exist for the send alone, and the history is shown, kept across launches and opened as a request
+   * that may be saved to a file — and is otherwise exactly what went out, dynamic values included.
    * @param request The saved request.
    * @param values The answers to its prompts, the `.env` values and the secrets.
-   * @returns Returns the request as sent and as kept.
+   * @returns Returns the request as sent, as kept, and as a script sees it.
    */
   private resolveForSend(
     request: ApiRequest,
     values: ApiSendValues,
-  ): { readonly sent: ResolvedHttpRequest; readonly kept: ResolvedHttpRequest } {
+  ): {
+    readonly sent: ResolvedHttpRequest;
+    readonly kept: ResolvedHttpRequest;
+    readonly scripted: ResolvedHttpRequest;
+  } {
     const sources: ApiVariableSources = this.variableSources(request, values);
     const plain: ApiVariableSources = this.variableSources(request);
     const made: Map<string, string> = new Map<string, string>();
@@ -2313,7 +2378,46 @@ export class ApiWorkspace {
       // The auth's secrets stay empty: what the auth put on the wire is left out of History anyway.
       { boundary, auth: this.sendAuth(request) },
     );
-    return { sent: { ...sent, shownUrl: kept.url }, kept };
+    // What a post-response script sees: every value from this computer — a global, a .env value, a
+    // prompt's answer, a secret — left as written, so a script can't copy one into a runtime variable
+    // and have the next request carry it anywhere without the question #1667 asks.
+    const own: ApiVariableSources = documentSources(plain);
+    const scripted: ResolvedHttpRequest = this.build(
+      request,
+      (text: string): string =>
+        this.reachesThisComputer(text, sources, plain)
+          ? substituteVariables(text, own, { keepSecrets: true })
+          : (made.get(text) ?? substituteVariables(text, sources)),
+      { boundary, auth: this.sendAuth(request) },
+    );
+    return { sent: { ...sent, shownUrl: kept.url }, kept, scripted };
+  }
+
+  /**
+   * Determines whether a text takes a value from this computer rather than from the document: a
+   * global variable, a `.env` value, a prompt's answer or a secret, directly or through a variable's
+   * value.
+   * @param text The text.
+   * @param sources The send's sources.
+   * @param plain The sources without the send's prompt answers, `.env` values and secrets.
+   * @returns Returns true when it does.
+   */
+  private reachesThisComputer(
+    text: string,
+    sources: ApiVariableSources,
+    plain: ApiVariableSources,
+  ): boolean {
+    return (
+      holdsSendTimeSecret(text, plain) ||
+      reachesSecret([text], plain) ||
+      reachedVariables([text], sources).some(
+        (variable: ApiResolvedVariable): boolean =>
+          variable.secret ||
+          variable.origin === 'global' ||
+          variable.origin === 'dotenv' ||
+          variable.origin === 'prompt',
+      )
+    );
   }
 
   /**
@@ -2486,69 +2590,43 @@ export class ApiWorkspace {
     );
     this.preparing.add(id);
     try {
-      const asked: ApiSendValues | null = await this.sendValues(request);
-      const secretValues: ReadonlyMap<string, string> | 'cancelled' | 'missing' =
-        asked === null ? 'cancelled' : await this.sendSecrets(request, asked, origin);
-      if (secretValues === 'missing') {
+      const gate: ApiScriptGate = await this.scripts.gate(
+        request,
+        this.scriptDocument(request),
+        origin,
+      );
+      if (gate === 'refused') {
         return this.settle(id, {
           kind: 'failure',
           id,
-          message: AGENT_SECRET_MISSING,
-          cancelled: false,
-          durationMs: 0,
-        });
-      }
-      if (asked === null || secretValues === 'cancelled' || !this.preparing.has(id)) {
-        return this.settle(id, {
-          kind: 'failure',
-          id,
-          message:
-            asked === null || secretValues === 'cancelled'
-              ? $localize`:Shown when a request is not sent because the questions its prompt variables ask were not answered:Not sent: the questions weren't answered.`
-              : 'Cancelled',
-          cancelled: true,
-          durationMs: 0,
-        });
-      }
-      const values: ApiSendValues = { ...asked, secrets: secretValues };
-      const { sent, kept } = this.resolveForSend(request, values);
-      const secrets: { readonly allowed: boolean; readonly carried: readonly string[] } =
-        await this.allowSecrets(request, values, { url: sent.url, origin });
-      if (!secrets.allowed) {
-        return this.settle(id, {
-          kind: 'failure',
-          id,
-          message: $localize`:Shown when a request is not sent because sending its .env values, global variables or secrets to its host was not allowed:Not sent: sending values from this computer there wasn't allowed.`,
+          message: AGENT_SCRIPTS_NOT_ALLOWED,
           cancelled: false,
           durationMs: 0,
         });
       }
       if (!this.preparing.has(id)) {
+        return this.settle(id, this.cancelledOutcome(id));
+      }
+      const prepared: { readonly request: ApiRequest; readonly pre: ApiScriptOutcome | null } =
+        await this.runPreRequest(request, gate);
+      if (prepared.pre?.error !== undefined) {
+        this.scripts.setReport(
+          id,
+          testReport({ pre: prepared.pre, post: null, notAllowed: false }),
+        );
+        const reason: string = prepared.pre.error;
         return this.settle(id, {
           kind: 'failure',
           id,
-          message: 'Cancelled',
-          cancelled: true,
+          message: $localize`:Shown when a request is not sent because its pre-request script stopped; the placeholder says why:Not sent: the pre-request script stopped. ${reason}:reason:`,
+          cancelled: false,
           durationMs: 0,
         });
       }
-      this.preparing.delete(id);
-      // Values allowed for this host alone don't follow a redirect to another.
-      const going: ResolvedHttpRequest =
-        secrets.carried.length === 0 ? sent : { ...sent, sameOriginRedirects: true };
-      // Every form the secrets went out in — read from what was sent, not from the document, so an
-      // Authorization header built from variables is known by the bytes that went.
-      const forms: readonly string[] = secretForms(secretValues, going, kept);
-      const outcome: HttpOutcome = await this.sendResolved({
-        request,
-        sent: going,
-        kept,
+      return await this.sendPrepared(prepared.request, {
         origin,
-        forms,
+        scripts: { gate, pre: prepared.pre, steered: prepared.request !== request },
       });
-      // The agent sees what came back, not the secrets that went: a server that echoes a request
-      // (an Authorization header, a token in the address) would otherwise hand them to it.
-      return origin === 'agent' ? maskSecretValues(outcome, forms) : outcome;
     } finally {
       this.preparing.delete(id);
       this.inFlightSignal.update((ids: ReadonlySet<string>): ReadonlySet<string> => {
@@ -2557,6 +2635,203 @@ export class ApiWorkspace {
         return next;
       });
     }
+  }
+
+  /**
+   * Builds the failure a send cancelled before it went out ends with.
+   * @param id The request's identifier.
+   * @returns Returns the outcome.
+   */
+  private cancelledOutcome(id: string): HttpOutcome {
+    return { kind: 'failure', id, message: 'Cancelled', cancelled: true, durationMs: 0 };
+  }
+
+  /**
+   * Says what a send knows of this document, for deciding whether a request's scripts may run.
+   * @param request The request.
+   * @returns Returns the document's key, whether it came from a file, whether the request was
+   * written by someone other than the user, and the requests that came with the file.
+   */
+  private scriptDocument(request: ApiRequest): ApiScriptDocument {
+    return {
+      key: this.documentKey(),
+      fromFile: this.fromFile,
+      distrusted: this.distrusted.has(request.id),
+      fileRequests: (): readonly ApiRequest[] =>
+        this.requestsSignal().filter(
+          (candidate: ApiRequest): boolean => !this.distrusted.has(candidate.id),
+        ),
+    };
+  }
+
+  /**
+   * Runs a request's pre-request script, when it has one and may, and applies what it did: the
+   * runtime variables it set, and its changes to a copy of the request, which is what is sent.
+   * @param request The request.
+   * @param gate Whether its scripts may run.
+   * @returns Returns a promise resolving the request to send, and the script's outcome, or null when
+   * none ran.
+   */
+  private async runPreRequest(
+    request: ApiRequest,
+    gate: ApiScriptGate,
+  ): Promise<{ readonly request: ApiRequest; readonly pre: ApiScriptOutcome | null }> {
+    if (gate !== 'run' || !hasScript(request, 'pre')) {
+      return { request, pre: null };
+    }
+    const pre: ApiScriptOutcome = await this.scripts.run({
+      phase: 'pre',
+      script: request.preRequestScript ?? '',
+      request: preRequestView(request),
+      variables: scriptVariables(documentSources(this.variableSources(request))),
+      assertions: [],
+    });
+    this.applyRuntime(pre.runtime);
+    return {
+      request: pre.edits.length === 0 ? request : applyEdits(request, pre.edits, newId),
+      pre,
+    };
+  }
+
+  /**
+   * Runs a request's post-response script, when it has one and may, and checks its assertions.
+   * @param request The request as it was sent.
+   * @param outcome What came back.
+   * @param entry The send as a script sees it: a history entry built with every value from this
+   * computer left as written.
+   * @param gate Whether its scripts may run.
+   * @returns Returns a promise resolving the outcome, or null when there was nothing to run.
+   */
+  private async runPostResponse(
+    request: ApiRequest,
+    outcome: HttpOutcome,
+    entry: ApiHistoryEntry,
+    gate: ApiScriptGate,
+  ): Promise<ApiScriptOutcome | null> {
+    const script: boolean = gate === 'run' && hasScript(request, 'post');
+    if (outcome.kind !== 'response' || (!script && !hasAssertions(request))) {
+      return null;
+    }
+    const sources: ApiVariableSources = documentSources(this.variableSources(request));
+    const post: ApiScriptOutcome = await this.scripts.run({
+      phase: 'post',
+      script: script ? (request.postResponseScript ?? '') : '',
+      request: sentView(entry),
+      response: responseView(outcome),
+      variables: scriptVariables(sources),
+      assertions: substitutedAssertions(request.assertions ?? [], sources),
+    });
+    this.applyRuntime(post.runtime);
+    return post;
+  }
+
+  /**
+   * Sets the runtime variables a script set, for the next request to use.
+   * @param runtime The variables, by name.
+   */
+  private applyRuntime(runtime: Readonly<Record<string, string>>): void {
+    for (const [name, value] of Object.entries(runtime)) {
+      this.setRuntimeVariable(name, value);
+    }
+  }
+
+  /**
+   * Sends a request once its pre-request script has run: asks its questions, reads its `.env` values,
+   * checks what may be sent where, sends it, and runs its post-response script and assertions.
+   * @param request The request to send, as its pre-request script left it.
+   * @param how Who asked, and how its scripts went: whether they may run, the pre-request script's
+   * outcome, and whether that script changed the request.
+   * @returns Returns a promise resolving the outcome.
+   */
+  private async sendPrepared(
+    request: ApiRequest,
+    how: {
+      readonly origin: SendOrigin;
+      readonly scripts: {
+        readonly gate: ApiScriptGate;
+        readonly pre: ApiScriptOutcome | null;
+        readonly steered: boolean;
+      };
+    },
+  ): Promise<HttpOutcome> {
+    const { origin, scripts } = how;
+    const id: string = request.id;
+    // A script can write a question or a .env reference into the request; the agent still can't
+    // send one.
+    if (origin === 'agent' && scripts.steered && this.onlyTheUserMaySend(request)) {
+      return this.settle(id, {
+        kind: 'failure',
+        id,
+        message: AGENT_MAY_NOT_SEND,
+        cancelled: false,
+        durationMs: 0,
+      });
+    }
+    const asked: ApiSendValues | null = await this.sendValues(request);
+    // The secrets the request reaches, as its pre-request script left it: read now, never before a
+    // script runs, so no script ever sees one.
+    const secretValues: ReadonlyMap<string, string> | 'cancelled' | 'missing' =
+      asked === null ? 'cancelled' : await this.sendSecrets(request, asked, origin);
+    if (secretValues === 'missing') {
+      return this.settle(id, {
+        kind: 'failure',
+        id,
+        message: AGENT_SECRET_MISSING,
+        cancelled: false,
+        durationMs: 0,
+      });
+    }
+    if (asked === null || secretValues === 'cancelled' || !this.preparing.has(id)) {
+      return this.settle(id, {
+        kind: 'failure',
+        id,
+        message:
+          asked === null || secretValues === 'cancelled'
+            ? $localize`:Shown when a request is not sent because the questions its prompt variables ask were not answered:Not sent: the questions weren't answered.`
+            : 'Cancelled',
+        cancelled: true,
+        durationMs: 0,
+      });
+    }
+    const values: ApiSendValues = { ...asked, secrets: secretValues };
+    const { sent, kept, scripted } = this.resolveForSend(request, values);
+    const secrets: { readonly allowed: boolean; readonly carried: readonly string[] } =
+      await this.allowSecrets(request, values, {
+        url: sent.url,
+        origin,
+        steered: scripts.steered && !this.scripts.isOwn(request, 'pre'),
+      });
+    if (!secrets.allowed) {
+      return this.settle(id, {
+        kind: 'failure',
+        id,
+        message: $localize`:Shown when a request is not sent because sending its .env values, global variables or secrets to its host was not allowed:Not sent: sending values from this computer there wasn't allowed.`,
+        cancelled: false,
+        durationMs: 0,
+      });
+    }
+    if (!this.preparing.has(id)) {
+      return this.settle(id, this.cancelledOutcome(id));
+    }
+    this.preparing.delete(id);
+    // Values allowed for this host alone don't follow a redirect to another.
+    const going: ResolvedHttpRequest =
+      secrets.carried.length === 0 ? sent : { ...sent, sameOriginRedirects: true };
+    // Every form the secrets went out in — read from what was sent, not from the document, so an
+    // Authorization header built from variables is known by the bytes that went.
+    const forms: readonly string[] = secretForms(secretValues, going, kept);
+    const outcome: HttpOutcome = await this.sendResolved({
+      request,
+      sent: going,
+      kept,
+      scripted,
+      origin,
+      forms,
+      scripts: { gate: scripts.gate, pre: scripts.pre },
+    });
+    // The agent sees what came back, not the secrets that went: a server that echoes a request
+    // (an Authorization header, a token in the address) would otherwise hand them to it.
+    return origin === 'agent' ? maskSecretValues(outcome, forms) : outcome;
   }
 
   /**
@@ -2585,7 +2860,7 @@ export class ApiWorkspace {
    * it was written in this tab — but always of the agent's, which a document's text can steer.
    * @param request The request.
    * @param values The send's `.env` values.
-   * @param target Where it goes, and who asked.
+   * @param target Where it goes, who asked, and whether a script someone else wrote changed it.
    * @param scope The texts that go out — the request's unless only a WebSocket message is being
    * sent — and whether its auth goes with them.
    * @returns Returns a promise resolving true when the send may go ahead.
@@ -2593,7 +2868,7 @@ export class ApiWorkspace {
   private async allowSecrets(
     request: ApiRequest,
     values: ApiSendValues,
-    target: { readonly url: string; readonly origin: SendOrigin },
+    target: { readonly url: string; readonly origin: SendOrigin; readonly steered?: boolean },
     scope: ApiSendScope = { texts: this.requestTexts(request), auth: true },
   ): Promise<{ readonly allowed: boolean; readonly carried: readonly string[] }> {
     const reached: readonly ApiResolvedVariable[] = reachedVariables(
@@ -2609,7 +2884,10 @@ export class ApiWorkspace {
     const carried: readonly string[] = [
       ...new Set<string>([...groups.dotenv, ...groups.globals, ...groups.keychain]),
     ].sort();
-    if (carried.length === 0 || !this.mayHaveBeenSteered(request, reached, target.origin)) {
+    if (
+      carried.length === 0 ||
+      (target.steered !== true && !this.mayHaveBeenSteered(request, reached, target.origin))
+    ) {
       return { allowed: true, carried };
     }
     const where: string = originOf(target.url);
@@ -2727,19 +3005,24 @@ export class ApiWorkspace {
 
   /**
    * Sends a request once it is resolved, unless the agent asked for it and may not reach its address,
-   * and records the outcome against the request, and in the history as it is kept.
-   * @param send The request as saved, as it goes out, and as it is kept, who asked, and the forms its
-   * secrets went out in, masked in what History keeps of the response.
+   * runs its post-response script and assertions, and records the outcome and the results against
+   * the request, and in the history as it is kept.
+   * @param send The request as saved, as it goes out, as it is kept, and as a script sees it; who
+   * asked; and whether its
+   * scripts may run, with the pre-request script's outcome; and the forms its secrets went out in,
+   * masked in what History keeps of the response and in what its post-response script sees.
    * @returns Returns a promise resolving the outcome.
    */
   private async sendResolved(send: {
     readonly request: ApiRequest;
     readonly sent: ResolvedHttpRequest;
     readonly kept: ResolvedHttpRequest;
+    readonly scripted: ResolvedHttpRequest;
     readonly origin: SendOrigin;
     readonly forms: readonly string[];
+    readonly scripts: { readonly gate: ApiScriptGate; readonly pre: ApiScriptOutcome | null };
   }): Promise<HttpOutcome> {
-    const { request, sent: resolved, kept, origin } = send;
+    const { request, sent: resolved, kept, scripted, origin, scripts } = send;
     if (origin === 'agent' && !this.mayAgentReach(resolved.url)) {
       this.log.warn('api-explorer.workspace', 'Agent send blocked by network locations', {
         id: request.id,
@@ -2764,9 +3047,24 @@ export class ApiWorkspace {
           durationMs: 0,
         };
     this.settle(request.id, outcome);
-    // History is shown, kept across launches and copied as cURL: a secret a server echoed back stays
-    // out of it, as the one that went out does.
-    this.record(this.historyEntry(request, kept, at, maskSecretValues(outcome, send.forms)));
+    // History is shown, kept across launches and copied as cURL, and a script's output goes there:
+    // a secret a server echoed back stays out of both, as the one that went out does.
+    const masked: HttpOutcome = maskSecretValues(outcome, send.forms);
+    const entry: ApiHistoryEntry = this.historyEntry(request, kept, at, masked);
+    const post: ApiScriptOutcome | null = await this.runPostResponse(
+      request,
+      masked,
+      this.historyEntry(request, scripted, at, masked),
+      scripts.gate,
+    );
+    const report: ApiTestReport | undefined = testReport({
+      pre: scripts.pre,
+      post,
+      notAllowed: scripts.gate === 'declined',
+      unread: scripts.gate === 'unread',
+    });
+    this.scripts.setReport(request.id, report);
+    this.record(report === undefined ? entry : { ...entry, tests: report });
     return outcome;
   }
 
@@ -2930,18 +3228,29 @@ export class ApiWorkspace {
    * asked and its `.env` read, its values from this computer are allowed for its host (always asked of
    * a request the agent, an import or a file wrote, as a send asks), its collection's files and proxy
    * are allowed, and values allowed for its host alone don't follow a redirect to another. Nothing is
-   * recorded against the request or in the history: these aren't sends of it.
-   * @param request The request, which needn't be saved; its collection is its parent's.
+   * recorded against the request or in the history: these aren't sends of it. An event stream's
+   * pre-request script runs first, if it may.
+   * @param original The request, which needn't be saved; its collection is its parent's.
    * @returns Returns a promise resolving the request to perform, under an id of its own, or why not.
    */
   public async prepareConnection(
-    request: ApiRequest,
+    original: ApiRequest,
   ): Promise<
     | { readonly resolved: ResolvedHttpRequest }
     | { readonly failure: string; readonly cancelled: boolean }
   > {
     // A WebSocket's saved messages ask their questions when each is sent, not when it connects; the
     // approval below still names the values they carry, so one answer covers the connection.
+    // An event stream runs its pre-request script as it opens, as a send does; a WebSocket runs none
+    // (#1669): there is no one request and response for a script to see.
+    const scripted: { readonly request: ApiRequest } | { readonly failure: string } =
+      requestKindOf(original) === 'sse'
+        ? await this.preparedByScript(original)
+        : { request: original };
+    if ('failure' in scripted) {
+      return { failure: scripted.failure, cancelled: false };
+    }
+    const request: ApiRequest = scripted.request;
     const handshake: readonly string[] =
       requestKindOf(request) === 'websocket'
         ? this.requestTexts({ ...request, messages: [] })
@@ -2961,7 +3270,11 @@ export class ApiWorkspace {
     const values: ApiSendValues = { ...asked, secrets: found };
     const { sent } = this.resolveForSend(request, values);
     const secrets: { readonly allowed: boolean; readonly carried: readonly string[] } =
-      await this.allowSecrets(request, values, { url: sent.url, origin: 'user' });
+      await this.allowSecrets(request, values, {
+        url: sent.url,
+        origin: 'user',
+        steered: request !== original && !this.scripts.isOwn(original, 'pre'),
+      });
     if (!secrets.allowed) {
       return {
         failure: $localize`:Shown when a request is not sent because sending its .env values, global variables or secrets to its host was not allowed:Not sent: sending values from this computer there wasn't allowed.`,
@@ -2982,6 +3295,40 @@ export class ApiWorkspace {
         ...(secrets.carried.length === 0 ? {} : { sameOriginRedirects: true }),
       },
     };
+  }
+
+  /**
+   * Runs a request's pre-request script outside a send — as an event stream opens — once the user
+   * may run it, and records what it came to against the request.
+   * @param request The request.
+   * @returns Returns a promise resolving the request as the script left it, or why it may not go.
+   */
+  private async preparedByScript(
+    request: ApiRequest,
+  ): Promise<{ readonly request: ApiRequest } | { readonly failure: string }> {
+    const gate: ApiScriptGate = await this.scripts.gate(
+      request,
+      this.scriptDocument(request),
+      'user',
+    );
+    const prepared: { readonly request: ApiRequest; readonly pre: ApiScriptOutcome | null } =
+      await this.runPreRequest(request, gate);
+    const report: ApiTestReport | undefined = testReport({
+      pre: prepared.pre,
+      post: null,
+      notAllowed: gate === 'declined',
+      unread: gate === 'unread',
+    });
+    if (report !== undefined) {
+      this.scripts.setReport(request.id, report);
+    }
+    if (prepared.pre?.error !== undefined) {
+      const reason: string = prepared.pre.error;
+      return {
+        failure: $localize`:Shown when a request is not sent because its pre-request script stopped; the placeholder says why:Not sent: the pre-request script stopped. ${reason}:reason:`,
+      };
+    }
+    return { request: prepared.request };
   }
 
   /**
@@ -3205,6 +3552,7 @@ export class ApiWorkspace {
     this.carryAllowed(this.allowedUnverified(), from, to, MAX_ALLOWED_UNVERIFIED);
     this.carryAllowed(this.allowedProxies(), from, to, MAX_ALLOWED_PROXIES);
     this.carryAllowed(this.allowedSecretHosts(), from, to, MAX_ALLOWED_SECRET_HOSTS);
+    this.carryAllowed(this.scripts.allowedScripts(), from, to, MAX_ALLOWED_SECRET_HOSTS);
   }
 
   /**

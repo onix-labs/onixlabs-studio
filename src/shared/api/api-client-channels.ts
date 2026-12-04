@@ -153,6 +153,14 @@ export enum ApiClientChannel {
    * and read and converted there, so the renderer names no path and never sees the file.
    */
   Import = 'api-client:import',
+
+  /**
+   * Runs a request's pre-request or post-response script, and checks its assertions (invoke). Takes
+   * an `ApiScriptRun` and resolves an `ApiScriptOutcome`. The script runs in a fresh QuickJS sandbox
+   * that reaches nothing of the main process's but the script API; it is stopped at a time and a
+   * memory limit.
+   */
+  RunScript = 'api-client:run-script',
 }
 
 /**

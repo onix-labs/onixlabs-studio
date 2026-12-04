@@ -24,7 +24,16 @@ import {
   HttpMethod,
   HttpOutcome,
 } from '@shared/api/api-client-types';
+import {
+  ApiAssertion,
+  ApiAssertionResult,
+  ApiTestReport,
+  ApiTestResult,
+  sanitizeAssertions,
+  sanitizeScript,
+} from '@shared/api/api-scripts';
 import { ApiConversions, ImportedRequest } from '../api-conversions/api-conversions';
+import { reportCounts } from '../api-scripts/api-script-runs';
 import { ApiRequestOpener } from '../api-request-opener/api-request-opener';
 import { ApiWorkspace, newField } from '../api-workspace/api-workspace';
 
@@ -194,6 +203,15 @@ interface SendResult {
    * Gets the protocol the response came by: `HTTP/2` or `HTTP/1.1` (`HTTP/1.0` from an old server).
    */
   readonly protocol?: string;
+
+  /**
+   * Gets how the request's assertions and tests came out, when it has any.
+   */
+  readonly tests?: {
+    readonly passed: number;
+    readonly total: number;
+    readonly failures: readonly string[];
+  };
 }
 
 /**
@@ -343,6 +361,11 @@ export class ApiAgentCapabilities {
         description: request.description,
         auth: request.auth.kind,
         variables: this.names(request.variables),
+        assertions: (request.assertions ?? []).length,
+        scripts: [
+          ...(request.preRequestScript ? ['pre-request'] : []),
+          ...(request.postResponseScript ? ['post-response'] : []),
+        ],
         ...(request.graphql === undefined
           ? {}
           : {
@@ -375,6 +398,7 @@ export class ApiAgentCapabilities {
       headers: this.toFields(args['headers']),
       params: this.toFields(args['params']),
       body: this.toBody(args['body'], args['body_kind']),
+      ...this.toTests(args),
       ...this.toKind(args, undefined),
     });
     // The agent wrote it: sending .env values or globals with it asks first, whoever presses Send.
@@ -409,6 +433,7 @@ export class ApiAgentCapabilities {
       ...(args['body'] === undefined && args['body_kind'] === undefined
         ? {}
         : { body: this.toBody(args['body'] ?? existing.body.text, args['body_kind']) }),
+      ...this.toTests(args),
       ...this.toKind(args, existing),
     };
     this.workspace.updateRequest(id, changes);
@@ -475,7 +500,40 @@ export class ApiAgentCapabilities {
       truncated: body.length < outcome.body.length,
       ...(outcome.unverified === true ? { unverified: true } : {}),
       ...(outcome.protocol === undefined ? {} : { protocol: outcome.protocol }),
+      ...this.testsFor(id),
     };
+  }
+
+  /**
+   * Sums up a request's latest results for the agent: the counts, and what failed and why.
+   * @param id The request's identifier.
+   * @returns Returns an object holding the summary, or an empty one when nothing was checked.
+   */
+  private testsFor(id: string): Pick<SendResult, 'tests'> {
+    const report: ApiTestReport | undefined = this.workspace.testReport(id);
+    if (report === undefined) {
+      return {};
+    }
+    const { passed, total } = reportCounts(report);
+    const failures: readonly string[] = [
+      ...report.assertions
+        .filter((result: ApiAssertionResult): boolean => !result.passed)
+        .map(
+          (result: ApiAssertionResult): string =>
+            `${result.subject} ${result.operator} ${result.expected}${result.message === undefined ? '' : `: ${result.message}`}`,
+        ),
+      ...report.tests
+        .filter((result: ApiTestResult): boolean => !result.passed)
+        .map((result: ApiTestResult): string => `${result.name}: ${result.message ?? 'failed'}`),
+      ...Object.entries(report.errors ?? {}).map(
+        ([phase, error]: [string, string]): string => `the ${phase} script stopped: ${error}`,
+      ),
+      ...(report.notAllowed === true ? ["the scripts didn't run: the user didn't allow them"] : []),
+      ...(report.unread === true
+        ? ["the scripts didn't run: they are too long to ask about until the user reads them"]
+        : []),
+    ];
+    return { tests: { passed, total, failures } };
   }
 
   /**
@@ -658,6 +716,27 @@ export class ApiAgentCapabilities {
     return Object.entries(value as Record<string, unknown>).map(
       ([name, entry]: [string, unknown]): HttpField => newField(name, this.text(entry)),
     );
+  }
+
+  /**
+   * Reads the assertions and scripts the agent gave, keeping only the ones it named.
+   * @param args The tool's arguments.
+   * @returns Returns the request fields to set.
+   */
+  private toTests(
+    args: Record<string, unknown>,
+  ): Pick<Partial<ApiRequest>, 'assertions' | 'preRequestScript' | 'postResponseScript'> {
+    const assertions: readonly ApiAssertion[] | undefined = sanitizeAssertions(
+      args['assertions'],
+      (): string => crypto.randomUUID(),
+    );
+    const pre: string | undefined = sanitizeScript(args['pre_request_script']);
+    const post: string | undefined = sanitizeScript(args['post_response_script']);
+    return {
+      ...(assertions === undefined ? {} : { assertions }),
+      ...(pre === undefined ? {} : { preRequestScript: pre }),
+      ...(post === undefined ? {} : { postResponseScript: post }),
+    };
   }
 
   /**

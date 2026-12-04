@@ -5,6 +5,8 @@ vi.mock('electron', () => ({ BrowserWindow: {}, dialog: {} }));
 import { ApiClientChannel } from '@shared/api/api-client-channels';
 import { HttpOutcome, ResolvedHttpRequest } from '@shared/api/api-client-types';
 import type { ApiImportOutcome } from '@shared/api/api-import-types';
+import type { ApiScriptOutcome, ApiScriptRun } from '@shared/api/api-scripts';
+import { runScriptInSandbox } from './api-script-sandbox';
 import { ContributionListener, ContributionLogger, InvokeHandler } from '../main-contribution';
 import { ApiPassphraseStatus } from '@shared/api/api-client-channels';
 import { ApiClientContribution } from './api-client.contribution';
@@ -198,6 +200,9 @@ describe('ApiClientContribution', () => {
       },
       passphrases,
       proxyPasswords,
+      undefined,
+      // In the same thread here: the worker's bundle is built by build:electron, not by the specs.
+      (run: ApiScriptRun): Promise<ApiScriptOutcome> => runScriptInSandbox(run),
     );
     context = new FakeContext();
     contribution.activate(context);
@@ -448,6 +453,43 @@ describe('ApiClientContribution', () => {
     expect(JSON.stringify(sent)).not.toContain('hunter2');
   });
 
+  describe('run script', () => {
+    it('runScript_runsTheScriptInTheSandbox_andLogsNoValue', async () => {
+      const outcome: ApiScriptOutcome = (await context.handlers.get(ApiClientChannel.RunScript)!(
+        {} as never,
+        {
+          phase: 'post',
+          script: `variables.set('token', 'secret-token'); test('ok', () => expect(res.status).to.equal(200));`,
+          request: { method: 'GET', url: 'https://api.test/', headers: {}, query: {}, body: null },
+          response: { status: 200, statusText: 'OK', headers: {}, body: '', responseTime: 1 },
+          variables: {},
+          assertions: [],
+        },
+      )) as ApiScriptOutcome;
+
+      expect(outcome.tests).toEqual([{ name: 'ok', passed: true }]);
+      expect(outcome.runtime).toEqual({ token: 'secret-token' });
+      expect(context.logged.join('\n')).not.toContain('secret-token');
+    });
+
+    it.each<[string, unknown]>([
+      ['nothing', undefined],
+      ['an unknown phase', { phase: 'during', script: '', request: {} }],
+      [
+        'a script that is not text',
+        { phase: 'pre', script: 1, request: { method: 'GET', url: '' } },
+      ],
+      [
+        'a script that is too long',
+        { phase: 'pre', script: 'x'.repeat(300_000), request: { method: 'GET', url: '' } },
+      ],
+    ])('runScript_refuses %s', async (_what: string, run: unknown) => {
+      await expect(
+        context.handlers.get(ApiClientChannel.RunScript)!({} as never, run),
+      ).rejects.toThrow('Not a script run');
+    });
+  });
+
   describe('import', () => {
     /**
      * Holds the windows the open dialog was shown over.
@@ -561,6 +603,7 @@ describe('ApiClientContribution', () => {
         },
         passphrases,
         proxyPasswords,
+        undefined,
         undefined,
         secrets,
       );

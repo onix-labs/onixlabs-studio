@@ -229,6 +229,43 @@ describe('ApiAgentCapabilities', () => {
     expect(opener.opened).toContain(saved?.id);
   });
 
+  it('create_withAssertionsAndScripts_savesThem_andListsThatTheyAreThere (#1669)', async () => {
+    const result: Record<string, unknown> = await invoke(CREATE_API_REQUEST, {
+      name: 'Log in',
+      method: 'POST',
+      url: 'https://api.test/login',
+      collection: 'Auth',
+      assertions: [{ subject: 'res.status', operator: 'eq', value: '200' }],
+      post_response_script: "variables.set('token', res.json().token);",
+    });
+    const saved: ApiRequest = workspace.request(String(result['id']))!;
+
+    const listed: string = JSON.stringify(await invoke(LIST_API_REQUESTS));
+
+    expect(saved.assertions).toMatchObject([
+      { subject: 'res.status', operator: 'eq', value: '200', enabled: true },
+    ]);
+    expect(saved.postResponseScript).toBe("variables.set('token', res.json().token);");
+    expect(listed).toContain('"assertions":1');
+    expect(listed).toContain('"scripts":["post-response"]');
+  });
+
+  it('send_ofARequestWhoseScriptTheAgentWrote_isRefusedUntilTheUserAllowsIt (#1669)', async () => {
+    const created: Record<string, unknown> = await invoke(CREATE_API_REQUEST, {
+      name: 'Log in',
+      method: 'GET',
+      url: 'https://api.test/login',
+      pre_request_script: "req.setHeader('X', '1');",
+    });
+
+    const result: Record<string, unknown> = await invoke(SEND_API_REQUEST, {
+      id: created['id'],
+    });
+
+    expect(result['ok']).toBe(false);
+    expect(String(result['error'])).toContain("hasn't allowed");
+  });
+
   it('create_withoutANameOrUrl_isRefusedWithAReasonRatherThanSavingRubbish', async () => {
     const result: Record<string, unknown> = await invoke(CREATE_API_REQUEST, { name: 'No URL' });
 

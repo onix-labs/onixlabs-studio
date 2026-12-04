@@ -56,6 +56,7 @@ import { ApiAgentCapabilities } from '../api-agent-capabilities/api-agent-capabi
 import { ApiScopeDialogs } from '../api-scope-dialogs/api-scope-dialogs';
 import { ApiScopeEditor } from '../api-scope-editor/api-scope-editor';
 import { ApiVariablePrompts } from '../api-variable-prompts/api-variable-prompts';
+import { ApiScripts } from '../api-scripts/api-scripts';
 
 import { API_EXPLORER_DOCK_BLUEPRINT } from '../api-explorer-dock-blueprint';
 import {
@@ -116,6 +117,8 @@ export const API_EXPLORER_TAB_SCOPE: TabScopedProviders = tabScopedProviders(():
   // the questions a request's `{{?Question}}` asks at send time.
   ApiScopeEditor,
   ApiVariablePrompts,
+  // A request's scripts: who wrote each, whether it may run, and its last send's results (#1669).
+  ApiScripts,
   ApiRequestOpener,
   // Imports from other tools' files, and a collection's export to them (#1671).
   ApiImports,

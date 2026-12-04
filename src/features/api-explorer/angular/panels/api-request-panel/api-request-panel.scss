@@ -240,3 +240,21 @@
   flex: 1 1 auto;
   min-block-size: 0;
 }
+
+// The Scripts tab: both editors at the full width of the pane, their words at the form's.
+.request__scripts {
+  max-inline-size: none;
+
+  > :not(app-code-field) {
+    max-inline-size: 40rem;
+  }
+}
+
+// The results button sits at the end of the summary, before Body/Headers.
+.request__tests-toggle {
+  margin-inline-start: auto;
+
+  + .request__toggle {
+    margin-inline-start: 0;
+  }
+}
