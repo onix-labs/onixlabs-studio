@@ -2,6 +2,7 @@ import { Crepe } from '@milkdown/crepe';
 import type { Ctx } from '@milkdown/ctx';
 import type { MilkdownPlugin } from '@milkdown/ctx';
 import { editorViewOptionsCtx } from '@milkdown/kit/core';
+import { blockConfig } from '@milkdown/kit/plugin/block';
 import { historyProviderConfig } from '@milkdown/kit/plugin/history';
 import type { EditorState } from '@milkdown/kit/prose/state';
 import type { EditorView } from '@milkdown/kit/prose/view';
@@ -11,7 +12,7 @@ import type {
   MarkdownOpenLinks,
   MarkdownRichPaste,
 } from '@shared/angular/services/settings/settings-registry';
-import { createBlockReorderPlugin } from './block-reorder-plugin';
+import { blockHandleReaches, createBlockReorderPlugin } from './block-reorder-plugin';
 import type { ReorderDeclined } from './block-reorder-plugin';
 import { createCaretPlugin } from './caret-plugin';
 import { collapsePlugin } from './collapse-plugin';
@@ -20,11 +21,14 @@ import { dividerSelectPlugin } from './divider-select-plugin';
 import { emojiPlugin } from './emoji-plugin';
 import { footnotePlugin } from './footnote-plugin';
 import { frontMatterPlugin } from './front-matter-plugin';
+import { headerOnlyTablePlugin } from './header-only-table-plugin';
 import { blockquoteToAlertPlugin, githubAlertPlugin } from './github-alert-plugin';
 import { htmlImagePlugin, htmlImageNode } from './html-image-plugin';
+import { imageAltPlugin } from './image-alt-plugin';
 import { imageTitlePlugin } from './image-title-plugin';
 import { createLinkOpenPlugin } from './link-open-plugin';
 import { detectMarkdownConventions, markdownConventionsPlugin } from './markdown-conventions';
+import { markdownEscapesPlugin } from './markdown-escapes';
 import { basicRichPastePlugin, imageFilesOf, pasteClipboardText } from './markdown-paste';
 import { fileToDataUrl } from './media-source';
 import { mermaidPlugin } from './mermaid-plugin';
@@ -279,6 +283,9 @@ export function createStudioCrepe(options: StudioCrepeOptions): Crepe {
   });
 
   crepe.editor.config((ctx: Ctx): void => {
+    // In place of Crepe's choice, set as it loaded its features: a block inside a quote gets a handle
+    // of its own, so a quote's blocks reorder the way a list's items do (#1605).
+    ctx.set(blockConfig.key, { filterNodes: blockHandleReaches });
     ctx.update(historyProviderConfig.key, (previous: object): object => ({
       ...previous,
       depth: behaviour.undoHistory,
@@ -314,9 +321,13 @@ export function createStudioCrepe(options: StudioCrepeOptions): Crepe {
     }));
   });
 
+  // The escapes a save needs to read back as itself (#1660). Ahead of the conventions, which wrap the
+  // handlers it sets.
+  crepe.editor.use(markdownEscapesPlugin);
   // Written back in the file's own conventions, read from the text it opens with (#1608). After
   // Crepe's features, so its schema for code blocks gives way to the one that keeps a latex fence.
   crepe.editor.use(markdownConventionsPlugin(detectMarkdownConventions(options.defaultValue)));
+  crepe.editor.use(headerOnlyTablePlugin);
   crepe.editor.use(frontMatterPlugin);
   crepe.editor.use(pasteCleanPlugin);
   if (behaviour.richPaste === 'basic') {
@@ -342,6 +353,7 @@ export function createStudioCrepe(options: StudioCrepeOptions): Crepe {
   // Without its parsing step the node never appears, and raw HTML stays the text the file holds.
   crepe.editor.use(behaviour.renderHtmlBlocks ? htmlImagePlugin : [htmlImageNode]);
   crepe.editor.use(imageTitlePlugin);
+  crepe.editor.use(imageAltPlugin);
   crepe.editor.use(collapsePlugin);
   crepe.editor.use(
     without(githubAlertPlugin, behaviour.convertAlerts ? null : blockquoteToAlertPlugin),

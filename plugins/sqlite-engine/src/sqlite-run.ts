@@ -5,6 +5,7 @@ import {
   QueryMessage,
   ResultColumn,
   ResultColumnKey,
+  ResultEditable,
 } from '../../protocol/database/protocol';
 import {
   bigintValue,
@@ -27,6 +28,8 @@ import { ScriptStatement, splitStatements } from '../../protocol/database/statem
  * @param script The text to run.
  * @param firstLine The document line the text starts on.
  * @param options How Studio wants it run.
+ * @param writable Whether the database may be written, so a result read from one table with a primary
+ * key says where its rows can be changed.
  * @returns Returns what the script produced.
  */
 export function runScript(
@@ -34,6 +37,7 @@ export function runScript(
   script: string,
   firstLine: number,
   options?: ExecuteOptions,
+  writable: boolean = false,
 ): EngineExecution {
   const resultSets: EngineResultSet[] = [];
   const messages: QueryMessage[] = [];
@@ -44,7 +48,12 @@ export function runScript(
   }
   for (const statement of splitStatements(script, firstLine)) {
     try {
-      runStatement(database, statement, resultSets, messages, options?.maxRows ?? MAX_RESULT_ROWS);
+      runStatement(database, statement, {
+        resultSets,
+        messages,
+        maxRows: options?.maxRows ?? MAX_RESULT_ROWS,
+        writable,
+      });
     } catch (error: unknown) {
       messages.push({ severity: 'error', text: describeError(error), line: statement.line });
       failed = true;
@@ -63,20 +72,38 @@ export function runScript(
 }
 
 /**
+ * What one statement's run records into, and how.
+ */
+interface StatementRun {
+  /**
+   * Gets the result sets being built.
+   */
+  readonly resultSets: EngineResultSet[];
+
+  /**
+   * Gets the messages being built.
+   */
+  readonly messages: QueryMessage[];
+
+  /**
+   * Gets the most rows a result set keeps.
+   */
+  readonly maxRows: number;
+
+  /**
+   * Gets whether the database may be written, so a result can say where its rows can be changed.
+   */
+  readonly writable: boolean;
+}
+
+/**
  * Runs one statement, recording its rows or its row count.
  * @param database The open database.
  * @param statement The statement.
- * @param resultSets The result sets being built.
- * @param messages The messages being built.
- * @param maxRows The most rows a result set keeps.
+ * @param run What to record into, and how.
  */
-function runStatement(
-  database: DatabaseSync,
-  statement: ScriptStatement,
-  resultSets: EngineResultSet[],
-  messages: QueryMessage[],
-  maxRows: number,
-): void {
+function runStatement(database: DatabaseSync, statement: ScriptStatement, run: StatementRun): void {
+  const { resultSets, messages, maxRows } = run;
   const prepared: StatementSync = database.prepare(statement.text);
   const columns: readonly SourceColumn[] = prepared.columns();
   if (columns.length === 0) {
@@ -99,6 +126,13 @@ function runStatement(
     }
   }
   const keys: TableKeys = new TableKeys(database);
+  // Edits are saved on the plugin's own connection, which sees neither what this connection's open
+  // transaction has not committed nor this connection's temporary tables; so a result read inside a
+  // transaction stays read-only, and editableResult refuses the temp schema.
+  const editable: ResultEditable | undefined =
+    run.writable && !database.isTransaction && readsOneTable(database, statement.text)
+      ? editableResult(columns, keys)
+      : undefined;
   resultSets.push({
     columns: columns.map((column: SourceColumn): ResultColumn => {
       const own: readonly ResultColumnKey[] = keys.of(column);
@@ -110,6 +144,7 @@ function runStatement(
     }),
     rows,
     line: statement.line,
+    ...(editable === undefined ? {} : { editable }),
   });
   messages.push({
     severity: total > rows.length ? 'warning' : 'info',
@@ -125,7 +160,7 @@ function runStatement(
  * One column of a prepared statement's result, with the table column it comes from when SQLite can
  * trace one (null for an expression).
  */
-interface SourceColumn {
+export interface SourceColumn {
   readonly name: string;
   readonly type: string | null;
   readonly database: string | null;
@@ -134,11 +169,91 @@ interface SourceColumn {
 }
 
 /**
+ * Determines whether a statement reads exactly one table, once, by counting the scans and searches in
+ * its plan. SQLite traces each column to a table but not to which use of it, so in a self-join a key
+ * from one copy and a value from the other look like one row; one read of one table rules that out.
+ * Anything else — a join, a union, a statement that reads no table — leaves the result read-only.
+ * `EXPLAIN QUERY PLAN` only prepares the statement, but a PRAGMA's effect is applied as it is
+ * prepared, so planning one repeats an effect it has just had (an idempotent one, such as a setting).
+ * @param database The open database.
+ * @param sql The statement.
+ * @returns Returns true when its plan reads one table once.
+ */
+export function readsOneTable(database: DatabaseSync, sql: string): boolean {
+  try {
+    const statement: StatementSync = database.prepare(`explain query plan ${sql}`);
+    statement.setReturnArrays(true);
+    const details: readonly string[] = (
+      statement.all() as unknown as readonly (readonly unknown[])[]
+    ).map((row: readonly unknown[]): string => text(row[3]));
+    return (
+      details.filter(
+        (detail: string): boolean =>
+          /^(SCAN|SEARCH) /.test(detail) && detail !== 'SCAN CONSTANT ROW',
+      ).length === 1
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Works out where a result's rows can be changed: every column SQLite traces to a table must trace to
+ * the same table of the `main` schema, and the result must hold each column of that table's primary
+ * key. A temporary table, or one in an attached database, belongs to this connection alone, and the
+ * plugin's connection that saves edits cannot see it, so such a result stays read-only. A column read twice
+ * is changed through its first copy only, so one row's edit can never set it to two values.
+ * @param columns The result's columns, with where SQLite traced each.
+ * @param keys The reader of the tables' keys.
+ * @returns Returns where the rows can be changed, or undefined when they cannot.
+ */
+export function editableResult(
+  columns: readonly SourceColumn[],
+  keys: TableKeys,
+): ResultEditable | undefined {
+  const traced: readonly SourceColumn[] = columns.filter(
+    (column: SourceColumn): boolean => column.table !== null && column.column !== null,
+  );
+  const first: SourceColumn | undefined = traced[0];
+  if (
+    first === undefined ||
+    first.table === null ||
+    traced.some(
+      (column: SourceColumn): boolean =>
+        column.table !== first.table || column.database !== first.database,
+    )
+  ) {
+    return undefined;
+  }
+  const schema: string = first.database ?? 'main';
+  if (schema !== 'main') {
+    return undefined;
+  }
+  const seen: Set<string> = new Set<string>();
+  const names: readonly (string | null)[] = columns.map((column: SourceColumn): string | null => {
+    const name: string | null = column.table === null ? null : column.column;
+    if (name === null || seen.has(name.toLowerCase())) {
+      return null;
+    }
+    seen.add(name.toLowerCase());
+    return name;
+  });
+  const primary: readonly string[] = keys.primaryKey(schema, first.table);
+  const key: number[] = primary.map((column: string): number =>
+    names.findIndex((name: string | null): boolean => name?.toLowerCase() === column.toLowerCase()),
+  );
+  if (primary.length === 0 || key.some((index: number): boolean => index < 0)) {
+    return undefined;
+  }
+  return { table: { schema, name: first.table }, columns: names, key };
+}
+
+/**
  * Reads the keys of the tables a result's columns come from — the primary key, unique constraints and
  * unique indexes, and foreign keys — once per table, so the grid can mark the key columns. Best
  * effort: a table whose keys cannot be read leaves its columns unmarked.
  */
-class TableKeys {
+export class TableKeys {
   private readonly tables: Map<string, ReadonlyMap<string, readonly ResultColumnKey[]>> = new Map<
     string,
     ReadonlyMap<string, readonly ResultColumnKey[]>
@@ -167,6 +282,24 @@ class TableKeys {
       this.tables.set(at, table);
     }
     return table.get(column.column.toLowerCase()) ?? [];
+  }
+
+  /**
+   * Gets a table's primary key, in the key's own order. A table declared with none — keyed only by
+   * its hidden rowid — has none here, so its rows are not editable by key.
+   * @param schema The schema the table is in.
+   * @param table The table.
+   * @returns Returns the key's column names, or none when it has no primary key or cannot be read.
+   */
+  public primaryKey(schema: string, table: string): readonly string[] {
+    try {
+      return this.all('select name from pragma_table_info(?, ?) where pk > 0 order by pk', [
+        table,
+        schema,
+      ]).map((row: readonly unknown[]): string => text(row[0]));
+    } catch {
+      return [];
+    }
   }
 
   /**

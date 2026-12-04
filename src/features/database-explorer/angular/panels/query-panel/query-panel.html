@@ -253,6 +253,30 @@
               </div>
             }
 
+            @if (edits.count() > 0 && resultView() === 'table') {
+              <!-- The pending edits: nothing is written until they are reviewed and applied. -->
+              <div class="results__edits" role="status" data-testid="pending-edits">
+                <span class="results__edits-count">{{ pendingText() }}</span>
+                <app-button
+                  variant="solid"
+                  size="small"
+                  data-testid="review-edits"
+                  [icon]="Icon.CHECK"
+                  [label]="editText.review"
+                  [disabled]="running()"
+                  (click)="edits.startReview()"
+                />
+                <app-button
+                  variant="none"
+                  size="small"
+                  data-testid="revert-edits"
+                  [icon]="Icon.UNDO"
+                  [label]="editText.revertAll"
+                  (click)="edits.revertAll()"
+                />
+              </div>
+            }
+
             @switch (resultView()) {
               @case ('graph') {
                 <app-graph-view
@@ -296,14 +320,19 @@
                     >
                       {{ row.data.index }}
                     </td>
+                    <!-- A double-click opens Edit Value on a cell of an editable result; a cell
+                         with a pending edit shows the new value, marked until it is applied. -->
                     @for (cell of row.data.cells; track $index) {
                       <td
                         class="results__cell"
+                        [class.results__cell--edited]="row.data.edited?.has($index) === true"
                         [attr.data-kind]="cell.kind"
+                        [attr.data-edited]="row.data.edited?.has($index) === true ? '' : null"
                         [title]="cell.text"
                         [cdkContextMenuTriggerFor]="gridMenu.panel() ?? null"
                         [appMenuSubject]="{ row: row.id, column: $index }"
                         (contextmenu)="onCellContextMenu(row)"
+                        (dblclick)="onCellDoubleClick(row, $index)"
                       >
                         {{ cell.text }}
                       </td>
@@ -328,6 +357,8 @@
       </div>
     </app-split-pane>
   </app-split-panel>
+
+  <app-result-edit-dialogs [editor]="edits" />
 } @else {
   <p class="results__hint">This query has been deleted.</p>
 }

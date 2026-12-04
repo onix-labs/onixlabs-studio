@@ -6,11 +6,14 @@ import {
   DatabaseEngineInfo,
   DatabaseNode,
   DatabaseValue,
+  EditOutcome,
+  EditRequest,
   ExecuteOutcome,
   ExecuteRequest,
   ExplainOutcome,
   NamesScope,
   NodeActionOutcome,
+  ResultEditable,
 } from './protocol';
 import { DatabaseEngine, EngineExecution, EngineSession } from './engine';
 
@@ -65,6 +68,7 @@ class FakeSession implements EngineSession {
   public closed: number = 0;
   public names?: (scope: NamesScope, database?: string) => Promise<readonly CompletionName[]>;
   public explain?: (text: string, database?: string, analyze?: boolean) => Promise<ExplainOutcome>;
+  public edit?: (request: EditRequest) => Promise<EditOutcome>;
   public expandAnswer: () => Promise<readonly DatabaseNode[]> = (): Promise<
     readonly DatabaseNode[]
   > => Promise.resolve([{ path: 'p', label: 'Tables', icon: 'folder', leaf: false }]);
@@ -550,6 +554,71 @@ describe('serve', (): void => {
       plans: [],
       failed: true,
       message: 'Planner exploded.',
+    });
+  });
+
+  /**
+   * An edit request the protocol allows, apart from its session.
+   */
+  const EDIT: Omit<EditRequest, 'session'> = {
+    table: { name: 'users' },
+    updates: [{ key: [{ column: 'id', value: 1 }], values: [{ column: 'name', value: 'Ada' }] }],
+    apply: true,
+  };
+
+  it('execute_passesWhereAResultCanBeEdited_through', async (): Promise<void> => {
+    // #1100.
+    const session: string = await connect();
+    const editable: ResultEditable = { table: { name: 'users' }, columns: ['id'], key: [0] };
+    engine.sessions[0].executeAnswer = (): Promise<EngineExecution> =>
+      Promise.resolve({
+        resultSets: [{ columns: [{ name: 'id' }], rows: rows(1), line: 1, editable }],
+        messages: [],
+        failed: false,
+        cancelled: false,
+      });
+
+    const outcome: ExecuteOutcome = await call<ExecuteOutcome>('execute', {
+      id: 'run-edit',
+      session,
+      text: 'select id from users',
+      firstLine: 1,
+    });
+
+    expect(outcome.resultSets[0].editable).toEqual(editable);
+  });
+
+  it('edit_handsTheSessionACheckedRequest', async (): Promise<void> => {
+    const session: string = await connect();
+    const asked: EditRequest[] = [];
+    engine.sessions[0].edit = (request: EditRequest): Promise<EditOutcome> => {
+      asked.push(request);
+      return Promise.resolve({ statements: [], applied: true, failed: false });
+    };
+
+    expect(await call('edit', { ...EDIT, session, extra: 'dropped' })).toEqual({
+      statements: [],
+      applied: true,
+      failed: false,
+    });
+    expect(asked).toEqual([{ ...EDIT, session }]);
+  });
+
+  it('edit_answersAFailure_forAnEngineThatCannot_orOneThatThrows', async (): Promise<void> => {
+    const session: string = await connect();
+
+    expect(await call('edit', { ...EDIT, session })).toMatchObject({
+      applied: false,
+      failed: true,
+      message: 'This engine cannot edit rows.',
+    });
+
+    engine.sessions[0].edit = (): Promise<EditOutcome> => Promise.reject(new Error('Disk full.'));
+    expect(await call('edit', { ...EDIT, session })).toEqual({
+      statements: [],
+      applied: false,
+      failed: true,
+      message: 'Disk full.',
     });
   });
 

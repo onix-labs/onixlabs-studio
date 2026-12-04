@@ -71,22 +71,25 @@ export class KeyboardSettingsSection {
   protected readonly Icon: typeof Icon = Icon;
 
   /**
-   * Gets the catalogue view whose shortcuts the page shows, or null for Application › Keyboard: the
-   * shortcuts that belong to no one capability.
+   * Gets the catalogue views whose shortcuts the page shows, a group each, or null for Application ›
+   * Keyboard: the shortcuts that belong to no one capability.
    */
-  public readonly view: InputSignal<string | null> = input.required<string | null>();
+  public readonly views: InputSignal<readonly string[] | null> = input.required<
+    readonly string[] | null
+  >();
 
   /**
    * Gets the page's catalogued commands grouped under their owning view, in contribution order. A
-   * capability's page holds a single group; the app-wide page holds the application menu's own
+   * capability's page holds a group per view it shows (Code's: the code tab's, then the text editor's);
+   * the app-wide page holds the application menu's own
    * commands (Open File, Settings, Close Tab).
    */
   protected readonly groups: Signal<readonly BindingGroup[]> = computed(
     (): readonly BindingGroup[] => {
-      const view: string | null = this.view();
+      const views: readonly string[] | null = this.views();
       const groups: Map<string, ResolvedBinding[]> = new Map<string, ResolvedBinding[]>();
       for (const binding of this.keybindings.resolvedCatalogue()) {
-        if (view === null ? !binding.global : binding.view !== view) {
+        if (views === null ? !binding.global : !views.includes(binding.view)) {
           continue;
         }
         groups.set(binding.view, [...(groups.get(binding.view) ?? []), binding]);
