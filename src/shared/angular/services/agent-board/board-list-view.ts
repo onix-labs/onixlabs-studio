@@ -108,7 +108,10 @@ const COMPARERS: Readonly<Record<BoardSort, CardComparer>> = {
   updated: (left: BoardCard, right: BoardCard): number => {
     // The latest first; a card whose move time is unknown cannot claim to be recent, so it goes last.
     if (left.movedAt === undefined || right.movedAt === undefined) {
-      return Number(left.movedAt === undefined) - Number(right.movedAt === undefined);
+      return (
+        Number(left.movedAt === undefined) - Number(right.movedAt === undefined) ||
+        byStage(left, right)
+      );
     }
     return right.movedAt - left.movedAt || byStage(left, right);
   },
@@ -157,6 +160,23 @@ export function boardListScope(
   view: BoardListView,
 ): readonly BoardCard[] {
   return cards.filter((card: BoardCard): boolean => view.showDone || !DONE_STAGES.has(card.stage));
+}
+
+/**
+ * Shows or hides finished work. Hiding it also unticks Merged and Closed in the stage filter, so they do
+ * not come back ticked, unasked, when it is shown again.
+ * @param view The view.
+ * @param shown Whether finished work is shown.
+ * @returns Returns the view.
+ */
+export function showBoardListDone(view: BoardListView, shown: boolean): BoardListView {
+  return {
+    ...view,
+    showDone: shown,
+    stages: shown
+      ? view.stages
+      : view.stages.filter((stage: BoardStage): boolean => !DONE_STAGES.has(stage)),
+  };
 }
 
 /**

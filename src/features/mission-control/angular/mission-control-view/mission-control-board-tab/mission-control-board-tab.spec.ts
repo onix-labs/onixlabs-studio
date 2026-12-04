@@ -7,6 +7,7 @@ import {
   DEFAULT_BOARD_LIST_VIEW,
 } from '@shared/angular/services/agent-board/board-list-view';
 import { AgentBoardList } from '@shared/angular/components/agent-board/agent-board-list/agent-board-list';
+import { RememberedState } from '@shared/angular/services/remembered-state/remembered-state';
 import { MissionControlBoards } from '@features/mission-control/angular/mission-control/mission-control-boards';
 import { MissionControlBoardTab } from './mission-control-board-tab';
 
@@ -20,6 +21,7 @@ function showTab(repository: string): ComponentFixture<MissionControlBoardTab> {
     TestBed.createComponent(MissionControlBoardTab);
   fixture.componentRef.setInput('host', {
     tabId: null,
+    surface: 'agent',
     board: signal<Board | null>({ ...SAMPLE_BOARD, repository }),
   });
   fixture.detectChanges();
@@ -77,7 +79,16 @@ describe('MissionControlBoardTab (#1684)', () => {
     first.detectChanges();
     first.destroy();
 
-    expect(TestBed.inject(MissionControlBoards).viewOf(repository)()).toEqual(chosen);
+    const key: string = `agent|panel|${repository}`;
+    expect(TestBed.inject(MissionControlBoards).viewOf(key)).toEqual(chosen);
+    // The text filter is kept for the session only: what is stored across launches leaves it out.
+    const stored: Readonly<Record<string, { readonly view?: BoardListView }>> = TestBed.inject(
+      RememberedState,
+    ).acrossLaunches<Readonly<Record<string, { readonly view?: BoardListView }>>>(
+      'missionControl.boards',
+      {},
+    )();
+    expect(stored[key]?.view).toEqual({ ...chosen, text: '' });
     expect(listOf(showTab(repository)).view()).toEqual(chosen);
     expect(listOf(showTab(`${repository}-other`)).view()).toEqual(DEFAULT_BOARD_LIST_VIEW);
   });

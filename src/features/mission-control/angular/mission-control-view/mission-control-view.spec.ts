@@ -214,20 +214,20 @@ describe('MissionControlView', () => {
       layOut();
 
       expect(view.lanes()[0].panels).toEqual(['agent:a', 'board:a']);
-      expect(boards.tabOf(repository)()).toBe('conversation');
+      expect(boards.tabOf(`agent|panel|${repository}`)).toBe('conversation');
 
       dock.setActive(stacks()[0].id, 'board:a');
       view.rememberTabs(findLanes(dock.layout()));
-      expect(boards.tabOf(repository)()).toBe('board');
+      expect(boards.tabOf(`agent|panel|${repository}`)).toBe('board');
 
       dock.setActive(stacks()[0].id, 'agent:a');
       view.rememberTabs(findLanes(dock.layout()));
-      expect(boards.tabOf(repository)()).toBe('conversation');
+      expect(boards.tabOf(`agent|panel|${repository}`)).toBe('conversation');
     });
 
     it('isPutInFront_whenTheGroupGainsItsBoardTab_andAgainWhenTheAgentIsShownAgain', () => {
       const repository: string = `spec/restore-${Date.now()}`;
-      boards.tabOf(repository).set('board');
+      boards.setTab(`agent|panel|${repository}`, 'board');
       hosts.set([makeBoardHost('a', repository)]);
       layOut();
 
@@ -239,7 +239,24 @@ describe('MissionControlView', () => {
       layOut();
 
       expect(stacks()[0].active).toBe('board:a');
-      expect(boards.tabOf(repository)()).toBe('board');
+      expect(boards.tabOf(`agent|panel|${repository}`)).toBe('board');
+    });
+
+    it('isKeptApart_forTwoAgentsWorkingInOneFolder', () => {
+      const repository: string = `spec/apart-${Date.now()}`;
+      const editor: AgentHost = {
+        ...makeBoardHost('b', repository),
+        surface: 'editor',
+      };
+      hosts.set([makeBoardHost('a', repository), editor]);
+      layOut();
+
+      dock.setActive(stacks()[0].id, 'board:a');
+      view.rememberTabs(findLanes(dock.layout()));
+
+      expect(boards.keyOf(hosts()[0])).not.toBe(boards.keyOf(editor));
+      expect(boards.tabOf(boards.keyOf(hosts()[0])!)).toBe('board');
+      expect(boards.tabOf(boards.keyOf(editor)!)).toBe('conversation');
     });
   });
 });

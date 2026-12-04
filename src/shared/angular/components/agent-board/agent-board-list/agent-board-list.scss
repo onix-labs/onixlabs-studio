@@ -13,14 +13,24 @@
   min-inline-size: 6rem;
 }
 
+// The filters wrap onto a second line in a narrow lane rather than squeeze the dropdowns until "All
+// stages" and "Any worker" are cut off: the strip grows to hold them, which a toolbar otherwise never does.
+.board-list__filters {
+  flex-wrap: wrap;
+  block-size: auto;
+  min-block-size: calc(var(--control-height) + 1rem);
+}
+
 .board-list__stages,
 .board-list__worker {
-  flex: 0 1 auto;
-  min-inline-size: 0;
+  flex: 1 1 7.5rem;
+  min-inline-size: 7.5rem;
   max-inline-size: 10rem;
 }
 
 .board-list__summary {
+  // Holds nothing while the list is not filtered, and so takes no room then: it has no padding or size of
+  // its own across the strip.
   display: flex;
   flex: 0 0 auto;
   align-items: center;

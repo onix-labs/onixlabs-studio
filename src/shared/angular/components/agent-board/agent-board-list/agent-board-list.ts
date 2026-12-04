@@ -34,6 +34,7 @@ import {
   DEFAULT_BOARD_LIST_VIEW,
   isBoardListFiltered,
   pickedBoardStages,
+  showBoardListDone,
 } from '@shared/angular/services/agent-board/board-list-view';
 import { AgentBoardCard } from '../agent-board-card/agent-board-card';
 
@@ -197,7 +198,7 @@ export class AgentBoardList {
    * Shows the merged and closed cards, or leaves them out.
    */
   protected toggleDone(): void {
-    this.change({ showDone: !this.view().showDone });
+    this.view.set(showBoardListDone(this.view(), !this.view().showDone));
   }
 
   /**

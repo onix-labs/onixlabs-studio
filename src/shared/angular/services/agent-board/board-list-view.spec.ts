@@ -9,6 +9,7 @@ import {
   isBoardListFiltered,
   pickedBoardStages,
   readBoardListView,
+  showBoardListDone,
 } from './board-list-view';
 
 /**
@@ -71,6 +72,17 @@ describe('board list view (#1684)', () => {
       expect(numbers(cards, view({ sort: 'updated' }))).toEqual([10, 40, 30, 20]);
     });
 
+    it('byLastUpdate_fallsBackToStage_onATie', () => {
+      const tied: readonly BoardCard[] = [
+        card(1, { stage: 'review', movedAt: 5 }),
+        card(2, { stage: 'open', movedAt: 5 }),
+        card(3, { stage: 'testing' }),
+        card(4, { stage: 'open' }),
+      ];
+
+      expect(numbers(tied, view({ sort: 'updated' }))).toEqual([2, 1, 4, 3]);
+    });
+
     it('byWorker_isByName_thenStage_andNobodyLast', () => {
       expect(numbers(cards, view({ sort: 'worker' }))).toEqual([10, 40, 30, 20]);
     });
@@ -117,6 +129,13 @@ describe('board list view (#1684)', () => {
       expect(isBoardListFiltered(shown)).toBe(false);
       expect(numbers(cards, shown)).toEqual([1701, 1700, 1702]);
       expect(numbers(cards, { ...shown, showDone: true })).toEqual([1703]);
+    });
+
+    it('hidingFinishedWork_unticksItsStages', () => {
+      const shown: BoardListView = view({ showDone: true, stages: ['open', 'merged', 'closed'] });
+
+      expect(showBoardListDone(shown, false)).toEqual(view({ stages: ['open'] }));
+      expect(showBoardListDone(view({ stages: ['open'] }), true).stages).toEqual(['open']);
     });
 
     it('offersTheFinishedStages_onlyWhileFinishedWorkIsShown', () => {

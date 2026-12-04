@@ -16,7 +16,6 @@ import { Board } from '@shared/angular/services/agent-board/agent-board';
 import {
   BoardListView,
   DEFAULT_BOARD_LIST_VIEW,
-  readBoardListView,
 } from '@shared/angular/services/agent-board/board-list-view';
 import { AgentHost } from '@shared/angular/services/agent-hosts/agent-hosts';
 import { MissionControlBoards } from '@features/mission-control/angular/mission-control/mission-control-boards';
@@ -68,22 +67,19 @@ export class MissionControlBoardTab implements OnInit {
   );
 
   /**
-   * Gets the remembered view of the agent's board, or null while the agent has nothing to remember it
-   * by.
+   * Gets the key the agent's board choices are remembered under, or null while it has nothing to be
+   * remembered by.
    */
-  private readonly kept: Signal<WritableSignal<unknown> | null> = computed(
-    (): WritableSignal<unknown> | null => {
-      const key: string | null = this.boards.keyOf(this.host());
-      return key === null ? null : this.boards.viewOf(key);
-    },
+  private readonly key: Signal<string | null> = computed((): string | null =>
+    this.boards.keyOf(this.host()),
   );
 
   /**
    * Gets how the list is sorted and filtered.
    */
   protected readonly view: Signal<BoardListView> = computed((): BoardListView => {
-    const kept: WritableSignal<unknown> | null = this.kept();
-    return kept === null ? this.unkept() : readBoardListView(kept());
+    const key: string | null = this.key();
+    return key === null ? this.unkept() : this.boards.viewOf(key);
   });
 
   /**
@@ -102,6 +98,11 @@ export class MissionControlBoardTab implements OnInit {
    * @param view The view.
    */
   protected setView(view: BoardListView): void {
-    (this.kept() ?? this.unkept).set(view);
+    const key: string | null = this.key();
+    if (key === null) {
+      this.unkept.set(view);
+    } else {
+      this.boards.setView(key, view);
+    }
   }
 }

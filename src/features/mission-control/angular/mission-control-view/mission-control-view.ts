@@ -13,7 +13,6 @@ import {
   Signal,
   Type,
   untracked,
-  WritableSignal,
 } from '@angular/core';
 import { Log } from '@shared/angular/services/log/log';
 import { Settings } from '@shared/angular/services/settings/settings';
@@ -59,10 +58,7 @@ import {
 import { MissionControlBoardTab } from './mission-control-board-tab/mission-control-board-tab';
 import { Board } from '@shared/angular/services/agent-board/agent-board';
 import { MissionControlTiles } from './mission-control-tiles';
-import {
-  AgentGroupTab,
-  MissionControlBoards,
-} from '@features/mission-control/angular/mission-control/mission-control-boards';
+import { MissionControlBoards } from '@features/mission-control/angular/mission-control/mission-control-boards';
 
 /**
  * The narrowest an agent's group may be, in rem (#1689): the groups share the room while it gives each at
@@ -387,12 +383,11 @@ export class MissionControlView implements OnInit {
         continue;
       }
       seated.add(host.id);
-      const remembered: WritableSignal<AgentGroupTab> = this.boards.tabOf(key);
       if (this.restoredTabs.has(host.id)) {
-        remembered.set(lane.active === boardId ? 'board' : 'conversation');
+        this.boards.setTab(key, lane.active === boardId ? 'board' : 'conversation');
       } else {
         this.restoredTabs.add(host.id);
-        if (remembered() === 'board' && lane.active !== boardId) {
+        if (this.boards.tabOf(key) === 'board' && lane.active !== boardId) {
           this.dockState.setActive(lane.id, boardId);
         }
       }

@@ -206,7 +206,7 @@ describe('AgentBoardList', () => {
   });
 
   it('theNeedsYouFilter_showsOnlyTheCardsWaitingOnTheUser', () => {
-    press('Needs you (2)');
+    press('Only waiting on you (2)');
 
     expect(rows()).toEqual(['#1697', '#1692']);
     expect(count()).toBe('2 of 9');
@@ -245,6 +245,11 @@ describe('AgentBoardList', () => {
 
     press('Done');
     expect(rows()).toEqual(['#1689', '#1688']);
+
+    // Hiding finished work again unticks Merged, so it does not come back ticked with it.
+    press('Done');
+    press('Done');
+    expect(fixture.componentInstance.view().stages).toEqual(['review']);
   });
 
   it('nothingMatching_saysSo_andClearFiltersShowsEveryCardAgain_keepingTheSort', () => {
@@ -255,6 +260,8 @@ describe('AgentBoardList', () => {
       'No cards match the filters.',
     );
     expect(count()).toBe('0 of 9');
+    expect(element().querySelector('[role="list"]')).toBeNull();
+    expect(element().querySelector('[role="status"]')?.textContent).toContain('0 of 9');
 
     press('Clear filters');
 
