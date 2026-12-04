@@ -6,5 +6,4 @@ Index: torture/autolinks-and-images
 -Visit <https://example.com> or https://bare.example.com or <me@example.com>.
 +Visit <https://example.com> or <https://bare.example.com> or <me@example.com>.
  
--![alt *text*](a%20b.png "Title")
-+![alt text](a%20b.png "Title")
+ ![alt *text*](a%20b.png "Title")

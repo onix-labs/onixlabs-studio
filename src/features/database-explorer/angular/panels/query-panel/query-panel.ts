@@ -101,6 +101,9 @@ import {
   PlanOutcome,
 } from '../../database-workspace/database-workspace';
 import { GraphPick, GraphView } from '../../graph-view/graph-view';
+import { ResultEditDialogs } from '../../database-edits/result-edit-dialogs/result-edit-dialogs';
+import { ResultEditor } from '../../database-edits/result-editor';
+import { PendingCell } from '../../database-edits/result-edits';
 import { PlanPick, PlanView, PlanViewMode } from '../../plan-view/plan-view';
 
 /**
@@ -212,6 +215,10 @@ interface ResultText {
   readonly copyCell: string;
   readonly copyRows: string;
   readonly copyRowsHeaders: string;
+  readonly editCell: string;
+  readonly revertCell: string;
+  readonly revertAll: string;
+  readonly review: string;
 }
 
 /**
@@ -253,6 +260,11 @@ function hasActuals(node: PlanNode): boolean {
 interface GridRow {
   readonly index: number;
   readonly cells: readonly CellText[];
+
+  /**
+   * Gets the indexes of the cells showing a pending edit rather than the value the query read.
+   */
+  readonly edited?: ReadonlySet<number>;
 }
 
 /**
@@ -281,10 +293,12 @@ interface GridRow {
     GraphView,
     PanelToolbar,
     PlanView,
+    ResultEditDialogs,
     Table,
     TableRowDef,
     TextEditor,
   ],
+  providers: [ResultEditor],
   templateUrl: './query-panel.html',
   styleUrl: './query-panel.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -305,6 +319,11 @@ export class QueryPanel {
   private readonly settings: Settings = inject(Settings);
   private readonly keybindings: Keybindings = inject(Keybindings);
   private readonly prompts: DatabasePrompts = inject(DatabasePrompts);
+
+  /**
+   * Gets the panel's cell editor (#1100): the pending changes, and the dialogs that set and apply them.
+   */
+  protected readonly edits: ResultEditor = inject(ResultEditor);
 
   /**
    * Gets the font the results grid is drawn in: Code's.
@@ -486,7 +505,29 @@ export class QueryPanel {
     copyCell: $localize`:A results grid right-click item copying the one value clicked:Copy Value`,
     copyRows: $localize`:A menu item copying the selected result rows as tab-separated text:Copy Selected Rows`,
     copyRowsHeaders: $localize`:A menu item copying the selected result rows with a row of the column names first:Copy Selected Rows with Headers`,
+    editCell: $localize`:A results grid right-click item opening the editor for the value clicked:Edit Value…`,
+    revertCell: $localize`:A results grid right-click item undoing the unsaved change to the value clicked:Revert Value`,
+    revertAll: $localize`:Undoes every unsaved change to the results grid's values:Revert All`,
+    review: $localize`:Opens the review of the statements that save the grid's changed values:Review and Apply…`,
   };
+
+  /**
+   * Gets the pending-changes bar's button labels: the grid menu's own.
+   */
+  protected readonly editText: { readonly review: string; readonly revertAll: string } = {
+    review: this.resultText.review,
+    revertAll: this.resultText.revertAll,
+  };
+
+  /**
+   * Gets the pending-changes bar's count of the cells changed and not yet saved.
+   */
+  protected readonly pendingText: Signal<string> = computed((): string => {
+    const count: number = this.edits.count();
+    return count === 1
+      ? $localize`:The results grid's count of values changed but not yet saved, for one:1 unsaved change`
+      : $localize`:The results grid's count of values changed but not yet saved, for several:${count}:count: unsaved changes`;
+  });
 
   /**
    * Holds which result set is showing, by index.
@@ -702,6 +743,7 @@ export class QueryPanel {
         ? [{ id: COPY_CELL, label: this.resultText.copyCell, icon: Icon.COPY, disabled: none }]
         : []),
       ...this.copyRowItems(none),
+      ...this.editItems(data),
       { id: 'export-separator', label: '', separator: true },
       {
         id: 'export',
@@ -789,7 +831,8 @@ export class QueryPanel {
    */
   private readonly dataChars: Signal<readonly number[]> = computed((): readonly number[] => {
     const columns: readonly ResultColumn[] = this.resultSet()?.columns ?? [];
-    const rows: readonly GridRow[] = this.gridRows()
+    // The rows as read, so a pending edit does not resize its column under the pointer.
+    const rows: readonly GridRow[] = this.readRows()
       .slice(0, FIT_SAMPLE_ROWS)
       .map((row: TableRow): GridRow => row.data as GridRow);
     return columns.map((column: ResultColumn, index: number): number => {
@@ -888,9 +931,10 @@ export class QueryPanel {
   );
 
   /**
-   * Gets the grid's rows, formatted once per result rather than once per change detection.
+   * Gets the grid's rows as the query read them, formatted once per result rather than once per change
+   * detection.
    */
-  protected readonly gridRows: Signal<readonly TableRow[]> = computed((): readonly TableRow[] => {
+  private readonly readRows: Signal<readonly TableRow[]> = computed((): readonly TableRow[] => {
     const format: CellFormat = this.cellFormat();
     return (this.resultSet()?.rows ?? []).map(
       (row: readonly DatabaseValue[], index: number): TableRow => ({
@@ -902,6 +946,50 @@ export class QueryPanel {
       }),
     );
   });
+
+  /**
+   * Gets the grid's rows: as the query read them, with each pending edit shown in its cell and marked.
+   * Only the rows with edits are formatted again.
+   */
+  protected readonly gridRows: Signal<readonly TableRow[]> = computed((): readonly TableRow[] => {
+    const rows: readonly TableRow[] = this.readRows();
+    const pending: ReadonlyMap<string, PendingCell> = this.edits.pending();
+    if (pending.size === 0) {
+      return rows;
+    }
+    const format: CellFormat = this.cellFormat();
+    const changed: Map<number, PendingCell[]> = new Map<number, PendingCell[]>();
+    for (const cell of pending.values()) {
+      changed.set(cell.row, [...(changed.get(cell.row) ?? []), cell]);
+    }
+    return rows.map((row: TableRow, index: number): TableRow => {
+      const cells: readonly PendingCell[] | undefined = changed.get(index);
+      if (cells === undefined) {
+        return row;
+      }
+      const data: GridRow = row.data as GridRow;
+      const shown: CellText[] = [...data.cells];
+      for (const cell of cells) {
+        shown[cell.column] = cellText(cell.value, format);
+      }
+      return {
+        ...row,
+        data: {
+          ...data,
+          cells: shown,
+          edited: new Set<number>(cells.map((cell: PendingCell): number => cell.column)),
+        } satisfies GridRow,
+      };
+    });
+  });
+
+  /**
+   * Gets whether the connection's engine can edit a result's cells (protocol 1.6). An engine plugin
+   * older than that never says so, and its results stay read-only.
+   */
+  private readonly canEditResults: Signal<boolean> = computed(
+    (): boolean => this.engine()?.capabilities.includes('edit') === true,
+  );
 
   /**
    * Gets the result as JSON, for the Raw view.
@@ -945,6 +1033,11 @@ export class QueryPanel {
    */
   public constructor() {
     const destroyRef: DestroyRef = inject(DestroyRef);
+    this.edits.attach({
+      queryId: computed((): string => this.panel().id),
+      resultSet: this.resultSet,
+      canEdit: this.canEditResults,
+    });
     // The well's status strip (#882), while this query is the active document: how its last run went,
     // what the result showing holds, where the caret is, and the language.
     effect((): void => {
@@ -1028,6 +1121,8 @@ export class QueryPanel {
         const outcome: ExecuteOutcome | null = this.outcome();
         this.resultIndex.set(0);
         this.selectedRows.set(new Set<string>());
+        // A new run's rows are not the ones the pending edits were made to.
+        this.edits.reset();
         if (outcome !== null) {
           this.tab.set(outcome.resultSets.length === 0 ? 'messages' : 'results');
         }
@@ -1073,6 +1168,17 @@ export class QueryPanel {
           text: `${set.columns.length} ${set.columns.length === 1 ? 'column' : 'columns'}`,
           title: 'Columns in the result set',
         });
+        if (this.edits.target() !== undefined) {
+          details.push({
+            text: $localize`:A status-strip note that the result's values can be changed:Editable`,
+            title: $localize`:Hover text of the status-strip Editable note:Double-click a value to change it. Nothing is saved until you review the changes and apply them.`,
+          });
+        } else if (this.canEditResults()) {
+          details.push({
+            text: $localize`:A status-strip note that this result's values cannot be changed, though others' can:Read-only`,
+            title: $localize`:Hover text of the status-strip Read-only note, saying which results can be edited:Only a result read from one table, once, with its whole primary key can be edited. A join, a calculated result, a temporary or attached table, and a result read inside an open transaction stay read-only.`,
+          });
+        }
       }
       details.push({ text: formatElapsed(outcome.elapsedMs), title: 'How long the query took' });
     }
@@ -1210,11 +1316,81 @@ export class QueryPanel {
    * @param choice The item, with the cell the menu opened on.
    */
   protected onGridMenu(choice: MenuChoice): void {
-    if (choice.id === COPY_CELL && isGridCell(choice.data)) {
-      void this.copyCell(choice.data);
-      return;
+    const cell: GridCell | undefined = isGridCell(choice.data) ? choice.data : undefined;
+    switch (choice.id) {
+      case COPY_CELL:
+        if (cell !== undefined) {
+          void this.copyCell(cell);
+        }
+        return;
+      case EDIT_CELL:
+        if (cell !== undefined) {
+          this.edits.open(Number(cell.row), cell.column);
+        }
+        return;
+      case REVERT_CELL:
+        if (cell !== undefined) {
+          this.edits.revert(Number(cell.row), cell.column);
+        }
+        return;
+      case REVERT_ALL:
+        this.edits.revertAll();
+        return;
+      case REVIEW_EDITS:
+        void this.edits.startReview();
+        return;
+      default:
+        this.onMoreAction(choice.id);
     }
-    this.onMoreAction(choice.id);
+  }
+
+  /**
+   * Opens the cell editor on a double-clicked cell, when the cell can be edited and the query is not
+   * running.
+   * @param row The cell's row.
+   * @param column The cell's column index.
+   */
+  protected onCellDoubleClick(row: TableRow, column: number): void {
+    if (!this.running()) {
+      this.edits.open(Number(row.id), column);
+    }
+  }
+
+  /**
+   * Gets the grid menu's editing items, when the result can be edited: Edit Value and Revert Value for
+   * the cell it opened on, then Review and Apply and Revert All for every pending change.
+   * @param data The menu's subject: a cell, or a row number.
+   * @returns Returns the items, or none for a read-only result.
+   */
+  private editItems(data: unknown): readonly MenuItem[] {
+    if (this.edits.target() === undefined || this.running()) {
+      return [];
+    }
+    const cell: GridCell | undefined = isGridCell(data) ? data : undefined;
+    const pending: boolean = this.edits.count() > 0;
+    const cellItems: readonly MenuItem[] =
+      cell === undefined
+        ? []
+        : [
+            {
+              id: EDIT_CELL,
+              label: this.resultText.editCell,
+              icon: Icon.PENCIL,
+              disabled: !this.edits.canEdit(Number(cell.row), cell.column),
+            },
+            {
+              id: REVERT_CELL,
+              label: this.resultText.revertCell,
+              icon: Icon.UNDO,
+              disabled: this.edits.pendingAt(Number(cell.row), cell.column) === undefined,
+            },
+          ];
+    return [
+      { id: 'edit-separator', label: '', separator: true },
+      ...cellItems,
+      { id: REVIEW_EDITS, label: this.resultText.review, icon: Icon.CHECK, disabled: !pending },
+      { id: REVERT_ALL, label: this.resultText.revertAll, icon: Icon.UNDO, disabled: !pending },
+    ];
   }
 
   /**
@@ -1726,6 +1902,15 @@ const COPY_ROWS_HEADERS: string = 'copy-rows-headers';
  * The grid's right-click item copying the one cell clicked.
  */
 const COPY_CELL: string = 'copy-cell';
+
+/**
+ * The grid's right-click editing items: edit or revert the cell clicked, and review or revert every
+ * pending change.
+ */
+const EDIT_CELL: string = 'edit-cell';
+const REVERT_CELL: string = 'revert-cell';
+const REVERT_ALL: string = 'revert-all';
+const REVIEW_EDITS: string = 'review-edits';
 
 /**
  * The tool strip menu's Explain items.

@@ -10,7 +10,9 @@ import {
 } from '@shared/angular/services/forge-repository/forge-repository';
 import { Repository } from '@shared/angular/services/repository/repository';
 import { GitRemote } from '@shared/angular/services/repository/repository-data';
+import type { BoardConfigRead } from '@shared/api/board-config';
 import { WorkspaceBoard } from './workspace-board';
+import { WorkspaceBoardSettings } from './workspace-board-settings';
 
 /**
  * Builds a section of items.
@@ -36,8 +38,12 @@ describe('WorkspaceBoard (#1683)', () => {
   let issues: WritableSignal<ForgeSection<ForgeIssue>>;
   let recentIssues: WritableSignal<readonly ForgeIssue[]>;
   let calls: string[];
+  let settings: WritableSignal<BoardConfigRead>;
+  let following: number;
 
   beforeEach(() => {
+    settings = signal<BoardConfigRead>({ config: {} });
+    following = 0;
     reference = signal<ForgeRepositoryRef | null>(null);
     remotes = signal<readonly GitRemote[]>([]);
     entries = signal<readonly AgentBoardEntry[]>([]);
@@ -80,6 +86,16 @@ describe('WorkspaceBoard (#1683)', () => {
         { provide: ForgeRepository, useValue: forge },
         { provide: AgentBoards, useValue: boards },
         { provide: Repository, useValue: { remotes } },
+        {
+          provide: WorkspaceBoardSettings,
+          useValue: {
+            settings,
+            follow: (): (() => void) => {
+              following++;
+              return (): void => void following--;
+            },
+          } satisfies Partial<WorkspaceBoardSettings>,
+        },
       ],
     });
   });
@@ -272,5 +288,56 @@ describe('WorkspaceBoard (#1683)', () => {
     entries.set([{ issue: 3, stage: 'review', worker: 'A', branch: 'fix/3', updatedAt: 3 }]);
     TestBed.tick();
     expect(merged()).toBe(before + 1);
+  });
+
+  describe('the team’s board settings (#1680)', () => {
+    it('board_hasTheTeamsColumnsAndLimit_andFollowsThemLive', () => {
+      const board: WorkspaceBoard = TestBed.inject(WorkspaceBoard);
+      reference.set(REFERENCE);
+      expect(board.board()?.columns.length).toBe(7);
+
+      settings.set({
+        config: {
+          columns: [
+            { name: 'To do', stages: ['open'] },
+            {
+              name: 'Doing',
+              stages: ['in-progress', 'testing', 'pull-request', 'review', 'merged', 'closed'],
+            },
+          ],
+          maxAgents: 2,
+        },
+      });
+
+      expect(board.board()?.columns.map((column): string => column.title)).toEqual([
+        'To do',
+        'Doing',
+      ]);
+      expect(board.board()?.agentLimit).toBe(2);
+
+      settings.set({ config: {}, problem: 'It is not valid JSON.' });
+      expect(board.board()?.columns.length).toBe(7);
+      expect(board.board()?.settingsProblem).toBe('It is not valid JSON.');
+    });
+
+    it('settings_areFollowedOnlyWhileTheBoardIsShown', () => {
+      const board: WorkspaceBoard = TestBed.inject(WorkspaceBoard);
+      expect(following).toBe(0);
+
+      const detach: () => void = board.attach();
+      TestBed.tick();
+      expect(following).toBe(1);
+
+      viewActive.set(false);
+      TestBed.tick();
+      expect(following).toBe(0);
+
+      viewActive.set(true);
+      TestBed.tick();
+      expect(following).toBe(1);
+
+      detach();
+      expect(following).toBe(0);
+    });
   });
 });

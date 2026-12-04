@@ -9,12 +9,15 @@ import {
   ConnectOutcome,
   DatabaseEngineInfo,
   DatabaseValue,
+  EditOutcome,
+  EditRequest,
   ExecuteOutcome,
   ExecuteRequest,
   ExpandOutcome,
   FetchRequest,
   NamesRequest,
   NodeActionOutcome,
+  parseEditRequest,
   ExplainOutcome,
   ExplainRequest,
   TransactionOutcome,
@@ -24,6 +27,7 @@ import {
 import { pluginNodeRuntime } from '../../plugin-node-runtime';
 import { ContributionContext, MainContribution } from '../main-contribution';
 import { contributedDatabaseEngines } from '../plugins/contributed';
+import { DatabaseEditTargets } from './database-edit-targets';
 import { DatabaseEngineClient, DatabaseEngineOutcome } from './database-engine-client';
 import { DatabaseSecrets } from './database-secrets';
 import type {
@@ -70,6 +74,11 @@ export class DatabaseContribution implements MainContribution {
    * The engine each running execution belongs to, so a cancel finds it.
    */
   private readonly executions: Map<string, string> = new Map<string, string>();
+
+  /**
+   * The results each session's engine said can be edited, which an edit must match to be forwarded.
+   */
+  private readonly editTargets: DatabaseEditTargets = new DatabaseEditTargets();
 
   /**
    * The context, kept for logging.
@@ -166,6 +175,10 @@ export class DatabaseContribution implements MainContribution {
       DatabaseChannel.Explain,
       (_event: IpcMainInvokeEvent, ...args: unknown[]): Promise<ExplainOutcome> =>
         this.explain(args[0] as ExplainRequest),
+    );
+    context.handle(
+      DatabaseChannel.Edit,
+      (_event: IpcMainInvokeEvent, ...args: unknown[]): Promise<EditOutcome> => this.edit(args[0]),
     );
     context.handle(
       DatabaseChannel.Names,
@@ -352,6 +365,7 @@ export class DatabaseContribution implements MainContribution {
   private async disconnect(id: string): Promise<void> {
     const open: OpenSession | undefined = this.sessions.get(id);
     this.sessions.delete(id);
+    this.editTargets.forget(id);
     if (open !== undefined) {
       await this.clients.get(open.engine)?.client.call('disconnect', { session: open.session });
     }
@@ -400,7 +414,11 @@ export class DatabaseContribution implements MainContribution {
         ...request,
         session: target.open.session,
       });
-      return outcome.ok ? outcome.result : failedExecution(request.id, outcome.error);
+      if (!outcome.ok) {
+        return failedExecution(request.id, outcome.error);
+      }
+      this.editTargets.record(request.session, request.database, outcome.result.resultSets);
+      return outcome.result;
     } finally {
       this.executions.delete(request.id);
     }
@@ -495,6 +513,55 @@ export class DatabaseContribution implements MainContribution {
   }
 
   /**
+   * Previews or applies cell edits, for an engine that declares `edit`. The renderer is not trusted,
+   * and an edit writes, so the request is checked against the protocol before it goes anywhere, and
+   * then against the results the engine itself said can be edited in that session: the same table,
+   * keyed by that result's key, changing only columns it read. One that does not pass, an engine that
+   * cannot edit, or a session that has closed answers that it cannot rather than failing the request.
+   * What was changed is logged, never the values.
+   * @param value The request, naming this host's session, as the renderer sent it.
+   * @returns Returns a promise resolving what the edit came to.
+   */
+  private async edit(value: unknown): Promise<EditOutcome> {
+    const request: EditRequest | null = parseEditRequest(value);
+    if (request === null) {
+      return failedEdit('Studio could not read this edit, so nothing was changed.');
+    }
+    const target: { client: DatabaseEngineClient; open: OpenSession } | null = this.target(
+      request.session,
+    );
+    if (target === null) {
+      return failedEdit('The connection is closed. Connect again.');
+    }
+    const info: DatabaseEngineInfo | null = await target.client.info();
+    if (info?.capabilities.includes('edit') !== true) {
+      return failedEdit('This engine cannot edit rows.');
+    }
+    if (!this.editTargets.allows(request)) {
+      this.context?.log.warn('Refused an edit no result offered', {
+        engine: target.open.engine,
+        table: request.table.name,
+      });
+      return failedEdit(
+        'Only the table a query just read can be changed, through the key and columns it read.',
+      );
+    }
+    const outcome: DatabaseEngineOutcome<EditOutcome> = await target.client.call('edit', {
+      ...request,
+      session: target.open.session,
+    });
+    if (request.apply) {
+      this.context?.log.info('Edited rows', {
+        engine: target.open.engine,
+        table: request.table.name,
+        rows: request.updates.length,
+        applied: outcome.ok && outcome.result.applied,
+      });
+    }
+    return outcome.ok ? outcome.result : failedEdit(outcome.error);
+  }
+
+  /**
    * Lists names to complete with, for an engine that declares `completion`; none otherwise, and none
    * for a session that has closed — a completion is never worth an error.
    * @param request The request, naming this host's session.
@@ -538,6 +605,7 @@ export class DatabaseContribution implements MainContribution {
     for (const [id, open] of [...this.sessions]) {
       if (open.engine === engine) {
         this.sessions.delete(id);
+        this.editTargets.forget(id);
       }
     }
   }
@@ -558,6 +626,15 @@ function failedExecution(id: string, message: string): ExecuteOutcome {
     failed: true,
     cancelled: false,
   };
+}
+
+/**
+ * Builds the outcome of an edit that could not be made at all.
+ * @param message Why.
+ * @returns Returns the outcome.
+ */
+function failedEdit(message: string): EditOutcome {
+  return { statements: [], applied: false, failed: true, message };
 }
 
 /**

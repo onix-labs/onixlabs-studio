@@ -105,6 +105,27 @@ describe('AgentBoardStore', () => {
     expect((await open().read('k')).entries[0]?.blockedBy).toEqual([3, 4]);
   });
 
+  it('theReportingConversation_isKept_acrossAStoreReopened (#1680)', async () => {
+    const first: AgentBoardStore = open();
+    await first.update('k', 7, { worker: 'Agent 1', conversation: 'a1b2-c3' });
+    await first.flush();
+
+    expect((await open().read('k')).entries[0]?.conversation).toBe('a1b2-c3');
+  });
+
+  it('update_dropsAConversationThatCannotBeASessions (#1680)', async () => {
+    const store: AgentBoardStore = open();
+
+    await store.update('k', 7, { worker: 'Agent 1', conversation: 'not one\nline' });
+    await store.update('k', 8, { worker: 'Agent 1', conversation: 'x'.repeat(101) });
+
+    const entries: readonly { readonly conversation?: string }[] = (await store.read('k')).entries;
+    expect(entries.map((entry): string | undefined => entry.conversation)).toEqual([
+      undefined,
+      undefined,
+    ]);
+  });
+
   it('update_cutsLongTextShort', async () => {
     const entry: AgentBoardEntry | null = await open().update('k', 7, { note: 'x'.repeat(2_000) });
 

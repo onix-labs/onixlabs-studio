@@ -23,6 +23,7 @@ import {
 } from '@shared/angular/services/forge-repository/forge-repository';
 import { GitRemote } from '@shared/angular/services/repository/repository-data';
 import { Repository } from '@shared/angular/services/repository/repository';
+import { WorkspaceBoardSettings } from './workspace-board-settings';
 
 /**
  * The sections of the workspace's repository the board keeps current while it is shown.
@@ -79,6 +80,11 @@ export class WorkspaceBoard {
   private readonly boards: AgentBoards = inject(AgentBoards);
 
   /**
+   * Holds the team's board settings: its columns and its limit on agents (#1680).
+   */
+  private readonly settings: WorkspaceBoardSettings = inject(WorkspaceBoardSettings);
+
+  /**
    * Holds the injector the attached effects run in.
    */
   private readonly injector: Injector = inject(Injector);
@@ -107,7 +113,11 @@ export class WorkspaceBoard {
   /**
    * Holds the effects and timer that keep the board current while it is shown.
    */
-  private running: { readonly effects: readonly EffectRef[]; readonly timer: number } | null = null;
+  private running: {
+    readonly effects: readonly EffectRef[];
+    readonly timer: number;
+    readonly unfollow: () => void;
+  } | null = null;
 
   /**
    * Holds the time the cards' ages are counted to, moved on while the board is shown.
@@ -201,6 +211,7 @@ export class WorkspaceBoard {
       pullRequests: [...this.forge.mergedPullRequests(), ...open.items],
       entries: this.entries(),
       now: this.now(),
+      settings: this.settings.settings(),
     });
   });
 
@@ -305,7 +316,9 @@ export class WorkspaceBoard {
     );
     this.now.set(Date.now());
     const timer: number = window.setInterval((): void => this.now.set(Date.now()), AGE_TICK_MS);
-    this.running = { effects: [load, merged, recent], timer };
+    // The team's columns and limit, read now and again whenever the file changes (#1680).
+    const unfollow: () => void = this.settings.follow();
+    this.running = { effects: [load, merged, recent], timer, unfollow };
   }
 
   /**
@@ -319,6 +332,7 @@ export class WorkspaceBoard {
       running.destroy();
     }
     window.clearInterval(this.running.timer);
+    this.running.unfollow();
     this.running = null;
     for (const key of WATCHED) {
       this.forge.unwatch(key, WATCH_OWNER);

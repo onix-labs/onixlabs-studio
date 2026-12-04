@@ -66,6 +66,12 @@ export interface AgentBoardEntry {
   readonly blockedBy?: readonly number[];
 
   /**
+   * Gets the identifier of the Studio agent session whose run last claimed or reported it (#1680), or
+   * undefined when none is known. The board offers that conversation only while it is still open.
+   */
+  readonly conversation?: string;
+
+  /**
    * Gets when it last changed, as milliseconds since the epoch.
    */
   readonly updatedAt: number;
