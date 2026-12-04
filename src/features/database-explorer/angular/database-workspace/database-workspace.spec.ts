@@ -8,6 +8,8 @@ import {
   DatabaseEngineInfo,
   DatabaseNode,
   DatabaseValue,
+  EditOutcome,
+  EditRequest,
   ExecuteOutcome,
   ExecuteRequest,
   ExpandOutcome,
@@ -15,6 +17,8 @@ import {
   ExplainRequest,
   FetchRequest,
   NodeActionOutcome,
+  ResultSet,
+  RowUpdate,
   TransactionOutcome,
   TransactionRequest,
 } from '@shared/api/database-engine-protocol';
@@ -305,6 +309,21 @@ class FakeClient {
   public explain(request: ExplainRequest): Promise<ExplainOutcome> {
     this.explains.push(request);
     return Promise.resolve(this.explainOutcome);
+  }
+
+  /**
+   * Holds every edit request.
+   */
+  public readonly edits: EditRequest[] = [];
+
+  /**
+   * Records an edit request.
+   * @param request The request.
+   * @returns Returns an applied edit when asked to apply.
+   */
+  public edit(request: EditRequest): Promise<EditOutcome> {
+    this.edits.push(request);
+    return Promise.resolve({ statements: [], applied: request.apply, failed: false });
   }
 
   /**
@@ -1422,6 +1441,95 @@ describe('DatabaseWorkspace', () => {
     });
     expect(workspace.plans().get(query.id)).toEqual(outcome);
     expect(workspace.explaining().has(query.id)).toBe(false);
+  });
+
+  /**
+   * One row update of `public.users`.
+   */
+  const UPDATES: readonly RowUpdate[] = [
+    { key: [{ column: 'id', value: 1 }], values: [{ column: 'name', value: 'Ada' }] },
+  ];
+
+  it('editRows_connectsFirst_andEditsOnTheQuerysDatabase', async () => {
+    const query: DatabaseQuery = workspace.addQuery(addPostgres().id, 'shop', 'select 1');
+
+    const outcome: EditOutcome = await workspace.editRows(
+      query.id,
+      { schema: 'public', name: 'users' },
+      UPDATES,
+      true,
+    );
+
+    expect(outcome.applied).toBe(true);
+    expect(client.edits).toEqual([
+      {
+        session: 'session-1',
+        database: 'shop',
+        table: { schema: 'public', name: 'users' },
+        updates: UPDATES,
+        apply: true,
+      },
+    ]);
+  });
+
+  it('editRows_isRefused_whileATransactionIsOpenWhereTheQueryRuns', async () => {
+    const query: DatabaseQuery = workspace.addQuery(addPostgres().id, 'sales', 'select 1');
+    client.transactionOpen = true;
+    await workspace.execute(query.id, 'select 1');
+
+    const outcome: EditOutcome = await workspace.editRows(
+      query.id,
+      { name: 'users' },
+      UPDATES,
+      true,
+    );
+
+    expect(outcome).toMatchObject({ applied: false, failed: true });
+    expect(outcome.message).toContain('Commit or roll back');
+    expect(client.edits).toEqual([]);
+  });
+
+  it('editRows_withoutAConnection_orWhenItCannotConnect_saysSo', async () => {
+    const none: DatabaseQuery = workspace.addQuery(null, undefined, 'select 1');
+    const down: DatabaseQuery = workspace.addQuery(addPostgres().id, undefined, 'select 1');
+    client.connectOutcome = { kind: 'failure', message: 'no route to host' };
+
+    const unconnected: EditOutcome = await workspace.editRows(
+      none.id,
+      { name: 't' },
+      UPDATES,
+      false,
+    );
+    const unreachable: EditOutcome = await workspace.editRows(
+      down.id,
+      { name: 't' },
+      UPDATES,
+      false,
+    );
+
+    expect(unconnected.failed).toBe(true);
+    expect(unreachable).toMatchObject({ failed: true, message: 'no route to host' });
+    expect(client.edits).toEqual([]);
+  });
+
+  it('replaceRows_changesOnlyTheRowsGiven_inTheirPlaces', async () => {
+    const query: DatabaseQuery = workspace.addQuery(addPostgres().id, undefined, 'select 1');
+    await workspace.execute(query.id, 'select 1');
+    const before: ResultSet = workspace.outcome(query.id)!.resultSets[0];
+
+    const execution: string | undefined = workspace.outcome(query.id)?.id;
+
+    workspace.replaceRows(
+      query.id,
+      before.id,
+      new Map<number, readonly DatabaseValue[]>([[0, [42]]]),
+    );
+
+    const after: ResultSet = workspace.outcome(query.id)!.resultSets[0];
+    expect(before.rows).toEqual([[1]]);
+    expect(after.rows).toEqual([[42]]);
+    expect(after.totalRows).toBe(before.totalRows);
+    expect(workspace.outcome(query.id)?.id).toBe(execution);
   });
 
   it('explain_plainly_doesNotAskToAnalyze', async () => {
