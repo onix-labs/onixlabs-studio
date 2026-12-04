@@ -193,5 +193,21 @@ export function valueText(value: Untrusted | undefined): string {
   if (value === undefined || value === null) {
     return '';
   }
-  return asText(value) ?? JSON.stringify(value);
+  const text: string | undefined = asText(value);
+  if (text !== undefined) {
+    return text;
+  }
+  // Written once per value: one large example a file names from many places is written once.
+  const known: string | undefined = WRITTEN.get(value as object);
+  if (known !== undefined) {
+    return known;
+  }
+  const written: string = JSON.stringify(value);
+  WRITTEN.set(value as object, written);
+  return written;
 }
+
+/**
+ * Holds the JSON each object or list given to {@link valueText} was written as.
+ */
+const WRITTEN: WeakMap<object, string> = new WeakMap<object, string>();

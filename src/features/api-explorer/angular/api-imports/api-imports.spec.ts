@@ -307,6 +307,10 @@ describe('import report wording', () => {
     'reference',
     'separate-files',
     'limit',
+    'body-too-large',
+    'request-too-large',
+    'import-too-large',
+    'duplicate-key',
   ])('noteText_%s_isASentence', (code: ApiImportNoteCode) => {
     const text: string = noteText({ code, where: '', detail: 'DETAIL' });
 

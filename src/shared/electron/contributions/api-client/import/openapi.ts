@@ -226,6 +226,11 @@ class OpenApiReader {
   private readonly secretVariables: Set<string> = new Set<string>();
 
   /**
+   * Holds the JSON each example object has been written as.
+   */
+  private readonly written: WeakMap<object, string> = new WeakMap<object, string>();
+
+  /**
    * Holds how many values the example being made may still hold.
    */
   private sampleBudget: number = 0;
@@ -639,9 +644,28 @@ class OpenApiReader {
         : typeof example === 'string'
           ? example
           : kind === 'json'
-            ? JSON.stringify(example, null, 2)
+            ? this.jsonOf(example)
             : '';
     return { kind, text, fields: [] };
+  }
+
+  /**
+   * Writes an example as indented JSON, once per example: one example named by many operations is
+   * written once rather than once for each, and the builder's limits decide what of it is kept.
+   * @param example The example.
+   * @returns Returns the JSON.
+   */
+  private jsonOf(example: Untrusted): string {
+    if (example === null || typeof example !== 'object') {
+      return JSON.stringify(example, null, 2);
+    }
+    const known: string | undefined = this.written.get(example);
+    if (known !== undefined) {
+      return known;
+    }
+    const text: string = JSON.stringify(example, null, 2);
+    this.written.set(example, text);
+    return text;
   }
 
   /**

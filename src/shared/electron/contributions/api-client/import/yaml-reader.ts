@@ -1,4 +1,4 @@
-import { ImportError, MAX_DEPTH } from './untrusted';
+import { ImportError, MAX_DEPTH, MAX_NODES } from './untrusted';
 
 /**
  * A YAML reader for files imported into the API Explorer: OpenAPI and Swagger descriptions and
@@ -27,6 +27,11 @@ import { ImportError, MAX_DEPTH } from './untrusted';
  * The most aliases one file may use.
  */
 export const MAX_ALIASES: number = 10_000;
+
+/**
+ * The most keys written twice that one file's report lists.
+ */
+const MAX_DUPLICATES_NOTED: number = 50;
 
 /**
  * The value a mapping is built as while it is read: no prototype, so no key reaches one.
@@ -168,6 +173,24 @@ class YamlReader {
   private readonly anchors: Map<string, unknown> = new Map<string, unknown>();
 
   /**
+   * Holds how many more values the document may make, counting each node read, every value an
+   * alias stands for each time it is used, and every key a merge copies. Charged while reading, so a
+   * small file that asks for a huge document is refused before the document is built.
+   */
+  private budget: number = MAX_NODES;
+
+  /**
+   * Holds how many values each collection made so far stands for, itself and everything in it, so
+   * an alias to it is charged its whole size.
+   */
+  private readonly sizes: WeakMap<object, number> = new WeakMap<object, number>();
+
+  /**
+   * Holds the keys written more than once in one mapping, where the later one won.
+   */
+  public readonly duplicateKeys: string[] = [];
+
+  /**
    * Builds the reader.
    * @param text The text, its line ends already `\n`.
    */
@@ -288,6 +311,52 @@ class YamlReader {
   }
 
   /**
+   * Charges values against the document's budget, refusing the file once it is spent.
+   * @param count How many values.
+   */
+  private charge(count: number): void {
+    this.budget -= count;
+    if (this.budget < 0) {
+      throw new ImportError('too-complex', `more than ${MAX_NODES} values`);
+    }
+  }
+
+  /**
+   * Gets how many values a node stands for: a collection's recorded size, or one.
+   * @param value The node.
+   * @returns Returns the count.
+   */
+  private sizeOf(value: unknown): number {
+    return value !== null && typeof value === 'object' ? (this.sizes.get(value) ?? 1) : 1;
+  }
+
+  /**
+   * Records a finished collection's size: itself and everything in it.
+   * @param collection The collection.
+   * @param children Its items or values.
+   */
+  private recordSize(collection: object, children: readonly unknown[]): void {
+    let size: number = 1;
+    for (const child of children) {
+      size += this.sizeOf(child);
+    }
+    this.sizes.set(collection, size);
+  }
+
+  /**
+   * Sets a mapping's key, noting a key the mapping already has.
+   * @param map The mapping.
+   * @param key The key.
+   * @param value The value.
+   */
+  private setKey(map: YamlMap, key: string, value: unknown): void {
+    if (Object.hasOwn(map, key) && this.duplicateKeys.length < MAX_DUPLICATES_NOTED) {
+      this.duplicateKeys.push(key);
+    }
+    map[key] = value;
+  }
+
+  /**
    * Reads the anchor and tag written before a node.
    * @returns Returns them.
    */
@@ -325,6 +394,7 @@ class YamlReader {
    * @returns Returns the value.
    */
   private apply(properties: NodeProperties, value: unknown, raw: string | undefined): unknown {
+    this.charge(1);
     const typed: unknown =
       properties.tag === '!!str' && raw !== undefined
         ? raw
@@ -358,7 +428,12 @@ class YamlReader {
       }
       const column: number = this.column();
       if (column > parentIndent) {
-        return this.apply(properties, this.node(parentIndent, false), undefined);
+        // A property on a line of its own nests a node, so it counts towards the depth limit: a
+        // file of ten thousand anchors, each on its own line, would otherwise exhaust the stack.
+        this.enter();
+        const inner: unknown = this.node(parentIndent, false);
+        this.depth -= 1;
+        return this.apply(properties, inner, undefined);
       }
       if (mappingValue && column === parentIndent && this.atSequenceEntry()) {
         return this.apply(properties, this.blockSequence(column), undefined);
@@ -493,6 +568,7 @@ class YamlReader {
         break;
       }
     }
+    this.recordSize(items, items);
     this.depth -= 1;
     return items;
   }
@@ -516,7 +592,7 @@ class YamlReader {
       if (key === '<<') {
         merges.push(value);
       } else {
-        map[key] = value;
+        this.setKey(map, key, value);
       }
       this.skipToContent(false);
       if (
@@ -541,6 +617,7 @@ class YamlReader {
       }
     }
     this.merge(map, merges);
+    this.recordSize(map, Object.values(map));
     this.depth -= 1;
     return map;
   }
@@ -558,7 +635,11 @@ class YamlReader {
       if (source === null || typeof source !== 'object' || Array.isArray(source)) {
         throw this.error('a merge key must name a mapping');
       }
-      for (const key of Object.keys(source)) {
+      // Every key copied is charged, so merging one large mapping many times, or a chain of merges
+      // each copying the last, can't make far more than the file holds.
+      const keys: readonly string[] = Object.keys(source);
+      this.charge(keys.length);
+      for (const key of keys) {
         if (!Object.hasOwn(map, key)) {
           map[key] = (source as YamlMap)[key];
         }
@@ -613,7 +694,11 @@ class YamlReader {
     if (!this.anchors.has(name)) {
       throw this.error(`an alias to an unknown anchor, ${name}`);
     }
-    return this.anchors.get(name);
+    const target: unknown = this.anchors.get(name);
+    // Shared rather than copied, but charged its whole size: that is what it stands for once the
+    // document is walked.
+    this.charge(this.sizeOf(target));
+    return target;
   }
 
   /**
@@ -784,87 +869,118 @@ class YamlReader {
   }
 
   /**
-   * Reads a single-quoted scalar.
+   * Takes the source text from an offset to the read position, less the spaces and tabs it ends
+   * with, which a quoted scalar's line break folds away. It looks back from the end of the run
+   * only, so a long line costs its own length once rather than again at every break.
+   * @param start Where the run began.
+   * @returns Returns the run, trimmed at its end.
+   */
+  private runBeforeBreak(start: number): string {
+    let end: number = this.pos;
+    while (end > start && (this.text[end - 1] === ' ' || this.text[end - 1] === '\t')) {
+      end -= 1;
+    }
+    return this.text.slice(start, end);
+  }
+
+  /**
+   * Reads a single-quoted scalar. The text is gathered as runs of the source between the places
+   * something is changed — a doubled quote, a line break — so reading it is linear in its length.
    * @returns Returns its text.
    */
   private singleQuoted(): string {
     this.pos += 1;
-    let text: string = '';
+    const parts: string[] = [];
+    let start: number = this.pos;
     for (;;) {
       const char: string | undefined = this.peek();
       if (char === undefined) {
-        throw this.error('a quoted value isn’t closed');
+        throw this.error('a quoted value isn\u2019t closed');
       }
       if (char === "'") {
+        parts.push(this.text.slice(start, this.pos));
         if (this.peek(1) === "'") {
-          text += "'";
+          parts.push("'");
           this.pos += 2;
+          start = this.pos;
           continue;
         }
         this.pos += 1;
-        return text;
+        return parts.join('');
       }
       if (char === '\n') {
-        text = text.replace(/[ \t]+$/, '') + this.foldQuotedBreak();
+        parts.push(this.runBeforeBreak(start), this.foldQuotedBreak());
+        start = this.pos;
         continue;
       }
-      text += char;
       this.pos += 1;
     }
   }
 
   /**
-   * Reads a double-quoted scalar, undoing its escapes.
+   * Reads a double-quoted scalar, undoing its escapes. Gathered in runs, as
+   * {@link singleQuoted} is, so it is linear in its length.
    * @returns Returns its text.
    */
   private doubleQuoted(): string {
     this.pos += 1;
-    let text: string = '';
+    const parts: string[] = [];
+    let start: number = this.pos;
     for (;;) {
       const char: string | undefined = this.peek();
       if (char === undefined) {
-        throw this.error('a quoted value isn’t closed');
+        throw this.error('a quoted value isn\u2019t closed');
       }
       if (char === '"') {
+        parts.push(this.text.slice(start, this.pos));
         this.pos += 1;
-        return text;
+        return parts.join('');
       }
       if (char === '\n') {
-        text = text.replace(/[ \t]+$/, '') + this.foldQuotedBreak();
+        parts.push(this.runBeforeBreak(start), this.foldQuotedBreak());
+        start = this.pos;
         continue;
       }
       if (char !== '\\') {
-        text += char;
         this.pos += 1;
         continue;
       }
-      const escape: string | undefined = this.peek(1);
-      this.pos += 2;
-      if (escape === '\n') {
-        // An escaped line break joins the lines, and the next line's indentation goes.
-        this.skipSpaces();
-        continue;
-      }
-      if (escape === 'x' || escape === 'u' || escape === 'U') {
-        const length: number = escape === 'x' ? 2 : escape === 'u' ? 4 : 8;
-        const hex: string = this.text.slice(this.pos, this.pos + length);
-        if (!new RegExp(`^[0-9a-fA-F]{${length}}$`).test(hex)) {
-          throw this.error('a bad escape');
-        }
-        const code: number = Number.parseInt(hex, 16);
-        if (code > 0x10ffff) {
-          throw this.error('a bad escape');
-        }
-        text += String.fromCodePoint(code);
-        this.pos += length;
-        continue;
-      }
-      const replaced: string | undefined = escape === undefined ? undefined : ESCAPES[escape];
-      if (replaced === undefined) {
+      parts.push(this.text.slice(start, this.pos));
+      parts.push(this.escape());
+      start = this.pos;
+    }
+  }
+
+  /**
+   * Reads one escape of a double-quoted scalar, from its backslash.
+   * @returns Returns what it stands for; nothing for an escaped line break, which joins the lines.
+   */
+  private escape(): string {
+    const escape: string | undefined = this.peek(1);
+    this.pos += 2;
+    if (escape === '\n') {
+      // An escaped line break joins the lines, and the next line's indentation goes.
+      this.skipSpaces();
+      return '';
+    }
+    if (escape === 'x' || escape === 'u' || escape === 'U') {
+      const length: number = escape === 'x' ? 2 : escape === 'u' ? 4 : 8;
+      const hex: string = this.text.slice(this.pos, this.pos + length);
+      if (!new RegExp(`^[0-9a-fA-F]{${length}}$`).test(hex)) {
         throw this.error('a bad escape');
       }
-      text += replaced;
+      const code: number = Number.parseInt(hex, 16);
+      if (code > 0x10ffff) {
+        throw this.error('a bad escape');
+      }
+      this.pos += length;
+      return String.fromCodePoint(code);
     }
+    const replaced: string | undefined = escape === undefined ? undefined : ESCAPES[escape];
+    if (replaced === undefined) {
+      throw this.error('a bad escape');
+    }
+    return replaced;
   }
 
   /**
@@ -921,10 +1037,11 @@ class YamlReader {
         } else {
           const pair: YamlMap = Object.create(null) as YamlMap;
           pair[keyText(first)] = value;
+          this.recordSize(pair, [value]);
           items.push(pair);
         }
       } else {
-        map[keyText(first)] = value ?? null;
+        this.setKey(map, keyText(first), value ?? null);
       }
       if (this.peek() === ',') {
         this.pos += 1;
@@ -937,6 +1054,7 @@ class YamlReader {
         throw this.error('expected a comma in a flow collection');
       }
     }
+    this.recordSize(open === '[' ? items : map, open === '[' ? items : Object.values(map));
     this.depth -= 1;
     return open === '[' ? items : map;
   }
@@ -976,25 +1094,74 @@ class YamlReader {
       }
       this.pos += 1;
     }
+    // Folded line by line, each trimmed: a pattern over the whole run would go back over a long
+    // run of spaces at every one of them.
     const raw: string = this.text
       .slice(start, this.pos)
-      .trim()
-      .replace(/\s*\n\s*/g, ' ');
+      .split('\n')
+      .map((line: string): string => line.trim())
+      .filter((line: string): boolean => line !== '')
+      .join(' ');
     return this.apply(properties, properties.tag === '!!str' ? raw : resolvePlain(raw), raw);
   }
+}
+
+/**
+ * A YAML document as read: its value, and the keys a mapping in it wrote more than once.
+ */
+export interface YamlDocument {
+  /**
+   * Gets the document's value: mappings without a prototype, lists, and core-schema scalars.
+   */
+  readonly value: unknown;
+
+  /**
+   * Gets the keys written more than once in one mapping, where the later one was kept.
+   */
+  readonly duplicateKeys: readonly string[];
+}
+
+/**
+ * Determines whether a text indents a line with a tab, which YAML does not allow. Line by line,
+ * so a long line is looked at once.
+ * @param text The text, its line ends `\n`.
+ * @returns Returns true when a line that holds something starts with a tab.
+ */
+function indentsWithTabs(text: string): boolean {
+  for (const line of text.split('\n')) {
+    if (line.startsWith('\t')) {
+      const content: string = line.trimStart();
+      if (content !== '' && !content.startsWith('#')) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Reads the first document of a YAML text, with the keys it wrote twice.
+ * @param text The text.
+ * @returns Returns the document.
+ * @throws {@link ImportError} With `invalid` when the text is not YAML this reader reads, or
+ * `too-complex` when it nests too deeply, uses too many aliases or would make too many values.
+ */
+export function readYamlDocument(text: string): YamlDocument {
+  const normalised: string = text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
+  if (indentsWithTabs(normalised)) {
+    throw new ImportError('invalid', 'tabs are used for indentation');
+  }
+  const reader: YamlReader = new YamlReader(normalised);
+  const value: unknown = reader.document();
+  return { value, duplicateKeys: reader.duplicateKeys };
 }
 
 /**
  * Reads the first document of a YAML text.
  * @param text The text.
  * @returns Returns its value: mappings without a prototype, lists, and core-schema scalars.
- * @throws {@link ImportError} With `invalid` when the text is not YAML this reader reads, or
- * `too-complex` when it nests too deeply or uses too many aliases.
+ * @throws {@link ImportError} As {@link readYamlDocument} does.
  */
 export function readYaml(text: string): unknown {
-  const normalised: string = text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
-  if (/^\t+\S/m.test(normalised.replace(/^(?:[ \t]*#.*|\s*)$/gm, ''))) {
-    throw new ImportError('invalid', 'tabs are used for indentation');
-  }
-  return new YamlReader(normalised).document();
+  return readYamlDocument(text).value;
 }

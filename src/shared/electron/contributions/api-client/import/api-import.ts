@@ -1,6 +1,10 @@
 import { open, FileHandle } from 'node:fs/promises';
 import { basename } from 'node:path';
-import type { ApiImportOutcome, ApiImportResult } from '@shared/api/api-import-types';
+import type {
+  ApiImportNote,
+  ApiImportOutcome,
+  ApiImportResult,
+} from '@shared/api/api-import-types';
 import { importHar, isHar } from './har';
 import { importInsomnia, isInsomnia5, isInsomniaExport } from './insomnia';
 import { importOpenApi, isOpenApi, isSwagger } from './openapi';
@@ -17,7 +21,7 @@ import {
   isPostmanEnvironment,
 } from './postman';
 import { ImportError, sanitize, Untrusted } from './untrusted';
-import { readYaml } from './yaml-reader';
+import { readYamlDocument, YamlDocument } from './yaml-reader';
 
 /**
  * Reads files from other API tools into the API Explorer: the main process's whole part in an
@@ -38,23 +42,49 @@ export const MAX_IMPORT_MIB: number = 20;
 export const MAX_IMPORT_BYTES: number = MAX_IMPORT_MIB * 1024 * 1024;
 
 /**
+ * A file's text, parsed.
+ */
+export interface ParsedImport {
+  /**
+   * Gets the parsed value, copied into plain data.
+   */
+  readonly root: Untrusted;
+
+  /**
+   * Gets the keys a YAML file wrote twice in one mapping, where the later was kept. JSON's parser
+   * keeps the later too, without saying, so a JSON file reports none.
+   */
+  readonly duplicateKeys: readonly string[];
+}
+
+/**
+ * Parses YAML into plain data.
+ * @param text The text.
+ * @returns Returns the parsed file.
+ */
+function parseYaml(text: string): ParsedImport {
+  const document: YamlDocument = readYamlDocument(text);
+  return { root: sanitize(document.value), duplicateKeys: document.duplicateKeys };
+}
+
+/**
  * Parses a file's text as JSON or, failing that, as YAML.
  * @param text The text.
- * @returns Returns the parsed value, copied into plain data.
+ * @returns Returns the parsed file.
  * @throws {@link ImportError} With `invalid` when it is neither, or `too-complex`.
  */
-export function parseImport(text: string): Untrusted {
+export function parseImport(text: string): ParsedImport {
   const trimmed: string = text.replace(/^\uFEFF/, '').trimStart();
   if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
     try {
-      return sanitize(JSON.parse(trimmed) as unknown);
+      return { root: sanitize(JSON.parse(trimmed) as unknown), duplicateKeys: [] };
     } catch (error: unknown) {
       if (error instanceof ImportError) {
         throw error;
       }
       // Flow-style YAML starts with a brace too, and a comment is not JSON.
       try {
-        return sanitize(readYaml(trimmed));
+        return parseYaml(trimmed);
       } catch (yamlError: unknown) {
         if (yamlError instanceof ImportError && yamlError.code === 'too-complex') {
           throw yamlError;
@@ -63,7 +93,7 @@ export function parseImport(text: string): Untrusted {
       }
     }
   }
-  return sanitize(readYaml(trimmed));
+  return parseYaml(trimmed);
 }
 
 /**
@@ -110,7 +140,16 @@ export function convertImport(root: Untrusted, fileName: string): ApiImportResul
  */
 export function importText(text: string, fileName: string): ApiImportOutcome {
   try {
-    return { kind: 'imported', result: convertImport(parseImport(text), fileName) };
+    const parsed: ParsedImport = parseImport(text);
+    const result: ApiImportResult = convertImport(parsed.root, fileName);
+    const duplicates: readonly ApiImportNote[] = parsed.duplicateKeys.map(
+      (key: string): ApiImportNote => ({ code: 'duplicate-key', where: '', detail: key }),
+    );
+    return {
+      kind: 'imported',
+      result:
+        duplicates.length === 0 ? result : { ...result, notes: [...duplicates, ...result.notes] },
+    };
   } catch (error: unknown) {
     return failure(error);
   }

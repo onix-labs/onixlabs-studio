@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ImportError, sanitize } from './untrusted';
-import { MAX_ALIASES, readYaml } from './yaml-reader';
+import { MAX_ALIASES, readYaml, readYamlDocument, YamlDocument } from './yaml-reader';
 
 /**
  * Reads YAML and copies it into plain data, as an import does, so it can be compared with `toEqual`.
@@ -221,6 +221,87 @@ describe('readYaml', () => {
 
     expect(error.code).toBe('invalid');
     expect(error.detail).toContain(message);
+  });
+
+  it('aMergeKeyBomb_isRefusedWhileReading', () => {
+    const keys: string = Array.from(
+      { length: 100_000 },
+      (_unused: unknown, index: number): string => `  k${index}: 1`,
+    ).join('\n');
+    const text: string = `base: &a\n${keys}\nlist:\n${'  - <<: *a\n'.repeat(1000)}`;
+    expect(text.length).toBeGreaterThan(1_000_000);
+    const started: number = performance.now();
+
+    expect(refusal(text).code).toBe('too-complex');
+
+    expect(performance.now() - started).toBeLessThan(2000);
+  });
+
+  it('aChainOfMerges_isRefused_ratherThanCopiedQuadratically', () => {
+    const lines: string[] = ['a0: &a0 {k0: 1}'];
+    for (let link: number = 1; link < 3000; link += 1) {
+      lines.push(`a${link}: &a${link} {<<: *a${link - 1}, k${link}: 1}`);
+    }
+    const started: number = performance.now();
+
+    expect(refusal(lines.join('\n')).code).toBe('too-complex');
+
+    expect(performance.now() - started).toBeLessThan(2000);
+  });
+
+  it('anAliasToALargeNode_isChargedItsSize', () => {
+    const big: string = `[${new Array(10_000).fill('1').join(',')}]`;
+    const text: string = `a: &a ${big}\nb: [${new Array(300).fill('*a').join(', ')}]`;
+
+    expect(refusal(text).code).toBe('too-complex');
+  });
+
+  it('propertiesOnLinesOfTheirOwn_countTowardsTheDepth', () => {
+    expect(refusal(`${'&a\n'.repeat(10_000)}x`).code).toBe('too-complex');
+  });
+
+  it.each<[string, () => string, unknown]>([
+    [
+      'a double-quoted value of many short lines',
+      (): string => `a: "${'x\n '.repeat(350_000)}"`,
+      'x '.repeat(349_999) + 'x ',
+    ],
+    [
+      'a single-quoted value with a long run of spaces',
+      (): string => `a: '${' '.repeat(1_000_000)}x\n '`,
+      `${' '.repeat(1_000_000)}x `,
+    ],
+    [
+      'a double-quoted value with long runs of spaces before its breaks',
+      (): string => `a: "${`x${' '.repeat(100_000)}\n`.repeat(10)}"`,
+      `${'x '.repeat(10)}`,
+    ],
+    [
+      'a flow scalar with a long run of spaces',
+      (): string => `a: [a${' '.repeat(1_000_000)}b]`,
+      [`a${' '.repeat(1_000_000)}b`],
+    ],
+    [
+      'a long plain line',
+      (): string => `a: ${'word '.repeat(250_000)}`,
+      'word '.repeat(250_000).trim(),
+    ],
+  ])('readsLargeInputInLinearTime_%s', (_name: string, make: () => string, expected: unknown) => {
+    const text: string = make();
+    expect(text.length).toBeGreaterThan(1_000_000);
+    const started: number = performance.now();
+
+    const value: unknown = (read(text) as { a: unknown }).a;
+
+    expect(performance.now() - started).toBeLessThan(2000);
+    expect(value).toEqual(expected);
+  });
+
+  it('keysWrittenTwice_areReported_andTheLaterIsKept', () => {
+    const document: YamlDocument = readYamlDocument('a: 1\nb: {c: 1, c: 2}\na: 3\n');
+
+    expect(document.duplicateKeys).toEqual(['c', 'a']);
+    expect(sanitize(document.value)).toEqual({ a: 3, b: { c: 2 } });
   });
 
   it('anError_namesItsLine', () => {

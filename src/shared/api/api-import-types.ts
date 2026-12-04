@@ -38,6 +38,11 @@ export type ApiImportFormat =
  *   that points at nothing.
  * - `separate-files`: requests kept in files of their own beside this one, which were not read.
  * - `limit`: more of something (named in the detail) than one import takes; the rest was left out.
+ * - `body-too-large`: a body over the size one request holds (in MB in the detail); left out.
+ * - `request-too-large`: a request holding more text than one request may (in MB); left out.
+ * - `import-too-large`: the import reached the most text it holds in all (in MB); the rest was
+ *   left out.
+ * - `duplicate-key`: a key (in the detail) written twice in one mapping; the later one was used.
  */
 export type ApiImportNoteCode =
   | 'script'
@@ -55,7 +60,11 @@ export type ApiImportNoteCode =
   | 'examples'
   | 'reference'
   | 'separate-files'
-  | 'limit';
+  | 'limit'
+  | 'body-too-large'
+  | 'request-too-large'
+  | 'import-too-large'
+  | 'duplicate-key';
 
 /**
  * One thing the report says did not come across, or came across differently.

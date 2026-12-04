@@ -40,6 +40,26 @@ export const MAX_ENVIRONMENTS: number = 100;
 export const MAX_VARIABLES: number = 5_000;
 
 /**
+ * The characters in a mebibyte of text, near enough: the limits below are told to the user in MB.
+ */
+export const CHARS_PER_MIB: number = 1024 * 1024;
+
+/**
+ * The longest body one imported request holds; a longer one is left out.
+ */
+export const MAX_BODY_CHARS: number = CHARS_PER_MIB;
+
+/**
+ * The most text one imported request holds in all; a request with more is left out.
+ */
+export const MAX_REQUEST_CHARS: number = 2 * CHARS_PER_MIB;
+
+/**
+ * The most text one import's requests hold in all; requests past it are left out.
+ */
+export const MAX_IMPORT_CHARS: number = 64 * CHARS_PER_MIB;
+
+/**
  * The most notes one report keeps; the rest are counted.
  */
 export const MAX_NOTES: number = 1_000;
@@ -255,6 +275,12 @@ export class ImportBuilder {
   private moreNotes: number = 0;
 
   /**
+   * Holds how many more characters of text the import's requests may hold in all. A file can name
+   * one large example from many operations, and each copy crosses to the renderer.
+   */
+  private textLeft: number = MAX_IMPORT_CHARS;
+
+  /**
    * Holds which limits have been reported, so each is reported once.
    */
   private readonly limitsReported: Set<string> = new Set<string>();
@@ -332,13 +358,22 @@ export class ImportBuilder {
   /**
    * Makes a request inside a collection or folder, noting any dynamic values it carries.
    * @param parentId The identifier of the collection or folder.
-   * @param draft The request.
+   * @param given The request.
    * @param where Where it was in the file.
    */
-  public addRequest(parentId: string, draft: RequestDraft, where: readonly string[]): void {
+  public addRequest(parentId: string, given: RequestDraft, where: readonly string[]): void {
     if (this.requests.length >= MAX_REQUESTS) {
       this.limit('requests');
       return;
+    }
+    if (this.textLeft <= 0) {
+      return;
+    }
+    // A body over the limit is left out on its own, so the rest of the request still comes across.
+    let draft: RequestDraft = given;
+    if (draft.body.text.length > MAX_BODY_CHARS) {
+      draft = { ...draft, body: { ...draft.body, text: '' } };
+      this.note('body-too-large', where, String(MAX_BODY_CHARS / CHARS_PER_MIB));
     }
     const texts: readonly string[] = [
       draft.url,
@@ -348,6 +383,21 @@ export class ImportBuilder {
       ...draft.body.fields.flatMap((row: HttpField): string[] => [row.name, row.value]),
       ...authTexts(draft.auth),
     ];
+    const size: number = texts.reduce(
+      (sum: number, text: string): number => sum + text.length,
+      draft.name.length + draft.description.length,
+    );
+    if (size > MAX_REQUEST_CHARS) {
+      this.note('request-too-large', where, String(MAX_REQUEST_CHARS / CHARS_PER_MIB));
+      return;
+    }
+    if (size > this.textLeft) {
+      // Spent: what the import has made so far is kept, and the rest is left out, once said.
+      this.textLeft = 0;
+      this.note('import-too-large', [], String(MAX_IMPORT_CHARS / CHARS_PER_MIB));
+      return;
+    }
+    this.textLeft -= size;
     for (const value of new Set(texts.flatMap(dynamicValues))) {
       this.note('template', where, value);
     }

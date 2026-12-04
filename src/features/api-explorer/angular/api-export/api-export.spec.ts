@@ -392,3 +392,60 @@ describe('toYaml', () => {
     );
   });
 });
+
+describe('toOpenApi credentials', () => {
+  it('credentialValues_areNotWritten_butTheirNamesAndVariablesAre', () => {
+    const exported: OpenApiExport = toOpenApi({
+      collection: COLLECTION,
+      folders: [COLLECTION],
+      requests: [
+        request({
+          id: 'x',
+          parentId: 'c',
+          name: 'Recorded',
+          url: '{{host}}/cart?api_key=live-key&page=2&author=Austen',
+          params: [row('access_token', '{{token}}')],
+          headers: [
+            row('Cookie', 'session=abc'),
+            row('Proxy-Authorization', 'Basic cHJveHk='),
+            row('X-Api-Key', 'k-123'),
+            row('X-Custom-Key', 'custom-secret'),
+            row('X-Tenant', 'acme'),
+          ],
+          auth: { kind: 'api-key', key: 'X-Custom-Key', value: 'custom-secret', in: 'header' },
+        }),
+      ],
+      environment: { id: 'e', name: 'Live', variables: [row('host', 'not-an-address-secret')] },
+    });
+    const text: string = JSON.stringify(exported.document);
+    const parameters: readonly Record<string, unknown>[] = (
+      exported.document['paths'] as Record<string, Record<string, Record<string, unknown>>>
+    )['/cart']['get']['parameters'] as Record<string, unknown>[];
+
+    for (const secret of ['live-key', 'session=abc', 'cHJveHk=', 'k-123', 'custom-secret']) {
+      expect(text).not.toContain(secret);
+    }
+    expect(text).not.toContain('not-an-address-secret');
+    expect(
+      parameters.map((parameter: Record<string, unknown>): string =>
+        'example' in parameter
+          ? `${String(parameter['name'])}=${String(parameter['example'])}`
+          : String(parameter['name']),
+      ),
+    ).toEqual([
+      'api_key',
+      'page=2',
+      'author=Austen',
+      'access_token={{token}}',
+      'Cookie',
+      'Proxy-Authorization',
+      'X-Api-Key',
+      'X-Custom-Key',
+      'X-Tenant=acme',
+    ]);
+    expect((exported.document['servers'] as unknown[])[0]).toEqual({
+      url: '{host}',
+      variables: { host: { default: '' } },
+    });
+  });
+});

@@ -866,6 +866,88 @@ describe('importText', () => {
       expect(result.name).toBe('C');
     });
 
+    /**
+     * Builds an OpenAPI description whose operations all name one example.
+     * @param example The example's value.
+     * @param operations How many operations name it.
+     * @returns Returns the description as JSON.
+     */
+    function sharedExample(example: unknown, operations: number): string {
+      const paths: Record<string, unknown> = {};
+      for (let index: number = 0; index < operations; index += 1) {
+        paths[`/p${index}`] = {
+          post: {
+            requestBody: {
+              content: {
+                'application/json': { examples: { big: { $ref: '#/components/examples/big' } } },
+              },
+            },
+          },
+        };
+      }
+      return JSON.stringify({
+        openapi: '3.0.0',
+        info: { title: 'Big' },
+        components: { examples: { big: { value: example } } },
+        paths,
+      });
+    }
+
+    it('aLargeExampleNamedByManyOperations_isLeftOutOfEachBody_andSaid', () => {
+      const result: ApiImportResult = imported(
+        importText(sharedExample(new Array(300_000).fill(1), 200), 'big.json'),
+      );
+
+      expect(result.requests).toHaveLength(200);
+      expect(result.requests.every((one: ApiRequest): boolean => one.body.text === '')).toBe(true);
+      expect(notes(result)).toContain('body-too-large @ Big / POST /p0: 1');
+      expect(JSON.stringify(result).length).toBeLessThan(10 * 1024 * 1024);
+    });
+
+    it('theImportsTextInAll_isBounded_andTheCutSaid', () => {
+      const result: ApiImportResult = imported(
+        importText(sharedExample('x'.repeat(900_000), 100), 'wide.json'),
+      );
+
+      expect(result.requests.length).toBeLessThan(100);
+      expect(result.requests.length).toBeGreaterThan(60);
+      expect(notes(result)).toContain('import-too-large @ : 64');
+      expect(JSON.stringify(result).length).toBeLessThan(70 * 1024 * 1024);
+    });
+
+    it('aRequestHoldingTooMuchText_isLeftOut_andSaid', () => {
+      const result: ApiImportResult = imported(
+        importText(
+          JSON.stringify({
+            info: { name: 'Wide' },
+            item: [
+              {
+                name: 'Headers',
+                request: {
+                  url: 'u',
+                  header: new Array(3).fill({ key: 'X-Big', value: 'h'.repeat(900_000) }),
+                },
+              },
+              { name: 'Small', request: { url: 'u' } },
+            ],
+          }),
+          'wide.json',
+        ),
+      );
+
+      expect(tree(result)).toEqual(['Wide', '  GET u (none)']);
+      expect(notes(result)).toEqual(['request-too-large @ Wide / Headers: 2']);
+    });
+
+    it('yamlKeysWrittenTwice_areInTheReport', () => {
+      const result: ApiImportResult = imported(
+        importText('openapi: 3.0.0\ninfo:\n  title: A\n  title: B\npaths: {}\n', 'd.yaml'),
+      );
+
+      expect(result.name).toBe('B');
+      expect(notes(result)).toEqual(['duplicate-key @ : title']);
+    });
+
     it('tooManyRequests_areCut_andTheCutReported', () => {
       const entries: unknown[] = new Array(MAX_REQUESTS + 5).fill({
         request: { method: 'GET', url: 'https://a.example.com/' },

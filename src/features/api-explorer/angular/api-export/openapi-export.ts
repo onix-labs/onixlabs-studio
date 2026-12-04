@@ -30,6 +30,60 @@ const NOT_PARAMETERS: ReadonlySet<string> = new Set<string>([
 ]);
 
 /**
+ * The header names whose values are credentials, in lower case.
+ */
+const CREDENTIAL_HEADERS: ReadonlySet<string> = new Set<string>([
+  'authorization',
+  'proxy-authorization',
+  'cookie',
+  'x-api-key',
+  'api-key',
+  'x-auth-token',
+]);
+
+/**
+ * Parameter names that look like they carry a credential: `api_key`, `access_token`, `password`.
+ */
+const CREDENTIAL_NAME: RegExp =
+  /api[_-]?key|token|secret|passw|session|signature|^sig$|^auth(?:orization)?$|^auth[_-]|credential|cookie/i;
+
+/**
+ * A value made only of `{{variable}}` references, which says nothing secret itself.
+ */
+const ONLY_VARIABLES: RegExp = /^(?:\s*\{\{\s*[\w.-]+\s*\}\}\s*)+$/;
+
+/**
+ * Determines whether a parameter's name marks its value as a credential: a header that carries
+ * one, a name that looks like one, or the name the request's API key is sent under.
+ * @param name The parameter's name.
+ * @param auth The request's auth.
+ * @returns Returns true when its value is not to be written.
+ */
+function isCredential(name: string, auth: HttpAuth): boolean {
+  const lower: string = name.trim().toLowerCase();
+  return (
+    CREDENTIAL_HEADERS.has(lower) ||
+    CREDENTIAL_NAME.test(lower) ||
+    (auth.kind === 'api-key' && auth.key.trim().toLowerCase() === lower)
+  );
+}
+
+/**
+ * Writes a parameter's example: its value, unless the value is a credential written out — a
+ * recorded session cookie, say — which an exported description is no place for. A credential
+ * written as a `{{variable}}` is kept, since it names the variable and holds nothing.
+ * @param row The parameter's row.
+ * @param auth The request's auth.
+ * @returns Returns the `example` to spread into the parameter, or nothing.
+ */
+function exampleOf(row: HttpField, auth: HttpAuth): Readonly<Record<string, Json>> {
+  if (isCredential(row.name, auth) && !ONLY_VARIABLES.test(row.value)) {
+    return {};
+  }
+  return { example: row.value };
+}
+
+/**
  * A JSON value as the description is built from.
  */
 type Json = null | boolean | number | string | readonly Json[] | { readonly [key: string]: Json };
@@ -124,8 +178,10 @@ function addressOf(tree: CollectionTree, url: string): Address {
     if (value !== undefined && /^[a-z][a-z0-9+.-]*:\/\//i.test(value)) {
       server = value.replace(/\/+$/, '');
     } else {
+      // The environment's value is written only when it is an address, as above; anything else in
+      // it may be a secret, so the variable's default is left empty.
       server = `{${leading[1]}}`;
-      variables = { [leading[1]]: value ?? '' };
+      variables = { [leading[1]]: '' };
     }
   } else if (absolute !== null) {
     server = absolute[1];
@@ -278,7 +334,7 @@ function operationOf(
       in: 'query',
       required: row.enabled,
       schema: { type: 'string' },
-      example: row.value,
+      ...exampleOf(row, request.auth),
     })),
     ...named(request.headers)
       .filter((row: HttpField): boolean => !NOT_PARAMETERS.has(row.name.trim().toLowerCase()))
@@ -287,7 +343,7 @@ function operationOf(
         in: 'header',
         required: row.enabled,
         schema: { type: 'string' },
-        example: row.value,
+        ...exampleOf(row, request.auth),
       })),
   ];
   const contentType: string | undefined = named(request.headers).find(

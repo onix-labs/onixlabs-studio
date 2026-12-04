@@ -71,6 +71,14 @@ export function noteText(note: ApiImportNote): string {
       return $localize`:Import report line; the placeholder is a reference to another file or address:${detail}:reference: couldn’t be followed. Only references inside the file are read.`;
     case 'separate-files':
       return $localize`:Import report line:Requests kept in separate files weren’t read. Import a single-file export instead.`;
+    case 'body-too-large':
+      return $localize`:Import report line; the placeholder is a size in megabytes:Its body is over ${detail}:size: MB, so it was left out.`;
+    case 'request-too-large':
+      return $localize`:Import report line; the placeholder is a size in megabytes:It holds over ${detail}:size: MB of text, so it was left out.`;
+    case 'import-too-large':
+      return $localize`:Import report line; the placeholder is a size in megabytes:The import reached its limit of ${detail}:size: MB of text, so the rest was left out.`;
+    case 'duplicate-key':
+      return $localize`:Import report line; the placeholder is a key in the imported file:The key ${detail}:key: is written more than once. The last one was used.`;
     case 'limit':
       return $localize`:Import report line; the placeholder is what there was too much of, such as requests:There were too many ${detail}:things:, so the rest were left out.`;
   }
