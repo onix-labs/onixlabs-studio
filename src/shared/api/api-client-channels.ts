@@ -72,6 +72,24 @@ export enum ApiClientChannel {
    * and read and converted there, so the renderer names no path and never sees the file.
    */
   Import = 'api-client:import',
+
+  /**
+   * Gets a new OAuth 2.0 token for a resolved request whose signing is OAuth 2.0, whatever is kept
+   * (invoke): the Get New Token button. Resolves an `ApiOAuth2Outcome` — the token's status, never
+   * the token — or why there is none. Cancelled by the request's id through {@link Cancel}.
+   */
+  OAuth2Token = 'api-client:oauth2-token',
+
+  /**
+   * Reports what is kept for an OAuth 2.0 auth, its references substituted (invoke). Resolves an
+   * `ApiOAuth2Status`, never the token.
+   */
+  OAuth2Status = 'api-client:oauth2-status',
+
+  /**
+   * Forgets the token kept for an OAuth 2.0 auth (invoke).
+   */
+  OAuth2Forget = 'api-client:oauth2-forget',
 }
 
 /**

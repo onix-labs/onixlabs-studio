@@ -5,6 +5,14 @@
  * Angular or on Electron, so both halves compile against the same shapes.
  */
 
+import type {
+  HttpAwsSigV4Auth,
+  HttpDigestAuth,
+  HttpOAuth1Auth,
+  HttpOAuth2Auth,
+  ResolvedSigning,
+} from './api-auth-types';
+
 /**
  * The HTTP methods the API Explorer can send. Deliberately the common set rather than every method
  * IANA lists — an arbitrary method is a request-settings concern, not a first-class picker entry.
@@ -251,11 +259,15 @@ export interface HttpBody {
 
 /**
  * How a request authenticates. Modelled as a discriminated union so the editor renders only the
- * inputs a scheme actually needs, and so a scheme added later (OAuth 2, AWS SigV4) is a new member
- * rather than a widening of an options bag.
+ * inputs a scheme actually needs, and so a scheme added later is a new member rather than a widening
+ * of an options bag.
  *
  * `inherit` takes the auth of the nearest folder or collection above that has one of its own, so a
  * token is set once on the collection rather than on every request. With none above, it is `none`.
+ *
+ * Bearer, basic and API key are written into the request's headers or query once. OAuth 2.0, Digest,
+ * AWS Signature Version 4 and OAuth 1.0a (#1668) are carried to the main process as a
+ * {@link ResolvedHttpRequest.signing}, which gets the token or signs the request there.
  */
 export type HttpAuth =
   | { readonly kind: 'none' }
@@ -267,7 +279,11 @@ export type HttpAuth =
       readonly key: string;
       readonly value: string;
       readonly in: 'header' | 'query';
-    };
+    }
+  | HttpOAuth2Auth
+  | HttpDigestAuth
+  | HttpAwsSigV4Auth
+  | HttpOAuth1Auth;
 
 /**
  * A saved request as the user edits it — the unit the API Explorer stores, the well opens as a tab,
@@ -600,6 +616,13 @@ export interface ResolvedHttpRequest {
    * `.env` values or global variables, which were allowed for its host alone.
    */
   readonly sameOriginRedirects?: boolean;
+
+  /**
+   * Gets the auth the main process applies as the request goes — an OAuth 2.0 token it keeps, or a
+   * Digest, AWS Signature Version 4 or OAuth 1.0a signature over exactly what is sent — or undefined
+   * when the headers already carry it.
+   */
+  readonly signing?: ResolvedSigning;
 }
 
 /**

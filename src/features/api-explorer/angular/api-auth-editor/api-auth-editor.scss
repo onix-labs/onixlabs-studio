@@ -10,6 +10,13 @@
   }
 }
 
+.auth-editor__check {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.8125rem;
+}
+
 .auth-editor__note {
   margin: 0;
   font-size: 0.75rem;

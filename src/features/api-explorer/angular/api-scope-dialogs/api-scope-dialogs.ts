@@ -38,7 +38,7 @@ import {
   pathLabel,
 } from '../api-workspace/api-request-scopes';
 
-import { ApiWorkspace } from '../api-workspace/api-workspace';
+import { type ApiTokenTarget, ApiWorkspace } from '../api-workspace/api-workspace';
 
 /**
  * The sections of a collection's or folder's dialog.
@@ -180,25 +180,39 @@ export class ApiScopeDialogs {
 
   /**
    * Gets what the folder would inherit, from the folders above it: the scheme's name and where it
-
-   * comes from, or nulls when nothing above sets one.
+   * comes from, or nulls when nothing above sets one, and whether it is OAuth 2.0, whose token row
+   * an inheriting folder then shows too.
    */
   protected readonly inherited: Signal<{
     readonly kind: string | null;
     readonly from: string | null;
-  }> = computed((): { readonly kind: string | null; readonly from: string | null } => {
-    const folder: ApiFolder | null = this.folder();
-    if (folder?.parentId == null) {
-      return { kind: null, from: null };
-    }
-    const found: ApiEffectiveAuth = inheritedAuth(this.workspace.folderPath(folder.parentId));
-    return found.from === null
-      ? { kind: null, from: null }
-      : {
-          kind: authKindText(found.auth),
-          from: pathLabel(this.workspace.folderPath(found.from.id)),
-        };
-  });
+    readonly token: boolean;
+  }> = computed(
+    (): { readonly kind: string | null; readonly from: string | null; readonly token: boolean } => {
+      const folder: ApiFolder | null = this.folder();
+      if (folder?.parentId == null) {
+        return { kind: null, from: null, token: false };
+      }
+      const found: ApiEffectiveAuth = inheritedAuth(this.workspace.folderPath(folder.parentId));
+      return found.from === null
+        ? { kind: null, from: null, token: false }
+        : {
+            kind: authKindText(found.auth),
+            from: pathLabel(this.workspace.folderPath(found.from.id)),
+            token: found.auth.kind === 'oauth2',
+          };
+    },
+  );
+
+  /**
+   * Gets the folder whose OAuth 2.0 token the auth tab's token row is for, or null with no folder.
+   */
+  protected readonly folderTokenTarget: Signal<ApiTokenTarget | null> = computed(
+    (): ApiTokenTarget | null => {
+      const folder: ApiFolder | null = this.folder();
+      return folder === null ? null : { folderId: folder.id };
+    },
+  );
 
   /**
    * Gets what offers variable names in the dialogs' value fields.
@@ -336,7 +350,7 @@ export class ApiScopeDialogs {
    * Changes fields of the folder's auth.
    * @param changes The fields.
    */
-  protected updateFolderAuth(changes: Record<string, string>): void {
+  protected updateFolderAuth(changes: Record<string, string | boolean>): void {
     const folder: ApiFolder | null = this.folder();
     if (folder !== null) {
       this.workspace.setFolderAuth(folder.id, { ...this.folderAuth(), ...changes });

@@ -1,0 +1,22 @@
+// What Studio keeps of a token, over the buttons that get or forget one.
+.oauth2-token {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+}
+
+.oauth2-token__status,
+.oauth2-token__problem {
+  margin: 0;
+  font-size: 0.75rem;
+  color: var(--form-muted-foreground-color);
+}
+
+.oauth2-token__problem {
+  color: var(--error-color);
+}
+
+.oauth2-token__actions {
+  display: flex;
+  gap: 0.5rem;
+}

@@ -10,6 +10,7 @@ import {
   HttpAuth,
   HttpField,
 } from '@shared/api/api-client-types';
+import { authFields } from '@shared/api/api-auth-types';
 import { CODE_LANGUAGES, codeLanguage, CodeLanguageInfo } from '../api-code/code-languages';
 import { toCodeRequest } from '../api-code/code-request';
 import { CurlImport, CurlImportError, importCurl, isCurlCommand } from '../api-curl/curl-import';
@@ -50,7 +51,6 @@ function placeholderFor(value: string, placeholder: string): string {
  * @returns Returns the copy.
  */
 function withoutCredentials(request: ApiRequest): ApiRequest {
-  const auth: HttpAuth = request.auth;
   return {
     ...request,
     headers: request.headers.map((header: HttpField): HttpField =>
@@ -58,15 +58,34 @@ function withoutCredentials(request: ApiRequest): ApiRequest {
         ? { ...header, value: placeholderFor(header.value, 'credential') }
         : header,
     ),
-    auth:
-      auth.kind === 'bearer'
-        ? { ...auth, token: placeholderFor(auth.token, 'token') }
-        : auth.kind === 'basic'
-          ? { ...auth, password: placeholderFor(auth.password, 'password') }
-          : auth.kind === 'api-key'
-            ? { ...auth, value: placeholderFor(auth.value, 'api_key') }
-            : auth,
+    auth: withoutSecrets(request.auth),
   };
+}
+
+/**
+ * Copies an auth with every field its scheme marks secret replaced by a placeholder, unless it is
+ * written as variables already.
+ * @param auth The auth.
+ * @returns Returns the copy.
+ */
+function withoutSecrets(auth: HttpAuth): HttpAuth {
+  const copy: Record<string, unknown> = { ...auth };
+  for (const field of authFields(auth.kind)) {
+    const value: unknown = copy[field.key];
+    if (field.secret && typeof value === 'string') {
+      copy[field.key] = placeholderFor(value, field.placeholder ?? snakeCase(field.key));
+    }
+  }
+  return copy as HttpAuth;
+}
+
+/**
+ * Writes a field's name in snake case, as a placeholder is named: `clientSecret` as `client_secret`.
+ * @param name The name.
+ * @returns Returns the name in snake case.
+ */
+function snakeCase(name: string): string {
+  return name.replace(/[A-Z]/g, (letter: string): string => `_${letter.toLowerCase()}`);
 }
 
 /**

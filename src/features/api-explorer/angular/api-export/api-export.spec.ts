@@ -340,6 +340,205 @@ describe('toPostman', () => {
       ],
     });
   });
+
+  it.each([
+    [
+      'OAuth 2.0',
+      {
+        kind: 'oauth2',
+        grant: 'authorization-code',
+        authUrl: 'https://auth.test/authorize',
+        tokenUrl: 'https://auth.test/token',
+        clientId: 'client',
+        clientSecret: 'written-secret',
+        scope: 'read',
+        username: '',
+        password: '',
+        pkce: true,
+        clientAuth: 'basic',
+      },
+      'oauth2',
+    ],
+    ['Digest', { kind: 'digest', username: 'ann', password: 'written-secret' }, 'digest'],
+    [
+      'AWS Signature',
+      {
+        kind: 'aws-sigv4',
+        accessKeyId: 'AKID',
+        secretAccessKey: 'written-secret',
+        sessionToken: '{{session}}',
+        region: 'eu-west-2',
+        service: 's3',
+        unsignedPayload: false,
+      },
+      'awsv4',
+    ],
+    [
+      'OAuth 1.0a',
+      {
+        kind: 'oauth1',
+        signatureMethod: 'HMAC-SHA1',
+        consumerKey: 'key',
+        consumerSecret: 'written-secret',
+        token: 'written-secret',
+        tokenSecret: '{{tokenSecret}}',
+        realm: '',
+      },
+      'oauth1',
+    ],
+  ])('signedAuth_%s_isWritten_leavingOutASecretWrittenIntoIt (#1668)', (_case, auth, type) => {
+    const written: Record<string, unknown> = toPostman(
+      {
+        collection: COLLECTION,
+        folders: [COLLECTION],
+        requests: [
+          request({ id: 'x', parentId: 'c', name: 'Signed', url: 'u', auth: auth as never }),
+        ],
+        environment: null,
+      },
+      'id',
+    ) as Record<string, unknown>;
+    const only: Record<string, unknown> = (written['item'] as Record<string, unknown>[])[0][
+      'request'
+    ] as Record<string, unknown>;
+
+    const text: string = JSON.stringify(only['auth']);
+    expect((only['auth'] as Record<string, unknown>)['type']).toBe(type);
+    expect(text).not.toContain('written-secret');
+  });
+
+  it('signedAuth_aSecretWrittenAsAVariable_isKept (#1668)', () => {
+    const written: Record<string, unknown> = toPostman(
+      {
+        collection: COLLECTION,
+        folders: [COLLECTION],
+        requests: [
+          request({
+            id: 'x',
+            parentId: 'c',
+            name: 'Signed',
+            url: 'u',
+            auth: { kind: 'digest', username: 'ann', password: '{{password}}' },
+          }),
+        ],
+        environment: null,
+      },
+      'id',
+    ) as Record<string, unknown>;
+    const only: Record<string, unknown> = (written['item'] as Record<string, unknown>[])[0][
+      'request'
+    ] as Record<string, unknown>;
+
+    expect(JSON.stringify(only['auth'])).toContain('{{password}}');
+  });
+
+  it('signedAuth_oauth2WithPkce_isPostmansPkceGrant (#1668)', () => {
+    const written: Record<string, unknown> = toPostman(
+      {
+        collection: COLLECTION,
+        folders: [COLLECTION],
+        requests: [
+          request({
+            id: 'x',
+            parentId: 'c',
+            name: 'Signed',
+            url: 'u',
+            auth: {
+              kind: 'oauth2',
+              grant: 'authorization-code',
+              authUrl: 'a',
+              tokenUrl: 't',
+              clientId: 'c',
+              clientSecret: '',
+              scope: '',
+              username: '',
+              password: '',
+              pkce: true,
+              clientAuth: 'body',
+            },
+          }),
+        ],
+        environment: null,
+      },
+      'id',
+    ) as Record<string, unknown>;
+    const only: Record<string, unknown> = (written['item'] as Record<string, unknown>[])[0][
+      'request'
+    ] as Record<string, unknown>;
+
+    expect(JSON.stringify(only['auth'])).toContain(
+      '{"key":"grant_type","value":"authorization_code_with_pkce","type":"string"}',
+    );
+  });
+});
+
+describe('toOpenApi, auth the main process applies (#1668)', () => {
+  it('oauth2_isAnOAuth2SchemeWithItsFlow_andNoClient', () => {
+    const exported: OpenApiExport = toOpenApi({
+      collection: COLLECTION,
+      folders: [COLLECTION],
+      requests: [
+        request({
+          id: 'x',
+          parentId: 'c',
+          name: 'List',
+          url: 'https://api.test/list',
+          auth: {
+            kind: 'oauth2',
+            grant: 'client-credentials',
+            authUrl: '',
+            tokenUrl: 'https://auth.test/token',
+            clientId: 'the-client',
+            clientSecret: 'the-secret',
+            scope: 'read write',
+            username: '',
+            password: '',
+            pkce: true,
+            clientAuth: 'basic',
+          },
+        }),
+      ],
+      environment: null,
+    });
+
+    expect(
+      (exported.document['components'] as Record<string, Record<string, unknown>>)[
+        'securitySchemes'
+      ],
+    ).toEqual({
+      oauth2: {
+        type: 'oauth2',
+        flows: {
+          clientCredentials: {
+            tokenUrl: 'https://auth.test/token',
+            scopes: { read: '', write: '' },
+          },
+        },
+      },
+    });
+    expect(JSON.stringify(exported.document)).not.toMatch(/the-client|the-secret/);
+  });
+
+  it('digest_isAnHttpDigestScheme', () => {
+    const exported: OpenApiExport = toOpenApi({
+      collection: COLLECTION,
+      folders: [COLLECTION],
+      requests: [
+        request({
+          id: 'x',
+          parentId: 'c',
+          name: 'List',
+          url: 'https://api.test/list',
+          auth: { kind: 'digest', username: 'u', password: 'p' },
+        }),
+      ],
+      environment: null,
+    });
+
+    expect(JSON.stringify(exported.document['components'])).toContain(
+      '"digestAuth":{"type":"http","scheme":"digest"}',
+    );
+  });
 });
 
 describe('toYaml', () => {

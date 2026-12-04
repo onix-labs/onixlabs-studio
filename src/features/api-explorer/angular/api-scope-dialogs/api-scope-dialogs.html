@@ -70,6 +70,8 @@
               [inheritLabel]="inheritLabel()"
               [inheritedFrom]="inherited().from"
               [inheritedKind]="inherited().kind"
+              [inheritsToken]="inherited().token"
+              [tokenTarget]="folderTokenTarget()"
               [completer]="completer"
               (kindChange)="setFolderAuthKind($event)"
               (fieldsChange)="updateFolderAuth($event)"

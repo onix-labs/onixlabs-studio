@@ -288,6 +288,41 @@ describe('ApiConversions', () => {
     expect(code).toContain('X-Tenant: shop');
   });
 
+  it('codeFor_anOAuth2Request_writesAPlaceholderForTheToken (#1668)', () => {
+    workspace.setFolderAuth(collection.id, {
+      kind: 'oauth2',
+      grant: 'client-credentials',
+      authUrl: '',
+      tokenUrl: 'https://auth.test/token',
+      clientId: 'c',
+      clientSecret: 'written-secret',
+      scope: '',
+      username: '',
+      password: '',
+      pkce: true,
+      clientAuth: 'basic',
+    });
+    const request: ApiRequest = workspace.addRequest(collection.id, { url: 'https://api.test/' });
+
+    const forUser: string = conversions.codeFor(request.id, 'curl', 'keep') ?? '';
+    const forAgent: string = conversions.codeForAgent(request.id, 'curl') ?? '';
+
+    expect(forUser).toContain('Bearer {{oauth2_access_token}}');
+    expect(`${forUser}${forAgent}`).not.toContain('written-secret');
+  });
+
+  it('codeFor_aSignedRequest_writesAPlaceholderForItsSignature (#1668)', () => {
+    const request: ApiRequest = workspace.addRequest(collection.id, {
+      url: 'https://api.test/',
+      auth: { kind: 'digest', username: 'ann', password: 'written-secret' },
+    });
+
+    const code: string = conversions.codeFor(request.id, 'curl', 'keep') ?? '';
+
+    expect(code).toContain('Authorization: {{digest_authorization}}');
+    expect(code).not.toContain('written-secret');
+  });
+
   it('codeForAgent_neverWritesADotenvPromptOrGlobalValue_norAnInheritedToken (#1667)', () => {
     workspace.setGlobalVariables([newField('githubToken', 'ghp_global')]);
     const environment: ApiEnvironment = workspace.addEnvironment('Dev', [

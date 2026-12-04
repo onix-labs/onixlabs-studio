@@ -174,6 +174,82 @@ describe('migrateApiDocument', () => {
     ]);
   });
 
+  describe('auth the main process applies (#1668)', () => {
+    it.each([
+      [
+        'OAuth 2.0',
+        {
+          kind: 'oauth2',
+          grant: 'password',
+          tokenUrl: 'https://t',
+          pkce: false,
+          clientAuth: 'body',
+        },
+        {
+          kind: 'oauth2',
+          grant: 'password',
+          authUrl: '',
+          tokenUrl: 'https://t',
+          clientId: '',
+          clientSecret: '',
+          scope: '',
+          username: '',
+          password: '',
+          pkce: false,
+          clientAuth: 'body',
+        },
+      ],
+      [
+        'OAuth 2.0 with nonsense choices',
+        { kind: 'oauth2', grant: 'implicit', tokenUrl: 7, clientAuth: 'x' },
+        expect.objectContaining({
+          grant: 'client-credentials',
+          tokenUrl: '',
+          pkce: true,
+          clientAuth: 'basic',
+        }),
+      ],
+      [
+        'Digest',
+        { kind: 'digest', username: 'u' },
+        { kind: 'digest', username: 'u', password: '' },
+      ],
+      [
+        'AWS Signature',
+        { kind: 'aws-sigv4', region: 'eu-west-2', unsignedPayload: 'yes' },
+        expect.objectContaining({ region: 'eu-west-2', unsignedPayload: false, sessionToken: '' }),
+      ],
+      [
+        'OAuth 1.0a',
+        { kind: 'oauth1', signatureMethod: 'RSA-SHA1', consumerKey: 'k' },
+        expect.objectContaining({ signatureMethod: 'HMAC-SHA1', consumerKey: 'k', realm: '' }),
+      ],
+    ])(
+      'migrateApiDocument_%s_isCleanedOnAFolderAndARequest',
+      (_case: string, written: object, read: unknown) => {
+        const after: ApiDocument = migrateApiDocument(
+          versionOne({
+            version: 2,
+            folders: [{ id: 'c1', parentId: null, name: 'Shop', auth: written as never }],
+            requests: [request({ auth: written as never })],
+          }),
+        );
+
+        expect([after.folders[0].auth, after.requests[0].auth]).toEqual([read, read]);
+      },
+    );
+
+    it('migrateApiDocument_aRequestsAuthOfANewerBuild_isKeptAsItIs', () => {
+      const newer: object = { kind: 'ntlm', domain: 'CORP' };
+
+      const after: ApiDocument = migrateApiDocument(
+        versionOne({ version: 2, requests: [request({ auth: newer as never })] }),
+      );
+
+      expect(after.requests[0].auth).toEqual(newer);
+    });
+  });
+
   describe('variable scopes (#1667)', () => {
     it('migrateApiDocument_keepsVariablesHeadersAuthAndABase_whereTheyAreWhatTheyClaim', () => {
       const after: ApiDocument = migrateApiDocument(

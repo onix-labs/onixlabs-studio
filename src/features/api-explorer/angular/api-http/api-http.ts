@@ -1,6 +1,7 @@
 import { inject, Service } from '@angular/core';
 import { Log } from '@shared/angular/services/log/log';
 import { Bridge } from '@shared/api/bridge';
+import type { ApiOAuth2Outcome, ApiOAuth2Status, ResolvedOAuth2 } from '@shared/api/api-auth-types';
 import { ApiClientChannel } from '@shared/api/api-client-channels';
 import { HttpOutcome, ResolvedHttpRequest } from '@shared/api/api-client-types';
 import { ApiDotenv } from '@shared/api/api-dotenv';
@@ -90,6 +91,57 @@ export class ApiHttp {
     } catch (error: unknown) {
       this.log.error('api-explorer.http', 'Could not read the .env file', error);
       return none;
+    }
+  }
+
+  /**
+   * Has the main process get a new OAuth 2.0 token for a request's auth. The token stays there; only
+   * its status comes back.
+   * @param request The request, its signing OAuth 2.0.
+   * @returns Returns a promise resolving the token's status, or why there is none; it never rejects.
+   */
+  public async oauth2Token(request: ResolvedHttpRequest): Promise<ApiOAuth2Outcome> {
+    this.log.debug('api-explorer.http', 'Getting an OAuth 2.0 token', { id: request.id });
+    try {
+      return (
+        (await this.bridge?.invoke<ApiOAuth2Outcome>(ApiClientChannel.OAuth2Token, request)) ?? {
+          ok: false,
+          message: 'Tokens can be got only in the desktop application.',
+        }
+      );
+    } catch (error: unknown) {
+      this.log.error('api-explorer.http', 'Could not get an OAuth 2.0 token', error);
+      return { ok: false, message: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  /**
+   * Asks what the main process keeps for an OAuth 2.0 auth.
+   * @param auth The auth, its references substituted.
+   * @returns Returns a promise resolving the status; none outside Electron or when asking fails.
+   */
+  public async oauth2Status(auth: ResolvedOAuth2): Promise<ApiOAuth2Status> {
+    const none: ApiOAuth2Status = { state: 'none', masked: '', refreshable: false };
+    try {
+      return (
+        (await this.bridge?.invoke<ApiOAuth2Status>(ApiClientChannel.OAuth2Status, auth)) ?? none
+      );
+    } catch (error: unknown) {
+      this.log.error('api-explorer.http', 'Could not ask about an OAuth 2.0 token', error);
+      return none;
+    }
+  }
+
+  /**
+   * Has the main process forget the token it keeps for an OAuth 2.0 auth.
+   * @param auth The auth, its references substituted.
+   * @returns Returns a promise resolving once it is forgotten.
+   */
+  public async oauth2Forget(auth: ResolvedOAuth2): Promise<void> {
+    try {
+      await this.bridge?.invoke<void>(ApiClientChannel.OAuth2Forget, auth);
+    } catch (error: unknown) {
+      this.log.error('api-explorer.http', 'Could not forget an OAuth 2.0 token', error);
     }
   }
 }

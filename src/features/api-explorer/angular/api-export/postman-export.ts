@@ -5,6 +5,8 @@ import type {
   HttpBody,
   HttpField,
 } from '@shared/api/api-client-types';
+import type { OAuth2Grant } from '@shared/api/api-auth-types';
+import { isOnlyVariables } from '../api-variables/only-variables';
 import { CollectionTree, foldersIn, named, requestsIn } from './collection-tree';
 
 /**
@@ -139,8 +141,88 @@ function authOf(auth: HttpAuth): Json {
           ['in', auth.in],
         ]),
       };
+    default:
+      return signedAuthOf(auth, values);
   }
 }
+
+/**
+ * Writes an auth Studio applies as each request goes (#1668) as Postman's auth object. A secret
+ * written into a field is left out — an exported file travels — and one written as a
+ * `{{variable}}` is kept, since it names the variable and holds nothing.
+ * @param auth The auth: OAuth 2.0, Digest, AWS Signature Version 4 or OAuth 1.0a.
+ * @param values Writes Postman's list of keys and values.
+ * @returns Returns the auth object.
+ */
+function signedAuthOf(
+  auth: Exclude<HttpAuth, { readonly kind: 'none' | 'inherit' | 'bearer' | 'basic' | 'api-key' }>,
+  values: (entries: readonly [string, string][]) => Json[],
+): Json {
+  const secret: (value: string) => string = (value: string): string =>
+    isOnlyVariables(value) ? value : '';
+  switch (auth.kind) {
+    case 'oauth2':
+      return {
+        type: 'oauth2',
+        oauth2: values([
+          ['grant_type', POSTMAN_GRANTS[auth.grant](auth.pkce)],
+          ['authUrl', auth.authUrl],
+          ['accessTokenUrl', auth.tokenUrl],
+          ['clientId', auth.clientId],
+          ['clientSecret', secret(auth.clientSecret)],
+          ['scope', auth.scope],
+          ['username', auth.username],
+          ['password', secret(auth.password)],
+          ['client_authentication', auth.clientAuth === 'basic' ? 'header' : 'body'],
+          ...(auth.pkce ? [['challengeAlgorithm', 'S256'] as [string, string]] : []),
+          ['addTokenTo', 'header'],
+        ]),
+      };
+    case 'digest':
+      return {
+        type: 'digest',
+        digest: values([
+          ['username', auth.username],
+          ['password', secret(auth.password)],
+        ]),
+      };
+    case 'aws-sigv4':
+      return {
+        type: 'awsv4',
+        awsv4: values([
+          ['accessKey', auth.accessKeyId],
+          ['secretKey', secret(auth.secretAccessKey)],
+          ['sessionToken', secret(auth.sessionToken)],
+          ['region', auth.region],
+          ['service', auth.service],
+        ]),
+      };
+    case 'oauth1':
+      return {
+        type: 'oauth1',
+        oauth1: values([
+          ['signatureMethod', auth.signatureMethod],
+          ['consumerKey', auth.consumerKey],
+          ['consumerSecret', secret(auth.consumerSecret)],
+          ['token', secret(auth.token)],
+          ['tokenSecret', secret(auth.tokenSecret)],
+          ['realm', auth.realm],
+          ['version', '1.0'],
+          ['addParamsToHeader', 'true'],
+        ]),
+      };
+  }
+}
+
+/**
+ * Postman's name for each OAuth 2.0 grant, by whether PKCE is used.
+ */
+const POSTMAN_GRANTS: Readonly<Record<OAuth2Grant, (pkce: boolean) => string>> = {
+  'authorization-code': (pkce: boolean): string =>
+    pkce ? 'authorization_code_with_pkce' : 'authorization_code',
+  'client-credentials': (): string => 'client_credentials',
+  password: (): string => 'password_credentials',
+};
 
 /**
  * Writes a request as a Postman item.
