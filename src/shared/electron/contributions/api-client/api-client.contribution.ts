@@ -25,12 +25,14 @@ import {
 } from '@shared/api/api-client-types';
 import { ApiDotenv, DOTENV_FILE_NAME, MAX_DOTENV_BYTES, parseDotenv } from '@shared/api/api-dotenv';
 import { isProxyCredentialKey } from '@shared/api/api-proxy';
+import { ApiScriptOutcome, ApiScriptRun, sanitizeScriptRun } from '@shared/api/api-scripts';
 import { isAbsoluteFilePath } from '@shared/api/api-tls';
 import { ContributionContext, MainContribution } from '../main-contribution';
 import { isSessionDocument } from '../../session-documents';
 import { ApiPassphrases, SecretFile, SecretStorage } from './api-client-passphrases';
 import { systemLookup } from './api-client-proxy';
 import { PassphraseNeededError, readCertificateFile } from './api-client-tls';
+import { runScriptInSandbox } from './api-script-sandbox';
 import { ApiTransport, createApiTransport, TransportResponse } from './api-client-transport';
 
 /**
@@ -444,6 +446,28 @@ export class ApiClientContribution implements MainContribution {
             : outcome.kind === 'failed'
               ? { failed: outcome.code, detail: outcome.detail }
               : {}),
+        });
+        return outcome;
+      },
+    );
+
+    context.handle(
+      ApiClientChannel.RunScript,
+      async (_event: IpcMainInvokeEvent, ...args: unknown[]): Promise<ApiScriptOutcome> => {
+        const run: ApiScriptRun | undefined = sanitizeScriptRun(args[0]);
+        if (run === undefined) {
+          throw new Error('Not a script run');
+        }
+        const outcome: ApiScriptOutcome = await runScriptInSandbox(run);
+        // How it went, never what it saw or set: a script handles tokens.
+        context.log.info('Ran a request script', {
+          phase: run.phase,
+          tests: outcome.tests.length,
+          assertions: outcome.assertions.length,
+          failed: [...outcome.tests, ...outcome.assertions].filter(
+            (result: { readonly passed: boolean }): boolean => !result.passed,
+          ).length,
+          stopped: outcome.error !== undefined,
         });
         return outcome;
       },
