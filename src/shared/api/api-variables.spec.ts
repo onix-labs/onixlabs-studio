@@ -11,6 +11,7 @@ import {
   environmentChain,
   lookupVariable,
   promptQuestions,
+  reachesSecret,
   referencesDotenv,
   referencesIn,
   SECRET_MASK,
@@ -385,6 +386,49 @@ describe('api-variables', () => {
       substituteVariables(text, { layers: [] }, { preview: true });
 
       expect(performance.now() - started).toBeLessThan(250);
+    });
+  });
+
+  describe('secrets (#1665)', () => {
+    /**
+     * Gets sources holding a secret `token` and a plain `base` that references it.
+     * @returns Returns the sources.
+     */
+    function withSecret(): ApiVariableSources {
+      return {
+        layers: [
+          {
+            scope: 'environment',
+            label: 'Live',
+            variables: [
+              { name: 'token', value: 's3cret', secret: true, ref: 'doc/d/environment/e/v' },
+              { name: 'auth', value: 'Bearer {{token}}' },
+            ],
+          },
+        ],
+      };
+    }
+
+    it('lookupVariable_handsBackTheRefItWasGiven', () => {
+      expect(lookupVariable(withSecret(), 'token')).toMatchObject({
+        secret: true,
+        ref: 'doc/d/environment/e/v',
+      });
+    });
+
+    it('substituteVariables_keepingSecrets_leavesASecretAsWritten_evenThroughAnotherVariable', () => {
+      expect(substituteVariables('{{auth}} / {{token}}', withSecret(), { keepSecrets: true })).toBe(
+        'Bearer {{token}} / {{token}}',
+      );
+    });
+
+    it('substituteVariables_forASend_putsTheSecretIn', () => {
+      expect(substituteVariables('{{auth}}', withSecret())).toBe('Bearer s3cret');
+    });
+
+    it('reachesSecret_isTrue_forATextThatTakesASecretThroughAnotherVariable', () => {
+      expect(reachesSecret(['{{auth}}'], withSecret())).toBe(true);
+      expect(reachesSecret(['plain'], withSecret())).toBe(false);
     });
   });
 });

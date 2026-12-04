@@ -17,6 +17,11 @@ import { asHttpRequest } from '../api-graphql/as-http-request';
 import { ApiRequestOpener } from '../api-request-opener/api-request-opener';
 import { ApiWorkspace } from '../api-workspace/api-workspace';
 import { isOnlyVariables } from '../api-variables/only-variables';
+import {
+  AUTH_SECRET_PLACEHOLDERS,
+  authSecretFields,
+  withSecretPlaceholders,
+} from '@shared/api/api-secrets';
 
 /**
  * Says a request can't be written as code: a WebSocket's handshake is all an HTTP client could show.
@@ -444,17 +449,29 @@ export class ApiConversions {
     if (written === null) {
       return NOT_AS_CODE();
     }
+    // A secret field's value isn't in the document: the code says so with a placeholder, for the user
+    // as for the agent, so a token kept in the keychain never ends up pasted into a script. The
+    // placeholder is never substituted, even by a variable of the same name.
+    const placeholders: ReadonlySet<string> = new Set<string>(
+      authSecretFields(written.auth).map(
+        (field: string): string => AUTH_SECRET_PLACEHOLDERS[field] ?? field,
+      ),
+    );
     return language.generate(
-      toCodeRequest(written, {
-        variables: variables === 'keep' ? null : this.environmentValues(),
-      }),
+      toCodeRequest(
+        { ...written, auth: withSecretPlaceholders(written.auth) },
+        {
+          variables: variables === 'keep' ? null : this.environmentValues(),
+          ...(placeholders.size === 0 ? {} : { placeholders }),
+        },
+      ),
     );
   }
 
   /**
    * Gets the active environment's values, by name. A name that reads as a `.env`, prompt or dynamic
    * reference is left out, so none of those is ever written into code (#1667): `.env` values and
-   * prompt answers only exist at send time.
+   * prompt answers only exist at send time. So is a secret (#1665), which stays a `{{reference}}`.
    * @returns Returns the values; none when no environment is active.
    */
   private environmentValues(): ReadonlyMap<string, string> {
@@ -463,7 +480,9 @@ export class ApiConversions {
       (environment?.variables ?? [])
         .filter(
           (variable: HttpField): boolean =>
-            variable.enabled && !/^(?:process\.env\.|[?$])/.test(variable.name.trim()),
+            variable.enabled &&
+            variable.secret !== true &&
+            !/^(?:process\.env\.|[?$])/.test(variable.name.trim()),
         )
         .map((variable: HttpField): [string, string] => [variable.name, variable.value]),
     );

@@ -146,7 +146,7 @@ describe('ApiExplorerPanel', () => {
     expect(element.querySelectorAll('app-explorer-toolbar app-button')).toHaveLength(3);
   });
 
-  it('moreItems_offersTheFourAddCommands_andImportFromFile', () => {
+  it('moreItems_offersTheFourAddCommands_importFromFile_andForgettingSecrets', () => {
     expect(
       panel()
         .moreItems()
@@ -158,7 +158,18 @@ describe('ApiExplorerPanel', () => {
       'New Environment',
       'New Request',
       'Import from File…',
+      "Forget This Document's Secrets…",
     ]);
+  });
+
+  it('onMoreAction_forgetSecrets_asksTheWorkspaceToForgetThem (#1665)', () => {
+    const forget: ReturnType<typeof vi.spyOn> = vi
+      .spyOn(TestBed.inject(ApiWorkspace), 'forgetSecrets')
+      .mockResolvedValue(0);
+
+    panel().onMoreAction('forget-secrets');
+
+    expect(forget).toHaveBeenCalledOnce();
   });
 
   it('onMoreAction_importFile_startsAnImport', () => {

@@ -40,7 +40,9 @@ import { ApiScriptOutcome, ApiScriptRun, sanitizeScriptRun } from '@shared/api/a
 import { isAbsoluteFilePath } from '@shared/api/api-tls';
 import { ContributionContext, MainContribution } from '../main-contribution';
 import { isSessionDocument } from '../../session-documents';
+import { ApiDocumentPaths, DISK_PATHS } from './api-client-document-paths';
 import { ApiPassphrases, SecretFile, SecretStorage } from './api-client-passphrases';
+import { ApiSecretChannels } from './api-client-secret-channels';
 import { systemLookup } from './api-client-proxy';
 import { PassphraseNeededError, readCertificateFile } from './api-client-tls';
 import { defaultScriptRunner, ScriptRunner } from './api-script-runner';
@@ -65,6 +67,17 @@ const PASSPHRASE_FILE: string = 'api-client-passphrases.bin';
  * the two are named by different things (a file, a proxy) and can't be mistaken for each other.
  */
 const PROXY_PASSWORD_FILE: string = 'api-client-proxy-passwords.bin';
+
+/**
+ * The file in the profile the encrypted API secrets are kept in (#1665): the values of the variables
+ * and auth fields marked secret, by the document, scope and variable they belong to.
+ */
+const SECRET_FILE: string = 'api-client-secrets.bin';
+
+/**
+ * The file in the profile where each API document's id was opened and saved is kept (#1665).
+ */
+const DOCUMENT_PATHS_FILE: string = 'api-client-document-paths.json';
 
 /**
  * The longest passphrase accepted, bounding what the renderer can hand over.
@@ -94,6 +107,16 @@ const MAX_STATUS_PATHS: number = 200;
  */
 function isSecretPath(value: unknown): value is string {
   return typeof value === 'string' && value.length <= MAX_PATH_LENGTH && isAbsoluteFilePath(value);
+}
+
+/**
+ * Gets the address of a request as it may be logged: the one the renderer wrote with its secrets left
+ * as references, when it sent one, else the address itself.
+ * @param request The request.
+ * @returns Returns the address.
+ */
+export function loggedUrl(request: ResolvedHttpRequest): string {
+  return typeof request.shownUrl === 'string' ? request.shownUrl : request.url;
 }
 
 /**
@@ -164,17 +187,17 @@ export function redirectLimit(limit: number): number {
 }
 
 /**
- * Builds a secret store over Electron's secure storage and a file in the profile, both reached only
- * when first needed so the contribution can be built before the application is ready.
- * @param fileName The file in the profile the secrets are kept in.
- * @returns Returns the store.
+ * Builds a file in the profile, reached only when first needed so the contribution can be built
+ * before the application is ready, and written readable by this user only.
+ * @param fileName The file in the profile.
+ * @returns Returns the file.
  */
-function electronSecrets(fileName: string): ApiPassphrases {
+function profileFile(fileName: string): SecretFile {
   const path: () => Promise<string> = async (): Promise<string> => {
     const { app } = await import('electron');
     return join(app.getPath('userData'), fileName);
   };
-  const file: SecretFile = {
+  return {
     read: async (): Promise<Buffer | null> => {
       try {
         return await readFile(await path());
@@ -191,6 +214,16 @@ function electronSecrets(fileName: string): ApiPassphrases {
       await rm(await path(), { force: true });
     },
   };
+}
+
+/**
+ * Builds a secret store over Electron's secure storage and a file in the profile, both reached only
+ * when first needed so the contribution can be built before the application is ready.
+ * @param fileName The file in the profile the secrets are kept in.
+ * @returns Returns the store.
+ */
+function electronSecrets(fileName: string): ApiPassphrases {
+  const file: SecretFile = profileFile(fileName);
   return new ApiPassphrases(async (): Promise<SecretStorage> => {
     const { safeStorage } = await import('electron');
     return {
@@ -403,6 +436,11 @@ export class ApiClientContribution implements MainContribution {
   private readonly proxyPasswords: ApiPassphrases;
 
   /**
+   * Holds the channels of the values of the variables and auth fields marked secret.
+   */
+  private readonly secretChannels: ApiSecretChannels;
+
+  /**
    * Holds what sends a request and reads its response.
    */
   private readonly transport: ApiTransport;
@@ -426,6 +464,8 @@ export class ApiClientContribution implements MainContribution {
    * @param proxyPasswords Keeps the proxy passwords; by default in the system's secure storage.
    * @param pickImport Asks the user for a file to import; by default the system's open dialog.
    * @param runScript Runs a request script; by default on a worker thread in QuickJS.
+   * @param secrets Keeps the API secrets; by default in the system's secure storage.
+   * @param documentPaths Remembers where each document's id lives; by default in the profile.
    */
   public constructor(
     transport?: ApiTransport,
@@ -433,9 +473,15 @@ export class ApiClientContribution implements MainContribution {
     proxyPasswords?: ApiPassphrases,
     pickImport?: ImportPicker,
     runScript?: ScriptRunner,
+    secrets?: ApiPassphrases,
+    documentPaths?: ApiDocumentPaths,
   ) {
     this.passphrases = passphrases ?? electronSecrets(PASSPHRASE_FILE);
     this.proxyPasswords = proxyPasswords ?? electronSecrets(PROXY_PASSWORD_FILE);
+    this.secretChannels = new ApiSecretChannels(
+      secrets ?? electronSecrets(SECRET_FILE),
+      documentPaths ?? new ApiDocumentPaths(profileFile(DOCUMENT_PATHS_FILE), DISK_PATHS),
+    );
     this.pickImport = pickImport ?? dialogImportPicker;
     this.runScript = runScript ?? defaultScriptRunner();
     this.transport =
@@ -601,6 +647,8 @@ export class ApiClientContribution implements MainContribution {
       },
     );
 
+    this.secretChannels.activate(context);
+
     context.handle(
       ApiClientChannel.Dotenv,
       async (_event: IpcMainInvokeEvent, ...args: unknown[]): Promise<ApiDotenv> => {
@@ -728,7 +776,7 @@ export class ApiClientContribution implements MainContribution {
       controller.abort();
     });
     try {
-      context.log.info('Opening event stream', { method: request.method, url: request.url });
+      context.log.info('Opening event stream', { method: request.method, url: loggedUrl(request) });
       const response: TransportResponse = await this.transport({
         ...this.transportRequest(request, controller.signal),
         stream: (head: TransportHead): ((chunk: Uint8Array) => void) | null => {
@@ -753,7 +801,7 @@ export class ApiClientContribution implements MainContribution {
     } catch (error: unknown) {
       const aborted: boolean = error instanceof Error && error.name === 'AbortError';
       if (streaming && aborted) {
-        context.log.info('Event stream stopped', { url: request.url });
+        context.log.info('Event stream stopped', { url: loggedUrl(request) });
         return {
           kind: 'failure',
           id: request.id,
@@ -801,7 +849,7 @@ export class ApiClientContribution implements MainContribution {
     try {
       address = new URL(request.url);
     } catch {
-      return failure(`"${request.url}" isn't an address`);
+      return failure(`"${loggedUrl(request)}" isn't an address`);
     }
     const scheme: string | undefined = SOCKET_SCHEMES[address.protocol];
     if (scheme === undefined) {
@@ -821,7 +869,7 @@ export class ApiClientContribution implements MainContribution {
       controller.abort();
     });
     try {
-      context.log.info('Opening WebSocket', { url: request.url });
+      context.log.info('Opening WebSocket', { url: loggedUrl(request) });
       const response: TransportResponse = await this.transport({
         ...this.transportRequest(
           {
@@ -1033,7 +1081,7 @@ export class ApiClientContribution implements MainContribution {
     const started: number = performance.now();
 
     try {
-      context.log.info('Sending request', { method: request.method, url: request.url });
+      context.log.info('Sending request', { method: request.method, url: loggedUrl(request) });
       const response: TransportResponse = await this.transport(
         this.transportRequest(request, controller.signal),
       );
@@ -1064,9 +1112,9 @@ export class ApiClientContribution implements MainContribution {
     const aborted: boolean = error instanceof Error && error.name === 'AbortError';
     const message: string = this.describe(error);
     if (aborted) {
-      context.log.info('Request aborted', { url: request.url, message });
+      context.log.info('Request aborted', { url: loggedUrl(request), message });
     } else {
-      context.log.warn('Request failed', { url: request.url, message });
+      context.log.warn('Request failed', { url: loggedUrl(request), message });
     }
     return {
       kind: 'failure',

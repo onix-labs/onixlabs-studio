@@ -26,7 +26,9 @@ import {
 } from '@shared/angular/components/property-grid/property-grid';
 import { ApiFolder, ApiRequest, HttpAuth, HttpField } from '@shared/api/api-client-types';
 import type { ApiVariableScope } from '@shared/api/api-variables';
-import { ApiAuthEditor } from '../api-auth-editor/api-auth-editor';
+import { ApiAuthEditor, ApiAuthSecretChange } from '../api-auth-editor/api-auth-editor';
+import { ApiSecretField } from '../api-secret-field/api-secret-field';
+import { withAuthSecret } from '@shared/api/api-secrets';
 import { addField, editField, removeField } from '../api-field-edits/api-field-edits';
 import { ApiScopeEditor, ApiSetAsVariable } from '../api-scope-editor/api-scope-editor';
 import { ApiVariablePrompts } from '../api-variable-prompts/api-variable-prompts';
@@ -62,6 +64,7 @@ const VARIABLE_NAME: RegExp = /^[\w.-]+$/;
   selector: 'app-api-scope-dialogs',
   imports: [
     ApiAuthEditor,
+    ApiSecretField,
     Button,
     ButtonRow,
     Dropdown,
@@ -340,6 +343,28 @@ export class ApiScopeDialogs {
     const folder: ApiFolder | null = this.folder();
     if (folder !== null) {
       this.workspace.setFolderAuth(folder.id, { ...this.folderAuth(), ...changes });
+    }
+  }
+
+  /**
+   * Names the keychain entry of one of the folder's secret auth fields.
+   * @param field The field.
+   * @returns Returns the key.
+   */
+  protected readonly folderAuthSecretKey: (field: string) => string = (field: string): string =>
+    this.workspace.authSecretKey(this.folder()?.id ?? '', field);
+
+  /**
+   * Marks a field of the folder's auth secret, or plain again.
+   * @param change The field and whether it is a secret.
+   */
+  protected setFolderAuthSecret(change: ApiAuthSecretChange): void {
+    const folder: ApiFolder | null = this.folder();
+    if (folder !== null) {
+      this.workspace.setFolderAuth(
+        folder.id,
+        withAuthSecret(this.folderAuth(), change.field, change.secret),
+      );
     }
   }
 

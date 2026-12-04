@@ -143,6 +143,45 @@ export class ApiPassphrases {
   }
 
   /**
+   * Counts the entries kept, wherever, whose names start with a prefix.
+   * @param prefix The prefix.
+   * @returns Returns a promise resolving how many.
+   */
+  public async countWith(prefix: string): Promise<number> {
+    const names: Set<string> = new Set<string>([
+      ...this.session.keys(),
+      ...(await this.load()).keys(),
+    ]);
+    return [...names].filter((name: string): boolean => name.startsWith(prefix)).length;
+  }
+
+  /**
+   * Forgets every entry, wherever it was kept, whose name starts with a prefix.
+   * @param prefix The prefix.
+   * @returns Returns a promise resolving how many were forgotten.
+   */
+  public async forgetWith(prefix: string): Promise<number> {
+    let forgotten: number = 0;
+    for (const name of [...this.session.keys()]) {
+      if (name.startsWith(prefix)) {
+        this.session.delete(name);
+        forgotten += 1;
+      }
+    }
+    const stored: Map<string, string> = await this.load();
+    const gone: readonly string[] = [...stored.keys()].filter((name: string): boolean =>
+      name.startsWith(prefix),
+    );
+    for (const name of gone) {
+      stored.delete(name);
+    }
+    if (gone.length > 0) {
+      await this.save(await this.storage(), stored);
+    }
+    return forgotten + gone.length;
+  }
+
+  /**
    * Reads the stored passphrases, once. A file that cannot be decrypted (secure storage gone, or the
    * profile copied from another user) is treated as empty: the user is asked again, which is what
    * they would have to do anyway.

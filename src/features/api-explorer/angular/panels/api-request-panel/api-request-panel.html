@@ -171,8 +171,10 @@
                 [inheritedFrom]="inheritedAuth().from"
                 [inheritedKind]="inheritedAuth().kind"
                 [completer]="completer"
+                [secretKeyOf]="authSecretKey"
                 (kindChange)="setAuthKind($event)"
                 (fieldsChange)="updateAuth($event)"
+                (secretChange)="setAuthSecret($event)"
               />
             }
 
@@ -231,10 +233,17 @@
                   [namePlaceholder]="variableText.variable"
                   [valueCompleter]="completer"
                   [ariaLabel]="variableText.own"
+                  [secretCell]="requestSecretCell"
                   (rowChange)="editVariable($event)"
                   (add)="addVariable($event)"
                   (remove)="removeVariable($event)"
                 />
+                <ng-template #requestSecretCell let-row>
+                  <app-api-secret-field
+                    [secretKey]="requestSecretKey(row.id)"
+                    [ariaLabel]="row.name"
+                  />
+                </ng-template>
                 <h3 class="request__heading">{{ variableText.inUse }}</h3>
                 @if (variableUses().length === 0) {
                   <p class="request__hint">{{ variableText.none }}</p>

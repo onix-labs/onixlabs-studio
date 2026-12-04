@@ -58,10 +58,17 @@
       valueHeader="Value"
       namePlaceholder="Variable"
       ariaLabel="Environment variables"
+      [secretCell]="secretCell"
       (rowChange)="updateVariable($event)"
       (add)="addVariable($event)"
       (remove)="removeVariable($event)"
     />
+    <ng-template #secretCell let-row>
+      <app-api-secret-field
+        [secretKey]="workspace.variableSecretKey('environment', environment.id, row.id)"
+        [ariaLabel]="row.name"
+      />
+    </ng-template>
 
     <p class="environment__hint">
       Reference these in any request as <code>{{ variableSyntax }}</code>. An unknown variable is

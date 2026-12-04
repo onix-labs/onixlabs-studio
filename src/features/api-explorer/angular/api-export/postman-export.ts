@@ -5,6 +5,7 @@ import type {
   HttpBody,
   HttpField,
 } from '@shared/api/api-client-types';
+import { withSecretPlaceholders } from '@shared/api/api-secrets';
 import { asHttpTree, CollectionTree, foldersIn, named, requestsIn } from './collection-tree';
 
 /**
@@ -105,11 +106,14 @@ function bodyOf(body: HttpBody): Json | undefined {
 }
 
 /**
- * Writes an auth as Postman's auth object.
- * @param auth The auth.
+ * Writes an auth as Postman's auth object. A secret field is written as its placeholder
+ * (`{{token}}`), which Postman reads as a variable to fill in: its value is in this computer's
+ * keychain, not the document.
+ * @param written The auth.
  * @returns Returns the auth object.
  */
-function authOf(auth: HttpAuth): Json {
+function authOf(written: HttpAuth): Json {
+  const auth: HttpAuth = withSecretPlaceholders(written);
   const values: (entries: readonly [string, string][]) => Json[] = (
     entries: readonly [string, string][],
   ): Json[] =>
@@ -219,7 +223,8 @@ function scopeOf(folder: ApiFolder): Record<string, Json> {
       : {
           variable: variables.map((row: HttpField): Json => ({
             key: row.name,
-            value: row.value,
+            // A secret's value isn't in the document, and isn't written here whatever it holds.
+            value: row.secret === true ? '' : row.value,
             ...(row.enabled ? {} : { disabled: true }),
           })),
         }),

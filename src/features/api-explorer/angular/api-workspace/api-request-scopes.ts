@@ -5,7 +5,48 @@ import {
   HttpAuth,
   HttpField,
 } from '@shared/api/api-client-types';
-import type { ApiScopeVariable, ApiVariableLayer } from '@shared/api/api-variables';
+import type {
+  ApiScopeVariable,
+  ApiVariableLayer,
+  ApiVariableScope,
+} from '@shared/api/api-variables';
+
+/**
+ * Defines how the secret variables a request sees are named in the keychain, and the values a send
+ * has read for them.
+ */
+export interface ApiScopeSecrets {
+  /**
+   * Names the keychain entry of a secret variable.
+   * @param scope The scope it is in.
+   * @param ownerId The environment, collection, folder or request holding it; empty for a global.
+   * @param rowId Its row's identifier.
+   * @returns Returns the key.
+   */
+  readonly keyOf: (scope: ApiVariableScope, ownerId: string, rowId: string) => string;
+
+  /**
+   * Gets the values read for a send, by key; empty when only the names are wanted.
+   */
+  readonly values: ReadonlyMap<string, string>;
+}
+
+/**
+ * Defines how one scope's secret variables are named in the keychain, and their values.
+ */
+export interface ApiLayerSecrets {
+  /**
+   * Names the keychain entry of one of the scope's secret variables.
+   * @param rowId Its row's identifier.
+   * @returns Returns the key.
+   */
+  readonly keyOf: (rowId: string) => string;
+
+  /**
+   * Gets the values read for a send, by key.
+   */
+  readonly values: ReadonlyMap<string, string>;
+}
 
 /**
  * Defines everything a request can see variables in, gathered by the workspace for
@@ -38,6 +79,12 @@ export interface ApiScopeInputs {
    * Gets the global variables, kept in Studio rather than in any file.
    */
   readonly globals: readonly HttpField[];
+
+  /**
+   * Gets how secret variables are named in the keychain and the values a send read for them, or
+   * undefined when nothing needs to know: each secret is then seen with an empty value.
+   */
+  readonly secrets?: ApiScopeSecrets;
 }
 
 /**
@@ -67,16 +114,52 @@ const GLOBAL_LABEL: string = $localize`:Name of the scope an API variable came f
 const RUNTIME_LABEL: string = $localize`:Name of the scope an API variable came from, set by the agent or a script for this session and never saved:Runtime`;
 
 /**
- * Turns a scope's rows into what the resolver walks: only the enabled, named ones.
+ * Turns a scope's rows into what the resolver walks: only the enabled, named ones. A secret row is
+ * marked secret, carries its keychain key as its `ref`, and takes the value a send read for it; with
+ * none read, its value is empty.
  * @param fields The rows.
+ * @param secrets How the scope's secrets are named, and their values; omitted for none.
  * @returns Returns the variables.
  */
 export function scopeVariables(
   fields: readonly HttpField[] | undefined,
+  secrets?: ApiLayerSecrets,
 ): readonly ApiScopeVariable[] {
   return (fields ?? [])
     .filter((field: HttpField): boolean => field.enabled && field.name.trim() !== '')
-    .map((field: HttpField): ApiScopeVariable => ({ name: field.name.trim(), value: field.value }));
+    .map((field: HttpField): ApiScopeVariable => {
+      const name: string = field.name.trim();
+      if (field.secret !== true) {
+        return { name, value: field.value };
+      }
+      const ref: string | undefined = secrets?.keyOf(field.id);
+      return {
+        name,
+        value: ref === undefined ? '' : (secrets?.values.get(ref) ?? ''),
+        secret: true,
+        ...(ref === undefined ? {} : { ref }),
+      };
+    });
+}
+
+/**
+ * Narrows the secrets a request sees to one scope.
+ * @param secrets How secret variables are named and their values, or undefined.
+ * @param scope The scope.
+ * @param ownerId What holds it; empty for the globals.
+ * @returns Returns the scope's secrets, or undefined.
+ */
+function layerSecrets(
+  secrets: ApiScopeSecrets | undefined,
+  scope: ApiVariableScope,
+  ownerId: string,
+): ApiLayerSecrets | undefined {
+  return secrets === undefined
+    ? undefined
+    : {
+        keyOf: (rowId: string): string => secrets.keyOf(scope, ownerId, rowId),
+        values: secrets.values,
+      };
 }
 
 /**
@@ -106,7 +189,10 @@ export function variableLayers(inputs: ApiScopeInputs): readonly ApiVariableLaye
     .map((_folder: ApiFolder, index: number): ApiVariableLayer => ({
       scope: 'folder',
       label: pathLabel(inputs.path.slice(0, index + 2)),
-      variables: scopeVariables(inputs.path[index + 1].variables),
+      variables: scopeVariables(
+        inputs.path[index + 1].variables,
+        layerSecrets(inputs.secrets, 'folder', inputs.path[index + 1].id),
+      ),
     }))
     .reverse();
   return [
@@ -124,14 +210,20 @@ export function variableLayers(inputs: ApiScopeInputs): readonly ApiVariableLaye
           {
             scope: 'request' as const,
             label: inputs.request.name,
-            variables: scopeVariables(inputs.request.variables),
+            variables: scopeVariables(
+              inputs.request.variables,
+              layerSecrets(inputs.secrets, 'request', inputs.request.id),
+            ),
           },
         ]),
     ...folders,
     ...inputs.environments.map((environment: ApiEnvironment): ApiVariableLayer => ({
       scope: 'environment',
       label: environment.name,
-      variables: scopeVariables(environment.variables),
+      variables: scopeVariables(
+        environment.variables,
+        layerSecrets(inputs.secrets, 'environment', environment.id),
+      ),
     })),
     ...(collection === undefined
       ? []
@@ -139,10 +231,17 @@ export function variableLayers(inputs: ApiScopeInputs): readonly ApiVariableLaye
           {
             scope: 'collection' as const,
             label: collection.name,
-            variables: scopeVariables(collection.variables),
+            variables: scopeVariables(
+              collection.variables,
+              layerSecrets(inputs.secrets, 'collection', collection.id),
+            ),
           },
         ]),
-    { scope: 'global', label: GLOBAL_LABEL, variables: scopeVariables(inputs.globals) },
+    {
+      scope: 'global',
+      label: GLOBAL_LABEL,
+      variables: scopeVariables(inputs.globals, layerSecrets(inputs.secrets, 'global', '')),
+    },
   ];
 }
 
