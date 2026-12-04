@@ -234,8 +234,20 @@ export async function renderMermaidDiagram(code: string, id: string): Promise<st
     return svg;
   } catch (error) {
     const message: string = error instanceof Error ? error.message : 'Unknown error';
-    return `<div class="mermaid-error">Error rendering diagram: ${message}</div>`;
+    // Escaped because the result is set as HTML, and mermaid's errors can quote the diagram's own
+    // text: a diagram in someone else's file could otherwise inject markup by failing to render.
+    return `<div class="mermaid-error">Error rendering diagram: ${escapeHtmlText(message)}</div>`;
   }
+}
+
+/**
+ * Escapes the characters that would break out of an HTML text context, so text placed in markup
+ * shows as written.
+ * @param text The raw text.
+ * @returns Returns the escaped text.
+ */
+function escapeHtmlText(text: string): string {
+  return text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 }
 
 /**
