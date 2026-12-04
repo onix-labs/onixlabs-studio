@@ -63,4 +63,56 @@ test.describe('keyboard shortcuts', () => {
       'S',
     ]);
   });
+
+  test('keyboardSettings_rebindsAnEditorChord_monacoFollows (#1036)', async ({ app, page }) => {
+    // Show the Context Menu was a chord Monaco held (⇧F10) and nobody could move — out of reach on
+    // a keyboard that remaps F10 (#1034). It now comes from the registry, so moving it here moves it
+    // in the editor.
+    await openTabFromWelcome(app, page, 'New Code File', 'app-code-view');
+    const monaco: Locator = page.locator('app-code-view .monaco-editor');
+    await expect(monaco).toBeVisible();
+    await page.getByRole('button', { name: 'Settings', exact: true }).click();
+    const settings: Locator = page.locator('app-settings-view');
+    await expect(settings).toBeVisible();
+
+    // The text editor's shortcuts sit on Code › Keyboard, under a heading of their own.
+    await settings
+      .getByRole('searchbox', { name: 'Search Settings' })
+      .fill('Show the context menu');
+    await settings.locator('[role="treeitem"][data-tree-id="code-keyboard"]').click();
+    const section: Locator = page.locator('app-keyboard-settings');
+    await expect(section.locator('.keyboard__view', { hasText: 'Text Editor' })).toBeVisible();
+    const row: Locator = section.locator('.keyboard__row', { hasText: 'Show the context menu' });
+    await expect(row.locator('.keyboard__chord kbd')).toHaveText([IS_MAC ? '⇧' : 'Shift', 'F10']);
+
+    const before: readonly Page[] = app.windows();
+    await row.getByRole('button', { name: 'Set the shortcut for Show the context menu' }).click();
+    const dialog: Page = await modalWindow(app, before);
+    const reading: Locator = dialog.getByTestId('chord-reading');
+    await expect(reading).toBeFocused();
+    await dialog.keyboard.press(`${MOD}+Alt+9`);
+    await dialog.getByTestId('chord-accept').getByRole('button').click();
+    await expect(row.locator('.keyboard__chord kbd')).toHaveText([
+      IS_MAC ? '⌘' : 'Ctrl',
+      IS_MAC ? '⌥' : 'Alt',
+      '9',
+    ]);
+
+    await page
+      .locator('app-title-strip-tab [role="tab"]', { hasText: 'New Document' })
+      .first()
+      .click();
+    await expect(monaco).toBeVisible();
+    await monaco.locator('.view-lines').click();
+    const menuRow: Locator = page.locator('[role="menu"] [role="menuitem"]', {
+      hasText: 'Select All',
+    });
+
+    // The new chord opens it. (Not asserted: that ⇧F10 no longer does — off a Mac, Chromium turns
+    // an unhandled ⇧F10 into a context-menu event of its own, which opens the same menu.)
+    await expect(menuRow).toHaveCount(0);
+    await page.keyboard.press(`${MOD}+Alt+9`);
+    await expect(menuRow).toBeVisible();
+    await page.keyboard.press('Escape');
+  });
 });
