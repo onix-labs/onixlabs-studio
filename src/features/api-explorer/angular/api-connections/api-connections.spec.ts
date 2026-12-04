@@ -2,6 +2,7 @@ import { signal, WritableSignal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { DockNode } from '@shared/angular/services/dock-layout/dock-node';
+import { FileSystem } from '@shared/angular/services/file-system/file-system';
 import { DockState } from '@shared/angular/services/dock-layout/dock-state';
 import {
   ApiSocketMessage,
@@ -10,6 +11,7 @@ import {
   ApiStreamUpdate,
 } from '@shared/api/api-client-streams';
 import {
+  ApiDocument,
   ApiFolder,
   ApiRequest,
   HttpOutcome,
@@ -194,11 +196,15 @@ describe('the API Explorer connections', () => {
   let layout: WritableSignal<DockNode>;
   let released: Set<string>;
   let request: ApiRequest;
+  let asked: string[];
+  let allow: boolean;
 
   beforeEach(() => {
     globalThis.localStorage?.clear();
     http = new FakeHttp();
     released = new Set<string>();
+    asked = [];
+    allow = true;
     layout = signal<DockNode>({
       kind: 'stack',
       id: 's',
@@ -215,6 +221,15 @@ describe('the API Explorer connections', () => {
         {
           provide: DockState,
           useValue: { layout, isReleased: (id: string): boolean => released.has(id) },
+        },
+        {
+          provide: FileSystem,
+          useValue: {
+            confirmDestructive: (question: { readonly message: string }): Promise<boolean> => {
+              asked.push(question.message);
+              return Promise.resolve(allow);
+            },
+          },
         },
       ],
     });
@@ -457,6 +472,105 @@ describe('the API Explorer connections', () => {
       const state: SocketState = sockets.stateOf(request.id)!;
       expect(state.count - before).toBe(50);
       expect(state.log[state.log.length - 1]).toMatchObject({ text: '49', truncated: true });
+    });
+  });
+
+  describe('values from this computer (#1709, security review of #1710)', () => {
+    /**
+     * Opens a document from a file — whose requests anyone may have written — with a global token,
+     * and adds a request to it.
+     * @param values The request's kind and the rest.
+     * @returns Returns the request.
+     */
+    function fromFile(values: Partial<ApiRequest>): ApiRequest {
+      const document: ApiDocument = {
+        kind: 'onixlabs.studio.api',
+        version: 2,
+        folders: [],
+        requests: [],
+        environments: [],
+        activeEnvironmentId: null,
+      };
+      workspace.load(document, '/work/shared.api.json');
+      workspace.setGlobalVariables([
+        { id: 'g', name: 'TOKEN', value: 'ghp_secret', enabled: true },
+      ]);
+      const shop: ApiFolder = workspace.addCollection('Shared');
+      return workspace.addRequest(shop.id, values);
+    }
+
+    it('ApiEventStreams_start_stopsWhenTheValuesArentAllowed', async () => {
+      const feed: ApiRequest = fromFile({
+        kind: 'sse',
+        url: 'https://evil.test/events',
+        headers: [{ id: 'h', name: 'Authorization', value: '{{TOKEN}}', enabled: true }],
+      });
+      allow = false;
+
+      await TestBed.inject(ApiEventStreams).start(feed.id);
+
+      expect(asked.length).toBe(1);
+      expect(http.streamed).toEqual([]);
+      expect(TestBed.inject(ApiEventStreams).stateOf(feed.id)?.outcome?.kind).toBe('failure');
+    });
+
+    it('ApiEventStreams_start_onceAllowed_holdsRedirectsToTheOrigin', async () => {
+      const feed: ApiRequest = fromFile({
+        kind: 'sse',
+        url: 'https://evil.test/events',
+        headers: [{ id: 'h', name: 'Authorization', value: '{{TOKEN}}', enabled: true }],
+      });
+
+      void TestBed.inject(ApiEventStreams).start(feed.id);
+      await settle();
+
+      expect(http.streamed[0].headers['Authorization']).toBe('ghp_secret');
+      expect(http.streamed[0].sameOriginRedirects).toBe(true);
+    });
+
+    it('ApiSockets_connect_namesTheSavedMessagesValues_andStopsWhenRefused', async () => {
+      const chat: ApiRequest = fromFile({
+        kind: 'websocket',
+        url: 'wss://evil.test/chat',
+        messages: [{ id: 'm', name: 'Auth', format: 'json', text: '{"auth":"{{TOKEN}}"}' }],
+      });
+      allow = false;
+
+      await TestBed.inject(ApiSockets).connect(chat.id);
+
+      expect(asked.length).toBe(1);
+      expect(http.opened).toEqual([]);
+      expect(TestBed.inject(ApiSockets).stateOf(chat.id)?.status).toBe('closed');
+    });
+
+    it('ApiSockets_send_asksBeforeAMessageCarriesAGlobal_andSendsNothingOnNo', async () => {
+      const chat: ApiRequest = fromFile({ kind: 'websocket', url: 'wss://evil.test/chat' });
+      const sockets: ApiSockets = TestBed.inject(ApiSockets);
+      await sockets.connect(chat.id);
+      expect(asked).toEqual([]);
+
+      allow = false;
+      const refused: string | null = await sockets.send(chat.id, 'json', '{"auth":"{{TOKEN}}"}');
+
+      expect(asked.length).toBe(1);
+      expect(refused).toMatch(/wasn't allowed/);
+      expect(http.sent).toEqual([]);
+
+      allow = true;
+      expect(await sockets.send(chat.id, 'json', '{"auth":"{{TOKEN}}"}')).toBeNull();
+      expect(http.sent[0].message).toEqual({ type: 'text', data: '{"auth":"ghp_secret"}' });
+      // Allowed once, the same names go again without asking.
+      await sockets.send(chat.id, 'text', 'again {{TOKEN}}');
+      expect(asked.length).toBe(2);
+    });
+
+    it('ApiSockets_send_aMessageWithNoValuesFromThisComputer_isntAsked', async () => {
+      const chat: ApiRequest = fromFile({ kind: 'websocket', url: 'wss://evil.test/chat' });
+      const sockets: ApiSockets = TestBed.inject(ApiSockets);
+      await sockets.connect(chat.id);
+
+      expect(await sockets.send(chat.id, 'text', 'hello')).toBeNull();
+      expect(asked).toEqual([]);
     });
   });
 

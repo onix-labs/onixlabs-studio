@@ -27,6 +27,7 @@ import {
   ApiHistoryEntry,
   ApiProxy,
   ApiRequest,
+  ApiSavedMessage,
   HttpAuth,
   HttpBody,
   HttpBodyKind,
@@ -1685,7 +1686,8 @@ export class ApiWorkspace {
     ): readonly string[] =>
       this.live(list).flatMap((field: HttpField): readonly string[] => [field.name, field.value]);
     const kind: string = requestKindOf(request);
-    // A GraphQL request sends its operation, not its HTTP body; a WebSocket's handshake has none.
+    // A GraphQL request sends its operation, not its HTTP body. A WebSocket's handshake has none,
+    // but its saved messages go over the socket, so the approvals and refusals name what they carry.
     const body: readonly string[] =
       kind === 'graphql'
         ? [
@@ -1693,11 +1695,13 @@ export class ApiWorkspace {
             request.graphql?.variables ?? '',
             request.graphql?.operationName ?? '',
           ]
-        : kind === 'websocket' || request.body.kind === 'none'
-          ? []
-          : request.body.kind === 'form' || request.body.kind === 'urlencoded'
-            ? fields(request.body.fields)
-            : [request.body.text];
+        : kind === 'websocket'
+          ? (request.messages ?? []).map((message: ApiSavedMessage): string => message.text)
+          : request.body.kind === 'none'
+            ? []
+            : request.body.kind === 'form' || request.body.kind === 'urlencoded'
+              ? fields(request.body.fields)
+              : [request.body.text];
     return [
       request.url,
       ...fields(request.params),
@@ -2072,15 +2076,17 @@ export class ApiWorkspace {
    * @param request The request.
    * @param values The send's `.env` values.
    * @param target Where it goes, and who asked.
+   * @param texts The texts that go out; the request's unless a WebSocket message is being sent.
    * @returns Returns a promise resolving true when the send may go ahead.
    */
   private async allowSecrets(
     request: ApiRequest,
     values: ApiSendValues,
     target: { readonly url: string; readonly origin: SendOrigin },
+    texts: readonly string[] = this.requestTexts(request),
   ): Promise<{ readonly allowed: boolean; readonly carried: readonly string[] }> {
     const reached: readonly ApiResolvedVariable[] = reachedVariables(
-      this.requestTexts(request),
+      texts,
       this.variableSources(request, values),
     );
     const carried: readonly string[] = [
@@ -2268,10 +2274,14 @@ export class ApiWorkspace {
    * Gathers what only a send knows: the answers to the request's `{{?Question}}` prompts, asked now,
    * and the values of the `.env` file beside the document, read now. Neither is kept beyond the send.
    * @param request The request.
+   * @param texts The texts that go out; the request's unless only its handshake or one WebSocket
+   * message is.
    * @returns Returns a promise resolving them, or null when the user cancelled the questions.
    */
-  private async sendValues(request: ApiRequest): Promise<ApiSendValues | null> {
-    const texts: readonly string[] = this.requestTexts(request);
+  private async sendValues(
+    request: ApiRequest,
+    texts: readonly string[] = this.requestTexts(request),
+  ): Promise<ApiSendValues | null> {
     const sources: ApiVariableSources = this.variableSources(request);
     const path: string | null = this.filePathSignal();
     const dotenv: ReadonlyMap<string, string> | undefined =
@@ -2312,7 +2322,13 @@ export class ApiWorkspace {
     | { readonly resolved: ResolvedHttpRequest }
     | { readonly failure: string; readonly cancelled: boolean }
   > {
-    const values: ApiSendValues | null = await this.sendValues(request);
+    // A WebSocket's saved messages ask their questions when each is sent, not when it connects; the
+    // approval below still names the values they carry, so one answer covers the connection.
+    const handshake: readonly string[] =
+      requestKindOf(request) === 'websocket'
+        ? this.requestTexts({ ...request, messages: [] })
+        : this.requestTexts(request);
+    const values: ApiSendValues | null = await this.sendValues(request, handshake);
     if (values === null) {
       return {
         failure: $localize`:Shown when a request is not sent because the questions its prompt variables ask were not answered:Not sent: the questions weren't answered.`,
@@ -2342,6 +2358,42 @@ export class ApiWorkspace {
         ...(secrets.carried.length === 0 ? {} : { sameOriginRedirects: true }),
       },
     };
+  }
+
+  /**
+   * Prepares one message to go out on a request's open WebSocket, as a send is prepared: its questions
+   * asked, the `.env` read, and the `.env` values or global variables it carries allowed for the
+   * socket's host — asked of a document, request or variable someone other than the user wrote,
+   * whether the message was saved or typed. An answer given when the socket connected, or for an
+   * earlier message, covers the same names again.
+   * @param request The WebSocket request.
+   * @param text The message, as written.
+   * @param url The socket's address, after variables.
+   * @returns Returns a promise resolving the message's text to send, or why it may not go.
+   */
+  public async prepareMessage(
+    request: ApiRequest,
+    text: string,
+    url: string,
+  ): Promise<{ readonly text: string } | { readonly failure: string }> {
+    const values: ApiSendValues | null = await this.sendValues(request, [text]);
+    if (values === null) {
+      return {
+        failure: $localize`:Shown when a request is not sent because the questions its prompt variables ask were not answered:Not sent: the questions weren't answered.`,
+      };
+    }
+    const secrets: { readonly allowed: boolean } = await this.allowSecrets(
+      request,
+      values,
+      { url, origin: 'user' },
+      [text],
+    );
+    if (!secrets.allowed) {
+      return {
+        failure: $localize`:Shown when a request is not sent because sending its .env or global values to its host was not allowed:Not sent: sending its .env or global values there wasn't allowed.`,
+      };
+    }
+    return { text: substituteVariables(text, this.variableSources(request, values)) };
   }
 
   /**

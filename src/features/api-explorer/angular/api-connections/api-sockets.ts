@@ -99,6 +99,12 @@ export interface SocketState {
    * Gets the subprotocol the server picked, once open, or an empty string for none.
    */
   readonly protocol?: string;
+
+  /**
+   * Gets the address the socket was opened at, after variables, once open: the host its messages'
+   * values from this computer are allowed for.
+   */
+  readonly url?: string;
 }
 
 /**
@@ -325,7 +331,8 @@ export class ApiSockets {
     });
     this.note(
       requestId,
-      $localize`:Log entry when a WebSocket starts connecting; the placeholder is the address:Connecting to ${this.workspace.substitute(request.url, request).trim()}:url:…`,
+      // The preview, which masks a value from this computer rather than showing it in the log.
+      $localize`:Log entry when a WebSocket starts connecting; the placeholder is the address:Connecting to ${this.workspace.preview(request.url, request).trim()}:url:…`,
     );
     // Prepared as a send is: its questions, its .env, its values from this computer and its
     // collection's files are all asked about first (#1667).
@@ -369,6 +376,7 @@ export class ApiSockets {
         status: 'open',
         unverified: outcome.unverified,
         protocol: outcome.protocol,
+        ...('resolved' in prepared ? { url: prepared.resolved.url } : {}),
       });
       this.note(requestId, $localize`:Log entry when a WebSocket has opened:Connected`);
     } else {
@@ -402,9 +410,24 @@ export class ApiSockets {
     if (state?.status !== 'open') {
       return $localize`:Shown when a WebSocket message is sent while the socket is not connected:Connect first.`;
     }
+    const request: ApiRequest | undefined = this.workspace.request(requestId);
+    if (request === undefined) {
+      return $localize`:Shown when a WebSocket message is sent while the socket is not connected:Connect first.`;
+    }
+    // Every message, saved or typed, is prepared as a send is: a value from this computer it carries
+    // is allowed for the socket's host first (#1709), however the socket was opened.
+    const prepared: { readonly text: string } | { readonly failure: string } =
+      await this.workspace.prepareMessage(request, text, state.url ?? request.url);
+    if ('failure' in prepared) {
+      return prepared.failure;
+    }
+    if (this.stateOf(requestId)?.socketId !== state.socketId) {
+      // Closed, or connected again, while the question was open.
+      return $localize`:Shown when a WebSocket message is sent while the socket is not connected:Connect first.`;
+    }
     const message: ApiSocketMessage | { readonly error: string } = messageFor(
       format,
-      this.workspace.substitute(text, this.workspace.request(requestId)),
+      prepared.text,
     );
     if ('error' in message) {
       return message.error;
@@ -414,7 +437,12 @@ export class ApiSockets {
     } catch (error: unknown) {
       return error instanceof Error ? error.message : String(error);
     }
-    this.entry(requestId, message, Date.now());
+    // The log shows the preview, which masks a value from the .env file rather than showing it.
+    const shown: ApiSocketMessage =
+      message.type === 'text'
+        ? { type: 'text', data: this.workspace.preview(text, request) }
+        : message;
+    this.entry(requestId, shown, Date.now());
     return null;
   }
 
