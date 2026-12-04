@@ -612,6 +612,104 @@ function createPlugin(declined: ReorderDeclined | undefined): Plugin<ReorderStat
     }
   }
 
+  /**
+   * Follows a drag over the editor: starts the reorder when Crepe's handle is dragging a block, and
+   * moves the gap to the slot under the pointer. Heard by a native listener, not through
+   * ProseMirror, which never passes on events inside a node view that stops them (a fence, a table).
+   *
+   * @param view The editor view dragged over.
+   * @param event The native dragover event.
+   * @returns Returns false when the reorder does not have the drag.
+   */
+  function dragOver(view: EditorView, event: DragEvent): boolean {
+    try {
+      // The document changed under the held block (an agent, the file on disk): give up rather
+      // than move it by positions that no longer mean what they did.
+      if (metrics && metrics.doc !== view.state.doc) {
+        cleanup(view, true);
+        return decline('the document changed while the block was held');
+      }
+      if (!ensureActive(view)) return false;
+      const m: Metrics | null = metrics;
+      if (!m) return false;
+
+      updateGhost(event.clientY);
+
+      // Out of its parent, the block is Crepe's to move: its line shows where.
+      if (outsideParent(event.clientY, m)) {
+        preview(view, m, null);
+        return false;
+      }
+      preview(view, m, computeInsertBefore(event.clientY, m));
+      // Allow the drop by indicating this is a valid drop target.
+      event.preventDefault();
+    } catch (error: unknown) {
+      cleanup(view, true);
+      return decline('the reorder failed while the block was dragged', error);
+    }
+    return false;
+  }
+
+  /**
+   * Drops the held block in the slot under the pointer. Heard by a native listener, as `dragOver` is;
+   * when it takes the drop it prevents the default, which keeps ProseMirror's own drop out.
+   *
+   * @param view The editor view dropped on.
+   * @param event The native drop event.
+   * @returns Returns true when the reorder took the drop.
+   */
+  function dropped(view: EditorView, event: DragEvent): boolean {
+    const m: Metrics | null = metrics;
+    if (!m) return false;
+    if (m.doc !== view.state.doc) {
+      cleanup(view, true);
+      return decline('the document changed while the block was held');
+    }
+    // Dropped out of its parent: ProseMirror moves it, where Crepe's line showed.
+    if (outsideParent(event.clientY, m)) {
+      cleanup(view, true);
+      return decline('the dragged block was dropped outside the block holding it');
+    }
+
+    try {
+      event.preventDefault();
+      const selection: EditorState['selection'] = view.state.selection;
+      const insertBefore: number = computeInsertBefore(event.clientY, m);
+
+      if (
+        selection instanceof NodeSelection &&
+        insertBefore !== m.source &&
+        insertBefore !== m.source + NEXT_STEP
+      ) {
+        const node: ProseMirrorNode = selection.node;
+        const from: number = selection.from;
+        const insPos: number = insertBefore >= m.n ? m.end : m.positions[insertBefore];
+
+        const tr: Transaction = view.state.tr;
+        tr.delete(from, from + node.nodeSize);
+        const mapped: number = tr.mapping.map(insPos, MAP_BIAS);
+        tr.insert(mapped, node);
+        // Collapse to a caret in the moved block so nothing is left selected after the drop.
+        tr.setSelection(TextSelection.near(tr.doc.resolve(mapped), NEXT_STEP));
+        // Fold the visual reset into the move so decorations clear in the
+        // same render and never reference stale positions.
+        tr.setMeta(reorderKey, { active: false, source: NO_INDEX, insertBefore: NO_INDEX });
+        view.dispatch(tr.scrollIntoView());
+        view.dragging = null;
+        cleanup(view, false);
+        return true;
+      }
+
+      // No-op move (dropped back in place): just clear the visuals.
+      view.dragging = null;
+      cleanup(view, true);
+      return true;
+    } catch (error: unknown) {
+      cleanup(view, true);
+      return decline('the reorder failed as the block was dropped', error);
+    }
+  }
+
   return new Plugin<ReorderState>({
     key: reorderKey,
 
@@ -685,9 +783,21 @@ function createPlugin(declined: ReorderDeclined | undefined): Plugin<ReorderStat
       ownerDocument.addEventListener('drag', onDocumentDrag);
       // Captured, so it disarms before the grip's own press selects the block it is about to drag.
       ownerDocument.addEventListener('pointerdown', onDocumentPointerDown, { capture: true });
+      // Captured on the editor's own element rather than through ProseMirror's event props, which a
+      // node view that stops events (a fence, a table) keeps from ever hearing a drag over it.
+      const onDragOver: (event: DragEvent) => void = (event: DragEvent): void => {
+        dragOver(view, event);
+      };
+      const onDrop: (event: DragEvent) => void = (event: DragEvent): void => {
+        dropped(view, event);
+      };
+      view.dom.addEventListener('dragover', onDragOver, { capture: true });
+      view.dom.addEventListener('drop', onDrop, { capture: true });
 
       return {
         destroy(): void {
+          view.dom.removeEventListener('dragover', onDragOver, { capture: true });
+          view.dom.removeEventListener('drop', onDrop, { capture: true });
           if (onDocumentDragStart) {
             ownerDocument.removeEventListener('dragstart', onDocumentDragStart);
             onDocumentDragStart = null;
@@ -754,86 +864,8 @@ function createPlugin(declined: ReorderDeclined | undefined): Plugin<ReorderStat
       },
 
       handleDOMEvents: {
-        dragover: (view: EditorView, event: DragEvent): boolean => {
-          try {
-            // The document changed under the held block (an agent, the file on disk): give up rather
-            // than move it by positions that no longer mean what they did.
-            if (metrics && metrics.doc !== view.state.doc) {
-              cleanup(view, true);
-              return decline('the document changed while the block was held');
-            }
-            if (!ensureActive(view)) return false;
-            const m: Metrics | null = metrics;
-            if (!m) return false;
-
-            updateGhost(event.clientY);
-
-            // Out of its parent, the block is Crepe's to move: its line shows where.
-            if (outsideParent(event.clientY, m)) {
-              preview(view, m, null);
-              return false;
-            }
-            preview(view, m, computeInsertBefore(event.clientY, m));
-            // Allow the drop by indicating this is a valid drop target.
-            event.preventDefault();
-          } catch (error: unknown) {
-            cleanup(view, true);
-            return decline('the reorder failed while the block was dragged', error);
-          }
-          return false;
-        },
-
-        drop: (view: EditorView, event: DragEvent): boolean => {
-          const m: Metrics | null = metrics;
-          if (!m) return false;
-          if (m.doc !== view.state.doc) {
-            cleanup(view, true);
-            return decline('the document changed while the block was held');
-          }
-          // Dropped out of its parent: ProseMirror moves it, where Crepe's line showed.
-          if (outsideParent(event.clientY, m)) {
-            cleanup(view, true);
-            return decline('the dragged block was dropped outside the block holding it');
-          }
-
-          try {
-            event.preventDefault();
-            const selection: EditorState['selection'] = view.state.selection;
-            const insertBefore: number = computeInsertBefore(event.clientY, m);
-
-            if (
-              selection instanceof NodeSelection &&
-              insertBefore !== m.source &&
-              insertBefore !== m.source + NEXT_STEP
-            ) {
-              const node: ProseMirrorNode = selection.node;
-              const from: number = selection.from;
-              const insPos: number = insertBefore >= m.n ? m.end : m.positions[insertBefore];
-
-              const tr: Transaction = view.state.tr;
-              tr.delete(from, from + node.nodeSize);
-              const mapped: number = tr.mapping.map(insPos, MAP_BIAS);
-              tr.insert(mapped, node);
-              // Collapse to a caret in the moved block so nothing is left selected after the drop.
-              tr.setSelection(TextSelection.near(tr.doc.resolve(mapped), NEXT_STEP));
-              // Fold the visual reset into the move so decorations clear in the
-              // same render and never reference stale positions.
-              tr.setMeta(reorderKey, { active: false, source: NO_INDEX, insertBefore: NO_INDEX });
-              view.dispatch(tr.scrollIntoView());
-              view.dragging = null;
-              cleanup(view, false);
-              return true;
-            }
-
-            // No-op move (dropped back in place): just clear the visuals.
-            view.dragging = null;
-            cleanup(view, true);
-            return true;
-          } catch (error: unknown) {
-            cleanup(view, true);
-            return decline('the reorder failed as the block was dropped', error);
-          }
-        },
+        // The reorder's own listener took this drop already; ProseMirror must not move it again.
+        drop: (_view: EditorView, event: DragEvent): boolean => event.defaultPrevented,
       },
     },
   });
