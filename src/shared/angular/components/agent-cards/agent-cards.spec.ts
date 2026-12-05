@@ -176,6 +176,73 @@ describe('AgentPermissionCard', () => {
     expect(text(fixture)).toContain('Hide change to greet.ts');
   });
 
+  describe('the network card (#1161)', () => {
+    const network: AgentItem = {
+      ...permission,
+      permissionName: 'Network',
+      permissionDetail: 'example.org',
+      permissionRemembers: 'host',
+    };
+
+    it('namesTheHost_andOffersAllowOnceAllowAlwaysAndDeny', () => {
+      const fixture: ComponentFixture<AgentPermissionCard> = render(AgentPermissionCard, network);
+      const labels: readonly string[] = [
+        ...(fixture.nativeElement as HTMLElement).querySelectorAll('app-button'),
+      ].map((button: Element): string => (button.textContent ?? '').trim());
+
+      expect(text(fixture)).toContain('Allow the agent to reach example.org?');
+      expect(labels).toEqual(['Allow once', 'Allow always', 'Deny']);
+    });
+
+    it('answersEachChoice_withWhereAllowAlwaysApplies', () => {
+      const fixture: ComponentFixture<AgentPermissionCard> = render(AgentPermissionCard, network);
+      const answers: PermissionAnswer[] = [];
+      fixture.componentInstance.respond.subscribe((answer: PermissionAnswer): number =>
+        answers.push(answer),
+      );
+
+      fixture.componentInstance.answer(true);
+      fixture.componentInstance.allowAlways();
+      fixture.componentInstance.setAlwaysScope('always');
+      fixture.componentInstance.allowAlways();
+      fixture.componentInstance.answer(false);
+
+      expect(answers).toEqual([
+        { granted: true },
+        { granted: true, remember: 'workspace' },
+        { granted: true, remember: 'always' },
+        { granted: false },
+      ]);
+    });
+
+    it('allowsAlwaysEverywhere_whenTheRunHasNoWorkspace', () => {
+      const fixture: ComponentFixture<AgentPermissionCard> = render(AgentPermissionCard, {
+        ...network,
+        permissionHasWorkspace: false,
+      });
+      const answers: PermissionAnswer[] = [];
+      fixture.componentInstance.respond.subscribe((answer: PermissionAnswer): number =>
+        answers.push(answer),
+      );
+
+      fixture.componentInstance.allowAlways();
+
+      expect((fixture.nativeElement as HTMLElement).querySelector('app-dropdown')).toBeNull();
+      expect(answers).toEqual([{ granted: true, remember: 'always' }]);
+    });
+
+    it('saysHowItWasSettled', () => {
+      const settled: (patch: Partial<AgentItem>) => string = (patch: Partial<AgentItem>): string =>
+        text(render(AgentPermissionCard, { ...network, ...patch }));
+
+      expect(settled({ permissionState: 'allowed' })).toContain('Allowed once');
+      expect(settled({ permissionState: 'allowed', permissionRemember: 'workspace' })).toContain(
+        'Always allowed in this workspace',
+      );
+      expect(settled({ permissionState: 'denied' })).toContain('Denied');
+    });
+  });
+
   it('carriesTheRememberScope_onBothAnswers', () => {
     const fixture: ComponentFixture<AgentPermissionCard> = render(AgentPermissionCard, permission);
     const answers: PermissionAnswer[] = [];

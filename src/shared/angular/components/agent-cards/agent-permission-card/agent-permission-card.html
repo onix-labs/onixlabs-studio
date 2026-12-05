@@ -2,12 +2,22 @@
   class="agent__permission"
   [tone]="item().permissionState === 'pending' ? 'pending' : 'settled'"
 >
-  <p class="agent__permission-text">
-    Allow <strong>{{ item().permissionName }}</strong>?
-    @if (item().permissionDetail && !item().permissionDiff) {
-      <span class="agent__permission-detail">{{ item().permissionDetail }}</span>
-    }
-  </p>
+  @if (network()) {
+    <!-- The network card (#1161): one host a sandboxed command wants to reach. -->
+    <p class="agent__permission-text">
+      Allow the agent to reach <strong>{{ item().permissionDetail }}</strong>?
+      <span class="agent__permission-detail">
+        A command needs this host, and it is not on your allowed network locations.
+      </span>
+    </p>
+  } @else {
+    <p class="agent__permission-text">
+      Allow <strong>{{ item().permissionName }}</strong>?
+      @if (item().permissionDetail && !item().permissionDiff) {
+        <span class="agent__permission-detail">{{ item().permissionDetail }}</span>
+      }
+    </p>
+  }
   @if (leavesSandbox()) {
     <p class="agent__permission-warning">
       This command will run without the sandbox, so it can reach any file you can and any host.
@@ -27,20 +37,40 @@
     }
   }
   @if (item().permissionState === 'pending') {
-    <div class="agent__permission-actions">
-      <app-dropdown
-        class="agent__permission-remember"
-        [options]="rememberOptions()"
-        [value]="remember()"
-        [fullWidth]="true"
-        ariaLabel="Remember this decision"
-        (valueChange)="setRemember($event)"
-      />
-      <app-button-row class="agent__permission-buttons">
-        <app-button variant="solid" label="Allow" (click)="answer(true)" />
-        <app-button variant="ghost" tone="danger" label="Deny" (click)="answer(false)" />
-      </app-button-row>
-    </div>
+    @if (network()) {
+      <div class="agent__permission-actions">
+        @if (item().permissionHasWorkspace) {
+          <app-dropdown
+            class="agent__permission-remember"
+            [options]="alwaysOptions"
+            [value]="alwaysScope()"
+            [fullWidth]="true"
+            ariaLabel="Where Allow always applies"
+            (valueChange)="setAlwaysScope($event)"
+          />
+        }
+        <app-button-row class="agent__permission-buttons">
+          <app-button variant="solid" label="Allow once" (click)="answer(true)" />
+          <app-button label="Allow always" (click)="allowAlways()" />
+          <app-button variant="ghost" tone="danger" label="Deny" (click)="answer(false)" />
+        </app-button-row>
+      </div>
+    } @else {
+      <div class="agent__permission-actions">
+        <app-dropdown
+          class="agent__permission-remember"
+          [options]="rememberOptions()"
+          [value]="remember()"
+          [fullWidth]="true"
+          ariaLabel="Remember this decision"
+          (valueChange)="setRemember($event)"
+        />
+        <app-button-row class="agent__permission-buttons">
+          <app-button variant="solid" label="Allow" (click)="answer(true)" />
+          <app-button variant="ghost" tone="danger" label="Deny" (click)="answer(false)" />
+        </app-button-row>
+      </div>
+    }
   } @else {
     <span class="agent__permission-state">{{ stateLabel() }}</span>
   }

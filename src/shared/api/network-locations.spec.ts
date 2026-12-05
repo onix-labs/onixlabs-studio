@@ -1,5 +1,10 @@
 import {
+  DEVELOPMENT_HOSTS,
   expandNetworkLocations,
+  isAlwaysDeniedHost,
+  keptDevelopmentHosts,
+  ownNetworkLocations,
+  readRequestedHost,
   isNetworkLocationAllowed,
   isValidNetworkLocation,
   matchesNetworkLocation,
@@ -172,6 +177,58 @@ describe('network-locations', () => {
     it('allowed_whenTheUrlCannotBeParsed_refuses', () => {
       // An engine that cannot tell where a request is going cannot claim it is allowed.
       expect(isNetworkLocationAllowed('not a url', [], [])).toBe(false);
+    });
+  });
+
+  describe('the development hosts (#1161)', () => {
+    it('ownNetworkLocations_leavesOutTheDevelopmentHosts_soTheyNarrowNothing', () => {
+      expect(ownNetworkLocations(DEVELOPMENT_HOSTS)).toEqual([]);
+      expect(ownNetworkLocations(['github.com', 'api.example.com'])).toEqual(['api.example.com']);
+      expect(keptDevelopmentHosts(['github.com', 'api.example.com'])).toEqual(['github.com']);
+    });
+
+    it('developmentHosts_areValidLocations_andNoneIsDenied', () => {
+      expect(sanitizeNetworkLocations(DEVELOPMENT_HOSTS)).toEqual(DEVELOPMENT_HOSTS);
+    });
+
+    it('anUntouchedList_stillLetsTheApiToolsReachAnyHost', () => {
+      expect(
+        isNetworkLocationAllowed(
+          'https://api.example.com/x',
+          ownNetworkLocations(DEVELOPMENT_HOSTS),
+          [],
+        ),
+      ).toBe(true);
+    });
+  });
+
+  describe('isAlwaysDeniedHost', () => {
+    it('isAlwaysDeniedHost_deniesCloudMetadata_andTheLinkLocalRange', () => {
+      for (const host of ['169.254.169.254', '169.254.170.2', 'metadata.google.internal']) {
+        expect(isAlwaysDeniedHost(host)).toBe(true);
+      }
+      expect(isAlwaysDeniedHost('github.com')).toBe(false);
+    });
+
+    it('sanitize_dropsAnAlwaysDeniedHost_fromEitherList', () => {
+      expect(sanitizeNetworkLocations(['169.254.169.254', 'github.com'])).toEqual(['github.com']);
+    });
+  });
+
+  describe('readRequestedHost', () => {
+    it('readRequestedHost_refusesAnythingButExactlyAHost', () => {
+      expect(readRequestedHost('Example.org')).toBe('example.org');
+      for (const smuggled of ['https://a.org', 'a.org/x', 'a.org:80', 'u@a.org', '*.a.org', '*']) {
+        expect(readRequestedHost(smuggled)).toBeNull();
+      }
+    });
+
+    it('readRequestedHost_longAdversarialInput_isQuick', () => {
+      const started: number = performance.now();
+
+      readRequestedHost(`${'a-'.repeat(120)}!`);
+
+      expect(performance.now() - started).toBeLessThan(50);
     });
   });
 });

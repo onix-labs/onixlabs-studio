@@ -1285,7 +1285,7 @@ export class Settings {
   public readonly aiDeniedWritePaths: Signal<readonly string[]> = this.value('ai.deniedWritePaths');
 
   /**
-   * Gets the hosts the agent may reach; empty allows any.
+   * Gets the hosts the agent's shell reaches without asking (#1161).
    */
   public readonly aiAllowedNetworkLocations: Signal<readonly string[]> = this.value(
     'ai.allowedNetworkLocations',
@@ -1779,7 +1779,7 @@ export class Settings {
   }
 
   /**
-   * Replaces the hosts the agent may reach. Empty allows any host.
+   * Replaces the hosts the agent's shell reaches without asking (#1161).
    * @param locations The allowed hosts.
    */
   public setAiAllowedNetworkLocations(locations: readonly string[]): void {

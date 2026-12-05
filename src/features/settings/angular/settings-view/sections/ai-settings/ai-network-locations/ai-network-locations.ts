@@ -12,7 +12,11 @@ import { TextField } from '@shared/angular/components/forms/text-field/text-fiel
 import { Log } from '@shared/angular/services/log/log';
 import { Icon } from '@shared/angular/icons/icon';
 import { Settings } from '@shared/angular/services/settings/settings';
-import { isValidNetworkLocation, normaliseNetworkLocation } from '@shared/api/network-locations';
+import {
+  isAlwaysDeniedHost,
+  isValidNetworkLocation,
+  normaliseNetworkLocation,
+} from '@shared/api/network-locations';
 
 /**
  * Which network list a row belongs to: the allow list (the only hosts the agent may reach) or the
@@ -95,6 +99,11 @@ export class AiNetworkLocations {
         `"${host}" is too broad or malformed. Use a host (api.example.com) or a wildcard on its ` +
           `first label (*.example.com); "*" and "*.com" are refused.`,
       );
+      return;
+    }
+    if (isAlwaysDeniedHost(host)) {
+      // Dropped wherever the list is read, so refused here rather than saved to do nothing.
+      this.error.set(`"${host}" is a cloud metadata address, which agents may never reach.`);
       return;
     }
     this.error.set('');

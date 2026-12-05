@@ -6,6 +6,7 @@ import { encodingLabel, TEXT_ENCODINGS, type TextEncoding } from '@shared/api/te
 import type { RunPresentation } from '@shared/api/studio';
 import { DEFAULT_POLLING_INTERVAL } from '@shared/api/polling-folders';
 import { SYSTEM_BROWSER } from '@shared/api/browsers';
+import { DEVELOPMENT_HOSTS } from '@shared/api/network-locations';
 import type { ApiClientCertificate, ApiFileUse } from '@shared/api/api-client-types';
 import type {
   AiConnection,
@@ -5186,12 +5187,15 @@ export const SETTINGS_REGISTRY: readonly SectionDef[] = [
         key: 'ai.allowedNetworkLocations',
         title: 'Allowed Network Locations',
         description:
-          'Hosts the agent may reach (e.g. api.example.com, *.corp.example). Empty allows any ' +
-          'host, as before. Applies to the agent\u2019s shell and web access through the OS sandbox, ' +
-          'and to requests it sends with the API tools; cloud metadata addresses are always blocked. ' +
-          'Codex has no per-host control, so a non-empty list turns its network access off entirely.',
+          'Hosts the agent\u2019s shell commands reach without asking (e.g. api.example.com, ' +
+          '*.corp.example). Any other host asks first: Allow once, Allow always, which adds it here ' +
+          'or to the workspace, or Deny. The list starts with the code host and package registries ' +
+          'that development tools need; you can remove any of them. Cloud metadata addresses are ' +
+          'always blocked. Hosts you add yourself also limit the requests the agent sends with the ' +
+          'API tools, which may otherwise reach any host. Codex has no per-host control, so a host ' +
+          'you add yourself turns its network access off entirely.',
         control: { kind: 'custom', component: 'ai-network-locations' },
-        default: [],
+        default: DEVELOPMENT_HOSTS,
       },
       {
         key: 'ai.deniedNetworkLocations',

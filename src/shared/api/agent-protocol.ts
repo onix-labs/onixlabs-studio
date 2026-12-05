@@ -260,8 +260,15 @@ import { AiEvent } from './ai/ai-event-types';
  * has not trusted runs nothing, and a hook is a command. Optional, so a harness written before it reads
  * the request it always did; Studio therefore runs an agent in an untrusted folder only on a harness
  * that declares 1.20.0 or later, and refuses otherwise.
+ *
+ * `1.21.0` adds a turn's optional `trustedNetworkLocations` (#1161): hosts a sandboxed command reaches
+ * without asking on top of the allowed list, which, unlike it, never narrow anything. It also adds the
+ * `Network` permission a harness asks under for one host at a time, which Studio draws as the network
+ * card (Allow once, Allow always, Deny) and remembers for that host alone. A harness asks under it only
+ * of a Studio whose `initialize` declared 1.21.0 or later: an older one would offer to remember the
+ * grant for the network as a whole. Optional, so every published harness is unaffected.
  */
-export const AGENT_PROTOCOL_VERSION: string = '1.20.0';
+export const AGENT_PROTOCOL_VERSION: string = '1.21.0';
 
 /**
  * The first protocol version whose harnesses honour a turn's `projectSettings` (#1504).
@@ -422,6 +429,14 @@ export interface TurnRequest {
    * Gets the network locations the turn may reach, empty for no restriction.
    */
   readonly allowedNetworkLocations: readonly string[];
+
+  /**
+   * Gets the hosts a sandboxed command reaches without asking on top of {@link allowedNetworkLocations}
+   * (1.21.0, #1161): the development hosts the user keeps on their list, and the hosts they allowed
+   * always for the workspace. They never narrow anything, so a harness whose network is a single
+   * switch ignores them. Absent or empty means none.
+   */
+  readonly trustedNetworkLocations?: readonly string[];
 
   /**
    * Gets the network locations the turn may not reach, which win over the allowed list.

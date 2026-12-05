@@ -1713,6 +1713,51 @@ describe('Agent', () => {
     expect(lastItem()?.permissionRemember).toBe('workspace');
   });
 
+  it('permission_networkHostAllowedAlways_isAddedToTheAllowedList_once', () => {
+    // #1161: an always-allowed host lives on the allowed network locations, where the user sees it.
+    const settings: Settings = TestBed.inject(Settings);
+    settings.setAiAllowedNetworkLocations(['github.com']);
+    agent.send('hi');
+    for (const permissionId of ['p1', 'p2']) {
+      fireEvent({
+        requestId: 'run-1',
+        kind: 'permission',
+        permissionId,
+        name: 'Network',
+        detail: 'example.org',
+        hasWorkspace: true,
+        remembers: 'host',
+      });
+      const item: AgentItem | undefined = lastItem();
+      if (item !== undefined) {
+        agent.respondPermission(item, true, 'always');
+      }
+    }
+
+    expect(settings.aiAllowedNetworkLocations()).toEqual(['github.com', 'example.org']);
+  });
+
+  it('permission_networkHostAllowedForTheWorkspace_leavesTheAllowedListAlone', () => {
+    const settings: Settings = TestBed.inject(Settings);
+    settings.setAiAllowedNetworkLocations(['github.com']);
+    agent.send('hi');
+    fireEvent({
+      requestId: 'run-1',
+      kind: 'permission',
+      permissionId: 'p1',
+      name: 'Network',
+      detail: 'example.org',
+      hasWorkspace: true,
+      remembers: 'host',
+    });
+    const item: AgentItem | undefined = lastItem();
+    if (item !== undefined) {
+      agent.respondPermission(item, true, 'workspace');
+    }
+
+    expect(settings.aiAllowedNetworkLocations()).toEqual(['github.com']);
+  });
+
   it('permission_whenDeniedWithARememberScope_dropsTheScope', () => {
     agent.send('hi');
     fireEvent({

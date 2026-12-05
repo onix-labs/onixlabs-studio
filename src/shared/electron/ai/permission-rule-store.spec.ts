@@ -1,7 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { RUN_UNSANDBOXED } from '@shared/api/ai/ai-tool-policy';
+import { NETWORK_PERMISSION, RUN_UNSANDBOXED } from '@shared/api/ai/ai-tool-policy';
 import {
   PermissionRuleStore,
   permissionRuleKey,
@@ -43,6 +43,22 @@ describe('a run outside the sandbox', () => {
   });
 });
 
+describe('a network host (#1161)', () => {
+  it('isRememberedPerHost_inTheSessionAndBeyondIt', () => {
+    expect(permissionRuleScope(NETWORK_PERMISSION, 'example.org')).toBe('host');
+    expect(permissionSessionKey(NETWORK_PERMISSION, 'example.org')).not.toBe(
+      permissionSessionKey(NETWORK_PERMISSION, 'evil.org'),
+    );
+    expect(permissionSessionKey(NETWORK_PERMISSION, 'example.org')).not.toBe(NETWORK_PERMISSION);
+    expect(permissionRuleKey(NETWORK_PERMISSION, 'example.org')).toBe(
+      permissionSessionKey(NETWORK_PERMISSION, 'example.org'),
+    );
+    expect(permissionRuleTool(permissionRuleKey(NETWORK_PERMISSION, 'example.org') ?? '')).toBe(
+      NETWORK_PERMISSION,
+    );
+  });
+});
+
 describe('permissionRuleScope', () => {
   it('remembersAnOrdinaryTool_forAnyUse', () => {
     expect(permissionRuleScope('create_file', 'src/a.ts')).toBe('tool');
@@ -72,6 +88,27 @@ describe('PermissionRuleStore', () => {
 
   afterEach(() => {
     rmSync(electron.userData, { recursive: true, force: true });
+  });
+
+  it('remembersANetworkHost_forThatHostAlone_andListsItForItsWorkspace', () => {
+    // #1161: "always" on one host must never open the network as a whole.
+    const store: PermissionRuleStore = new PermissionRuleStore();
+    store.remember(
+      permissionRuleKey(NETWORK_PERMISSION, 'example.org') ?? '',
+      'workspace',
+      '/repo',
+    );
+
+    expect(
+      store.isAllowed(permissionRuleKey(NETWORK_PERMISSION, 'example.org') ?? '', '/repo'),
+    ).toBe(true);
+    expect(store.isAllowed(permissionRuleKey(NETWORK_PERMISSION, 'evil.org') ?? '', '/repo')).toBe(
+      false,
+    );
+    expect(store.isAllowed(NETWORK_PERMISSION, '/repo')).toBe(false);
+    expect(store.allowedHosts('/repo')).toEqual(['example.org']);
+    expect(store.allowedHosts('/other')).toEqual([]);
+    expect(store.list()[0]).toMatchObject({ tool: NETWORK_PERMISSION, command: 'example.org' });
   });
 
   it('allowsOnlyTheRememberedCommand', () => {

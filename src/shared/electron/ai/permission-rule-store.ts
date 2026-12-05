@@ -2,7 +2,7 @@ import { app } from 'electron';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { AiPermissionGrant } from '@shared/api/ai/ai-bridge-types';
-import { RUN_UNSANDBOXED } from '@shared/api/ai/ai-tool-policy';
+import { NETWORK_PERMISSION, RUN_UNSANDBOXED } from '@shared/api/ai/ai-tool-policy';
 import { logger } from '@shared/electron/logger';
 
 /**
@@ -42,9 +42,11 @@ const COMMAND_SEPARATOR: string = '\u0000';
  * command it was asked to run, `session` when only the session can remember it — a command tool
  * whose summary is empty or clamped, so the prompt cannot name the whole command — or `session-command`
  * for the exact command and only the session, which is all a run outside the sandbox can be: the one
- * permanent grant is excluding the command in the workspace's settings (D2, #1158).
+ * permanent grant is excluding the command in the workspace's settings (D2, #1158). `host` is a
+ * network host (#1161): remembered for that host alone, because "always" on one host must never open
+ * the network as a whole.
  */
-export type PermissionRuleScope = 'tool' | 'command' | 'session' | 'session-command';
+export type PermissionRuleScope = 'tool' | 'command' | 'session' | 'session-command' | 'host';
 
 /**
  * Determines how a grant for a tool's use can be remembered (#979).
@@ -56,6 +58,9 @@ export function permissionRuleScope(tool: string, detail: string): PermissionRul
   if (tool === RUN_UNSANDBOXED) {
     return 'session-command';
   }
+  if (tool === NETWORK_PERMISSION) {
+    return 'host';
+  }
   if (!COMMAND_TOOLS.has(tool)) {
     return 'tool';
   }
@@ -65,7 +70,7 @@ export function permissionRuleScope(tool: string, detail: string): PermissionRul
 
 /**
  * Gets the key a remembered grant is stored and looked up by: the tool's name, or for a command tool
- * its name and the exact command.
+ * its name and the exact command, or for the network its name and the host.
  * @param tool The tool's display name.
  * @param detail The one-line summary the prompt showed.
  * @returns Returns the rule key, or null when the grant cannot be remembered beyond the session.
@@ -75,6 +80,7 @@ export function permissionRuleKey(tool: string, detail: string): string | null {
     case 'tool':
       return tool;
     case 'command':
+    case 'host':
       return `${tool}${COMMAND_SEPARATOR}${detail}`;
     default:
       return null;
@@ -89,7 +95,8 @@ export function permissionRuleKey(tool: string, detail: string): string | null {
  * @returns Returns the key.
  */
 export function permissionSessionKey(tool: string, detail: string): string {
-  return permissionRuleScope(tool, detail) === 'session-command'
+  const scope: PermissionRuleScope = permissionRuleScope(tool, detail);
+  return scope === 'session-command' || scope === 'host'
     ? `${tool}${COMMAND_SEPARATOR}${detail}`
     : tool;
 }
@@ -182,6 +189,28 @@ export class PermissionRuleStore {
       `Rule lookup for '${tool}' (workspace=${workspaceRoot ?? 'none'}): ${workspaceAllows ? 'allowed' : 'no rule'}`,
     );
     return workspaceAllows;
+  }
+
+  /**
+   * Lists the network hosts remembered as allowed for a run (#1161), so they can be handed to the
+   * sandbox as hosts it reaches without asking rather than each one asking and being granted here.
+   * @param workspaceRoot The run's workspace root, or null for none.
+   * @returns Returns the hosts, each once.
+   */
+  public allowedHosts(workspaceRoot: string | null): readonly string[] {
+    this.ensureLoaded();
+    const keys: readonly string[] = [
+      ...this.always,
+      ...(workspaceRoot === null ? [] : (this.workspaces.get(workspaceRoot) ?? [])),
+    ];
+    const prefix: string = `${NETWORK_PERMISSION}${COMMAND_SEPARATOR}`;
+    return [
+      ...new Set<string>(
+        keys
+          .filter((key: string): boolean => key.startsWith(prefix))
+          .map((key: string): string => key.slice(prefix.length)),
+      ),
+    ];
   }
 
   /**

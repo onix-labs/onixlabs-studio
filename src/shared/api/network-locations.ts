@@ -10,7 +10,116 @@
 const ALWAYS_DENIED_HOSTS: ReadonlySet<string> = new Set<string>([
   '169.254.169.254',
   'metadata.google.internal',
+  'metadata.goog',
+  'metadata',
+  // AWS's IPv6 instance metadata, and Alibaba Cloud's, which sits outside the link-local range.
+  'fd00:ec2::254',
+  '100.100.100.200',
 ]);
+
+/**
+ * Matches an IPv4 address in the link-local range, 169.254.0.0/16. Every cloud's metadata service and
+ * a container task's credentials endpoint (169.254.170.2) live in it, and nothing a developer installs
+ * from does, so the whole range is refused rather than a list of the addresses known today.
+ */
+const LINK_LOCAL_IPV4: RegExp = /^169\.254\.\d{1,3}\.\d{1,3}$/;
+
+/**
+ * The hosts the agent's sandbox reaches without asking on a fresh install (#1161): the code host, the
+ * package registries the toolchains Studio supports download from, and the host Studio's plugin index
+ * is served from (`raw.githubusercontent.com`). Without them every `gh`, `git push` and `npm install`
+ * stopped to ask, and the agent left the sandbox to avoid asking.
+ *
+ * They only ever widen. A consumer that reads an empty allowed list as "anywhere" — the API tools, and
+ * a harness whose network is a single switch — must not be narrowed by hosts the user never chose,
+ * which is what {@link ownNetworkLocations} is for.
+ */
+export const DEVELOPMENT_HOSTS: readonly string[] = [
+  'github.com',
+  'api.github.com',
+  'objects.githubusercontent.com',
+  'codeload.github.com',
+  'raw.githubusercontent.com',
+  'registry.npmjs.org',
+  'api.nuget.org',
+  'pkgs.dev.azure.com',
+  'pypi.org',
+  'files.pythonhosted.org',
+  'crates.io',
+  'static.crates.io',
+  'proxy.golang.org',
+  'repo.maven.apache.org',
+  'plugins.gradle.org',
+];
+
+/**
+ * Determines whether a host is one that is refused whatever the user has configured: a cloud metadata
+ * service, or anything in the link-local range where those services live.
+ * @param host The host, lower-cased, without brackets, port or scheme.
+ * @returns Returns true when the host may never be reached or allowed.
+ */
+export function isAlwaysDeniedHost(host: string): boolean {
+  return ALWAYS_DENIED_HOSTS.has(host) || LINK_LOCAL_IPV4.test(host);
+}
+
+/**
+ * Gets the entries of an allowed list the user chose themselves, leaving out the development hosts
+ * Studio put there (#1161). This is the list for a consumer that reads empty as "anywhere": the
+ * development hosts would otherwise turn an untouched list into a restriction to package registries.
+ * @param locations The allowed list, already sanitized.
+ * @returns Returns the user's own entries.
+ */
+export function ownNetworkLocations(locations: readonly string[]): readonly string[] {
+  return locations.filter((location: string): boolean => !DEVELOPMENT_HOSTS.includes(location));
+}
+
+/**
+ * Gets the development hosts that are still on an allowed list: the user can remove any of them, and a
+ * removed one must ask again.
+ * @param locations The allowed list, already sanitized.
+ * @returns Returns the development hosts the list keeps.
+ */
+export function keptDevelopmentHosts(locations: readonly string[]): readonly string[] {
+  return locations.filter((location: string): boolean => DEVELOPMENT_HOSTS.includes(location));
+}
+
+/**
+ * The most characters a host name may have (RFC 1035).
+ */
+const MAX_HOST_LENGTH: number = 253;
+
+/**
+ * Matches one DNS label: letters, digits and inner hyphens, at most 63 characters. Single-character
+ * classes and a bounded repeat, so no input can make it backtrack.
+ */
+const HOST_LABEL: RegExp = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+
+/**
+ * Matches a bare IPv6 literal's characters; the shape is not checked further, since the sandbox
+ * compares it as written.
+ */
+const IPV6_LITERAL: RegExp = /^[0-9a-f:.]+$/;
+
+/**
+ * Reads a host an agent asks to reach, strictly (#1161). Unlike {@link normaliseNetworkLocation}, which
+ * forgives what a person pastes into Settings, this refuses anything that is not already exactly a
+ * host: a scheme, a path, a port, credentials or a wildcard is a request to reach something other than
+ * the host it seems to name, and the prompt must show the user precisely what they are allowing.
+ * @param value The value as the agent or the sandbox sent it.
+ * @returns Returns the host, lower-cased, or null when it is not one.
+ */
+export function readRequestedHost(value: unknown): string | null {
+  if (typeof value !== 'string' || value.length === 0 || value.length > MAX_HOST_LENGTH) {
+    return null;
+  }
+  const host: string = value.toLowerCase();
+  if (host.includes(':')) {
+    // Only an IPv6 literal has colons, and it needs at least two.
+    return IPV6_LITERAL.test(host) && host.split(':').length > 2 ? host : null;
+  }
+  const labels: readonly string[] = host.split('.');
+  return labels.every((label: string): boolean => HOST_LABEL.test(label)) ? host : null;
+}
 
 /**
  * Reduces a user-typed network location to the host it names, so the same list can be typed as
@@ -47,7 +156,11 @@ export function sanitizeNetworkLocations(value: unknown): readonly string[] {
   const hosts: string[] = value
     .filter((entry: unknown): entry is string => typeof entry === 'string')
     .map((entry: string): string => normaliseNetworkLocation(entry))
-    .filter((entry: string): boolean => isValidNetworkLocation(entry));
+    // An always-denied host is dropped from both lists: on the allowed list it would hand the
+    // sandbox a host to open that is refused everywhere else, and the deny list needs no copy of it.
+    .filter(
+      (entry: string): boolean => isValidNetworkLocation(entry) && !isAlwaysDeniedHost(entry),
+    );
   return [...new Set<string>(hosts)];
 }
 
@@ -169,7 +282,7 @@ export function isNetworkLocationAllowed(
   }
   // An IPv6 hostname arrives bracketed from `URL`; the configured form is bare.
   const bare: string = host.startsWith('[') ? host.slice(1, -1) : host;
-  if (ALWAYS_DENIED_HOSTS.has(bare)) {
+  if (isAlwaysDeniedHost(bare)) {
     return false;
   }
   if (
