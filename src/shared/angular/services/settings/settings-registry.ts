@@ -6,6 +6,7 @@ import { encodingLabel, TEXT_ENCODINGS, type TextEncoding } from '@shared/api/te
 import type { RunPresentation } from '@shared/api/studio';
 import { DEFAULT_POLLING_INTERVAL } from '@shared/api/polling-folders';
 import { SYSTEM_BROWSER } from '@shared/api/browsers';
+import { DEVELOPMENT_HOSTS } from '@shared/api/network-locations';
 import type { ApiClientCertificate, ApiFileUse } from '@shared/api/api-client-types';
 import type {
   AiConnection,
@@ -886,6 +887,7 @@ export interface SettingsValues {
   readonly 'ai.allowedWritePaths': readonly string[];
   readonly 'ai.deniedWritePaths': readonly string[];
   readonly 'ai.allowedNetworkLocations': readonly string[];
+  readonly 'ai.developmentHosts': readonly string[];
   readonly 'ai.deniedNetworkLocations': readonly string[];
   readonly 'ai.excludedCommands': readonly string[];
   readonly 'ai.tokenCap': number;
@@ -5186,12 +5188,28 @@ export const SETTINGS_REGISTRY: readonly SectionDef[] = [
         key: 'ai.allowedNetworkLocations',
         title: 'Allowed Network Locations',
         description:
-          'Hosts the agent may reach (e.g. api.example.com, *.corp.example). Empty allows any ' +
-          'host, as before. Applies to the agent\u2019s shell and web access through the OS sandbox, ' +
-          'and to requests it sends with the API tools; cloud metadata addresses are always blocked. ' +
-          'Codex has no per-host control, so a non-empty list turns its network access off entirely.',
+          'Hosts the agent\u2019s shell commands reach without asking (e.g. api.example.com, ' +
+          '*.corp.example). Any other host asks first: Allow for this conversation, Allow always ' +
+          '(which adds it to Trusted Hosts, or to the workspace), or Deny. A non-empty list also ' +
+          'limits the ' +
+          'requests the agent sends with the API tools, which may otherwise reach any host. Cloud ' +
+          'metadata addresses are always blocked. Codex has no per-host control, so a non-empty ' +
+          'list turns its network access off entirely.',
         control: { kind: 'custom', component: 'ai-network-locations' },
         default: [],
+      },
+      {
+        key: 'ai.developmentHosts',
+        title: 'Trusted Hosts',
+        description:
+          'Hosts the agent\u2019s shell commands reach without asking that only widen: they never ' +
+          'limit the API tools or Codex. It starts with the code host and package registries, so ' +
+          'gh, git push and npm install run inside the sandbox, and a host you allow always, ' +
+          'everywhere, is added here. Remove any you do not want. Note that github.com ' +
+          'and api.github.com let a command use your gh or git credentials, for example to push ' +
+          'or to create a gist.',
+        control: { kind: 'custom', component: 'ai-network-locations' },
+        default: DEVELOPMENT_HOSTS,
       },
       {
         key: 'ai.deniedNetworkLocations',

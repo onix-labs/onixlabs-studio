@@ -47,6 +47,13 @@ describe('NarrowedGrantNotice', () => {
     expect(opened).toEqual(['ai-security']);
   });
 
+  it('saysTheOldNetworkGrantReachedAnyHost (#1161)', async () => {
+    await start(['SandboxNetworkAccess'], (): void => undefined);
+
+    const detail: string = TestBed.inject(Notifications).toasts()[0].detail ?? '';
+    expect(detail).toBe('Agents could reach any network host without asking. Each host now asks.');
+  });
+
   it('saysNothing_whenNoGrantWasDropped', async () => {
     await start([], (): void => undefined);
 

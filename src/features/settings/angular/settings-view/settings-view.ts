@@ -117,6 +117,7 @@ const AI_PAGE_KEYS: Readonly<Partial<Record<SettingsSectionId, ReadonlySet<strin
     'ai.allowedWritePaths',
     'ai.deniedWritePaths',
     'ai.allowedNetworkLocations',
+    'ai.developmentHosts',
     'ai.deniedNetworkLocations',
     'ai.excludedCommands',
   ]),

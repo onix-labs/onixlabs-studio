@@ -32,6 +32,14 @@ export interface GateableTool {
 export const RUN_UNSANDBOXED: string = 'Run outside the sandbox';
 
 /**
+ * The permission a sandboxed command asks under to reach a host that is not on the allowed list
+ * (#1161). Not a tool of its own: each prompt names one host as its detail, and a grant is remembered
+ * for that host alone, never for the network as a whole. The harness that asks keeps its own copy of
+ * the name.
+ */
+export const NETWORK_PERMISSION: string = 'Network';
+
+/**
  * The permission for sandboxed commands to bind and connect to ports on this machine (#1162). Not a
  * tool of its own: the harness applies it to the OS sandbox when a session opens, and keeps its own
  * copy of the name.

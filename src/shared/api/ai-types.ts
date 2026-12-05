@@ -185,6 +185,7 @@ export {
   CERTIFICATE_CHECKS,
   DOCKER_SOCKET,
   LOCAL_NETWORK,
+  NETWORK_PERMISSION,
   RUN_UNSANDBOXED,
 } from './ai/ai-tool-policy';
 export type {

@@ -114,6 +114,12 @@ export interface Host {
    * heard of the kind, so it is not sent one.
    */
   readonly announcesTurns: boolean;
+
+  /**
+   * Gets whether Studio draws the network card (protocol 1.22.0, #1161). Absent or false for an older
+   * Studio, which is asked about a host the way it always was.
+   */
+  readonly drawsNetworkCard?: boolean;
 }
 
 /**
@@ -717,6 +723,7 @@ export class Session {
     const gate: GateContext = {
       getTurn: (): TurnRequest => this.current,
       getBridge: (): RemoteControlBridge | null => this.bridge,
+      drawsNetworkCard: (): boolean => this.host.drawsNetworkCard === true,
       askPermission: (
         requestId: string,
         name: string,
