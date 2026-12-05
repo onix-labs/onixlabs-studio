@@ -16,6 +16,7 @@ import type {
 } from '@shared/api/api-client-types';
 import type { ResolvedSigning } from '@shared/api/api-auth-types';
 import { EMPTY_OPERATION, graphqlBody } from '../api-graphql/graphql-schema';
+import { addSoapHeaders, EMPTY_SOAP } from '../api-soap/soap-request';
 import { effectiveHeaders, signingOf } from '../api-workspace/api-request-scopes';
 
 /**
@@ -131,13 +132,20 @@ export function wireRequest(request: ApiRequest, context: WireContext): Resolved
   foldAuth(context.auth, { headers, query }, sub);
   const signing: ResolvedSigning | undefined = signingOf(context.auth, sub, context.owner);
   const graphql: boolean = request.kind === 'graphql';
+  // A SOAP operation is a POST of its envelope, its action in the headers its version uses (#1673).
+  const soap: boolean = request.kind === 'soap';
+  if (soap) {
+    addSoapHeaders(headers, request.soap ?? EMPTY_SOAP, sub);
+  }
   const body: string | null = graphql
     ? withType(headers, 'application/json', graphqlBody(request.graphql ?? EMPTY_OPERATION, sub))
-    : wireBody(request.body, { headers, boundary: context.boundary }, sub);
+    : soap
+      ? sub(request.body.text)
+      : wireBody(request.body, { headers, boundary: context.boundary }, sub);
   const verifyTls: boolean | undefined = settings.verifyTls ?? request.verifyTls;
   return {
     id: request.id,
-    method: graphql ? 'POST' : request.method,
+    method: graphql || soap ? 'POST' : request.method,
     url: withQuery(sub(request.url).trim(), query),
     headers,
     body,

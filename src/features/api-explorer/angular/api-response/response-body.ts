@@ -9,6 +9,7 @@ import {
 import type { HttpResponse } from '@shared/api/api-client-types';
 import { languageForContentType } from '../panels/api-request-panel/api-body-language';
 import { indentJson } from '../panels/api-request-panel/indent-json';
+import { indentXml } from '../api-soap/xml-reader';
 import { JsonPathError, queryJsonPath } from './json-path';
 import { queryXPath, XPathFilterError } from './xpath-filter';
 
@@ -46,13 +47,17 @@ const MAX_XPATH_CHARACTERS: number = 4 * 1024 * 1024;
 const HEX_LINE_BYTES: number = 16;
 
 /**
- * Pretty-prints a JSON body so a one-line payload is readable; anything else, or JSON that doesn't
- * parse, is shown exactly as it arrived.
+ * Pretty-prints a JSON body so a one-line payload is readable, and a SOAP answer's XML one element to a
+ * line (#1673); anything else, or a body that doesn't parse, is shown exactly as it arrived.
  * @param response The response.
+ * @param soap Whether it answers a SOAP request, whose XML is laid out.
  * @returns Returns the text to show.
  */
-export function prettyBody(response: HttpResponse): string {
+export function prettyBody(response: HttpResponse, soap: boolean = false): string {
   const type: string = response.headers['content-type'] ?? '';
+  if (soap && type.includes('xml')) {
+    return indentXml(response.body) ?? response.body;
+  }
   if (!type.includes('json')) {
     return response.body;
   }

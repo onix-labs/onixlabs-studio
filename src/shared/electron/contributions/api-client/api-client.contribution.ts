@@ -34,6 +34,7 @@ import {
   shownMessage,
 } from '@shared/api/api-client-streams';
 import {
+  ApiProxy,
   HttpFailure,
   HttpOutcome,
   HttpResponse,
@@ -51,12 +52,13 @@ import { isSessionDocument } from '../../session-documents';
 import { ApiDocumentPaths, DISK_PATHS } from './api-client-document-paths';
 import { ApiPassphrases, SecretFile, SecretStorage } from './api-client-passphrases';
 import { ApiSecretChannels } from './api-client-secret-channels';
-import { systemLookup } from './api-client-proxy';
+import { type Route, systemLookup } from './api-client-proxy';
 import { PassphraseNeededError, readCertificateFile } from './api-client-tls';
 import { defaultScriptRunner, ScriptRunner } from './api-script-runner';
 import {
   ApiTransport,
   createApiTransport,
+  routesFor,
   TransportHead,
   TransportRequest,
   TransportResponse,
@@ -66,6 +68,8 @@ import { UpdateBatcher } from './api-client-batcher';
 import { ApiByteChannels } from './api-client-byte-channels';
 import { ApiCookieJars } from './api-client-cookie-jars';
 import { ApiUploadGrants } from './api-client-uploads';
+import { ApiFileDialogs } from './api-client-file-dialogs';
+import { ApiGrpcCalls } from './grpc/grpc-calls';
 import { acceptFor, WebSocketSession, webSocketKey } from './api-client-websocket';
 import { ApiOAuth2Tokens, isAllowedEndpoint } from './auth/oauth2-tokens';
 import { connectionOf, sendSigned, SigningServices } from './auth/signed-send';
@@ -623,6 +627,16 @@ export class ApiClientContribution implements MainContribution {
   private readonly byteChannels: ApiByteChannels;
 
   /**
+   * Holds the gRPC calls (#1673), made with the same certificates and OAuth 2.0 tokens as a send.
+   */
+  private readonly grpc: ApiGrpcCalls;
+
+  /**
+   * Holds the open dialogs of the gRPC and SOAP request kinds.
+   */
+  private readonly fileDialogs: ApiFileDialogs = new ApiFileDialogs();
+
+  /**
    * Initializes a new instance of the {@link ApiClientContribution} class.
    * @param transport Sends a request and reads its response; by default Node's client, reading
    * certificate files from disk and their passphrases from {@link passphrases}, and proxy passwords
@@ -684,6 +698,23 @@ export class ApiClientContribution implements MainContribution {
       transport: this.transport,
       openBrowser: auth.openBrowser ?? openInSystemBrowser,
       ...(auth.now === undefined ? {} : { now: auth.now }),
+    });
+    this.grpc = new ApiGrpcCalls({
+      certificates: {
+        read: readCertificateFile,
+        passphrase: (path: string): Promise<string | undefined> => this.passphrases.get(path),
+      },
+      accessToken: async (
+        request: ResolvedHttpRequest,
+        signal: AbortSignal,
+      ): Promise<string | undefined> =>
+        (await this.prepareSigning(request, this.transportRequest(request, signal))).token,
+      watchWindow: whenWindowGoes,
+      routes: (url: URL, proxy: ApiProxy): Promise<readonly Route[]> =>
+        routesFor(url, proxy, async (address: string): Promise<string> => {
+          const { session } = await import('electron');
+          return session.defaultSession.resolveProxy(address);
+        }),
     });
   }
 
@@ -834,6 +865,8 @@ export class ApiClientContribution implements MainContribution {
 
     this.secretChannels.activate(context);
     this.byteChannels.activate(context);
+    this.grpc.activate(context);
+    this.fileDialogs.activate(context);
 
     context.handle(
       ApiClientChannel.Dotenv,
@@ -940,6 +973,7 @@ export class ApiClientContribution implements MainContribution {
     }
     this.sockets.clear();
     this.byteChannels.dispose();
+    this.grpc.dispose();
   }
 
   /**

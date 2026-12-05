@@ -477,7 +477,7 @@ export class ApiRunner {
       // A send that stopped short leaves the last send's results in place; they aren't this one's.
       ...(outcome.kind === 'response' ? { report: this.workspace.testReport(request.id) } : {}),
       url: this.workspace.preview(request.url, request),
-      method: request.kind === 'graphql' ? 'POST' : request.method,
+      method: request.kind === 'graphql' || request.kind === 'soap' ? 'POST' : request.method,
     };
   }
 

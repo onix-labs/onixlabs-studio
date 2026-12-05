@@ -266,7 +266,9 @@ export function runSummary(report: ApiRunReport): string {
       `${report.iterations} iteration${report.iterations === 1 ? '' : 's'}, ${Math.round(report.durationMs)} ms`,
     ...(report.skipped.length === 0
       ? []
-      : [`Not run (event streams and WebSockets): ${report.skipped.join(', ')}`]),
+      : [
+          `Not supported by the runner (event streams, WebSockets and gRPC calls): ${report.skipped.join(', ')}`,
+        ]),
     ...failed,
   ].join('\n');
 }

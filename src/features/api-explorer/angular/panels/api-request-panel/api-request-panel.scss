@@ -215,3 +215,18 @@
 .request__tests-toggle {
   margin-inline-start: auto;
 }
+
+// A SOAP request's version and action, above its envelope (#1673).
+.request__soap {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.request__soap-version {
+  flex: 0 0 9rem;
+}
+
+.request__soap-action {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+}

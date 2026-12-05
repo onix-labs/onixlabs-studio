@@ -65,6 +65,14 @@ describe('prettyBody and responseLanguage', () => {
     );
   });
 
+  it('prettyBody_laysOutASoapAnswer_oneElementToALine (#1673)', () => {
+    const answer: HttpResponse = response('<a><b>1</b></a>', 'text/xml; charset=utf-8');
+
+    expect(prettyBody(answer, true)).toBe('<a>\n  <b>1</b>\n</a>');
+    expect(prettyBody({ ...answer, body: '<a>' }, true)).toBe('<a>');
+    expect(prettyBody(answer)).toBe('<a><b>1</b></a>');
+  });
+
   it('prettyBody_leavesOtherTypesAlone', () => {
     expect(prettyBody(response('{"a":1}', 'text/plain'))).toBe('{"a":1}');
     expect(prettyBody({ ...response('{}'), headers: {} })).toBe('{}');

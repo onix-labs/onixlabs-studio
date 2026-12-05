@@ -804,6 +804,23 @@ describe('toTurnRequest', () => {
     expect(turn['setSteerHandler']).toBeUndefined();
   });
 
+  it('carriesTrustedHosts_onlyWhenThereAreAny', () => {
+    // #1161: left out when empty, so a harness from before the field reads the request it always did.
+    const { context } = contextFor();
+
+    const without: Record<string, unknown> = toTurnRequest(context) as unknown as Record<
+      string,
+      unknown
+    >;
+    const withHosts: Record<string, unknown> = toTurnRequest({
+      ...context,
+      trustedNetworkLocations: ['github.com'],
+    }) as unknown as Record<string, unknown>;
+
+    expect('trustedNetworkLocations' in without).toBe(false);
+    expect(withHosts['trustedNetworkLocations']).toEqual(['github.com']);
+  });
+
   it('sendsThePromptAsTheUserTypedIt', () => {
     // #948. Standing instructions go with Studio's own, never beneath the message: nothing is added
     // to what the user typed.

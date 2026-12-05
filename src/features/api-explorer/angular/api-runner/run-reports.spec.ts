@@ -148,7 +148,7 @@ describe('run-reports', () => {
     expect(summary.split('\n')).toEqual([
       'Failed: Shop against Local',
       '1/3 requests passed, 1/3 checks passed, 1 iteration, 1234 ms',
-      'Not run (event streams and WebSockets): Feed',
+      'Not supported by the runner (event streams, WebSockets and gRPC calls): Feed',
       '- Shop / Orders <list> (200): res.body.name eq Ann: found <b>"Bob" & co</b>; has items: expected 0 to be above 0',
       '- Down (no response): ECONNREFUSED',
     ]);

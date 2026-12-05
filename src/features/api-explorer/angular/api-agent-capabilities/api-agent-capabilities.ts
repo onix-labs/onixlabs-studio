@@ -465,11 +465,12 @@ export class ApiAgentCapabilities {
       return { ok: false, error: `No saved request has the id ${id}.` };
     }
     const kind: string = requestKindOf(request);
-    if (kind !== 'http' && kind !== 'graphql') {
-      // An event stream or a socket stays open and keeps talking; that isn't a call the agent makes.
+    if (kind !== 'http' && kind !== 'graphql' && kind !== 'soap') {
+      // An event stream or a socket stays open and keeps talking, and a gRPC call may stream; that
+      // isn't a call the agent makes.
       return {
         ok: false,
-        error: `This is a ${kind} request. Event streams and WebSockets are opened by the user from the request's tab; the agent can create and change them but not open them.`,
+        error: `This is a ${kind} request. Event streams, WebSockets and gRPC calls are opened by the user from the request's tab; the agent can create and change them but not open them.`,
       };
     }
     // A request that asks the user something, or reads the .env file, is the user's to send: an agent

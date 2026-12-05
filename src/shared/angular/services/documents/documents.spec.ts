@@ -377,6 +377,20 @@ describe('Documents', () => {
     expect(documents.dirtyDocumentsFor('another-tab')).toEqual([]);
   });
 
+  it('dirtyDocumentsFor_asksForEditsNotYetReported_soClosingStillAsks (#1726)', () => {
+    // Text in a markdown diagram's open source box, or typing inside the editor's debounce: a tab
+    // closed straight after it must still count as edited, or the close drops it without asking.
+    const tab: Tab = documents.openFileInfo(SAMPLE_FILE, 'markdown');
+    const unregister: () => void = documents.registerPendingEdits(tab.id, (): void =>
+      documents.setContent(tab.id, 'typed in the box'),
+    );
+
+    expect(documents.dirtyDocumentsFor(tab.id).map((d: { id: string }): string => d.id)).toEqual([
+      tab.id,
+    ]);
+    unregister();
+  });
+
   it('get_whenDocumentCreatedAfterFirstRead_reflectsTheNewDocument', () => {
     const tab: Tab = tabs.open('code');
     const resolved: Signal<CodeDocument | undefined> = computed((): CodeDocument | undefined =>

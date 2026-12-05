@@ -95,6 +95,11 @@ export class ApiResponseView {
   public readonly covered: InputSignal<boolean> = input<boolean>(false);
 
   /**
+   * Gets whether the response answers a SOAP request, whose XML is laid out when pretty (#1673).
+   */
+  public readonly soap: InputSignal<boolean> = input<boolean>(false);
+
+  /**
    * Gets whether the response can be kept as an example: false for one that already is.
    */
   public readonly canKeep: InputSignal<boolean> = input<boolean>(true);
@@ -238,7 +243,7 @@ export class ApiResponseView {
     }
     return {
       ok: true,
-      text: this.mode() === 'pretty' ? prettyBody(response) : response.body,
+      text: this.mode() === 'pretty' ? prettyBody(response, this.soap()) : response.body,
       language: responseLanguage(response),
     };
   });

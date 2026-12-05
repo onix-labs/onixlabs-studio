@@ -1084,6 +1084,11 @@ export function toTurnRequest(
     allowedWritePaths: context.allowedWritePaths,
     deniedWritePaths: context.deniedWritePaths,
     allowedNetworkLocations: context.allowedNetworkLocations,
+    // Left out when there are none (#1161), so a harness from before the field reads the request it
+    // always did.
+    ...((context.trustedNetworkLocations ?? []).length === 0
+      ? {}
+      : { trustedNetworkLocations: [...(context.trustedNetworkLocations ?? [])] }),
     deniedNetworkLocations: context.deniedNetworkLocations,
     tokenCap: context.tokenCap,
     maxSteps: context.maxSteps,

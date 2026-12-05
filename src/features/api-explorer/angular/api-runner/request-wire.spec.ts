@@ -102,6 +102,24 @@ describe('request-wire', () => {
     expect(JSON.parse(sent.body ?? '')).toEqual({ query: '{ me { name } }' });
   });
 
+  it('wireRequest_soap_goesAsAPostOfItsEnvelope_withItsAction', () => {
+    const sent: ResolvedHttpRequest = wire(
+      aRequest({
+        id: 's',
+        kind: 'soap',
+        soap: { version: '1.1', action: 'urn:{{shop}}/Get' },
+        body: { kind: 'xml', text: '<e>{{user}}</e>', fields: [] },
+      }),
+    );
+
+    expect(sent.method).toBe('POST');
+    expect(sent.body).toBe('<e>ann</e>');
+    expect(sent.headers).toMatchObject({
+      'Content-Type': 'text/xml; charset=utf-8',
+      SOAPAction: '"urn:north/Get"',
+    });
+  });
+
   it('wireRequest_withASignedAuth_carriesItsSigning', () => {
     const sent: ResolvedHttpRequest = wire(aRequest({ id: 'r' }), {
       kind: 'digest',

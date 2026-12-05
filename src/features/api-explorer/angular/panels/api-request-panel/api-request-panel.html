@@ -37,7 +37,9 @@
       [placeholder]="
         kind() === 'websocket'
           ? 'wss://echo.example.com/socket'
-          : 'https://api.example.com/resource'
+          : kind() === 'grpc'
+            ? 'grpcs://api.example.com:443'
+            : 'https://api.example.com/resource'
       "
       ariaLabel="Request URL"
       (valueChange)="update({ url: $event })"
@@ -98,6 +100,10 @@
           <p class="request__hint">{{ kindText.socketHint }}</p>
         } @else if (kind() === 'sse') {
           <p class="request__hint">{{ kindText.streamHint }}</p>
+        } @else if (kind() === 'grpc') {
+          <p class="request__hint">{{ rpcText.grpcHint }}</p>
+        } @else if (kind() === 'soap') {
+          <p class="request__hint">{{ rpcText.soapHint }}</p>
         }
 
         @if (kind() === null) {
@@ -137,6 +143,65 @@
 
             @case ('messages') {
               <app-api-socket-composer [request]="request" />
+            }
+
+            @case ('message') {
+              <app-api-grpc-message [request]="request" (editorCreated)="onBodyEditor($event)" />
+            }
+
+            @case ('service') {
+              <app-api-grpc-service [request]="request" />
+            }
+
+            @case ('metadata') {
+              <app-property-grid
+                [rows]="request.headers"
+                [valueCompleter]="completer"
+                [nameHeader]="rpcText.metadataKey"
+                [valueHeader]="variableText.value"
+                [ariaLabel]="rpcText.metadata"
+                (rowChange)="updateField('headers', $event)"
+                (add)="addField('headers', $event)"
+                (remove)="removeField('headers', $event)"
+              />
+            }
+
+            @case ('envelope') {
+              <div class="request__form request__form--fill">
+                <div class="request__soap">
+                  <app-dropdown
+                    class="request__soap-version"
+                    data-testid="soap-version"
+                    [options]="soapVersionOptions"
+                    [value]="request.soap?.version ?? '1.1'"
+                    [ariaLabel]="rpcText.version"
+                    (valueChange)="setSoapVersion($event)"
+                  />
+                  <app-text-field
+                    class="request__soap-action"
+                    data-testid="soap-action"
+                    [value]="request.soap?.action ?? ''"
+                    [completer]="completer"
+                    [placeholder]="rpcText.action"
+                    [ariaLabel]="rpcText.action"
+                    (valueChange)="setSoapAction($event)"
+                  />
+                </div>
+                <app-code-field
+                  data-testid="soap-envelope"
+                  (editorCreated)="onBodyEditor($event)"
+                  [value]="request.body.text"
+                  language="xml"
+                  [fill]="true"
+                  [ariaLabel]="rpcText.envelope"
+                  (valueChange)="setEnvelope($event)"
+                  (markersChange)="onBodyMarkers($event)"
+                />
+              </div>
+            }
+
+            @case ('wsdl') {
+              <app-api-soap-wsdl [request]="request" [completer]="completer" />
             }
 
             @case ('params') {
@@ -429,6 +494,8 @@
           <app-api-event-log [requestId]="request.id" />
         } @else if (kind() === 'websocket') {
           <app-api-socket-log [requestId]="request.id" />
+        } @else if (kind() === 'grpc') {
+          <app-api-grpc-log [requestId]="request.id" />
         } @else if (sending()) {
           <p class="request__hint">
             <app-icon [icon]="Icon.SPINNER" />
@@ -451,6 +518,7 @@
               [jar]="cookieJar(request)"
               [requestName]="request.name"
               [console]="report()?.console ?? []"
+              [soap]="kind() === 'soap'"
               [covered]="showTests() && report() !== null"
               (editorCreated)="onBodyEditor($event)"
               (keep)="keepExample(response)"

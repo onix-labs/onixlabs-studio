@@ -50,6 +50,23 @@ describe('run-plan', () => {
     expect(plan?.skipped).toEqual(['stream']);
   });
 
+  it('planRun_sendsSoap_butLeavesOutGrpc_andNamesIt', () => {
+    const plan: ApiRunPlan | null = planRun(
+      {
+        ...SOURCE,
+        requests: [
+          aRequest({ id: 'soap', parentId: 'other', kind: 'soap' }),
+          aRequest({ id: 'rpc', parentId: 'other', kind: 'grpc' }),
+        ],
+      },
+      'other',
+      [],
+    );
+
+    expect(ids(plan)).toEqual(['soap']);
+    expect(plan?.skipped).toEqual(['rpc']);
+  });
+
   it('planRun_withTags_keepsOnlyRequestsWithOneOfThem_ignoringCase', () => {
     const plan: ApiRunPlan | null = planRun(SOURCE, 'shop', ['SMOKE', 'write']);
 

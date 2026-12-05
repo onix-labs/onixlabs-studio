@@ -9,6 +9,7 @@ import { TextSelection, type Transaction } from '@milkdown/kit/prose/state';
 import type { DirectEditorProps, EditorView } from '@milkdown/kit/prose/view';
 import type { FileWriteResult } from '@shared/api/file-channels';
 
+import { AppMenu } from '../../services/app-menu/app-menu';
 import { FileSystem } from '../../services/file-system/file-system';
 import { KeybindingCatalogueEntry } from '../../services/keybindings/keybinding-catalogue';
 import { Keybindings } from '../../services/keybindings/keybindings';
@@ -891,6 +892,220 @@ describe('MarkdownEditor', () => {
     expect(event.defaultPrevented).toBe(true);
     expect(heardByWindow).toEqual([]);
     fixture.destroy();
+  });
+
+  describe('shortcuts in a source box (#1726)', () => {
+    /**
+     * Catalogues a view accelerator alongside the save command, as the markdown view's Find is.
+     */
+    const FIND_ENTRY: KeybindingCatalogueEntry = {
+      view: 'Markdown Editor',
+      bindings: [{ id: 'test.find', description: 'Find', chord: 'Mod+F' }],
+    };
+
+    /**
+     * Catalogues a menu command, as the core's Close Tab is.
+     */
+    const CLOSE_ENTRY: KeybindingCatalogueEntry = {
+      view: 'Application',
+      bindings: [{ id: 'test.close', description: 'Close Tab', chord: 'Mod+W' }],
+    };
+
+    /**
+     * Catalogues commands on every key the box needs for itself, which no real catalogue does, to show
+     * the box keeps them however they are bound.
+     */
+    const BOUND_ENTRY: KeybindingCatalogueEntry = {
+      view: 'Markdown Editor',
+      bindings: [
+        'X',
+        'Enter',
+        'Backspace',
+        'Mod+Z',
+        'Mod+C',
+        'Mod+V',
+        'Mod+A',
+        'Mod+ArrowLeft',
+        'Mod+Alt+S',
+        'Alt+3',
+      ].map((chord: string) => ({ id: `test.bound.${chord}`, description: chord, chord })),
+    };
+
+    /**
+     * Opens a diagram's source box, as a click on the rendered diagram does.
+     * @param fixture The booted editor.
+     * @returns Returns the open source box.
+     */
+    function openSourceBox(fixture: ComponentFixture<MarkdownEditor>): HTMLTextAreaElement {
+      const host: HTMLElement = fixture.nativeElement as HTMLElement;
+      host
+        .querySelector('.mermaid-block.rendered')
+        ?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+      const box: HTMLTextAreaElement | null = host.querySelector('textarea.mermaid-editor');
+      if (box === null) {
+        throw new Error('The diagram did not open for editing');
+      }
+      return box;
+    }
+
+    /**
+     * Presses a key in a source box, recording what reaches the window.
+     * @param box The source box.
+     * @param init The key press.
+     * @returns Returns the dispatched event, and whether the window heard it.
+     */
+    function pressInBox(
+      box: HTMLTextAreaElement,
+      init: KeyboardEventInit,
+    ): { event: KeyboardEvent; reachedWindow: boolean } {
+      let reachedWindow: boolean = false;
+      const listener: () => void = (): void => {
+        reachedWindow = true;
+      };
+      window.addEventListener('keydown', listener);
+      const event: KeyboardEvent = new KeyboardEvent('keydown', {
+        bubbles: true,
+        cancelable: true,
+        ...init,
+      });
+      box.dispatchEvent(event);
+      window.removeEventListener('keydown', listener);
+      return { event, reachedWindow };
+    }
+
+    const diagram: string = 'intro\n\n```mermaid\ngraph TD\n  A --> B\n```\n';
+
+    it('saveChord_requestsASave_andLeavesTheBoxOpenWithItsText', async () => {
+      catalogueSave();
+      const { fixture, saveRequests, contentChanges } = await bootEditor(diagram);
+      fixture.componentRef.setInput('saveCommand', 'test.save');
+      const box: HTMLTextAreaElement = openSourceBox(fixture);
+      box.value = 'graph TD\n  A --> C';
+
+      const { event, reachedWindow } = pressInBox(box, { key: 's', ctrlKey: true });
+
+      expect(saveRequests()).toBe(1);
+      expect(event.defaultPrevented).toBe(true);
+      // The pane answered it, so the window's router does not save a second time.
+      expect(reachedWindow).toBe(false);
+      expect(box.isConnected).toBe(true);
+      // What the save reads holds the box's text.
+      fixture.componentInstance.flushPendingEdit();
+      expect(contentChanges.at(-1)).toContain('A --> C');
+      fixture.destroy();
+    });
+
+    it('viewAccelerator_reachesTheWindow', async () => {
+      const keybindings: Keybindings = catalogueSave();
+      keybindings.contribute(FIND_ENTRY);
+      keybindings.register('test-tab', [{ id: 'test.find', command: (): void => undefined }]);
+      const { fixture } = await bootEditor(diagram);
+      fixture.componentRef.setInput('saveCommand', 'test.save');
+      const box: HTMLTextAreaElement = openSourceBox(fixture);
+
+      expect(pressInBox(box, { key: 'f', ctrlKey: true }).reachedWindow).toBe(true);
+      keybindings.forget('test-tab');
+      fixture.destroy();
+    });
+
+    it('menuShortcut_reachesTheWindow', async () => {
+      const keybindings: Keybindings = catalogueSave();
+      keybindings.contribute(CLOSE_ENTRY);
+      const menu: AppMenu = TestBed.inject(AppMenu);
+      const withdraw: () => void = menu.contribute(
+        'test',
+        [
+          {
+            id: 'file',
+            label: 'File',
+            items: [
+              {
+                id: 'test.close',
+                label: 'Close Tab',
+                binding: 'test.close',
+                run: (): void => undefined,
+              },
+            ],
+          },
+        ],
+        0,
+      );
+      TestBed.tick();
+      const { fixture } = await bootEditor(diagram);
+      fixture.componentRef.setInput('saveCommand', 'test.save');
+      const box: HTMLTextAreaElement = openSourceBox(fixture);
+
+      expect(pressInBox(box, { key: 'w', ctrlKey: true }).reachedWindow).toBe(true);
+      withdraw();
+      fixture.destroy();
+    });
+
+    it('typingAndEditingChords_stayInTheBox_evenWhenSomethingIsBoundToThem', async () => {
+      // Everything pressed below is bound, as a view's accelerator and as a menu shortcut, so only
+      // the box's own rules keep the presses in it.
+      const keybindings: Keybindings = catalogueSave();
+      keybindings.contribute(BOUND_ENTRY);
+      keybindings.register(
+        'test-tab',
+        BOUND_ENTRY.bindings.map((binding: { id: string }) => ({
+          id: binding.id,
+          command: (): void => undefined,
+        })),
+      );
+      const withdraw: () => void = TestBed.inject(AppMenu).contribute(
+        'test',
+        [
+          {
+            id: 'edit',
+            label: 'Edit',
+            items: BOUND_ENTRY.bindings.map((binding: { id: string }) => ({
+              id: binding.id,
+              label: binding.id,
+              binding: binding.id,
+              run: (): void => undefined,
+            })),
+          },
+        ],
+        0,
+      );
+      TestBed.tick();
+      const { fixture, saveRequests } = await bootEditor(diagram);
+      fixture.componentRef.setInput('saveCommand', 'test.save');
+      const box: HTMLTextAreaElement = openSourceBox(fixture);
+
+      for (const init of [
+        { key: 'x' },
+        { key: 'Enter' },
+        { key: 'Backspace' },
+        { key: 'z', ctrlKey: true },
+        { key: 'c', ctrlKey: true },
+        { key: 'v', ctrlKey: true },
+        { key: 'a', ctrlKey: true },
+        { key: 'ArrowLeft', ctrlKey: true },
+        // AltGr+S, which Windows reports as Ctrl+Alt.
+        { key: 's', ctrlKey: true, altKey: true, modifierAltGraph: true },
+        // Alt+3, which on a Mac is Option+3 and types a character.
+        { key: '3', altKey: true },
+      ] as KeyboardEventInit[]) {
+        expect(pressInBox(box, init).reachedWindow, JSON.stringify(init)).toBe(false);
+      }
+      expect(saveRequests()).toBe(0);
+      expect(box.isConnected).toBe(true);
+      keybindings.forget('test-tab');
+      withdraw();
+      fixture.destroy();
+    });
+
+    it('escape_staysInTheBox_andCancelsTheEdit', async () => {
+      const { fixture } = await bootEditor(diagram);
+      const box: HTMLTextAreaElement = openSourceBox(fixture);
+      box.value = 'graph TD\n  A --> C';
+
+      expect(pressInBox(box, { key: 'Escape' }).reachedWindow).toBe(false);
+      expect(box.isConnected).toBe(false);
+      expect(fixture.componentInstance.getMarkdown()).toContain('A --> B');
+      fixture.destroy();
+    });
   });
 
   it('insetVariant_marksTheHost_soTheStylesheetKeysThePresentation', async () => {

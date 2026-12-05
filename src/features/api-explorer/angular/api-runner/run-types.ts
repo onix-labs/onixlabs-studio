@@ -50,8 +50,8 @@ export interface ApiRunPlan {
   readonly entries: readonly ApiRunEntry[];
 
   /**
-   * Gets the requests left out because they aren't sent (event streams and WebSockets, which stay
-   * open), by name.
+   * Gets the requests left out because the runner doesn't send them (event streams and WebSockets,
+   * which stay open, and gRPC calls), by name.
    */
   readonly skipped: readonly string[];
 }

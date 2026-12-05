@@ -329,16 +329,24 @@ export interface HttpAuthSecrets {
 
 /**
  * What a saved request is: an ordinary HTTP call, a GraphQL operation (sent as an HTTP POST), a
- * server-sent event stream, or a WebSocket. Absent in a file means `http`, which is all a request was
- * before #1673; a build that predates a kind reads such a request as plain HTTP and keeps the fields it
- * doesn't know, so nothing is lost by opening a newer collection in an older Studio.
+ * server-sent event stream, a WebSocket, a gRPC call, or a SOAP operation (sent as an HTTP POST of its
+ * envelope). Absent in a file means `http`, which is all a request was before #1673; a build that
+ * predates a kind reads such a request as plain HTTP and keeps the fields it doesn't know, so nothing
+ * is lost by opening a newer collection in an older Studio.
  */
-export type ApiRequestKind = 'http' | 'graphql' | 'sse' | 'websocket';
+export type ApiRequestKind = 'http' | 'graphql' | 'sse' | 'websocket' | 'grpc' | 'soap';
 
 /**
  * Every {@link ApiRequestKind}, in the order the kind picker offers them.
  */
-export const API_REQUEST_KINDS: readonly ApiRequestKind[] = ['http', 'graphql', 'sse', 'websocket'];
+export const API_REQUEST_KINDS: readonly ApiRequestKind[] = [
+  'http',
+  'graphql',
+  'sse',
+  'websocket',
+  'grpc',
+  'soap',
+];
 
 /**
  * Determines whether a value is a request kind this build knows.
@@ -414,6 +422,73 @@ export interface ApiSavedMessage {
 }
 
 /**
+ * Where a gRPC request learns its services from: `.proto` files on this computer, or the server's
+ * reflection service.
+ */
+export type ApiGrpcSource = 'proto' | 'reflection';
+
+/**
+ * A gRPC call: where its services are described, which method it calls, and the message it sends, as
+ * JSON. The message may hold `{{variables}}`, substituted when the call starts.
+ */
+export interface ApiGrpc {
+  /**
+   * Gets where the services are described.
+   */
+  readonly source: ApiGrpcSource;
+
+  /**
+   * Gets the absolute paths of the `.proto` files, used when {@link source} is `proto`. Their imports
+   * are found beside them.
+   */
+  readonly protoFiles: readonly string[];
+
+  /**
+   * Gets the full name of the service, such as `helloworld.Greeter`, or an empty string for none yet.
+   */
+  readonly service: string;
+
+  /**
+   * Gets the name of the method, such as `SayHello`, or an empty string for none yet.
+   */
+  readonly method: string;
+
+  /**
+   * Gets the message sent, as JSON: the only one of a unary or server-streaming call, the first of a
+   * client-streaming or bidirectional one.
+   */
+  readonly message: string;
+}
+
+/**
+ * The versions of SOAP a request can be sent as. They differ in the envelope's namespace, the content
+ * type, and where the action goes: a `SOAPAction` header for 1.1, the content type's `action`
+ * parameter for 1.2.
+ */
+export type ApiSoapVersion = '1.1' | '1.2';
+
+/**
+ * A SOAP operation's version and action. The envelope is the request's body; the request is sent as
+ * an HTTP POST of it.
+ */
+export interface ApiSoap {
+  /**
+   * Gets the SOAP version.
+   */
+  readonly version: ApiSoapVersion;
+
+  /**
+   * Gets the operation's action, or an empty string for none. May hold `{{variables}}`.
+   */
+  readonly action: string;
+
+  /**
+   * Gets where the WSDL was last read from, an address or a file's name, or undefined for none.
+   */
+  readonly wsdl?: string;
+}
+
+/**
  * A saved request as the user edits it — the unit the API Explorer stores, the well opens as a tab,
  * and the agent creates. Values may contain `{{variable}}` references; they are substituted from the
  * active environment when the request is resolved for sending, never in place.
@@ -434,6 +509,17 @@ export interface ApiRequest {
    * Gets a WebSocket request's saved messages, or undefined for none.
    */
   readonly messages?: readonly ApiSavedMessage[];
+
+  /**
+   * Gets a gRPC request's service, method and message, or undefined for any other kind.
+   */
+  readonly grpc?: ApiGrpc;
+
+  /**
+   * Gets a SOAP request's version and action, or undefined for any other kind. Its envelope is the
+   * request's {@link body}, as XML.
+   */
+  readonly soap?: ApiSoap;
 
   /**
    * Gets the stable identifier of the request. Also the dock panel id when it is open in the well.

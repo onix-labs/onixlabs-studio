@@ -63,6 +63,7 @@ import {
 } from '@shared/api/network-locations';
 import { FileWriteResult } from '@shared/api/file-channels';
 import { EMPTY_OPERATION, graphqlBody } from '../api-graphql/graphql-schema';
+import { addSoapHeaders } from '../api-soap/soap-request';
 import {
   type ApiDynamicVariable,
   type ApiResolvedVariable,
@@ -1457,6 +1458,8 @@ export class ApiWorkspace {
       ...(values.kind === undefined || values.kind === 'http' ? {} : { kind: values.kind }),
       ...(values.graphql === undefined ? {} : { graphql: values.graphql }),
       ...(values.messages === undefined ? {} : { messages: values.messages }),
+      ...(values.grpc === undefined ? {} : { grpc: values.grpc }),
+      ...(values.soap === undefined ? {} : { soap: values.soap }),
       ...(values.variables === undefined || values.variables.length === 0
         ? {}
         : { variables: values.variables }),
@@ -2332,11 +2335,15 @@ export class ApiWorkspace {
           ]
         : kind === 'websocket'
           ? (request.messages ?? []).map((message: ApiSavedMessage): string => message.text)
-          : request.body.kind === 'none'
-            ? []
-            : request.body.kind === 'form' || request.body.kind === 'urlencoded'
-              ? fields(request.body.fields)
-              : [request.body.text];
+          : kind === 'grpc'
+            ? [request.grpc?.message ?? '']
+            : kind === 'soap'
+              ? [request.body.text, request.soap?.action ?? '']
+              : request.body.kind === 'none'
+                ? []
+                : request.body.kind === 'form' || request.body.kind === 'urlencoded'
+                  ? fields(request.body.fields)
+                  : [request.body.text];
     return [
       request.url,
       ...fields(request.params),
@@ -2571,20 +2578,32 @@ export class ApiWorkspace {
       sub,
       this.tokenOwner(this.effectiveAuth(request).from?.id ?? request.id),
     );
-    // A GraphQL operation goes as a POST of the JSON GraphQL over HTTP expects (#1673).
+    // A GraphQL operation goes as a POST of the JSON GraphQL over HTTP expects (#1673), and a SOAP
+    // operation as a POST of its envelope, its action in a header. A gRPC call's message is carried as
+    // the body to the engine, which makes the call.
     const graphql: boolean = request.kind === 'graphql';
+    const soap: boolean = request.kind === 'soap';
+    if (soap) {
+      addSoapHeaders(headers, request.soap ?? { version: '1.1', action: '' }, sub);
+    }
     const body: string | null = graphql
       ? this.buildGraphqlBody(request, headers, sub)
-      : this.buildBody(request.body, { headers, boundary }, sub);
-    // A body of files goes as their paths, for the main process to read (#1672).
-    const upload: ResolvedUpload | undefined = graphql
-      ? undefined
-      : uploadOf(request.body, { headers, boundary, scope: this.uploadScope() }, sub);
+      : soap
+        ? sub(request.body.text)
+        : request.kind === 'grpc'
+          ? sub(request.grpc?.message ?? '')
+          : this.buildBody(request.body, { headers, boundary }, sub);
+    // A body of files goes as their paths, for the main process to read (#1672): a request of
+    // another kind carries its own body.
+    const upload: ResolvedUpload | undefined =
+      graphql || soap || request.kind === 'grpc'
+        ? undefined
+        : uploadOf(request.body, { headers, boundary, scope: this.uploadScope() }, sub);
     const cookieJar: string | null = this.cookieJarOf(request);
 
     return {
       id: request.id,
-      method: graphql ? 'POST' : request.method,
+      method: graphql || soap ? 'POST' : request.method,
       url: this.buildUrl(sub(request.url).trim(), query),
       headers,
       body,
@@ -2680,9 +2699,9 @@ export class ApiWorkspace {
       return null;
     }
     const kind: string = requestKindOf(request);
-    if (kind !== 'http' && kind !== 'graphql') {
-      // An event stream or a WebSocket is opened from its tab, and a kind from a newer build isn't
-      // sent as something it isn't.
+    if (kind !== 'http' && kind !== 'graphql' && kind !== 'soap') {
+      // An event stream, a WebSocket or a gRPC call is opened from its tab, and a kind from a newer
+      // build isn't sent as something it isn't.
       const refused: HttpOutcome = {
         kind: 'failure',
         id: request.id,

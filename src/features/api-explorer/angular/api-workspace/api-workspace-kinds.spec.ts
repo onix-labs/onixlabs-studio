@@ -185,7 +185,7 @@ describe('ApiWorkspace request kinds (#1673)', () => {
     const stream: ApiRequest = workspace.addRequest(collection.id, { kind: 'sse' });
     const socket: ApiRequest = workspace.addRequest(collection.id, { kind: 'websocket' });
     const future: ApiRequest = workspace.addRequest(collection.id, {});
-    workspace.updateRequest(future.id, { kind: 'grpc' as never });
+    workspace.updateRequest(future.id, { kind: 'mqtt' as never });
 
     const outcomes: (HttpOutcome | null)[] = [
       await workspace.send(stream.id),
