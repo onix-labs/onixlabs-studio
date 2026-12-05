@@ -52,6 +52,7 @@ import { AgentQuestionCard } from '@shared/angular/components/agent-cards/agent-
 import { MarkdownRenderer } from '@shared/angular/components/markdown-renderer/markdown-renderer';
 import { AgentComposer } from '@shared/angular/components/agent-composer/agent-composer';
 import { friendlyToolLabel, technicalToolName, toolNodeIcon } from './tool-summary';
+import { subAgentItems, subAgentOf, subAgentWorking } from './sub-agent-view';
 
 /**
  * How close (px) to the bottom of the message list still counts as "at the bottom" for follow-the-tail
@@ -562,6 +563,27 @@ export class AgentChat implements OnInit {
   public readonly promptFocus: InputSignal<boolean> = input<boolean>(false);
 
   /**
+   * Gets the sub-agent this chat shows on its own (#1678 spike): the `toolId` of the Task tool use that
+   * started it, or undefined to show the whole conversation. Set by a host that gives a sub-agent a view
+   * of its own (a Mission Control group, a board card); the user can also open one from its lane.
+   */
+  public readonly lane: InputSignal<string | undefined> = input<string | undefined>(undefined);
+
+  /**
+   * Holds the sub-agent the user opened on its own from its lane, or null for none.
+   */
+  protected readonly openedLane: WritableSignal<string | null> = signal<string | null>(null);
+
+  /**
+   * Gets the sub-agent shown on its own — the host's, else the one the user opened — or null when the
+   * whole conversation is shown. A sub-agent's view is read-only: it has no composer, because a
+   * sub-agent takes no prompts from the user, only from the agent that started it.
+   */
+  protected readonly shownLane: Signal<string | null> = computed(
+    (): string | null => this.lane() ?? this.openedLane(),
+  );
+
+  /**
    * References the composer, so the prompt can be focused when this conversation is shown.
    */
   private readonly composerRef: Signal<AgentComposer | undefined> = viewChild(AgentComposer);
@@ -725,9 +747,61 @@ export class AgentChat implements OnInit {
   }
 
   /**
-   * Gets the transcript rendered in the message list.
+   * Gets the transcript rendered in the message list: the conversation, or one sub-agent's part of it
+   * while a sub-agent is shown on its own.
    */
-  public readonly items: Signal<readonly AgentItem[]> = this.agent.items;
+  public readonly items: Signal<readonly AgentItem[]> = computed((): readonly AgentItem[] => {
+    const lane: string | null = this.shownLane();
+    return lane === null ? this.agent.items() : subAgentItems(this.agent.items(), lane);
+  });
+
+  /**
+   * Gets the Task tool item that started the sub-agent shown on its own, or undefined when none is.
+   */
+  protected readonly laneTask: Signal<AgentItem | undefined> = computed(
+    (): AgentItem | undefined => {
+      const lane: string | null = this.shownLane();
+      return lane === null ? undefined : subAgentOf(this.agent.items(), lane);
+    },
+  );
+
+  /**
+   * Gets the title of the sub-agent shown on its own: its type and what it was asked to do.
+   */
+  protected readonly laneTitle: Signal<string> = computed((): string => {
+    const task: AgentItem | undefined = this.laneTask();
+    const type: string = task?.agentType ?? 'Sub-agent';
+    return task?.toolDetail ? `${type}: ${task.toolDetail}` : type;
+  });
+
+  /**
+   * Opens a sub-agent's conversation on its own, in place of the whole conversation.
+   * @param item The Task tool item that started the sub-agent.
+   * @param event The click, kept from toggling the lane's disclosure it sits in.
+   */
+  protected openLane(item: AgentItem, event: Event): void {
+    event.preventDefault();
+    event.stopPropagation();
+    if (item.toolId !== undefined) {
+      this.openedLane.set(item.toolId);
+    }
+  }
+
+  /**
+   * Puts a user message back in the composer to edit and resend. Reached through the view child rather
+   * than a template reference, because the composer is not rendered while a sub-agent is shown.
+   * @param item The user message.
+   */
+  protected beginEdit(item: AgentItem): void {
+    this.composerRef()?.beginEdit(item);
+  }
+
+  /**
+   * Returns from a sub-agent's own view to the whole conversation.
+   */
+  protected closeLane(): void {
+    this.openedLane.set(null);
+  }
 
   /**
    * Gets a value indicating whether nothing is installed that could run a turn.
@@ -776,9 +850,12 @@ export class AgentChat implements OnInit {
   }
 
   /**
-   * Gets a value indicating whether a run is in flight.
+   * Gets a value indicating whether a run is in flight; while a sub-agent is shown on its own, whether
+   * that sub-agent is still working, which can outlast the parent's turn when it runs in the background.
    */
-  public readonly isRunning: Signal<boolean> = this.agent.isRunning;
+  public readonly isRunning: Signal<boolean> = computed((): boolean =>
+    this.shownLane() === null ? this.agent.isRunning() : subAgentWorking(this.laneTask()),
+  );
 
   /**
    * Gets a value indicating whether the agent is waiting on the user (a permission decision or an

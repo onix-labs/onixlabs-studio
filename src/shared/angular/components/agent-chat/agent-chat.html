@@ -100,7 +100,7 @@
                     [icon]="Icon.PENCIL"
                     label="Edit"
                     ariaLabel="Edit and resend"
-                    (click)="composer.beginEdit(row.item!)"
+                    (click)="beginEdit(row.item!)"
                   />
                 }
                 @if (row.stamp) {
@@ -335,6 +335,14 @@
                   @if (lane.meta) {
                     <span class="agent__lane-meta">{{ lane.meta }}</span>
                   }
+                  <app-button
+                    variant="none"
+                    size="small"
+                    [icon]="Icon.OPEN_EXTERNAL"
+                    label="Open"
+                    ariaLabel="Open this sub-agent's conversation on its own"
+                    (click)="openLane(row.item!, $event)"
+                  />
                   <app-icon class="agent__action-caret" [icon]="Icon.CARET_DOWN_BOLD" />
                 </summary>
                 <!-- Mounted once opened: a long-running sub-agent holds thousands of rows, and the
@@ -449,5 +457,23 @@
     </div>
   }
 
-  <app-agent-composer #composer [tabId]="tabId()" [surface]="surface()" (sent)="onSent()" />
+  @if (shownLane() === null) {
+    <app-agent-composer [tabId]="tabId()" [surface]="surface()" (sent)="onSent()" />
+  } @else {
+    <!-- A sub-agent shown on its own (#1678 spike) is read-only: it takes its prompts from the agent
+         that started it, never from the user, so it has no composer. -->
+    <div class="agent__lane-view" role="status">
+      <app-icon class="agent__lane-icon" [icon]="Icon.SUBAGENT" aria-hidden="true" />
+      <span class="agent__lane-view-title">{{ laneTitle() }}</span>
+      <span class="agent__lane-status">{{ isRunning() ? 'Working…' : 'Finished' }}</span>
+      @if (lane() === undefined) {
+        <app-button
+          variant="ghost"
+          size="small"
+          label="Back to Conversation"
+          (click)="closeLane()"
+        />
+      }
+    </div>
+  }
 </div>

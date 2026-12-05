@@ -1010,6 +1010,73 @@ describe('AgentChat', () => {
     expect(host.querySelector('.agent__lane-text')).toBeNull();
   });
 
+  it('subAgent_openedOnItsOwn_showsOnlyItsConversation_readOnly_andGoesBack', () => {
+    items.set([
+      { id: 'u1', kind: 'user', text: 'Start one' },
+      {
+        id: 'task-1',
+        kind: 'tool',
+        text: '',
+        toolId: 'task-1',
+        toolName: 'Agent',
+        toolDetail: 'Build issue 1678',
+        toolState: 'running',
+        agentType: 'general-purpose',
+      },
+      { id: 'kid-1', kind: 'assistant', text: 'Sub-agent reply.', parentToolId: 'task-1' },
+      { id: 'top-1', kind: 'assistant', text: 'Parent reply.' },
+    ]);
+    fixture.detectChanges();
+    const host: HTMLElement = fixture.nativeElement as HTMLElement;
+    const open: HTMLElement | null = host.querySelector(
+      '.agent__lane-summary [aria-label="Open this sub-agent\'s conversation on its own"]',
+    );
+    expect(open).not.toBeNull();
+    open!.click();
+    fixture.detectChanges();
+
+    // Its own reply, at the top level rather than inside a lane; nothing of the parent's.
+    expect(host.querySelector('.agent__messages')?.textContent).toContain('Sub-agent reply.');
+    expect(host.querySelector('.agent__messages')?.textContent).not.toContain('Parent reply.');
+    expect(host.querySelector('.agent__messages')?.textContent).not.toContain('Start one');
+    expect(host.querySelector('details.agent__lane')).toBeNull();
+    // Read-only: no composer, a bar naming the sub-agent and saying it is still working.
+    expect(host.querySelector('app-agent-composer')).toBeNull();
+    expect(host.querySelector('.agent__lane-view')?.textContent).toContain(
+      'general-purpose: Build issue 1678',
+    );
+    expect(host.querySelector('.agent__lane-view')?.textContent).toContain('Working…');
+
+    const back: HTMLElement | null = host.querySelector<HTMLElement>(
+      '.agent__lane-view app-button button',
+    );
+    back!.click();
+    fixture.detectChanges();
+    expect(host.querySelector('app-agent-composer')).not.toBeNull();
+    expect(host.querySelector('.agent__messages')?.textContent).toContain('Parent reply.');
+  });
+
+  it('subAgent_givenByTheHost_hasNoWayBack', () => {
+    items.set([
+      {
+        id: 'task-1',
+        kind: 'tool',
+        text: '',
+        toolId: 'task-1',
+        toolName: 'Agent',
+        toolState: 'ok',
+        agentType: 'Explore',
+      },
+      { id: 'kid-1', kind: 'assistant', text: 'Done exploring.', parentToolId: 'task-1' },
+    ]);
+    fixture.componentRef.setInput('lane', 'task-1');
+    fixture.detectChanges();
+    const host: HTMLElement = fixture.nativeElement as HTMLElement;
+    expect(host.querySelector('.agent__messages')?.textContent).toContain('Done exploring.');
+    expect(host.querySelector('.agent__lane-view')?.textContent).toContain('Finished');
+    expect(host.querySelector('.agent__lane-view app-button')).toBeNull();
+  });
+
   it('payloads_whenLong_clipBehindShowAllUntilRevealed', () => {
     const long: string = 'x'.repeat(2_000);
     items.set([
