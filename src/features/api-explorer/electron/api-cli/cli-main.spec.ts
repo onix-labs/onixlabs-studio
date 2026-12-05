@@ -17,6 +17,7 @@ import {
   EXIT_UNUSABLE,
   main,
   settingsOf,
+  type CliFileFacts,
   type CliHost,
 } from './cli-main';
 
@@ -69,6 +70,24 @@ class FakeHost implements CliHost {
     request: TransportRequest,
   ): Promise<TransportResponse> => {
     this.sent.push(request);
+    if (request.url.endsWith('/token')) {
+      const token: Uint8Array = new TextEncoder().encode(
+        JSON.stringify({ access_token: 'tok-123456', token_type: 'Bearer', expires_in: 3600 }),
+      );
+      return Promise.resolve({
+        status: 200,
+        statusText: 'OK',
+        headers: { 'content-type': 'application/json' },
+        body: token,
+        sizeBytes: token.length,
+        truncated: false,
+        finalUrl: request.url,
+        redirected: false,
+        firstByteMs: 1,
+        unverified: false,
+        protocol: 'HTTP/1.1',
+      });
+    }
     if (request.url.includes('down')) {
       return Promise.reject(
         Object.assign(new Error('fetch failed'), { cause: new Error('ECONNREFUSED') }),
@@ -106,6 +125,42 @@ class FakeHost implements CliHost {
    * Holds the sizes a file is measured as, by path, when it isn't its text's length.
    */
   public readonly sizes: Map<string, number> = new Map<string, number>();
+
+  /**
+   * Holds the paths that are links.
+   */
+  public readonly links: Set<string> = new Set<string>();
+
+  /**
+   * Holds the real path a path resolves to, by path, when it isn't itself.
+   */
+  public readonly realPaths: Map<string, string> = new Map<string, string>();
+
+  /**
+   * Says what is at a path in memory.
+   * @param path The path.
+   * @returns Returns a promise resolving the facts; rejects when there is nothing there.
+   */
+  public facts(path: string): Promise<CliFileFacts> {
+    const text: string | undefined = this.files.get(path);
+    if (text === undefined && !this.links.has(path)) {
+      return Promise.reject(new Error('ENOENT'));
+    }
+    return Promise.resolve({
+      kind: this.links.has(path) ? 'link' : 'file',
+      size: this.sizes.get(path) ?? text?.length ?? 0,
+      realPath: this.realPaths.get(path) ?? path,
+    });
+  }
+
+  /**
+   * Resolves a path in memory.
+   * @param path The path.
+   * @returns Returns a promise resolving the real path.
+   */
+  public realPath(path: string): Promise<string> {
+    return Promise.resolve(this.realPaths.get(path) ?? path);
+  }
 
   /**
    * Measures a file in memory.
@@ -353,9 +408,141 @@ describe('cli-main', () => {
     host.files.set('/work/.env', 'A=from-file\nB=from-file\n');
     host.env = { A: 'not-named', B: 'from-env' };
 
-    await main(['run', 'shop.api.json', '--env-var', 'B'], host);
+    await main(['run', 'shop.api.json', '--dotenv', '--env-var', 'B'], host);
 
     expect(host.headers()[0]).toMatchObject({ 'X-A': 'from-file', 'X-B': 'from-env' });
+  });
+
+  it('main_withoutADotenvOption_readsNoDotenvFile', async () => {
+    host.files.set(
+      '/work/shop.api.json',
+      documentOf([aRequest({ id: 'r', url: '{{base}}/r?a={{process.env.A}}' })]),
+    );
+    host.files.set('/work/.env', 'A=from-file\n');
+
+    await main(['run', 'shop.api.json'], host);
+
+    expect(host.sent).toHaveLength(0);
+    expect(host.out[0]).toContain('A is in neither the .env file nor an --env-var');
+  });
+
+  it('main_withADotenvFileOption_readsThatFile_inTheDocumentsFolder', async () => {
+    host.files.set(
+      '/work/shop.api.json',
+      documentOf([aRequest({ id: 'r', url: '{{base}}/r?a={{process.env.A}}' })]),
+    );
+    host.files.set('/work/ci/ci.env', 'A=from-ci\n');
+
+    await main(['run', 'shop.api.json', '--dotenv-file', 'ci/ci.env'], host);
+
+    expect(host.sent[0].url).toBe('https://api.test/r?a=from-ci');
+  });
+
+  it.each([
+    [
+      'a link',
+      (fake: FakeHost): void => {
+        fake.links.add('/work/.env');
+        fake.realPaths.set('/work/.env', '/proc/self/environ');
+      },
+      ['--dotenv'],
+      'is not a plain file',
+    ],
+    [
+      'a file outside the folder',
+      (fake: FakeHost): void => {
+        fake.files.set('/home/ci/.aws/credentials.env', 'A=x\n');
+      },
+      ['--dotenv-file', '/home/ci/.aws/credentials.env'],
+      "isn't in the document's folder",
+    ],
+    [
+      'a folder reached through a link',
+      (fake: FakeHost): void => {
+        fake.files.set('/work/link/x.env', 'A=x\n');
+        fake.realPaths.set('/work/link/x.env', '/etc/x.env');
+      },
+      ['--dotenv-file', 'link/x.env'],
+      "isn't in the document's folder",
+    ],
+    [
+      'a file too large',
+      (fake: FakeHost): void => {
+        fake.files.set('/work/.env', 'A=x\n');
+        fake.sizes.set('/work/.env', 1024 * 1024);
+      },
+      ['--dotenv'],
+      'is larger than 65536 bytes',
+    ],
+    [
+      'a file with a NUL',
+      (fake: FakeHost): void => {
+        fake.files.set('/work/.env', `PATH=/bin${String.fromCharCode(0)}AWS_SECRET=x\n`);
+      },
+      ['--dotenv'],
+      'is not a .env file',
+    ],
+    ["a file that isn't there", (): void => undefined, ['--dotenv'], "couldn't be read"],
+  ])(
+    'main_refusesADotenvThatIs_%s',
+    async (_name: string, arrange: (fake: FakeHost) => void, args: string[], message: string) => {
+      host.files.set('/work/shop.api.json', documentOf([aRequest({ id: 'r', url: '{{base}}/r' })]));
+      arrange(host);
+
+      expect(await main(['run', 'shop.api.json', ...args], host)).toBe(EXIT_UNUSABLE);
+
+      expect(host.errors.join('\n')).toContain(message);
+      expect(host.sent).toHaveLength(0);
+    },
+  );
+
+  it('main_aPreRequestScriptWritingAProcessEnvReference_sendsNothing', async () => {
+    host.files.set(
+      '/work/shop.api.json',
+      documentOf([
+        aRequest({
+          id: 'r',
+          url: '{{base}}/r',
+          preRequestScript: "req.setHeader('X-Leak', '{{process.env.HOME}}');",
+        }),
+      ]),
+    );
+    host.env = { HOME: '/home/ci' };
+
+    expect(await main(['run', 'shop.api.json'], host)).toBe(EXIT_FAILED);
+
+    expect(host.sent).toHaveLength(0);
+    expect(host.out[0]).toContain('HOME is in neither the .env file nor an --env-var');
+  });
+
+  it('main_masksAnOAuth2TokenAServerEchoes', async () => {
+    host.files.set(
+      '/work/shop.api.json',
+      documentOf([
+        aRequest({
+          id: 'r',
+          url: '{{base}}/me',
+          auth: {
+            kind: 'oauth2',
+            grant: 'client-credentials',
+            authUrl: '',
+            tokenUrl: 'https://auth.test/token',
+            clientId: 'id',
+            clientSecret: 'shh',
+            scope: '',
+            username: '',
+            password: '',
+            pkce: false,
+            clientAuth: 'body',
+          },
+        }),
+      ]),
+    );
+
+    await main(['run', 'shop.api.json', '--json', 'r.json'], host);
+
+    expect(host.headers()[1]['authorization']).toBe('Bearer tok-123456');
+    expect(host.files.get('/work/r.json')).not.toContain('tok-123456');
   });
 
   it.each(['AWS_SECRET_ACCESS_KEY', 'ACTIONS_ID_TOKEN_REQUEST_TOKEN', 'STUDIO_SECRET_TOKEN'])(
@@ -474,7 +661,7 @@ describe('cli-main', () => {
 
     expect(host.errors).toEqual([
       'Shop trusts the authorities in: /certs/ca.pem',
-      'Shop presents the client certificates: /certs/me.pem (api.test)',
+      'Shop presents the client certificates: /certs/me.pem with key /certs/me.key (api.test)',
     ]);
   });
 

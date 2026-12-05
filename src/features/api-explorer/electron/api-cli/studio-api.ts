@@ -8,7 +8,7 @@
 // language, and this runs outside Angular.
 
 import '@angular/localize/init';
-import { readFile, stat, writeFile } from 'node:fs/promises';
+import { lstat, readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import { argv, cwd, env, exit, stderr, stdout } from 'node:process';
 import type { ApiScriptOutcome, ApiScriptRun } from '@shared/api/api-scripts';
 import { createApiTransport } from '@shared/electron/contributions/api-client/api-client-transport';
@@ -17,7 +17,8 @@ import {
   DEFAULT_SANDBOX_LIMITS,
   runScriptInSandbox,
 } from '@shared/electron/contributions/api-client/api-script-sandbox';
-import { EXIT_UNUSABLE, main } from './cli-main';
+import type { Stats } from 'node:fs';
+import { EXIT_UNUSABLE, main, type CliFileFacts } from './cli-main';
 import { loadQuickJs } from './quickjs-module';
 
 /**
@@ -34,6 +35,15 @@ function finish(code: number): void {
 main(argv.slice(2), {
   readText: (path: string): Promise<string> => readFile(path, 'utf8'),
   sizeOf: async (path: string): Promise<number> => (await stat(path)).size,
+  facts: async (path: string): Promise<CliFileFacts> => {
+    const found: Stats = await lstat(path);
+    return {
+      kind: found.isSymbolicLink() ? 'link' : found.isFile() ? 'file' : 'other',
+      size: found.size,
+      realPath: await realpath(path),
+    };
+  },
+  realPath: (path: string): Promise<string> => realpath(path),
   writeText: (path: string, text: string): Promise<void> => writeFile(path, text, 'utf8'),
   print: (line: string): void => {
     stdout.write(`${line}\n`);

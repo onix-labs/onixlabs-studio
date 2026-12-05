@@ -2,7 +2,7 @@
 // does, prints a summary, writes the reports asked for, and exits non-zero when a request failed, so
 // a CI step fails with it. It needs no Electron: secrets come from environment variables.
 
-import { dirname, resolve } from 'node:path';
+import { dirname, isAbsolute, relative, resolve } from 'node:path';
 import {
   API_DOCUMENT_KIND,
   API_DOCUMENT_VERSION,
@@ -12,7 +12,7 @@ import {
   type ApiRequest,
 } from '@shared/api/api-client-types';
 import { migrateApiDocument } from '@shared/api/api-document-migration';
-import { DOTENV_FILE_NAME, parseDotenv } from '@shared/api/api-dotenv';
+import { DOTENV_FILE_NAME, MAX_DOTENV_BYTES, parseDotenv } from '@shared/api/api-dotenv';
 import type { ApiScriptOutcome, ApiScriptRun } from '@shared/api/api-scripts';
 import type { ApiTransport } from '@shared/electron/contributions/api-client/api-client-transport';
 import {
@@ -73,6 +73,21 @@ export interface CliHost {
   readText(path: string): Promise<string>;
 
   /**
+   * Says what is at a path without following a link there: its kind, its size, and the real path it
+   * resolves to.
+   * @param path The path.
+   * @returns Returns a promise resolving the facts; rejects when there is nothing there.
+   */
+  facts(path: string): Promise<CliFileFacts>;
+
+  /**
+   * Resolves a path through every link in it.
+   * @param path The path.
+   * @returns Returns a promise resolving the real path.
+   */
+  realPath(path: string): Promise<string>;
+
+  /**
    * Measures a file.
    * @param path The path.
    * @returns Returns a promise resolving its size in bytes; rejects when it can't be measured.
@@ -118,6 +133,26 @@ export interface CliHost {
    * Runs a script, or a response's assertions, in the sandbox.
    */
   readonly runScript: (run: ApiScriptRun) => Promise<ApiScriptOutcome>;
+}
+
+/**
+ * Defines what is at a path, as `lstat` and `realpath` say.
+ */
+export interface CliFileFacts {
+  /**
+   * Gets what it is: a plain file, a link, or anything else.
+   */
+  readonly kind: 'file' | 'link' | 'other';
+
+  /**
+   * Gets its size in bytes.
+   */
+  readonly size: number;
+
+  /**
+   * Gets the real path it resolves to.
+   */
+  readonly realPath: string;
 }
 
 /**
@@ -180,7 +215,7 @@ async function run(options: CliOptions, host: CliHost): Promise<number> {
     transport: host.transport,
     runScript: host.runScript,
     env: host.env,
-    dotenv: dotenvOf(await readDotenv(host, file), options.envVars, host.env),
+    dotenv: dotenvOf(await readDotenv(host, file, options.dotenv), options.envVars, host.env),
     secrets: secretValues(document, host.env),
     settings: settingsOf(options, host.cwd),
     insecure: options.insecure,
@@ -428,13 +463,56 @@ export function dotenvOf(
  * @param file The document.
  * @returns Returns a promise resolving its values; empty when there is none.
  */
-async function readDotenv(host: CliHost, file: string): Promise<ReadonlyMap<string, string>> {
-  try {
-    return parseDotenv(await host.readText(resolve(dirname(file), DOTENV_FILE_NAME)));
-  } catch {
-    // Most CI runs have none: the environment variables are the place for those values.
+async function readDotenv(
+  host: CliHost,
+  file: string,
+  option: string | undefined,
+): Promise<ReadonlyMap<string, string>> {
+  if (option === undefined) {
+    // Not read unless the command line asks: what a run may read is the CI author's to choose,
+    // never the document's.
     return new Map<string, string>();
   }
+  const folder: string = dirname(file);
+  const path: string = resolve(
+    host.cwd,
+    option === '' ? resolve(folder, DOTENV_FILE_NAME) : option,
+  );
+  let found: CliFileFacts;
+  try {
+    found = await host.facts(path);
+  } catch {
+    throw new UnusableError(`The .env file ${path} couldn't be read.`);
+  }
+  // A link is refused outright: a committed `.env -> /proc/self/environ` or `-> ~/.aws/credentials`
+  // would otherwise send what it points at.
+  if (found.kind !== 'file') {
+    throw new UnusableError(`The .env file ${path} is not a plain file, so it isn't read.`);
+  }
+  if (!isWithin(folder, found.realPath) && !isWithin(await host.realPath(folder), found.realPath)) {
+    throw new UnusableError(
+      `The .env file ${path} isn't in the document's folder, so it isn't read.`,
+    );
+  }
+  if (found.size > MAX_DOTENV_BYTES) {
+    throw new UnusableError(`The .env file ${path} is larger than ${MAX_DOTENV_BYTES} bytes.`);
+  }
+  const text: string = await readOrFail(host, path, '.env file');
+  if (text.length > MAX_DOTENV_BYTES || text.includes(String.fromCharCode(0))) {
+    throw new UnusableError(`The .env file ${path} is not a .env file.`);
+  }
+  return parseDotenv(text);
+}
+
+/**
+ * Determines whether a path is a folder or inside it.
+ * @param folder The folder.
+ * @param path The path.
+ * @returns Returns true when it is.
+ */
+function isWithin(folder: string, path: string): boolean {
+  const from: string = relative(folder, path);
+  return from !== '' && !from.startsWith('..') && !isAbsolute(from);
 }
 
 /**

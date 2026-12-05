@@ -3,7 +3,7 @@
 //   studio-api run <file.api.json> [--env <name>] [--folder <name>] [--iterations <n>]
 //     [--data <file.csv|file.json>] [--delay <ms>] [--bail] [--tag <tag>]…
 //     [--junit <path>] [--json <path>] [--html <path>] [--insecure] [--cacert <path>]…
-//     [--timeout <seconds>] [--env-var <NAME>]…
+//     [--timeout <seconds>] [--env-var <NAME>]… [--dotenv | --dotenv-file <path>]
 //
 // Read by hand rather than by a library: it is small, and the bundle stays one file.
 
@@ -31,6 +31,9 @@ Options:
   --cacert <path>      Also trust the certificate authority in this PEM file. Repeatable.
   --timeout <seconds>  How long a request may take when it says nothing. Default 30.
   --env-var <NAME>     Let {{process.env.NAME}} read the environment variable NAME. Repeatable.
+  --dotenv             Read the .env file beside the document.
+  --dotenv-file <path> Read this .env file instead. Either must be a plain file (not a link) in
+                       the document's folder, at most 64 KB.
   --help               Show this.
 
 Secrets are not stored in the file. A secret variable is read from the environment variable
@@ -40,9 +43,14 @@ but a letter or a number made an underscore, so "api.token" is STUDIO_SECRET_API
 Shop" collection's bearer token is STUDIO_SECRET_MY_SHOP_TOKEN. Two names that fold alike share one
 variable.
 
-A {{process.env.NAME}} reference reads the .env file beside the document, and the environment
+Every STUDIO_SECRET_ variable the job can see is reachable by the document being run: a document
+that names a secret of that name sends its value wherever the document says. Give each job only the
+secrets its own collection needs, and don't run documents from people you wouldn't give them to.
+
+A {{process.env.NAME}} reference reads the .env file --dotenv or --dotenv-file asks for, and the environment
 variable NAME only when it is named with --env-var: a document can't read the CI system's other
-variables. A STUDIO_SECRET_ variable can't be named that way; it is a secret's alone.
+variables, nor choose a file to read. A STUDIO_SECRET_ variable can't be named with --env-var; it
+is a secret's alone.
 
 Every value from outside the document is masked in the reports and the output, and a redirect to
 another origin isn't followed by a request that carries one. A document's own switch that turns
@@ -116,6 +124,12 @@ export interface CliOptions {
   readonly envVars: readonly string[];
 
   /**
+   * Gets the `.env` file to read: a path, an empty string for the one beside the document, or
+   * undefined for none.
+   */
+  readonly dotenv?: string;
+
+  /**
    * Gets how long a request may take when it says nothing, in seconds.
    */
   readonly timeoutSeconds: number;
@@ -144,6 +158,7 @@ const VALUED: ReadonlySet<string> = new Set<string>([
   '--html',
   '--cacert',
   '--env-var',
+  '--dotenv-file',
   '--timeout',
 ]);
 
@@ -189,7 +204,7 @@ export function parseCliArgs(argv: readonly string[]): CliCommand {
       }
       values.set(arg, [...(values.get(arg) ?? []), value]);
       index += 1;
-    } else if (arg === '--bail' || arg === '--insecure') {
+    } else if (arg === '--bail' || arg === '--insecure' || arg === '--dotenv') {
       flags.add(arg);
     } else if (arg.startsWith('-')) {
       return { kind: 'error', message: `Unknown option "${arg}".` };
@@ -247,6 +262,8 @@ function optionsOf(
       message: `--env-var can't name ${secretVar}: a STUDIO_SECRET_ variable is read only as a secret.`,
     };
   }
+  const dotenv: string | undefined =
+    last('--dotenv-file') ?? (flags.has('--dotenv') ? '' : undefined);
   const env: string | undefined = last('--env');
   const folder: string | undefined = last('--folder');
   const data: string | undefined = last('--data');
@@ -264,6 +281,7 @@ function optionsOf(
       ...(env === undefined ? {} : { env }),
       ...(folder === undefined ? {} : { folder }),
       ...(data === undefined ? {} : { data }),
+      ...(dotenv === undefined ? {} : { dotenv }),
       iterations: iterations as number,
       delayMs: delay as number,
       timeoutSeconds: timeout as number,

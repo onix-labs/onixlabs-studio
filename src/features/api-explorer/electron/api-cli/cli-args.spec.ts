@@ -36,6 +36,8 @@ describe('cli-args', () => {
       'A',
       '--env-var',
       'B',
+      '--dotenv-file',
+      'ci.env',
     ]);
 
     expect(command).toEqual({
@@ -53,6 +55,7 @@ describe('cli-args', () => {
         tags: ['smoke', 'orders'],
         caPaths: ['ca.pem'],
         envVars: ['A', 'B'],
+        dotenv: 'ci.env',
         reports: { junit: 'out.xml', json: 'out.json', html: 'out.html' },
       },
     });
@@ -74,6 +77,12 @@ describe('cli-args', () => {
         reports: {},
       },
     });
+  });
+
+  it('parseCliArgs_dotenv_asksForTheFileBesideTheDocument', () => {
+    const command: CliCommand = parseCliArgs(['run', 'a', '--dotenv']);
+
+    expect(command.kind === 'run' ? command.options.dotenv : undefined).toBe('');
   });
 
   it.each([[[]], [['--help']], [['run', 'x', '-h']]])('parseCliArgs_%j_asksForHelp', (argv) => {

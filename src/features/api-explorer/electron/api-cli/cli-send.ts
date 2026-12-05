@@ -37,7 +37,10 @@ import type {
   TransportResponse,
 } from '@shared/electron/contributions/api-client/api-client-transport';
 import { ApiOAuth2Tokens } from '@shared/electron/contributions/api-client/auth/oauth2-tokens';
-import { sendSigned } from '@shared/electron/contributions/api-client/auth/signed-send';
+import {
+  connectionOf,
+  sendSigned,
+} from '@shared/electron/contributions/api-client/auth/signed-send';
 import type { ApiRunIteration } from '../../angular/api-runner/collection-run';
 import { liveFields, wireRequest, type WireSettings } from '../../angular/api-runner/request-wire';
 import type { ApiRunSent } from '../../angular/api-runner/run-types';
@@ -215,6 +218,16 @@ export class CliSender {
         };
       }
       sending = pre.edits.length === 0 ? request : applyEdits(request, pre.edits, newId);
+      // A script can write a reference the check above never saw: it is held to the same rules.
+      const steered: string | undefined = sending === request ? undefined : this.refusal(sending);
+      if (steered !== undefined) {
+        return {
+          outcome: failure(request.id, steered),
+          report: testReport({ pre, post: null, notAllowed: false }),
+          url: shown,
+          method,
+        };
+      }
     }
     return this.sendPrepared(sending, { pre, shown });
   }
@@ -232,7 +245,13 @@ export class CliSender {
     const { sent, kept, forms } = this.resolve(request);
     // What came back is masked before a script or an assertion sees it, and before it reaches a
     // report or the console: a server that echoes the request would otherwise put a secret there.
-    const outcome: HttpOutcome = maskSecretValues(await this.transmit(sent), forms);
+    const transmitted: { readonly outcome: HttpOutcome; readonly token?: string } =
+      await this.transmit(sent);
+    const outcome: HttpOutcome = maskSecretValues(transmitted.outcome, [
+      ...forms,
+      // An OAuth 2.0 token is added as the request goes, so it is masked by what was got.
+      ...(transmitted.token === undefined ? [] : [transmitted.token]),
+    ]);
     const sources: ApiVariableSources = documentSources(this.sources(request));
     let post: ApiScriptOutcome | null = null;
     const script: boolean = hasScript(request, 'post');
@@ -448,7 +467,7 @@ export class CliSender {
     const authorities: readonly string[] = collection.tls?.caPaths ?? [];
     const certificates: readonly string[] = (collection.tls?.clientCertificates ?? []).map(
       (certificate: ApiClientCertificate): string =>
-        `${certificate.certPath} (${certificate.host})`,
+        `${certificate.certPath}${certificate.keyPath === '' ? '' : ` with key ${certificate.keyPath}`} (${certificate.host})`,
     );
     if (authorities.length > 0) {
       this.services.warn(`${collection.name} trusts the authorities in: ${authorities.join(', ')}`);
@@ -465,7 +484,9 @@ export class CliSender {
    * @param request The resolved request.
    * @returns Returns a promise resolving the outcome; it never rejects.
    */
-  private async transmit(request: ResolvedHttpRequest): Promise<HttpOutcome> {
+  private async transmit(
+    request: ResolvedHttpRequest,
+  ): Promise<{ readonly outcome: HttpOutcome; readonly token?: string }> {
     const controller: AbortController = new AbortController();
     const started: number = performance.now();
     const timer: ReturnType<typeof setTimeout> | undefined =
@@ -474,20 +495,41 @@ export class CliSender {
             controller.abort(new Error(`Timed out after ${request.timeoutMs} ms`));
           }, request.timeoutMs)
         : undefined;
+    let token: string | undefined;
     try {
       const signing: ResolvedSigning | undefined =
         request.signing?.kind === 'oauth2'
           ? { ...request.signing, acquire: true }
           : request.signing;
+      const going: TransportRequest = transportRequest(request, controller.signal);
+      // Got here rather than inside the send, so what was got is known and can be masked.
+      token =
+        signing?.kind === 'oauth2'
+          ? await this.tokens.accessToken(
+              signing,
+              connectionOf(going, request.timeoutMs),
+              controller.signal,
+            )
+          : undefined;
       const response: TransportResponse = await sendSigned(
         this.services.transport,
-        transportRequest(request, controller.signal),
+        going,
         signing,
-        { tokens: this.tokens, timeoutMs: request.timeoutMs },
+        {
+          tokens: this.tokens,
+          timeoutMs: request.timeoutMs,
+          ...(token === undefined ? {} : { token }),
+        },
       );
-      return responseOf(request.id, response, performance.now() - started);
+      return {
+        outcome: responseOf(request.id, response, performance.now() - started),
+        ...(token === undefined ? {} : { token }),
+      };
     } catch (error: unknown) {
-      return failure(request.id, describe(error), performance.now() - started);
+      return {
+        outcome: failure(request.id, describe(error), performance.now() - started),
+        ...(token === undefined ? {} : { token }),
+      };
     } finally {
       clearTimeout(timer);
     }
