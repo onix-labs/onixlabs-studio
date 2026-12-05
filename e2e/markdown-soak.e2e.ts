@@ -105,8 +105,8 @@ const BLOCK_RULES: readonly string[] = ['# ', '## ', '### ', '- ', '1. ', '> ', 
  * Wraps a word in a mark by its input rule.
  *
  * Strikethrough's `~~` is left out: with a Backspace or an undo among its keys it leaves a single `~`
- * pair, which makes a subscript, and text typed in and after a subscript is lost on save (bug to be
- * filed; seed 1609 found it at step 300, where `- [ ] al<sub>café </sub>` was saved for a task the
+ * pair, which makes a subscript, and text typed in and after a subscript is lost on save (#1748;
+ * seed 1609 found it at step 300, where `- [ ] al<sub>café </sub>` was saved for a task the
  * editor showed as "alcafébravo"; compare #1724). Typed, it found that same fault every run, so it is
  * kept out until that is fixed and the soak can look further. Pasted strikethrough still runs.
  */
@@ -214,7 +214,7 @@ async function soak(
   page.on('console', (message: ConsoleMessage): void => {
     // Monaco reports a paste it cancels, when another paste reaches a fence before the first has
     // finished, as an error naming `Canceled`. That is noise about the paste, not the document, which
-    // the reopen checks cover (bug to be filed: the noise itself).
+    // the reopen checks cover (#1748: the noise itself).
     if (message.type() === 'error' && !message.text().startsWith('ERROR Canceled: Canceled')) {
       errors.push(`console error: ${message.text()}`);
     }
@@ -467,14 +467,14 @@ test.describe('the markdown editor soak', () => {
   });
 
   // Pinned: what a save and reopen must not change is the text, and today the walk finds a change
-  // within its first few reopens every run. Each fault it found is a bug to be filed:
+  // within its first few reopens every run. Each fault it found is filed as #1748:
   // - emphasis holding only a space at the end of a block saves as `**` and reopens as text
   //   (`lpha1. ae<em> </em>` saved as `lpha1. ae**`, at step 750);
   // - text in and after a subscript is lost (see MARK_RULES, at step 300).
   // The test above keeps every other check running for the whole ten minutes; this one stops at the
   // first change. Once the faults are fixed it runs clean and turns red: make it `test`.
   test.fail(
-    'theCommandFuzzer_savesAndReopensWithoutChangingTheText (bugs to be filed: a save and reopen changes the text)',
+    'theCommandFuzzer_savesAndReopensWithoutChangingTheText (#1748: a save and reopen changes the text)',
     async ({ app, page, scratch }) => {
       test.skip(!SOAK, 'Runs on a schedule: set STUDIO_SOAK=1.');
       test.setTimeout(SOAK_MINUTES * 60_000 + 300_000);

@@ -44,7 +44,7 @@ const KEYSTROKE_BUDGET: number = 250;
 
 /**
  * The most the heap may grow over 50 opens and closes of the large document, in megabytes, measured
- * from after the first: three times the 50 MB it grows by today.
+ * from after the first: three times the 50 MB it grows by today (about 1 MB an open, #1747).
  */
 const HEAP_GROWTH_BUDGET: number = 150;
 
@@ -101,7 +101,11 @@ async function typeIntoTheMiddle(page: Page, editor: Locator): Promise<readonly 
 }
 
 test.describe('the markdown editor at scale', () => {
-  test('aLargeDocument_isReadyWithinItsBudget_whole', async ({ app, page, scratch }) => {
+  test('aLargeDocument_isReadyWithinItsBudget_whole_andTakesTyping', async ({
+    app,
+    page,
+    scratch,
+  }) => {
     test.setTimeout(180_000);
 
     const { editor, ms }: { editor: Locator; ms: number } = await openLarge(app, page, scratch);
@@ -112,21 +116,27 @@ test.describe('the markdown editor at scale', () => {
     expect(ms).toBeLessThan(READY_BUDGET);
     await expect(editor.locator('h1, h2, h3')).toHaveCount(500);
     await expect(editor.locator('.milkdown-monaco-code-block')).toHaveCount(200);
+    // The keystroke times are logged and attached on every run, but not held to a budget here: the
+    // budget is the fixme test below's, until #1747 is fixed. What is checked is that the typing lands.
+    await typeIntoTheMiddle(page, editor);
   });
 
-  // Pinned: bug to be filed, typing in a 1 MB document stalls. Most keys show in 56–240 ms, but one in
-  // each run took 0.5–2.4 s (measured in Docker). The fix turns this red: make it `test`.
-  test.fail(
-    'typingInALargeDocument_keepsUpWithTheTypist (bug to be filed: typing in a 1 MB document lags)',
-    async ({ app, page, scratch }) => {
-      test.setTimeout(180_000);
-      const { editor }: { editor: Locator } = await openLarge(app, page, scratch);
+  // #1747: typing in a 1 MB document stalls. Most keys show in 56–240 ms, but one in each run took
+  // 0.5–2.4 s (measured in Docker). Marked fixme rather than as an expected failure: it rests on
+  // timing, so on a fast enough runner an expected failure would pass and turn the suite red. The test
+  // above logs the same numbers (as SCALE) on every run; once #1747 is fixed this becomes a `test`.
+  test.fixme('typingInALargeDocument_keepsUpWithTheTypist (#1747: typing in a 1 MB document stalls)', async ({
+    app,
+    page,
+    scratch,
+  }) => {
+    test.setTimeout(180_000);
+    const { editor }: { editor: Locator } = await openLarge(app, page, scratch);
 
-      const times: readonly number[] = await typeIntoTheMiddle(page, editor);
+    const times: readonly number[] = await typeIntoTheMiddle(page, editor);
 
-      expect(percentile(times, 100)).toBeLessThan(KEYSTROKE_BUDGET);
-    },
-  );
+    expect(percentile(times, 100)).toBeLessThan(KEYSTROKE_BUDGET);
+  });
 
   test('aLargeDocument_openedAndClosedFiftyTimes_givesItsMemoryBack', async ({
     app,

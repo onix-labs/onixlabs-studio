@@ -55,7 +55,8 @@ export interface BubbleReport {
   readonly colours: Readonly<Record<string, string>>;
 
   /**
-   * Gets colours the measurement could not read, which would otherwise pass unnoticed.
+   * Gets what the measurement could not read (a colour in an unknown form, or text with no opaque
+   * background behind it), which would otherwise pass unnoticed.
    */
   readonly unreadable: readonly string[];
 }
@@ -112,26 +113,44 @@ export function measureBubble(bubble: Locator, column: string): Promise<BubbleRe
     ];
 
     /**
-     * Works out the opaque colour behind an element, laying every translucent background between it
-     * and the nearest opaque one over each other.
+     * Gets how opaque an element is drawn: its own opacity times that of every ancestor, since an
+     * element fades everything inside it, background and text alike.
      * @param from The element.
-     * @returns Returns the colour behind it.
+     * @returns Returns the opacity, 0–1.
      */
-    const backdrop: (from: Element) => number[] = (from: Element): number[] => {
+    const opacityOf: (from: Element) => number = (from: Element): number => {
+      let opacity: number = 1;
+      for (let at: Element | null = from; at !== null; at = at.parentElement) {
+        opacity *= Number(getComputedStyle(at).opacity);
+      }
+      return opacity;
+    };
+
+    /**
+     * Works out the opaque colour behind an element, laying every translucent background between it
+     * and the nearest opaque one over each other. A background counts as opaque only when nothing
+     * fades it, so one inside a faded ancestor lets what is under it show through.
+     * @param from The element.
+     * @returns Returns the colour behind it, or null when no opaque background was found, which is
+     * reported as unreadable rather than guessed at.
+     */
+    const backdrop: (from: Element) => number[] | null = (from: Element): number[] | null => {
       const layers: number[][] = [];
       for (let at: Element | null = from; at !== null; at = at.parentElement) {
         const colour: number[] = parse(getComputedStyle(at).backgroundColor);
-        if (colour[3] > 0) {
-          layers.push(colour);
+        const alpha: number = colour[3] * opacityOf(at);
+        if (alpha > 0) {
+          layers.push([colour[0], colour[1], colour[2], alpha]);
         }
-        if (colour[3] >= 1) {
-          break;
+        if (alpha >= 1) {
+          const opaque: number[] = layers.pop()!;
+          return layers.reduceRight(
+            (under: number[], layer: number[]): number[] => over(layer, under),
+            opaque,
+          );
         }
       }
-      return layers.reduceRight(
-        (under: number[], layer: number[]): number[] => over(layer, under),
-        [255, 255, 255, 1],
-      );
+      return null;
     };
 
     /**
@@ -142,7 +161,7 @@ export function measureBubble(bubble: Locator, column: string): Promise<BubbleRe
     const luminance: (rgb: number[]) => number = (rgb: number[]): number => {
       const linear: number[] = rgb.slice(0, 3).map((channel: number): number => {
         const c: number = channel / 255;
-        return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+        return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
       });
       return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
     };
@@ -221,8 +240,14 @@ export function measureBubble(bubble: Locator, column: string): Promise<BubbleRe
       ) {
         continue;
       }
-      const behind: number[] = backdrop(holder);
-      const seen: number[] = over(parse(getComputedStyle(holder).color), behind);
+      const behind: number[] | null = backdrop(holder);
+      if (behind === null) {
+        unreadable.push(`no opaque background behind ${holder.tagName.toLowerCase()}`);
+        continue;
+      }
+      // The text fades with its ancestors as its background does.
+      const ink: number[] = parse(getComputedStyle(holder).color);
+      const seen: number[] = over([ink[0], ink[1], ink[2], ink[3] * opacityOf(holder)], behind);
       const ratio: number = Math.round(contrast(seen, behind) * 100) / 100;
       const kind: string = kindOf(holder);
       if (ratio < (lowest[kind] ?? Infinity)) {

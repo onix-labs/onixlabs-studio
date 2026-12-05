@@ -22,6 +22,12 @@ on:
         description: The fuzzer's seed (a failure names the one to replay)
         default: '1609'
 
+# One soak at a time, and a running one is never cancelled: a dispatched run waits for the nightly one
+# rather than cutting it short.
+concurrency:
+  group: markdown-soak
+  cancel-in-progress: false
+
 permissions:
   contents: read
 
@@ -65,8 +71,10 @@ jobs:
       - name: Build Electron main + preload
         run: npm run build:electron
 
+      # No retries: a seeded walk retried replays the same steps and says nothing new, and a retried
+      # ten-minute soak could run past the job's limit.
       - name: Run the scale and soak suites
-        run: xvfb-run --auto-servernum -- npm run e2e -- markdown-scale markdown-soak
+        run: xvfb-run --auto-servernum -- npm run e2e -- markdown-scale markdown-soak --retries=0
 
       - name: Upload Playwright report
         if: always()

@@ -55,9 +55,7 @@ function quoted(value) {
 try {
   execFileSync('docker', ['version', '--format', '{{.Server.Version}}'], { stdio: 'ignore' });
 } catch {
-  console.error(
-    'Docker is not running. Start Docker Desktop (or the Docker engine) and try again.',
-  );
+  console.error('Docker is not running. Start Docker Desktop (or the Docker engine) and try again.');
   exit(1);
 }
 

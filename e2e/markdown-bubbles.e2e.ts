@@ -304,53 +304,53 @@ test.describe('the conversation bubbles', () => {
     }
   });
 
-  // The pins below are each a bug to be filed. Each fails today, as named; the fix turns it red, and
+  // The pins below are each a filed bug. Each fails today, as named; the fix turns it red, and
   // then it becomes a plain `test` (and leaves PINNED).
 
-  // Bug to be filed: a request's text on the accent reads below AA. The near-white text is 4.27:1 on
+  // #1745: a request's text on the accent reads below AA. The near-white text is 4.27:1 on
   // the default blue and 2.14:1 on yellow, and quotes, alerts and table headers on yellow 3.28:1.
   test.fail(
-    'textOnTheAccent_readsAtAA (bug to be filed: request text on the accent reads below AA)',
+    'textOnTheAccent_readsAtAA (#1745: request text on the accent reads below AA)',
     async ({ app, page }) => {
       test.setTimeout(180_000);
       expectPinnedAtAA(await measured(app, page, LOOKS, 1280), ON_THE_ACCENT);
     },
   );
 
-  // Bug to be filed: a link in a reply is drawn in the accent, which reads below AA on the reply's
+  // #1745: a link in a reply is drawn in the accent, which reads below AA on the reply's
   // surface: 3.8:1 (blue) and 1.9:1 (yellow) in the light theme, 2.16:1 (blue) in the dark.
   test.fail(
-    'linksInAReply_readAtAA (bug to be filed: reply links in the accent read below AA)',
+    'linksInAReply_readAtAA (#1745: reply links in the accent read below AA)',
     async ({ app, page }) => {
       test.setTimeout(180_000);
       expectPinnedAtAA(await measured(app, page, LOOKS, 1280), REPLY_LINKS);
     },
   );
 
-  // Bug to be filed: a GitHub alert in a reply draws its text in its own hue on a tint of it, which
+  // #1745: a GitHub alert in a reply draws its text in its own hue on a tint of it, which
   // reads below AA: 1.63:1 (warning) to 3.17:1 in the light theme, 2.53:1 to 3.95:1 in the dark.
   test.fail(
-    'alertsInAReply_readAtAA (bug to be filed: reply alerts read below AA)',
+    'alertsInAReply_readAtAA (#1745: reply alerts read below AA)',
     async ({ app, page }) => {
       test.setTimeout(180_000);
       expectPinnedAtAA(await measured(app, page, LOOKS, 1280), REPLY_ALERTS);
     },
   );
 
-  // Bug to be filed: in the light theme a fence's green tokens (#098658) read below AA on the code
+  // #1745: in the light theme a fence's green tokens (#098658) read below AA on the code
   // panel: 4.37:1 in a request and 3.63:1 in a reply.
   test.fail(
-    'codeInTheLightTheme_readsAtAA (bug to be filed: light-theme code tokens read below AA)',
+    'codeInTheLightTheme_readsAtAA (#1745: light-theme code tokens read below AA)',
     async ({ app, page }) => {
       test.setTimeout(180_000);
       expectPinnedAtAA(await measured(app, page, LOOKS, 1280), LIGHT_CODE);
     },
   );
 
-  // Bug to be filed: in a 720 px window a request with wide content keeps its full width (724 px)
+  // #1746: in a 720 px window a request with wide content keeps its full width (724 px)
   // rather than narrowing with the column, so the transcript scrolls sideways.
   test.fail(
-    'aRequestWithWideContent_narrowsWithANarrowWindow (bug to be filed: the transcript scrolls sideways at 720 px)',
+    'aRequestWithWideContent_narrowsWithANarrowWindow (#1746: the transcript scrolls sideways at 720 px)',
     async ({ app, page }) => {
       test.setTimeout(120_000);
       const [[, measurement]] = await measured(app, page, [LOOKS[0]], 720);
