@@ -25,6 +25,11 @@ describe('spokenLanguageOf', () => {
     expect(spokenLanguageOf('ar-MA')).toBe('ar');
   });
 
+  it('matches Hebrew by its legacy code too', () => {
+    expect(spokenLanguageOf('he-IL')).toBe('he');
+    expect(spokenLanguageOf('iw-IL')).toBe('he');
+  });
+
   it('never matches the test language', () => {
     expect(spokenLanguageOf('pseudo')).toBeUndefined();
   });

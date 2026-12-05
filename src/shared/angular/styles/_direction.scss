@@ -46,3 +46,13 @@
     'Noto Sans', 'Helvetica Neue', Arial, sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji',
     'Segoe UI Symbol', 'Noto Color Emoji';
 }
+
+// Hebrew: macOS and Windows draw it in their interface fonts (SF Hebrew; Segoe UI), so the fallbacks are
+// for Linux and older Windows.
+:root:lang(he) {
+  --font-sans:
+    system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'SF Hebrew', 'Arial Hebrew',
+    'Noto Sans Hebrew', 'DejaVu Sans', Tahoma, Roboto, Ubuntu, Cantarell, 'Noto Sans',
+    'Helvetica Neue', Arial, sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji', 'Segoe UI Symbol',
+    'Noto Color Emoji';
+}

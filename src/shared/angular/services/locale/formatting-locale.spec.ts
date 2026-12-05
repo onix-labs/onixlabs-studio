@@ -30,6 +30,10 @@ describe('formattingLocale', () => {
     expect(formattingLocale('zh-Hans', ['zh-TW', 'en-GB'])).toBe('zh-Hans');
   });
 
+  it('formats Hebrew under its current code when the system reports the legacy one', () => {
+    expect(formattingLocale('he', ['iw-IL'])).toBe('he-IL');
+  });
+
   it('writes Arabic with Western digits', () => {
     expect(formattingLocale('ar', ['ar-SA'])).toBe('ar-SA-u-nu-latn');
     expect(new Intl.NumberFormat(formattingLocale('ar', [])).format(1234)).toBe('1,234');
