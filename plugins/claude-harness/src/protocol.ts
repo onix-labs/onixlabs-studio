@@ -34,6 +34,13 @@ export const PROTOCOL_VERSION: string = '1.20.0';
 export const TURN_STARTED_PROTOCOL: string = '1.17.0';
 
 /**
+ * The Studio protocol version that draws the network card (1.21.0, #1161): a `permission` request
+ * named `Network` whose detail is one host, remembered for that host alone. An older Studio would
+ * offer to remember it for the network as a whole, so it is asked the way it always was.
+ */
+export const NETWORK_CARD_PROTOCOL: string = '1.21.0';
+
+/**
  * Determines whether a declared protocol version is at least a given one, by major, minor and patch.
  * @param declared The version declared, such as Studio's at the handshake.
  * @param floor The version required.
@@ -106,6 +113,12 @@ export interface TurnRequest {
   readonly allowedWritePaths: readonly string[];
   readonly deniedWritePaths: readonly string[];
   readonly allowedNetworkLocations: readonly string[];
+  /**
+   * Hosts reached without asking on top of the allowed list (protocol 1.21.0, #1161): the development
+   * hosts the user keeps, and the hosts they allowed always for the workspace. Absent from an older
+   * Studio, which means none.
+   */
+  readonly trustedNetworkLocations?: readonly string[];
   readonly deniedNetworkLocations: readonly string[];
   readonly tokenCap: number;
   readonly requireSandbox?: boolean;

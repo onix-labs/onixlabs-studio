@@ -40,6 +40,16 @@ import {
 import { resolveExecutable, runEnvironment, type SessionTemporary } from './environment';
 import { coarseGrantSource, prettyToolName, summarizeToolInput } from './format';
 import { note } from './log';
+import {
+  decideReachedHost,
+  HOST_REFUSED,
+  type HostAsker,
+  HostDecisions,
+  hostsWithoutAsking,
+  NETWORK_PERMISSION,
+  reviewRequestedHosts,
+  SANDBOX_NETWORK_TOOL,
+} from './network-hosts';
 import type { RemoteControlBridge } from './remote-control';
 import {
   dockerSocketPaths,
@@ -118,6 +128,11 @@ export interface GateContext {
    * Gets the session's remote-control bridge, or null when remote control is off or mirror-only.
    */
   readonly getBridge: () => RemoteControlBridge | null;
+
+  /**
+   * Gets whether Studio draws the network card (protocol 1.21.0, #1161); absent means it does not.
+   */
+  readonly drawsNetworkCard?: () => boolean;
 
   /**
    * Asks Studio to put a permission decision to the user.
@@ -266,8 +281,10 @@ export function sandboxFor(
   }
   const allowLocalBinding: boolean = reach.localPorts === 'allow';
   const allowUnixSockets: readonly string[] = reach.dockerSocket === 'allow' ? dockerSockets : [];
+  // The user's list and the hosts that only widen it (#1161), which the sandbox takes as one list.
+  const allowedHosts: readonly string[] = hostsWithoutAsking(turn);
   if (
-    turn.allowedNetworkLocations.length > 0 ||
+    allowedHosts.length > 0 ||
     turn.deniedNetworkLocations.length > 0 ||
     allowLocalBinding ||
     allowUnixSockets.length > 0
@@ -276,8 +293,8 @@ export function sandboxFor(
     // both itself and the apex it is taken to include. Without that, one list would allow a request
     // through Studio's API tools and block the same request in the shell.
     sandbox.network = {
-      ...(turn.allowedNetworkLocations.length > 0
-        ? { allowedDomains: [...expandNetworkLocations(turn.allowedNetworkLocations)] }
+      ...(allowedHosts.length > 0
+        ? { allowedDomains: [...expandNetworkLocations(allowedHosts)] }
         : {}),
       ...(turn.deniedNetworkLocations.length > 0
         ? { deniedDomains: [...expandNetworkLocations(turn.deniedNetworkLocations)] }
@@ -541,6 +558,11 @@ async function decidePermission(
  *  8. **a run outside the sandbox** (#1159), a permission of its own that nothing granted to the shell
  *     covers. A Deny of it runs the command sandboxed instead, so the steps from 6 decide that;
  *  9. the **posture**, then the prompt.
+ *
+ * A host a sandboxed command reaches off the allowed list (#1161) is decided after the mode checks, by
+ * its own rules: refused without asking when it is a cloud metadata service or denied, and otherwise
+ * put to the user as the network card. The hosts a shell call names up front are reviewed the same way
+ * once the call itself has not been refused, and before it is put to the user.
  * @param gate What the gate can reach.
  * @param open The turn the session opened with, which fixes the structural scope.
  * @returns Returns the gate.
@@ -557,6 +579,13 @@ export function buildGate(gate: GateContext, open: TurnRequest): CanUseTool {
     : [];
   // Read once per session: whether a sandbox is installed does not change under a running agent.
   const sandboxAvailable: boolean = osSandboxAvailable();
+  // What the user decided about hosts this turn, so one host is one prompt whichever road asks.
+  const decisions: HostDecisions = new HostDecisions();
+  const askerFor: (turn: TurnRequest) => HostAsker = (turn: TurnRequest): HostAsker => ({
+    drawsCard: gate.drawsNetworkCard?.() === true,
+    ask: (host: string): Promise<boolean> =>
+      decidePermission(gate, turn, NETWORK_PERMISSION, SANDBOX_NETWORK_TOOL, { host }, host),
+  });
   return async (
     toolName: string,
     requested: Record<string, unknown>,
@@ -597,6 +626,20 @@ export function buildGate(gate: GateContext, open: TurnRequest): CanUseTool {
               'Chat mode is read-only — it can inspect but not modify files or run commands.',
           };
     }
+    if (toolName === SANDBOX_NETWORK_TOOL) {
+      const decision: 'allow' | 'deny' | 'continue' = await decideReachedHost(
+        input,
+        turn,
+        decisions,
+        askerFor(turn),
+      );
+      if (decision === 'allow') {
+        return { behavior: 'allow', updatedInput: input };
+      }
+      if (decision === 'deny') {
+        return { behavior: 'deny', message: HOST_REFUSED };
+      }
+    }
     if (CONFINED_WRITE_TOOLS.includes(toolName)) {
       const target: string | null = writeTargetPath(input);
       if (
@@ -634,49 +677,118 @@ export function buildGate(gate: GateContext, open: TurnRequest): CanUseTool {
         message: `Blocked: the ${displayName} tool is set to Deny in your agent settings.`,
       };
     }
-    if (shell.kind === 'allow') {
+    const call: Record<string, unknown> =
+      toolName === SHELL_TOOL
+        ? await reviewRequestedHosts(
+            input,
+            turn,
+            decisions,
+            askerFor(turn),
+            leavesSandbox(toolName, input),
+          )
+        : input;
+    return decideCall(gate, turn, {
+      toolName,
+      input: call,
+      displayName,
+      policy,
+      shell,
+      unsandboxedPolicy,
+    });
+  };
+}
+
+/**
+ * What the gate has worked out about a call by the time nothing ahead of it has refused it.
+ */
+interface PendingCall {
+  /**
+   * Gets the SDK tool name.
+   */
+  readonly toolName: string;
+
+  /**
+   * Gets the call's input, as it will run.
+   */
+  readonly input: Record<string, unknown>;
+
+  /**
+   * Gets the tool's display name.
+   */
+  readonly displayName: string;
+
+  /**
+   * Gets the tool's policy.
+   */
+  readonly policy: 'allow' | 'ask' | 'deny';
+
+  /**
+   * Gets what the shell rules decided.
+   */
+  readonly shell: ShellRuleOutcome;
+
+  /**
+   * Gets the policy for a run outside the sandbox.
+   */
+  readonly unsandboxedPolicy: 'allow' | 'ask' | 'deny';
+}
+
+/**
+ * Decides a call that nothing ahead of it refused: Auto-Allow, a run outside the sandbox, the policy and
+ * the posture, and then the prompt. Kept apart from {@link buildGate} so the gate reads as its order.
+ * @param gate What the gate can reach.
+ * @param turn The turn running.
+ * @param call What the gate has worked out about the call.
+ * @returns Returns the permission result.
+ */
+async function decideCall(
+  gate: GateContext,
+  turn: TurnRequest,
+  call: PendingCall,
+): Promise<PermissionResult> {
+  const { toolName, input, displayName, policy, shell, unsandboxedPolicy }: PendingCall = call;
+  if (shell.kind === 'allow') {
+    return { behavior: 'allow', updatedInput: input };
+  }
+  if (leavesSandbox(toolName, input)) {
+    if (unsandboxedAllowed(unsandboxedPolicy, turn.permissionPosture)) {
       return { behavior: 'allow', updatedInput: input };
     }
-    if (leavesSandbox(toolName, input)) {
-      if (unsandboxedAllowed(unsandboxedPolicy, turn.permissionPosture)) {
-        return { behavior: 'allow', updatedInput: input };
-      }
-      // The whole command, not the summary: this is the one prompt that must show what it would run,
-      // and a session grant is for exactly that command.
-      const granted: boolean = await decidePermission(
-        gate,
-        turn,
-        RUN_UNSANDBOXED,
-        toolName,
-        input,
-        typeof input['command'] === 'string' ? input['command'] : summarizeToolInput(input),
-      );
-      return granted
-        ? { behavior: 'allow', updatedInput: input }
-        : { behavior: 'deny', message: UNSANDBOXED_DECLINED };
-    }
-    if (
-      policy === 'allow' ||
-      READ_ONLY_TOOLS.includes(toolName) ||
-      turn.permissionPosture === 'auto-all' ||
-      (turn.permissionPosture === 'auto-edits' && EDIT_TOOLS.includes(toolName))
-    ) {
-      // ⛔ `updatedInput` MUST echo the original input: it is what the SDK runs the tool with, and
-      // omitting it runs the tool with no arguments and fails as a malformed response.
-      return { behavior: 'allow', updatedInput: input };
-    }
+    // The whole command, not the summary: this is the one prompt that must show what it would run,
+    // and a session grant is for exactly that command.
     const granted: boolean = await decidePermission(
       gate,
       turn,
-      displayName,
+      RUN_UNSANDBOXED,
       toolName,
       input,
-      summarizeToolInput(input),
+      typeof input['command'] === 'string' ? input['command'] : summarizeToolInput(input),
     );
     return granted
       ? { behavior: 'allow', updatedInput: input }
-      : { behavior: 'deny', message: 'The user declined to run this tool.' };
-  };
+      : { behavior: 'deny', message: UNSANDBOXED_DECLINED };
+  }
+  if (
+    policy === 'allow' ||
+    READ_ONLY_TOOLS.includes(toolName) ||
+    turn.permissionPosture === 'auto-all' ||
+    (turn.permissionPosture === 'auto-edits' && EDIT_TOOLS.includes(toolName))
+  ) {
+    // ⛔ `updatedInput` MUST echo the original input: it is what the SDK runs the tool with, and
+    // omitting it runs the tool with no arguments and fails as a malformed response.
+    return { behavior: 'allow', updatedInput: input };
+  }
+  const granted: boolean = await decidePermission(
+    gate,
+    turn,
+    displayName,
+    toolName,
+    input,
+    summarizeToolInput(input),
+  );
+  return granted
+    ? { behavior: 'allow', updatedInput: input }
+    : { behavior: 'deny', message: 'The user declined to run this tool.' };
 }
 
 /**
