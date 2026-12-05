@@ -100,6 +100,7 @@ describe('ApiRunnerDialogs', () => {
 
   it.each([
     ['finished', [aStep()], 'Every request passed'],
+    ['finished', [], 'Nothing ran: no request here has one of those tags'],
     ['finished', [aStep({ passed: false })], 'Some requests failed'],
     ['stopped', [], 'Stopped at the first failure'],
     ['cancelled', [], 'Cancelled'],

@@ -149,7 +149,8 @@ describe('run-reports', () => {
   });
 
   it.each([
-    ['finished', [], 'Passed'],
+    ['finished', [aStep()], 'Passed'],
+    ['finished', [], 'Nothing ran: no request matched'],
     ['finished', [aStep({ passed: false })], 'Failed'],
     ['stopped', [], 'Stopped at the first failure'],
     ['cancelled', [], 'Cancelled'],

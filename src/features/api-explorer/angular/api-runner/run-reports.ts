@@ -225,6 +225,9 @@ export function endText(report: ApiRunReport): string {
     case 'stopped':
       return 'Stopped at the first failure';
     default:
+      if (report.totals.requests === 0) {
+        return 'Nothing ran: no request matched';
+      }
       return report.totals.failedRequests === 0 ? 'Passed' : 'Failed';
   }
 }

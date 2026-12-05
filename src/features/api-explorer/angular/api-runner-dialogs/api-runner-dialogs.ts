@@ -144,6 +144,9 @@ export class ApiRunnerDialogs {
       case 'stopped':
         return $localize`:Says an API collection run stopped at its first failure:Stopped at the first failure`;
       default:
+        if (report.totals.requests === 0) {
+          return $localize`:Says an API collection run sent nothing because no request in it had one of the tags asked for:Nothing ran: no request here has one of those tags`;
+        }
         return report.totals.failedRequests === 0
           ? $localize`:Says every request in an API collection run passed:Every request passed`
           : $localize`:Says some requests in an API collection run failed:Some requests failed`;
