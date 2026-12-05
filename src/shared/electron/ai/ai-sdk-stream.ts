@@ -63,6 +63,8 @@ import {
   UPDATE_API_REQUEST,
   IMPORT_API_CURL,
   SCRIPT_API_REQUEST,
+  RUN_API_COLLECTION,
+  READ_API_RUN_RESULTS,
   OPEN_DOCUMENT,
   READ_DOCUMENT,
   EDIT_DOCUMENT,
@@ -105,6 +107,8 @@ import {
   createApiRequest,
   importApiCurl,
   scriptApiRequest,
+  runApiCollection,
+  readApiRunResults,
   deleteRunConfigurations,
   listApiRequests,
   listRunConfigurations,
@@ -1042,6 +1046,12 @@ export async function createApiTools(context: AgentRunContext): Promise<ToolSet>
       execute: (args: { id: string; language: string }): Promise<string> =>
         scriptApiRequest(context, args.id, args.language),
     }),
+    [READ_API_RUN_RESULTS]: tool({
+      description:
+        'Read the results of the last collection run in this API Explorer tab: how many requests and checks passed, and what failed and why.',
+      inputSchema: z.object({}),
+      execute: (): Promise<string> => readApiRunResults(context),
+    }),
   };
   // Chat mode is read-only: the agent may look at the collections but not add to them or send.
   if (context.mode === 'chat') {
@@ -1138,6 +1148,38 @@ export async function createApiTools(context: AgentRunContext): Promise<ToolSet>
       // whether the user is asked first. Until then only the prompt held the agent back.
       execute: gated(context, SEND_API_REQUEST, (args: { id: string }): Promise<string> =>
         sendApiRequest(context, args.id),
+      ),
+    }),
+    [RUN_API_COLLECTION]: tool({
+      description:
+        'Run a collection or folder: send its http and graphql requests in order and check their assertions and tests. Returns how many passed and what failed. Every request is a real call to a real service.',
+      inputSchema: z.object({
+        folder: z.string().min(1).describe('The id of the collection or folder to run.'),
+        iterations: z
+          .number()
+          .int()
+          .min(1)
+          .max(1000)
+          .optional()
+          .describe('How many times to send the requests; once by default.'),
+        delay_ms: z
+          .number()
+          .int()
+          .min(0)
+          .max(60000)
+          .optional()
+          .describe('How long to wait between requests, in milliseconds.'),
+        stop_on_failure: z.boolean().optional().describe('Stop at the first request that fails.'),
+        tags: z
+          .array(z.string())
+          .optional()
+          .describe('Run only the requests that have one of these tags.'),
+      }),
+      // Gated as a send is (#965): a run is many real calls to a real service.
+      execute: gated(
+        context,
+        RUN_API_COLLECTION,
+        (args: Record<string, unknown>): Promise<string> => runApiCollection(context, args),
       ),
     }),
     [IMPORT_API_CURL]: tool({

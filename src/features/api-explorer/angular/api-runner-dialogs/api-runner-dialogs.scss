@@ -1,0 +1,93 @@
+@use '../api-dialog';
+
+// The run's numbers side by side: how many times, and how long between requests.
+.api-runner__options {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.75rem;
+  margin-block-end: 0.75rem;
+}
+
+// The data file: its button, or its name and how many rows, with what it is for beside it.
+.api-runner__data {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+  margin-block: 0.75rem;
+}
+
+.api-runner__data-name {
+  font-weight: 600;
+  color: var(--body-foreground-color);
+  overflow-wrap: anywhere;
+}
+
+.api-runner__hint {
+  margin: 0 0 0.75rem;
+  font-size: 0.9rem;
+  color: var(--form-muted-foreground-color);
+}
+
+.api-runner__error {
+  margin: 0.25rem 0 0.5rem;
+  color: var(--error-color);
+  overflow-wrap: anywhere;
+}
+
+// The results: a line a send, scrolling inside the dialog so the actions stay in view.
+.api-runner__steps {
+  max-block-size: 22rem;
+  overflow-y: auto;
+  margin: 0 0 1rem;
+  padding: 0;
+  list-style: none;
+}
+
+.api-runner__step {
+  padding-block: 0.35rem;
+  border-block-end: 0.0625rem solid var(--dock-border-color);
+}
+
+.api-runner__step-head {
+  display: grid;
+  grid-template-columns: auto auto 1fr auto auto;
+  align-items: center;
+  gap: 0.6rem;
+  color: var(--body-foreground-color);
+
+  app-icon {
+    color: var(--success-color);
+  }
+}
+
+.api-runner__step[data-passed='false'] .api-runner__step-head app-icon {
+  color: var(--error-color);
+}
+
+.api-runner__method {
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.api-runner__name {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.api-runner__iteration,
+.api-runner__time {
+  font-size: 0.85rem;
+  color: var(--form-muted-foreground-color);
+}
+
+.api-runner__iteration {
+  margin-inline-start: 0.35rem;
+}
+
+.api-runner__status {
+  font-variant-numeric: tabular-nums;
+}
