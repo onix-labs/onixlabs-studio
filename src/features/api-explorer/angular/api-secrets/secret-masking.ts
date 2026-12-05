@@ -1,3 +1,5 @@
+import type { ApiHeaderLine, ApiTimelineHop } from '@shared/api/api-client-bytes';
+import type { ApiCookie } from '@shared/api/api-cookies';
 import type { HttpOutcome, ResolvedHttpRequest } from '@shared/api/api-client-types';
 import { SECRET_MASK } from '@shared/api/api-variables';
 
@@ -192,5 +194,40 @@ export function maskSecretValues(outcome: HttpOutcome, forms: readonly string[])
     ...(outcome.heldRedirect === undefined
       ? {}
       : { heldRedirect: mask(outcome.heldRedirect, forms) }),
+    // The header lines, the cookies and the timeline (#1672) repeat what went out and came back.
+    ...(outcome.headerLines === undefined
+      ? {}
+      : { headerLines: maskLines(outcome.headerLines, forms) }),
+    ...(outcome.cookies === undefined
+      ? {}
+      : {
+          cookies: outcome.cookies.map((cookie: ApiCookie): ApiCookie => ({
+            ...cookie,
+            value: mask(cookie.value, forms),
+          })),
+        }),
+    ...(outcome.timeline === undefined
+      ? {}
+      : {
+          timeline: outcome.timeline.map((hop: ApiTimelineHop): ApiTimelineHop => ({
+            ...hop,
+            url: mask(hop.url, forms),
+            requestHeaders: maskLines(hop.requestHeaders, forms),
+            responseHeaders: maskLines(hop.responseHeaders, forms),
+          })),
+        }),
   };
+}
+
+/**
+ * Masks secrets in header lines.
+ * @param lines The lines.
+ * @param forms The secrets' forms.
+ * @returns Returns the masked lines.
+ */
+function maskLines(
+  lines: readonly ApiHeaderLine[],
+  forms: readonly string[],
+): readonly ApiHeaderLine[] {
+  return lines.map(([name, value]: ApiHeaderLine): ApiHeaderLine => [name, mask(value, forms)]);
 }

@@ -183,6 +183,7 @@ describe('ApiRequestPanel request kinds (#1673)', () => {
       'variables',
       'tests',
       'scripts',
+      'examples',
       'settings',
     ]);
 
@@ -196,6 +197,7 @@ describe('ApiRequestPanel request kinds (#1673)', () => {
       'variables',
       'tests',
       'scripts',
+      'examples',
       'settings',
     ]);
     expect(panel.shownSection()).toBe('query');
@@ -254,7 +256,7 @@ describe('ApiRequestPanel request kinds (#1673)', () => {
   });
 
   it('send_doesNothingForAKindFromANewerBuild', () => {
-    workspace.updateRequest('request-1', { kind: 'grpc' as never });
+    workspace.updateRequest('request-1', { kind: 'mqtt' as never });
 
     panel.send();
 

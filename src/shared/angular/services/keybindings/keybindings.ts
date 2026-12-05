@@ -419,22 +419,49 @@ export class Keybindings {
    */
   public dispatch(event: KeyboardEvent, scope?: string): boolean {
     const chord: string | null = this.chordFromEvent(event);
-    if (chord === null) {
+    const registration: Keybinding | null =
+      chord === null ? null : this.registrationFor(chord, scope);
+    if (registration === null) {
       return false;
     }
+    this.log.info('Keybindings', `Dispatched '${registration.id}'`, chord);
+    registration.command();
+    return true;
+  }
+
+  /**
+   * Determines whether {@link dispatch} would run a command for a key event, without running it. For
+   * a control that keeps keys to itself (a text box inside another editor) but must still let the
+   * window's accelerators reach the router listening on the window.
+   * @param event The keyboard event to match.
+   * @param scope The scope to prefer over the active one, as for {@link dispatch}.
+   * @returns Returns true when a registered accelerator in the preferred (or active) scope or the
+   * global scope presses this chord; false otherwise.
+   */
+  public isBound(event: KeyboardEvent, scope?: string): boolean {
+    const chord: string | null = this.chordFromEvent(event);
+    return chord !== null && this.registrationFor(chord, scope) !== null;
+  }
+
+  /**
+   * Finds the registration a chord runs — the preferred (or active) scope's first, then the global
+   * scope's; within a scope the first registered binding whose effective chord matches wins.
+   * @param chord The normalized chord pressed.
+   * @param scope The scope to prefer over the active one.
+   * @returns Returns the matching registration, or null when no accelerator presses the chord.
+   */
+  private registrationFor(chord: string, scope?: string): Keybinding | null {
     for (const candidate of [scope ?? this.activeScope(), GLOBAL_SCOPE]) {
       if (candidate === null) {
         continue;
       }
       for (const registration of this.scopes.get(candidate) ?? []) {
         if (this.effectiveChord(registration.id) === chord) {
-          this.log.info('Keybindings', `Dispatched '${registration.id}'`, chord, candidate);
-          registration.command();
-          return true;
+          return registration;
         }
       }
     }
-    return false;
+    return null;
   }
 
   /**

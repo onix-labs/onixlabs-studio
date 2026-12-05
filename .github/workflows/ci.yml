@@ -129,7 +129,8 @@ jobs:
   e2e:
     name: E2E (Playwright + Electron)
     runs-on: ubuntu-latest
-    # The suite takes 15–19 minutes and the markdown editor's suites (#1609) add about 5; 40 leaves room.
+    # The suite takes 15–19 minutes and the markdown editor's suites (#1609) add about 8; 40 leaves room.
+    # The editor's soak runs nightly instead (markdown-soak.yml).
     timeout-minutes: 40
     steps:
       - name: Checkout

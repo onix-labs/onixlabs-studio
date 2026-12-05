@@ -1,56 +1,8 @@
 import * as fs from 'node:fs';
-import { ElectronApplication, Locator, Page } from '@playwright/test';
+import { Locator } from '@playwright/test';
 import { expect, test } from './fixtures';
-import { modalWindow } from './helpers';
-import {
-  adoptFakeHarnessConnection,
-  fakeHarnessReadyGate,
-  seedFakeHarness,
-} from './seeded-installs';
-
-/**
- * Opens an agent tab on the fake harness's connection, past the welcome screen.
- * @param app The launched application.
- * @param page The main window.
- * @returns Returns the agent's conversation surface.
- */
-async function openAgent(app: ElectronApplication, page: Page): Promise<Locator> {
-  const welcome: Page = await modalWindow(app);
-  await adoptFakeHarnessConnection(welcome);
-  await welcome.getByText('New Agent').click();
-  const chat: Locator = page.locator('app-agent-chat');
-  await expect(chat).toBeVisible();
-  await expect(chat.getByRole('textbox', { name: 'Message the agent' })).toBeVisible();
-  return chat;
-}
-
-/**
- * Sends a prompt the way a user does.
- * @param chat The conversation surface.
- * @param prompt The prompt.
- */
-async function send(chat: Locator, prompt: string): Promise<void> {
-  await chat.getByRole('textbox', { name: 'Message the agent' }).fill(prompt);
-  await chat.getByRole('button', { name: 'Send', exact: true }).click();
-}
-
-/**
- * Finds the transcript.
- * @param chat The conversation surface.
- * @returns Returns the log of the conversation.
- */
-function transcript(chat: Locator): Locator {
-  return chat.getByRole('log', { name: 'Conversation' });
-}
-
-/**
- * Finds what the agent last said, which the user's own message in the same log must not be mistaken for.
- * @param chat The conversation surface.
- * @returns Returns the agent's latest message.
- */
-function agentText(chat: Locator): Locator {
-  return chat.locator('.agent__row app-markdown-renderer').last();
-}
+import { agentText, openAgent, send, transcript } from './agent-chat';
+import { fakeHarnessReadyGate, seedFakeHarness } from './seeded-installs';
 
 /**
  * Reads the fake harness's process id out of the transcript, where it reports it.

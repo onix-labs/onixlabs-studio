@@ -1,4 +1,5 @@
 import type { HttpOAuth2Auth } from '@shared/api/api-auth-types';
+import type { HttpFilePart } from '@shared/api/api-client-bytes';
 import type { ApiRequest, HttpAuth, HttpBody, HttpField } from '@shared/api/api-client-types';
 import { isOnlyVariables } from '../api-variables/only-variables';
 import {
@@ -322,12 +323,19 @@ function requestBodyOf(body: HttpBody, contentType: string | undefined): Json | 
     case 'urlencoded':
     case 'form': {
       // Built with `fromEntries`, which defines each key, so a field named `__proto__` is a field.
-      const properties: Record<string, Json> = Object.fromEntries(
-        named(body.fields).map((field: HttpField): [string, Json] => [
+      const properties: Record<string, Json> = Object.fromEntries([
+        ...named(body.fields).map((field: HttpField): [string, Json] => [
           field.name,
           { type: 'string', example: field.value },
         ]),
-      );
+        // A file part is a binary string, as OpenAPI describes an upload.
+        ...(body.kind === 'form' ? (body.files ?? []) : [])
+          .filter((part: HttpFilePart): boolean => part.enabled && part.name !== '')
+          .map((part: HttpFilePart): [string, Json] => [
+            part.name,
+            { type: 'string', format: 'binary' },
+          ]),
+      ]);
       return {
         content: {
           [body.kind === 'form' ? 'multipart/form-data' : 'application/x-www-form-urlencoded']: {
@@ -336,6 +344,14 @@ function requestBodyOf(body: HttpBody, contentType: string | undefined): Json | 
         },
       };
     }
+    case 'binary':
+      return {
+        content: {
+          [contentType ?? 'application/octet-stream']: {
+            schema: { type: 'string', format: 'binary' },
+          },
+        },
+      };
   }
 }
 

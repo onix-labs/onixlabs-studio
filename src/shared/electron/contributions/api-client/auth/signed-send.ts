@@ -142,7 +142,7 @@ async function sendDigest(
         password: auth.password,
         method: request.method.toUpperCase(),
         uri: `${url.pathname}${url.search}`,
-        body: request.body === null ? null : Buffer.from(request.body, 'utf8'),
+        body: bodyBytes(request.body),
         cnonce: nonceOf(services),
         nc: 1,
       }),
@@ -170,7 +170,7 @@ function awsHeaders(
       path: url.pathname,
       query: queryPairs(url.search.slice(1)),
       headers: request.headers,
-      body: request.body === null ? null : Buffer.from(request.body, 'utf8'),
+      body: bodyBytes(request.body),
       // S3 signs the path as it was sent; every other service encodes it once more.
       escapePath: auth.service !== 's3',
     },
@@ -189,10 +189,19 @@ function formOf(request: TransportRequest): [string, string][] {
     Object.entries(request.headers).find(
       ([name]: [string, string]): boolean => name.toLowerCase() === 'content-type',
     )?.[1] ?? '';
-  return request.body !== null &&
+  return typeof request.body === 'string' &&
     type.split(';')[0].trim().toLowerCase() === 'application/x-www-form-urlencoded'
     ? queryPairs(request.body, true)
     : [];
+}
+
+/**
+ * Gets a request's body as the bytes that go, for a signature over them.
+ * @param body The body: text, bytes (#1672), or null for none.
+ * @returns Returns the bytes, or null for none.
+ */
+function bodyBytes(body: string | Uint8Array | null): Uint8Array | null {
+  return typeof body === 'string' ? Buffer.from(body, 'utf8') : body;
 }
 
 /**
