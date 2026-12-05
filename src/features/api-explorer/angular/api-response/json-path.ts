@@ -26,6 +26,39 @@ export class JsonPathError extends Error {
 export const MAX_JSON_PATH_RESULTS: number = 10_000;
 
 /**
+ * The most values a filter looks at, so a path that would walk a large body many times over (a
+ * recursive descent inside a filter, say) stops rather than freezing the window.
+ */
+export const MAX_JSON_PATH_STEPS: number = 2_000_000;
+
+/**
+ * Counts the values a filter looks at, and stops it past {@link MAX_JSON_PATH_STEPS}.
+ */
+class Budget {
+  /**
+   * Holds how many values have been looked at.
+   */
+  private spent: number = 0;
+
+  /**
+   * Counts values looked at.
+   * @param count How many.
+   * @throws {JsonPathError} When the filter has looked at too many.
+   */
+  public spend(count: number): void {
+    this.spent += count;
+    if (this.spent > MAX_JSON_PATH_STEPS) {
+      throw new JsonPathError('The filter looks at too much of the body; make it narrower');
+    }
+  }
+}
+
+/**
+ * The budget of the filter being run, or null between runs.
+ */
+let budget: Budget | null = null;
+
+/**
  * Defines one selector inside brackets.
  */
 type Selector =
@@ -592,6 +625,7 @@ function apply(value: unknown, selector: Selector, root: unknown): readonly unkn
 function select(value: unknown, segments: readonly Segment[], root: unknown): readonly unknown[] {
   let nodes: readonly unknown[] = [value];
   for (const segment of segments) {
+    budget?.spend(nodes.length);
     const from: unknown[] = [];
     if (segment.descendant) {
       for (const node of nodes) {
@@ -601,6 +635,7 @@ function select(value: unknown, segments: readonly Segment[], root: unknown): re
       from.push(...nodes);
     }
     const next: unknown[] = [];
+    budget?.spend(from.length);
     for (const node of from) {
       for (const selector of segment.selectors) {
         next.push(...apply(node, selector, root));
@@ -644,5 +679,11 @@ function parse(path: string): readonly Segment[] {
  * @throws {JsonPathError} When the path can't be read.
  */
 export function queryJsonPath(document: unknown, path: string): readonly unknown[] {
-  return select(document, parse(path), document);
+  const segments: readonly Segment[] = parse(path);
+  budget = new Budget();
+  try {
+    return select(document, segments, document);
+  } finally {
+    budget = null;
+  }
 }

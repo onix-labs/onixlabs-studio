@@ -14,6 +14,7 @@ import { Icon } from '@shared/angular/icons/icon';
 import { type ApiUploadFile, fileNameOf, type HttpFilePart } from '@shared/api/api-client-bytes';
 import type { HttpBody } from '@shared/api/api-client-types';
 import { ApiHttp } from '../../api-http/api-http';
+import { ApiWorkspace } from '../../api-workspace/api-workspace';
 
 /**
  * Edits the files a request's body sends (#1672): the one file of a File body, or the file parts of a
@@ -47,6 +48,11 @@ export class ApiBodyFiles {
    * Holds the request engine's client, whose dialog a file is chosen in.
    */
   private readonly http: ApiHttp = inject(ApiHttp);
+
+  /**
+   * Holds the workspace, which names the document a file is chosen for.
+   */
+  private readonly workspace: ApiWorkspace = inject(ApiWorkspace);
 
   /**
    * Gets the words of the editor.
@@ -84,7 +90,9 @@ export class ApiBodyFiles {
    * @returns Returns a promise resolving once chosen, or once the user cancelled.
    */
   protected async chooseBodyFile(): Promise<void> {
-    const chosen: ApiUploadFile | null = await this.http.pickUploadFile();
+    const chosen: ApiUploadFile | null = await this.http.pickUploadFile(
+      this.workspace.uploadScope(),
+    );
     if (chosen !== null) {
       this.bodyChange.emit({ ...this.body(), file: chosen.path });
     }
@@ -95,7 +103,9 @@ export class ApiBodyFiles {
    * @returns Returns a promise resolving once added, or once the user cancelled.
    */
   protected async addPart(): Promise<void> {
-    const chosen: ApiUploadFile | null = await this.http.pickUploadFile();
+    const chosen: ApiUploadFile | null = await this.http.pickUploadFile(
+      this.workspace.uploadScope(),
+    );
     if (chosen !== null) {
       this.setParts([
         ...this.parts(),
@@ -110,7 +120,9 @@ export class ApiBodyFiles {
    * @returns Returns a promise resolving once chosen, or once the user cancelled.
    */
   protected async choosePartFile(id: string): Promise<void> {
-    const chosen: ApiUploadFile | null = await this.http.pickUploadFile();
+    const chosen: ApiUploadFile | null = await this.http.pickUploadFile(
+      this.workspace.uploadScope(),
+    );
     if (chosen !== null) {
       this.editPart(id, { path: chosen.path });
     }

@@ -8,6 +8,8 @@ import type {
   WebContents,
 } from 'electron';
 import type { ApiImportOutcome } from '@shared/api/api-import-types';
+import type { ApiHeaderLine, ApiTimelineHop } from '@shared/api/api-client-bytes';
+import type { ApiCookie } from '@shared/api/api-cookies';
 import type {
   ApiOAuth2Outcome,
   ApiOAuth2Status,
@@ -327,8 +329,10 @@ async function openInSystemBrowser(url: string): Promise<void> {
 }
 
 /**
- * Masks an OAuth 2.0 access token wherever a response repeats it — its body and its headers — as it
- * was sent and URL-encoded, the forms a server echoing a request writes it in.
+ * Masks an OAuth 2.0 access token wherever a response repeats it — its body, its headers and header
+ * lines, the cookies it set and the timeline's answers — as it was sent and URL-encoded, the forms a
+ * server echoing a request writes it in. A body kept as bytes can't be masked in place, so bytes that
+ * hold the token aren't kept at all (#1672).
  * @param response The response.
  * @param token The token.
  * @returns Returns the response with the token masked.
@@ -337,8 +341,18 @@ export function withoutToken(response: HttpResponse, token: string): HttpRespons
   const forms: readonly string[] = [...new Set<string>([token, encodeURIComponent(token)])];
   const mask: (text: string) => string = (text: string): string =>
     forms.reduce((masked: string, form: string): string => masked.split(form).join('••••'), text);
+  const lines: (headers: readonly ApiHeaderLine[]) => ApiHeaderLine[] = (
+    headers: readonly ApiHeaderLine[],
+  ): ApiHeaderLine[] =>
+    headers.map(([name, value]: ApiHeaderLine): ApiHeaderLine => [name, mask(value)]);
+  const bytes: Buffer | undefined =
+    response.bodyBase64 === undefined ? undefined : Buffer.from(response.bodyBase64, 'base64');
+  const bytesHoldToken: boolean =
+    bytes !== undefined && forms.some((form: string): boolean => bytes.includes(form, 0, 'utf8'));
+  const { bodyBase64, ...rest } = response;
   return {
-    ...response,
+    ...rest,
+    ...(bodyBase64 === undefined || bytesHoldToken ? {} : { bodyBase64 }),
     body: mask(response.body),
     headers: Object.fromEntries(
       Object.entries(response.headers).map(([name, value]: [string, string]): [string, string] => [
@@ -346,6 +360,25 @@ export function withoutToken(response: HttpResponse, token: string): HttpRespons
         mask(value),
       ]),
     ),
+    ...(response.headerLines === undefined ? {} : { headerLines: lines(response.headerLines) }),
+    ...(response.cookies === undefined
+      ? {}
+      : {
+          cookies: response.cookies.map((cookie: ApiCookie): ApiCookie => ({
+            ...cookie,
+            value: mask(cookie.value),
+          })),
+        }),
+    ...(response.timeline === undefined
+      ? {}
+      : {
+          timeline: response.timeline.map((hop: ApiTimelineHop): ApiTimelineHop => ({
+            ...hop,
+            url: mask(hop.url),
+            requestHeaders: lines(hop.requestHeaders),
+            responseHeaders: lines(hop.responseHeaders),
+          })),
+        }),
   };
 }
 
@@ -906,6 +939,7 @@ export class ApiClientContribution implements MainContribution {
       open.session.destroy();
     }
     this.sockets.clear();
+    this.byteChannels.dispose();
   }
 
   /**

@@ -122,14 +122,33 @@ export function maskedCredential(value: string): string {
 }
 
 /**
- * Lists a hop's request headers as the timeline shows them: a line each, a credential's value masked.
+ * Masks a `Cookie` header's values, keeping each cookie's name: a session cookie is a credential.
+ * @param value The header's value.
+ * @returns Returns the masked value.
+ */
+export function maskedCookies(value: string): string {
+  return value
+    .split(';')
+    .map((pair: string): string => {
+      const equals: number = pair.indexOf('=');
+      return equals < 0 ? MASK : `${pair.slice(0, equals).trim()}=${MASK}`;
+    })
+    .join('; ');
+}
+
+/**
+ * Lists a hop's request headers as the timeline shows them: a line each, a credential's value masked
+ * and each cookie's value too.
  * @param headers The headers that went.
  * @returns Returns the lines.
  */
 export function shownRequestHeaders(headers: OutgoingHttpHeaders): ApiHeaderLine[] {
-  return headerLines(headers).map(([name, value]: ApiHeaderLine): ApiHeaderLine =>
-    CREDENTIAL_HEADERS.has(name) ? [name, maskedCredential(value)] : [name, value],
-  );
+  return headerLines(headers).map(([name, value]: ApiHeaderLine): ApiHeaderLine => {
+    if (CREDENTIAL_HEADERS.has(name)) {
+      return [name, maskedCredential(value)];
+    }
+    return name === 'cookie' ? [name, maskedCookies(value)] : [name, value];
+  });
 }
 
 /**

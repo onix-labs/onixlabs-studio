@@ -95,6 +95,8 @@ test.describe('the API Explorer byte path', () => {
   let base: string;
   // What the last upload carried, as the server read it.
   let received: { type: string; body: string } = { type: '', body: '' };
+  // Every path the server was asked for.
+  const asked: string[] = [];
 
   test.beforeAll(async () => {
     server = http.createServer(
@@ -104,6 +106,7 @@ test.describe('the API Explorer byte path', () => {
           chunks.push(chunk);
         });
         request.on('end', (): void => {
+          asked.push(request.url ?? '');
           if (request.url === '/upload') {
             received = {
               type: request.headers['content-type'] ?? '',
@@ -119,7 +122,9 @@ test.describe('the API Explorer byte path', () => {
             reply.end(PIXEL);
           } else if (request.url === '/page') {
             reply.setHeader('content-type', 'text/html');
-            reply.end('<!doctype html><h1>Hello from the page</h1>');
+            reply.end(
+              `<!doctype html><h1>Hello from the page</h1><a id="away" href="${base}/navigated">Away</a>`,
+            );
           } else {
             reply.writeHead(404);
             reply.end();
@@ -257,5 +262,12 @@ test.describe('the API Explorer byte path', () => {
       'Hello from the page',
     );
     await expect(panel.locator('[data-testid="response-page"]')).toHaveAttribute('sandbox', '');
+
+    // A link in the page goes nowhere: the frame keeps the page, and nothing is fetched.
+    await panel.frameLocator('[data-testid="response-page"]').locator('#away').click();
+    await expect(panel.frameLocator('[data-testid="response-page"]').locator('h1')).toHaveText(
+      'Hello from the page',
+    );
+    expect(asked).not.toContain('/navigated');
   });
 });

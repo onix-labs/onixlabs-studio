@@ -11,7 +11,9 @@ import {
   headerRows,
   HEX_VIEW_BYTES,
   hexDump,
+  hexDumpOf,
   imageDataUrl,
+  MAX_EXAMPLE_CHARACTERS,
   prettyBody,
   responseLanguage,
   responseOfExample,
@@ -108,6 +110,14 @@ describe('previews', () => {
     expect(dump).toBe(`00000000  89 50 4e 47 00 41${' '.repeat(30)}  |.PNG.A|`);
   });
 
+  it('hexDumpOf_decodesOnlyWhatItShows', () => {
+    const large: string = 'A'.repeat(4 * 1024 * 1024);
+
+    const dump: string = hexDumpOf(large);
+
+    expect(dump.split('\n')).toHaveLength(HEX_VIEW_BYTES / 16);
+  });
+
   it('hexDump_showsOnlyTheStart', () => {
     const lines: number = hexDump(new Uint8Array(HEX_VIEW_BYTES + 100)).split('\n').length;
 
@@ -152,6 +162,12 @@ describe('filterBody', () => {
       text: 'Tea\nCake',
       language: 'xml',
     });
+  });
+
+  it('filterBody_ofAnXmlBodyTooLargeForXPath_saysSo', () => {
+    const large: string = `<a>${'x'.repeat(5 * 1024 * 1024)}</a>`;
+
+    expect(filterBody(response(large, 'application/xml'), '//a')).toMatchObject({ ok: false });
   });
 
   it('filterBody_ofAnotherType_isTheBody', () => {
@@ -218,6 +234,17 @@ describe('saving', () => {
     });
     expect(shown).toMatchObject({ status: 201, bodyBase64: 'AAEC', sizeBytes: 3 });
     expect(responseOfExample(exampleOf(response('{"a":1}'), 'e2', 0)).sizeBytes).toBe(7);
+  });
+
+  it('exampleOf_aLargeBody_cutsTheTextAndLeavesBytesOut', () => {
+    const text: string = 'x'.repeat(MAX_EXAMPLE_CHARACTERS + 10);
+
+    expect(exampleOf(response(text, 'text/plain'), 'e', 0).body).toHaveLength(
+      MAX_EXAMPLE_CHARACTERS,
+    );
+    expect(
+      exampleOf(response('', 'image/png', { bodyBase64: text }), 'e', 0).bodyBase64,
+    ).toBeUndefined();
   });
 
   it('headerRows_preferTheLines', () => {

@@ -1,10 +1,20 @@
-import { ApiCookieJar } from '@shared/api/api-cookies';
+import { getPublicSuffix } from 'tldts';
+import { ApiCookieJar, type PublicSuffixCheck } from '@shared/api/api-cookies';
 import type { ApiPassphrases } from './api-client-passphrases';
 
 /**
  * The longest jar name accepted: a document's id and a collection's, and the colon between.
  */
 const MAX_JAR_NAME: number = 200;
+
+/**
+ * Determines whether a domain is a public suffix by the Public Suffix List, its private part included
+ * (`github.io`), as browsers read it: no cookie may name one as its Domain.
+ * @param domain The domain, lower-cased.
+ * @returns Returns true when it is one.
+ */
+export const isPublicSuffix: PublicSuffixCheck = (domain: string): boolean =>
+  !domain.includes('.') || getPublicSuffix(domain, { allowPrivateDomains: true }) === domain;
 
 /**
  * Determines whether a value names a cookie jar: letters, digits and `-`, `_`, `.`, `:` only, as a
@@ -61,7 +71,7 @@ export class ApiCookieJars {
       // Unreadable: an empty jar, as a browser whose cookie store is lost starts with one.
     }
     // Read again: another send may have opened the jar while this one waited.
-    const jar: ApiCookieJar = this.jars.get(name) ?? new ApiCookieJar(kept);
+    const jar: ApiCookieJar = this.jars.get(name) ?? new ApiCookieJar(kept, isPublicSuffix);
     this.jars.set(name, jar);
     return jar;
   }

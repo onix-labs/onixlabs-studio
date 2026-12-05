@@ -14,6 +14,8 @@ import {
   sanitizeFileParts,
   sanitizeUpload,
   uploadPaths,
+  uploadScopeOf,
+  isUploadScope,
 } from './api-client-bytes';
 
 /**
@@ -93,19 +95,34 @@ describe('files', () => {
   });
 });
 
+/**
+ * The document the files are chosen for.
+ */
+const SCOPE: string = '/work/shop.api.json';
+
 describe('sanitizeUpload', () => {
+  it('uploadScopeOf_isTheDocumentsPath_orItsIdWhileUnsaved', () => {
+    expect(uploadScopeOf('/w/a.api.json', 'id')).toBe('/w/a.api.json');
+    expect(uploadScopeOf(null, 'id')).toBe('untitled:id');
+    expect(isUploadScope('C:\\w\\a.API.JSON')).toBe(true);
+    expect(isUploadScope('relative.api.json')).toBe(false);
+    expect(isUploadScope(3)).toBe(false);
+  });
+
   it('sanitizeUpload_keepsAFileBodyWithAnAbsolutePath', () => {
-    expect(sanitizeUpload({ kind: 'file', path: '/a/b.png' })).toEqual({
+    expect(sanitizeUpload({ kind: 'file', scope: SCOPE, path: '/a/b.png' })).toEqual({
       kind: 'file',
+      scope: SCOPE,
       path: '/a/b.png',
     });
-    expect(sanitizeUpload({ kind: 'file', path: 'relative.png' })).toBeUndefined();
-    expect(sanitizeUpload({ kind: 'file', path: 7 })).toBeUndefined();
+    expect(sanitizeUpload({ kind: 'file', scope: SCOPE, path: 'relative.png' })).toBeUndefined();
+    expect(sanitizeUpload({ kind: 'file', scope: SCOPE, path: 7 })).toBeUndefined();
   });
 
   it('sanitizeUpload_keepsAMultipartFormOfFieldsAndFiles', () => {
     const upload: ResolvedUpload | undefined = sanitizeUpload({
       kind: 'multipart',
+      scope: 'untitled:abc',
       boundary: '----StudioFormBoundaryabc',
       parts: [
         { name: 'title', value: 'Hello' },
@@ -115,6 +132,7 @@ describe('sanitizeUpload', () => {
 
     expect(upload).toEqual({
       kind: 'multipart',
+      scope: 'untitled:abc',
       boundary: '----StudioFormBoundaryabc',
       parts: [
         { name: 'title', value: 'Hello' },
@@ -125,15 +143,27 @@ describe('sanitizeUpload', () => {
 
   it('sanitizeUpload_refusesWhatIsNotOne', () => {
     expect(sanitizeUpload(null)).toBeUndefined();
+    expect(sanitizeUpload({ kind: 'file', path: '/a/b.png' })).toBeUndefined();
+    expect(sanitizeUpload({ kind: 'file', scope: '/a/b.json', path: '/a/b.png' })).toBeUndefined();
+    expect(sanitizeUpload({ kind: 'file', scope: 'untitled:', path: '/a/b.png' })).toBeUndefined();
     expect(sanitizeUpload({ kind: 'other' })).toBeUndefined();
     expect(
-      sanitizeUpload({ kind: 'multipart', boundary: 'bad boundary\r\n', parts: [] }),
+      sanitizeUpload({ kind: 'multipart', scope: SCOPE, boundary: 'bad boundary\r\n', parts: [] }),
     ).toBeUndefined();
-    expect(sanitizeUpload({ kind: 'multipart', boundary: 'b', parts: 'x' })).toBeUndefined();
     expect(
-      sanitizeUpload({ kind: 'multipart', boundary: 'b', parts: [{ name: 'f', path: 'rel' }] }),
+      sanitizeUpload({ kind: 'multipart', scope: SCOPE, boundary: 'b', parts: 'x' }),
     ).toBeUndefined();
-    expect(sanitizeUpload({ kind: 'multipart', boundary: 'b', parts: [null] })).toBeUndefined();
+    expect(
+      sanitizeUpload({
+        kind: 'multipart',
+        scope: SCOPE,
+        boundary: 'b',
+        parts: [{ name: 'f', path: 'rel' }],
+      }),
+    ).toBeUndefined();
+    expect(
+      sanitizeUpload({ kind: 'multipart', scope: SCOPE, boundary: 'b', parts: [null] }),
+    ).toBeUndefined();
     expect(
       sanitizeUpload({
         kind: 'multipart',
@@ -147,6 +177,7 @@ describe('sanitizeUpload', () => {
     expect(
       uploadPaths({
         kind: 'multipart',
+        scope: SCOPE,
         boundary: 'b',
         parts: [
           { name: 'a', path: '/x' },
@@ -156,7 +187,7 @@ describe('sanitizeUpload', () => {
         ],
       }),
     ).toEqual(['/x', '/y']);
-    expect(uploadPaths({ kind: 'file', path: '/z' })).toEqual(['/z']);
+    expect(uploadPaths({ kind: 'file', scope: SCOPE, path: '/z' })).toEqual(['/z']);
   });
 });
 

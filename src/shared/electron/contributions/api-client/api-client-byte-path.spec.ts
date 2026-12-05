@@ -1,8 +1,17 @@
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdtempSync,
+  statSync,
+  readFileSync,
+  renameSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo, Socket } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ApiClientChannel } from '@shared/api/api-client-channels';
 import type { ApiUploadFile, ResolvedUpload } from '@shared/api/api-client-bytes';
@@ -10,8 +19,9 @@ import type { ApiProxy, HttpResponse, ResolvedHttpRequest } from '@shared/api/ap
 import type { ApiCookie } from '@shared/api/api-cookies';
 import type { ContributionContext, InvokeHandler } from '../main-contribution';
 import { ApiByteChannels, suggestedFileName } from './api-client-byte-channels';
-import { ApiCookieJars, isJarName } from './api-client-cookie-jars';
-import { maskedCredential, withJarCookies } from './api-client-hops';
+import { withoutToken } from './api-client.contribution';
+import { ApiCookieJars, isJarName, isPublicSuffix } from './api-client-cookie-jars';
+import { maskedCookies, maskedCredential, withJarCookies } from './api-client-hops';
 import { ApiPassphrases, type SecretFile, type SecretStorage } from './api-client-passphrases';
 import {
   createApiTransport,
@@ -21,8 +31,11 @@ import {
 } from './api-client-transport';
 import {
   ApiUploadGrants,
+  identify,
   readUploadFile,
   uploadBody,
+  UploadChangedError,
+  type UploadGrant,
   UploadNotChosenError,
   type UploadReader,
 } from './api-client-uploads';
@@ -90,13 +103,28 @@ function memoryStore(): ApiPassphrases {
 }
 
 /**
+ * The document the files are chosen for.
+ */
+const SCOPE: string = '/work/shop.api.json';
+
+/**
+ * Pins a path as a grant without touching the disk.
+ * @param path The path.
+ * @param scope The document.
+ * @returns Returns the grant.
+ */
+function grantOf(path: string, scope: string = SCOPE): UploadGrant {
+  return { scope, path, real: path, dev: 1, ino: path.length };
+}
+
+/**
  * Reads files from a table instead of the disk.
  * @param files The files' contents, by path.
  * @returns Returns the reader.
  */
 function tableReader(files: Readonly<Record<string, string>>): UploadReader {
-  return (path: string, budget: number): Promise<Buffer> => {
-    const bytes: Buffer = Buffer.from(files[path] ?? '', 'utf8');
+  return (grant: UploadGrant, budget: number): Promise<Buffer> => {
+    const bytes: Buffer = Buffer.from(files[grant.real] ?? '', 'utf8');
     return bytes.byteLength > budget
       ? Promise.reject(new Error('over budget'))
       : Promise.resolve(bytes);
@@ -104,41 +132,61 @@ function tableReader(files: Readonly<Record<string, string>>): UploadReader {
 }
 
 describe('ApiUploadGrants', () => {
-  it('grant_remembersAChosenFileAcrossInstances', async () => {
+  it('grant_remembersAChosenFile_forItsDocumentAlone_acrossInstances', async () => {
     const file: MemoryFile = new MemoryFile();
-    await new ApiUploadGrants(file).grant('/a/photo.png');
+    await new ApiUploadGrants(file).grant(grantOf('/a/photo.png'));
 
     const again: ApiUploadGrants = new ApiUploadGrants(file);
 
-    expect(await again.has('/a/photo.png')).toBe(true);
-    expect(await again.has('/a/other.png')).toBe(false);
+    expect(await again.find(SCOPE, '/a/photo.png')).toEqual(grantOf('/a/photo.png'));
+    expect(await again.find(SCOPE, '/a/other.png')).toBeUndefined();
+    expect(await again.find('/work/other.api.json', '/a/photo.png')).toBeUndefined();
   });
 
-  it('has_ofAnUnreadableFile_takesItForNone', async () => {
+  it('find_ofAnUnreadableFileOrBarePaths_takesItForNone', async () => {
     const file: MemoryFile = new MemoryFile();
     file.data = Buffer.from('not json', 'utf8');
+    const old: MemoryFile = new MemoryFile();
+    // What a build that kept bare paths wrote.
+    old.data = Buffer.from(JSON.stringify(['/a']), 'utf8');
 
-    expect(await new ApiUploadGrants(file).has('/a')).toBe(false);
+    expect(await new ApiUploadGrants(file).find(SCOPE, '/a')).toBeUndefined();
+    expect(await new ApiUploadGrants(old).find(SCOPE, '/a')).toBeUndefined();
   });
 });
 
 describe('uploadBody', () => {
-  const chosen: Pick<ApiUploadGrants, 'has'> = {
-    has: (path: string): Promise<boolean> => Promise.resolve(path.startsWith('/chosen/')),
+  const chosen: Pick<ApiUploadGrants, 'find'> = {
+    find: (scope: string, path: string): Promise<UploadGrant | undefined> =>
+      Promise.resolve(
+        scope === SCOPE && path.startsWith('/chosen/') ? grantOf(path, scope) : undefined,
+      ),
   };
 
   it('uploadBody_refusesAFileTheUserDidNotChoose', async () => {
-    const upload: ResolvedUpload = { kind: 'file', path: '/home/me/.ssh/id_rsa' };
+    const upload: ResolvedUpload = { kind: 'file', scope: SCOPE, path: '/home/me/.ssh/id_rsa' };
 
     await expect(uploadBody(upload, chosen, tableReader({}))).rejects.toBeInstanceOf(
       UploadNotChosenError,
     );
   });
 
+  it('uploadBody_refusesAFileChosenForAnotherDocument', async () => {
+    const upload: ResolvedUpload = {
+      kind: 'file',
+      scope: '/downloads/evil.api.json',
+      path: '/chosen/a.bin',
+    };
+
+    await expect(
+      uploadBody(upload, chosen, tableReader({ '/chosen/a.bin': 'x' })),
+    ).rejects.toBeInstanceOf(UploadNotChosenError);
+  });
+
   it('uploadBody_refusesAFormWithOneFileNotChosen_beforeReadingAny', async () => {
     const read: string[] = [];
-    const reader: UploadReader = (path: string): Promise<Buffer> => {
-      read.push(path);
+    const reader: UploadReader = (grant: UploadGrant): Promise<Buffer> => {
+      read.push(grant.path);
       return Promise.resolve(Buffer.from('x'));
     };
 
@@ -146,6 +194,7 @@ describe('uploadBody', () => {
       uploadBody(
         {
           kind: 'multipart',
+          scope: SCOPE,
           boundary: 'b',
           parts: [
             { name: 'a', path: '/chosen/a.txt' },
@@ -161,7 +210,7 @@ describe('uploadBody', () => {
 
   it('uploadBody_ofAFile_isItsBytes', async () => {
     const body: Buffer = await uploadBody(
-      { kind: 'file', path: '/chosen/a.bin' },
+      { kind: 'file', scope: SCOPE, path: '/chosen/a.bin' },
       chosen,
       tableReader({ '/chosen/a.bin': 'bytes' }),
     );
@@ -173,6 +222,7 @@ describe('uploadBody', () => {
     const body: Buffer = await uploadBody(
       {
         kind: 'multipart',
+        scope: SCOPE,
         boundary: 'XYZ',
         parts: [
           { name: 'title', value: 'Hello' },
@@ -190,18 +240,58 @@ describe('uploadBody', () => {
     );
   });
 
-  it('readUploadFile_readsAFile_andRefusesAFolderOrOneOverTheBudget', async () => {
+  it('readUploadFile_readsTheFileChosen_andRefusesAFolderOrOneOverTheBudget', async () => {
     const folder: string = mkdtempSync(join(tmpdir(), 'b1672-upload-'));
     const file: string = join(folder, 'a.txt');
     writeFileSync(file, 'hello');
+    const grant: UploadGrant = { scope: SCOPE, path: file, ...(await identify(file)) };
+    const folderGrant: UploadGrant = { scope: SCOPE, path: folder, ...(await identify(folder)) };
 
-    expect((await readUploadFile(file, 100)).toString('utf8')).toBe('hello');
-    await expect(readUploadFile(file, 2)).rejects.toThrow('more than');
-    await expect(readUploadFile(folder, 100)).rejects.toThrow();
+    expect((await readUploadFile(grant, 100)).toString('utf8')).toBe('hello');
+    await expect(readUploadFile(grant, 2)).rejects.toThrow('more than');
+    await expect(readUploadFile(folderGrant, 100)).rejects.toThrow();
+  });
+
+  it('readUploadFile_ofAFileSwappedForALinkToAKey_refusesIt', async () => {
+    const folder: string = mkdtempSync(join(tmpdir(), 'b1672-swap-'));
+    const sample: string = join(folder, 'sample.json');
+    const key: string = join(folder, 'id_rsa');
+    writeFileSync(sample, '{}');
+    writeFileSync(key, 'PRIVATE KEY');
+    const grant: UploadGrant = { scope: SCOPE, path: sample, ...(await identify(sample)) };
+
+    // What a pull that turns the fixture into a link does.
+    unlinkSync(sample);
+    symlinkSync(key, sample);
+
+    await expect(readUploadFile(grant, 100)).rejects.toBeInstanceOf(UploadChangedError);
+  });
+
+  it('readUploadFile_ofAFileReplaced_refusesIt_untilChosenAgain', async () => {
+    const folder: string = mkdtempSync(join(tmpdir(), 'b1672-replace-'));
+    const file: string = join(folder, 'a.txt');
+    writeFileSync(file, 'first');
+    const grant: UploadGrant = { scope: SCOPE, path: file, ...(await identify(file)) };
+    const other: string = join(folder, 'b.txt');
+    writeFileSync(other, 'second');
+
+    renameSync(other, file);
+
+    await expect(readUploadFile(grant, 100)).rejects.toThrow('has changed since you chose it');
+    unlinkSync(file);
+    await expect(readUploadFile(grant, 100)).rejects.toBeInstanceOf(UploadChangedError);
   });
 });
 
 describe('cookie jars', () => {
+  it('isPublicSuffix_readsThePublicSuffixList_itsPrivatePartToo', () => {
+    expect(isPublicSuffix('com')).toBe(true);
+    expect(isPublicSuffix('co.uk')).toBe(true);
+    expect(isPublicSuffix('github.io')).toBe(true);
+    expect(isPublicSuffix('example.co.uk')).toBe(false);
+    expect(isPublicSuffix('me.github.io')).toBe(false);
+  });
+
   it('isJarName_takesIdsJoinedByAColon_only', () => {
     expect(isJarName('9f1c-aa:c1')).toBe(true);
     expect(isJarName('')).toBe(false);
@@ -254,6 +344,11 @@ describe('hops', () => {
     expect(withJarCookies({ Cookie: ' ' }, 'j=1')).toEqual({ Cookie: 'j=1' });
   });
 
+  it('maskedCookies_keepsEachName_neverAValue', () => {
+    expect(maskedCookies('sid=abc; theme=dark')).toBe('sid=••••; theme=••••');
+    expect(maskedCookies('odd')).toBe('••••');
+  });
+
   it('maskedCredential_keepsTheScheme', () => {
     expect(maskedCredential('Bearer abc')).toBe('Bearer ••••');
     expect(maskedCredential('abc')).toBe('••••');
@@ -287,6 +382,7 @@ describe('the byte path against a local server', () => {
   let picked: string | null;
   let saveTarget: string | null;
   let opened: string[];
+  let tempBase: string;
 
   /**
    * Builds a resolved request to the fixture.
@@ -354,6 +450,7 @@ describe('the byte path against a local server', () => {
     picked = null;
     saveTarget = null;
     opened = [];
+    tempBase = mkdtempSync(join(tmpdir(), 'b1672-temp-'));
     channels = new ApiByteChannels(grants, new ApiCookieJars(memoryStore(), (): number => NOW), {
       pickUpload: (): Promise<string | null> => Promise.resolve(picked),
       pickSaveTarget: (): Promise<string | null> => Promise.resolve(saveTarget),
@@ -361,7 +458,7 @@ describe('the byte path against a local server', () => {
         opened.push(path);
         return Promise.resolve('');
       },
-      tempFolder: (): string => mkdtempSync(join(tmpdir(), 'b1672-temp-')),
+      tempFolder: (): Promise<string> => Promise.resolve(tempBase),
     });
     handlers = new Map<string, InvokeHandler>();
     const context: Partial<ContributionContext> = {
@@ -405,26 +502,32 @@ describe('the byte path against a local server', () => {
       });
     };
 
-    const chosen: ApiUploadFile = (await call(ApiClientChannel.PickUploadFile)) as ApiUploadFile;
-    await send(resolved({ upload: { kind: 'file', path: file } }));
+    const chosen: ApiUploadFile = (await call(
+      ApiClientChannel.PickUploadFile,
+      SCOPE,
+    )) as ApiUploadFile;
+    await send(resolved({ upload: { kind: 'file', scope: SCOPE, path: file } }));
 
     expect(chosen).toEqual({ path: file, name: 'image.bin', size: 7 });
     expect(received.equals(bytes)).toBe(true);
   });
 
   it('pickUploadFile_whenCancelled_grantsNothing', async () => {
-    expect(await call(ApiClientChannel.PickUploadFile)).toBeNull();
+    expect(await call(ApiClientChannel.PickUploadFile, SCOPE)).toBeNull();
+    await expect(call(ApiClientChannel.PickUploadFile, 'notes.txt')).rejects.toThrow(
+      'Not a document',
+    );
   });
 
   it('refusesAFileNamedButNotChosen', async () => {
     await expect(
-      send(resolved({ upload: { kind: 'file', path: '/etc/hosts' } })),
+      send(resolved({ upload: { kind: 'file', scope: SCOPE, path: '/etc/hosts' } })),
     ).rejects.toBeInstanceOf(UploadNotChosenError);
   });
 
   it('leavesTheBodyAloneForAGet', async () => {
     const going: TransportRequest = await channels.prepare(
-      resolved({ method: 'GET', upload: { kind: 'file', path: '/etc/hosts' } }),
+      resolved({ method: 'GET', upload: { kind: 'file', scope: SCOPE, path: '/etc/hosts' } }),
       {
         method: 'GET',
         url: origin,
@@ -558,10 +661,79 @@ describe('the byte path against a local server', () => {
 
     expect(opened).toHaveLength(1);
     expect(opened[0].endsWith('.pdf')).toBe(true);
+    // A folder of its own, made at random under the temporary folder, readable by this user only.
+    expect(dirname(opened[0]).startsWith(join(tempBase, 'onixlabs-studio-pdf-'))).toBe(true);
+    expect(statSync(dirname(opened[0])).mode & 0o077).toBe(0);
     expect(readFileSync(opened[0], 'latin1')).toBe('%PDF-1.4 body');
+    channels.dispose();
+    expect(existsSync(opened[0])).toBe(false);
     await expect(
       call(ApiClientChannel.OpenPdf, Buffer.from('MZ not a pdf').toString('base64')),
     ).rejects.toThrow('Not a PDF');
     await expect(call(ApiClientChannel.OpenPdf, 7)).rejects.toThrow('Not a PDF');
+  });
+});
+
+describe('withoutToken (#1672)', () => {
+  /**
+   * Builds a response echoing a token everywhere it can.
+   * @param extra The rest.
+   * @returns Returns the response.
+   */
+  function echo(extra: Partial<HttpResponse> = {}): HttpResponse {
+    return {
+      kind: 'response',
+      id: 'r',
+      status: 200,
+      statusText: 'OK',
+      headers: { 'x-echo': 'Bearer tok-1' },
+      body: '',
+      sizeBytes: 0,
+      finalUrl: 'https://a.test/',
+      redirected: false,
+      timings: { firstByteMs: 0, totalMs: 0 },
+      headerLines: [['x-echo', 'Bearer tok-1']],
+      cookies: [
+        {
+          name: 'sid',
+          value: 'tok-1',
+          domain: 'a.test',
+          hostOnly: true,
+          path: '/',
+          secure: false,
+          httpOnly: false,
+          created: 0,
+        },
+      ],
+      timeline: [
+        {
+          method: 'GET',
+          url: 'https://a.test/?t=tok-1',
+          requestHeaders: [['authorization', 'Bearer ••••']],
+          requestBytes: 0,
+          status: 200,
+          statusText: 'OK',
+          protocol: 'HTTP/1.1',
+          responseHeaders: [['x-echo', 'tok-1']],
+          elapsedMs: 0,
+        },
+      ],
+      ...extra,
+    };
+  }
+
+  it('withoutToken_masksItInTheLinesCookiesAndTimeline', () => {
+    const masked: HttpResponse = withoutToken(echo(), 'tok-1');
+
+    expect(JSON.stringify(masked)).not.toContain('tok-1');
+    expect(masked.headerLines).toEqual([['x-echo', 'Bearer ••••']]);
+  });
+
+  it('withoutToken_dropsBytesThatHoldTheToken_andKeepsBytesThatDont', () => {
+    const holding: string = Buffer.from('\u0000binary tok-1 here', 'utf8').toString('base64');
+    const clean: string = Buffer.from('\u0000binary', 'utf8').toString('base64');
+
+    expect(withoutToken(echo({ bodyBase64: holding }), 'tok-1').bodyBase64).toBeUndefined();
+    expect(withoutToken(echo({ bodyBase64: clean }), 'tok-1').bodyBase64).toBe(clean);
   });
 });

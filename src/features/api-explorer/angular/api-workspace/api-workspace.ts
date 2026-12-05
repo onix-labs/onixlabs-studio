@@ -93,8 +93,14 @@ import {
   withoutSecretValues,
 } from '@shared/api/api-secrets';
 import { ApiHttp } from '../api-http/api-http';
-import { isUploadBody, uploadOf, withoutSessionParts } from '../api-uploads/api-request-bytes';
-import type { ResolvedUpload } from '@shared/api/api-client-bytes';
+import {
+  isUploadBody,
+  uploadOf,
+  withBytesOnlyRecent,
+  withoutSessionParts,
+} from '../api-uploads/api-request-bytes';
+import { type ResolvedUpload, uploadPaths, uploadScopeOf } from '@shared/api/api-client-bytes';
+import { type ApiCookie, cookieApplies } from '@shared/api/api-cookies';
 import { ApiSecrets } from '../api-secrets/api-secrets';
 import { ApiCredentialOffer } from '../api-secrets/api-credential-offer';
 import {
@@ -108,6 +114,7 @@ import {
   type ApiCarriedValues,
   type ApiSendScope,
   carriedDetail,
+  carriedNames,
   carriedValues,
 } from '../api-secrets/carried-values';
 import { ApiTls } from '../api-tls/api-tls';
@@ -290,6 +297,16 @@ interface SecretsTarget {
    * Gets whether a script someone other than the user wrote changed it, which asks whoever sends.
    */
   readonly steered?: boolean;
+
+  /**
+   * Gets the files on this computer it uploads, by path (#1672).
+   */
+  readonly files?: readonly string[];
+
+  /**
+   * Lists the cookies the collection's jar adds to it, by name (#1672), asked only when needed.
+   */
+  readonly cookies?: () => Promise<readonly string[]>;
 }
 
 /**
@@ -927,6 +944,15 @@ export class ApiWorkspace {
       environments: this.environmentsSignal(),
       activeEnvironmentId: this.activeEnvironmentIdSignal(),
     });
+  }
+
+  /**
+   * Names the document files are chosen for: a file the user chose for one document is never sent by
+   * another (#1672).
+   * @returns Returns the scope.
+   */
+  public uploadScope(): string {
+    return uploadScopeOf(this.filePathSignal(), this.documentId());
   }
 
   /**
@@ -2553,7 +2579,7 @@ export class ApiWorkspace {
     // A body of files goes as their paths, for the main process to read (#1672).
     const upload: ResolvedUpload | undefined = graphql
       ? undefined
-      : uploadOf(request.body, { headers, boundary }, sub);
+      : uploadOf(request.body, { headers, boundary, scope: this.uploadScope() }, sub);
     const cookieJar: string | null = this.cookieJarOf(request);
 
     return {
@@ -2896,6 +2922,8 @@ export class ApiWorkspace {
         origin,
         token: sent.signing?.kind === 'oauth2',
         steered: scripts.steered && !this.scripts.isOwn(request, 'pre'),
+        files: sent.upload === undefined ? [] : uploadPaths(sent.upload),
+        cookies: (): Promise<readonly string[]> => this.jarCookieNames(sent),
       });
     if (!secrets.allowed || !(await this.allowTokenEndpoint(request, values, sent, origin))) {
       return this.settle(id, {
@@ -2982,26 +3010,27 @@ export class ApiWorkspace {
       scope.texts,
       this.variableSources(request, values),
     );
+    const steered: boolean =
+      target.steered === true || this.mayHaveBeenSteered(request, reached, target.origin);
+    // Asked of main only when the answer matters: a send nobody could have steered isn't asked about.
+    const cookies: readonly string[] =
+      steered && target.cookies !== undefined ? await target.cookies() : [];
     const groups: ApiCarriedValues = carriedValues(
       reached,
       // A secret auth field is a value from this computer's keychain like any other: a file that
       // shares a document's id would otherwise send its token wherever the file says.
       scope.auth ? authSecretFields(this.effectiveAuth(request).auth) : [],
-      // A token got through the user's own sign-in is theirs, as a keychain secret is (#1668).
-      target.token === true ? [OAUTH2_TOKEN_NAME] : [],
+      {
+        // A token got through the user's own sign-in is theirs, as a keychain secret is (#1668).
+        tokens: target.token === true ? [OAUTH2_TOKEN_NAME] : [],
+        // So is a file on this computer, and a cookie from the user's own session (#1672): a document
+        // or the agent could otherwise point a send that carries them anywhere.
+        files: target.files ?? [],
+        cookies,
+      },
     );
-    const carried: readonly string[] = [
-      ...new Set<string>([
-        ...groups.dotenv,
-        ...groups.globals,
-        ...groups.keychain,
-        ...(groups.tokens ?? []),
-      ]),
-    ].sort();
-    if (
-      carried.length === 0 ||
-      (target.steered !== true && !this.mayHaveBeenSteered(request, reached, target.origin))
-    ) {
+    const carried: readonly string[] = carriedNames(groups);
+    if (carried.length === 0 || !steered) {
       return { allowed: true, carried };
     }
     const where: string = originOf(target.url);
@@ -3026,6 +3055,28 @@ export class ApiWorkspace {
       );
     }
     return { allowed, carried };
+  }
+
+  /**
+   * Lists the cookies the collection's jar would add to a send, by name, for the question asked before
+   * a steered send carries them: a session cookie is the user's sign-in, as a token is.
+   * @param sent The request as it goes.
+   * @returns Returns a promise resolving the names; none without a jar or outside Electron.
+   */
+  private async jarCookieNames(sent: ResolvedHttpRequest): Promise<readonly string[]> {
+    if (sent.cookieJar === undefined) {
+      return [];
+    }
+    let url: URL;
+    try {
+      url = new URL(sent.url);
+    } catch {
+      return [];
+    }
+    const now: number = Date.now();
+    return (await this.http.cookies(sent.cookieJar))
+      .filter((cookie: ApiCookie): boolean => cookieApplies(cookie, url, now))
+      .map((cookie: ApiCookie): string => cookie.name);
   }
 
   /**
@@ -4179,7 +4230,9 @@ export class ApiWorkspace {
    */
   private record(entry: ApiHistoryEntry): void {
     this.historySignal.update((history: readonly ApiHistoryEntry[]): readonly ApiHistoryEntry[] =>
-      [entry, ...history].slice(0, this.settings.get('apiExplorer.historySize')),
+      withBytesOnlyRecent(
+        [entry, ...history].slice(0, this.settings.get('apiExplorer.historySize')),
+      ),
     );
     const path: string | null = this.filePathSignal();
     if (path !== null && this.settings.get('apiExplorer.keepHistory')) {

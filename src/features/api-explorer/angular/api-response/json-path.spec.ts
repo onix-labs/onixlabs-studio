@@ -136,6 +136,26 @@ describe('queryJsonPath', () => {
     expect(queryJsonPath(many, '$[*]')).toHaveLength(MAX_JSON_PATH_RESULTS);
   });
 
+  it('queryJsonPath_thatWouldWalkTheBodyOverAndOver_staysBoundedAndQuick', () => {
+    // A chain 300 deep: each recursive descent multiplies what the next one walks.
+    let deep: Record<string, unknown> = {};
+    for (let depth: number = 0; depth < 300; depth += 1) {
+      deep = { a: deep };
+    }
+    const started: number = performance.now();
+    let found: readonly unknown[] = [];
+    try {
+      found = queryJsonPath(deep, '$..*..*..*..*..*');
+    } catch (error: unknown) {
+      expect(error).toBeInstanceOf(JsonPathError);
+    }
+
+    expect(found.length).toBeLessThanOrEqual(MAX_JSON_PATH_RESULTS);
+    expect(performance.now() - started).toBeLessThan(2000);
+    // And the next filter starts with its whole budget.
+    expect(queryJsonPath(deep, '$.a.a')).toHaveLength(1);
+  });
+
   it('queryJsonPath_ofALongAdversarialPath_isQuick', () => {
     const path: string = `$${'['.repeat(5000)}`;
     const filter: string = `$[?(${'@.a == 1 && '.repeat(2000)}@.a == 1)]`;

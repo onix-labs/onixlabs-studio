@@ -41,7 +41,7 @@
   align-items: center;
   gap: 0.15rem;
   padding: 0.1rem;
-  background: var(--form-background-color, var(--panel-background-color));
+  background: var(--panel-surface-color);
   border-radius: calc(0.35rem * var(--border-radius-multiplier));
   opacity: 0.92;
 }

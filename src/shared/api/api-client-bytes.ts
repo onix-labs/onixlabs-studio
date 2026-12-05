@@ -94,6 +94,11 @@ export type ResolvedUpload =
       readonly kind: 'file';
 
       /**
+       * Gets the document the files were chosen for, from {@link uploadScopeOf}.
+       */
+      readonly scope: string;
+
+      /**
        * Gets the absolute path of the file.
        */
       readonly path: string;
@@ -103,6 +108,11 @@ export type ResolvedUpload =
        * Discriminates a multipart form.
        */
       readonly kind: 'multipart';
+
+      /**
+       * Gets the document the files were chosen for, from {@link uploadScopeOf}.
+       */
+      readonly scope: string;
 
       /**
        * Gets the boundary the parts are separated by, as the request's Content-Type names it.
@@ -436,6 +446,37 @@ export function isUploadPath(value: unknown): value is string {
 }
 
 /**
+ * The longest document scope accepted.
+ */
+const MAX_SCOPE_LENGTH: number = 1100;
+
+/**
+ * Names the document a file is chosen for, so a file chosen for one document isn't sent by another:
+ * a saved document by its path, an unsaved one by its own id.
+ * @param documentPath The document's `.api.json` path, or null while it is unsaved.
+ * @param documentId The document's own id.
+ * @returns Returns the scope.
+ */
+export function uploadScopeOf(documentPath: string | null, documentId: string): string {
+  return documentPath ?? `untitled:${documentId}`;
+}
+
+/**
+ * Determines whether a value is a document scope: an absolute `.api.json` path, or `untitled:` and an
+ * id.
+ * @param value The value.
+ * @returns Returns true when it is one.
+ */
+export function isUploadScope(value: unknown): value is string {
+  if (typeof value !== 'string' || value.length > MAX_SCOPE_LENGTH) {
+    return false;
+  }
+  return value.startsWith('untitled:')
+    ? value.length > 'untitled:'.length
+    : isAbsoluteFilePath(value) && value.toLowerCase().endsWith('.api.json');
+}
+
+/**
  * Reads an upload part from what the renderer sent.
  * @param value The part as sent.
  * @returns Returns the part, or undefined when it is not one.
@@ -466,8 +507,12 @@ export function sanitizeUpload(value: unknown): ResolvedUpload | undefined {
     return undefined;
   }
   const upload: Record<string, unknown> = value as Record<string, unknown>;
+  const scope: unknown = upload['scope'];
+  if (!isUploadScope(scope)) {
+    return undefined;
+  }
   if (upload['kind'] === 'file') {
-    return isUploadPath(upload['path']) ? { kind: 'file', path: upload['path'] } : undefined;
+    return isUploadPath(upload['path']) ? { kind: 'file', scope, path: upload['path'] } : undefined;
   }
   const boundary: unknown = upload['boundary'];
   const parts: unknown = upload['parts'];
@@ -482,7 +527,7 @@ export function sanitizeUpload(value: unknown): ResolvedUpload | undefined {
   }
   const read: (ResolvedUploadPart | undefined)[] = parts.map(sanitizePart);
   return read.every((part: ResolvedUploadPart | undefined): boolean => part !== undefined)
-    ? { kind: 'multipart', boundary, parts: read as ResolvedUploadPart[] }
+    ? { kind: 'multipart', scope, boundary, parts: read as ResolvedUploadPart[] }
     : undefined;
 }
 

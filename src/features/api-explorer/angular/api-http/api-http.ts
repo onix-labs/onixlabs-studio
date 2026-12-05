@@ -360,13 +360,15 @@ export class ApiHttp {
 
   /**
    * Asks the user for a file to send, in main's own dialog: the only way a file is ever sent.
+   * @param scope The document it is chosen for, from `uploadScopeOf`.
    * @returns Returns a promise resolving the chosen file, or null when they cancelled or outside
    * Electron, where there is no dialog.
    */
-  public async pickUploadFile(): Promise<ApiUploadFile | null> {
+  public async pickUploadFile(scope: string): Promise<ApiUploadFile | null> {
     try {
       return (
-        (await this.bridge?.invoke<ApiUploadFile | null>(ApiClientChannel.PickUploadFile)) ?? null
+        (await this.bridge?.invoke<ApiUploadFile | null>(ApiClientChannel.PickUploadFile, scope)) ??
+        null
       );
     } catch (error: unknown) {
       this.log.error('api-explorer.http', 'Could not choose a file to send', error);

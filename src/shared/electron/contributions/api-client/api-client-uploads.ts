@@ -1,5 +1,5 @@
 import { constants } from 'node:fs';
-import { open, type FileHandle } from 'node:fs/promises';
+import { open, realpath, stat, type FileHandle } from 'node:fs/promises';
 import {
   contentTypeForFile,
   fileNameOf,
@@ -14,8 +14,12 @@ import type { SecretFile } from './api-client-passphrases';
 /**
  * Reading the files a request sends (#1672). The renderer names a file only by its path, and a path
  * from the renderer — or from a collection file someone sent, or from the agent — is never enough: a
- * file is read only if the user chose it in main's own dialog, now or on an earlier launch. That keeps
- * a request from carrying `~/.ssh/id_rsa` off to a server because a file said so.
+ * file is read only if the user chose it in main's own dialog, for that document, now or on an earlier
+ * launch. That keeps a request from carrying `~/.ssh/id_rsa` off to a server because a file said so.
+ *
+ * What the user chose is pinned when they choose it: the file's real path and its identity (device and
+ * inode). A file that is later swapped — for a link to a key, say, by a `git pull` — is a different
+ * file, and is refused until the user chooses it again.
  */
 
 /**
@@ -24,12 +28,14 @@ import type { SecretFile } from './api-client-passphrases';
 const MAX_GRANTS: number = 1000;
 
 /**
- * How a file to send is opened: read-only, and without waiting on a FIFO that has no writer.
+ * How a file to send is opened: read-only, never through a link (where the platform can say so), and
+ * without waiting on a FIFO that has no writer.
  */
-const UPLOAD_OPEN_FLAGS: number = constants.O_RDONLY | (constants.O_NONBLOCK ?? 0);
+const UPLOAD_OPEN_FLAGS: number =
+  constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
 
 /**
- * Raised when a request names a file the user didn't choose, so it isn't read.
+ * Raised when a request names a file the user didn't choose for its document, so it isn't read.
  */
 export class UploadNotChosenError extends Error {
   /**
@@ -45,83 +51,184 @@ export class UploadNotChosenError extends Error {
 }
 
 /**
- * Represents the files the user chose to send, remembered across launches in a file in the profile so
- * a saved request goes on working after a restart. Only paths are kept: never what is in the files.
+ * Raised when a file the user chose is no longer the file they chose: replaced, moved or made a link.
+ */
+export class UploadChangedError extends Error {
+  /**
+   * Initializes a new instance of the {@link UploadChangedError} class.
+   * @param path The file.
+   */
+  public constructor(public readonly path: string) {
+    super(
+      `Not sent: ${fileNameOf(path)} has changed since you chose it. Choose it again to send it.`,
+    );
+    this.name = 'UploadChangedError';
+  }
+}
+
+/**
+ * Defines a file the user chose to send, pinned as it was when they chose it.
+ */
+export interface UploadGrant {
+  /**
+   * Gets the document it was chosen for: its `.api.json` path, or `untitled:` and its id.
+   */
+  readonly scope: string;
+
+  /**
+   * Gets the path a request names it by: the one the dialog gave.
+   */
+  readonly path: string;
+
+  /**
+   * Gets its real path, every link resolved, which is what is opened.
+   */
+  readonly real: string;
+
+  /**
+   * Gets the device it is on.
+   */
+  readonly dev: number;
+
+  /**
+   * Gets its inode.
+   */
+  readonly ino: number;
+}
+
+/**
+ * Pins a file as it is now: its real path, device and inode.
+ * @param path The file the dialog gave.
+ * @returns Returns a promise resolving the real path and identity.
+ */
+export async function identify(path: string): Promise<Pick<UploadGrant, 'real' | 'dev' | 'ino'>> {
+  const real: string = await realpath(path);
+  const stats: { dev: number; ino: number } = await stat(real);
+  return { real, dev: stats.dev, ino: stats.ino };
+}
+
+/**
+ * Reads a grant kept in the profile, dropping anything that isn't one.
+ * @param value The grant as read.
+ * @returns Returns the grant, or undefined.
+ */
+function sanitizeGrant(value: unknown): UploadGrant | undefined {
+  if (typeof value !== 'object' || value === null) {
+    return undefined;
+  }
+  const grant: Record<string, unknown> = value as Record<string, unknown>;
+  return typeof grant['scope'] === 'string' &&
+    typeof grant['path'] === 'string' &&
+    typeof grant['real'] === 'string' &&
+    typeof grant['dev'] === 'number' &&
+    typeof grant['ino'] === 'number'
+    ? {
+        scope: grant['scope'],
+        path: grant['path'],
+        real: grant['real'],
+        dev: grant['dev'],
+        ino: grant['ino'],
+      }
+    : undefined;
+}
+
+/**
+ * Represents the files the user chose to send, by the document they chose them for, remembered across
+ * launches in a file in the profile so a saved request goes on working after a restart. Only where the
+ * files are and what they were is kept: never what is in them.
  */
 export class ApiUploadGrants {
   /**
-   * Holds the chosen paths once read, oldest first, or null until they are.
+   * Holds the grants once read, oldest first, or null until they are.
    */
-  private paths: string[] | null = null;
+  private grants: UploadGrant[] | null = null;
 
   /**
    * Initializes a new instance of the {@link ApiUploadGrants} class.
-   * @param file The file the paths are kept in.
+   * @param file The file the grants are kept in.
    */
   public constructor(private readonly file: SecretFile) {}
 
   /**
-   * Determines whether the user chose a file.
-   * @param path The file's absolute path.
-   * @returns Returns a promise resolving true when they did.
+   * Finds what the user chose a file as, for a document.
+   * @param scope The document.
+   * @param path The file, as the request names it.
+   * @returns Returns a promise resolving the grant, or undefined when they didn't choose it for it.
    */
-  public async has(path: string): Promise<boolean> {
-    return (await this.load()).includes(path);
+  public async find(scope: string, path: string): Promise<UploadGrant | undefined> {
+    return (await this.load()).find(
+      (grant: UploadGrant): boolean => grant.scope === scope && grant.path === path,
+    );
   }
 
   /**
-   * Records that the user chose a file.
-   * @param path The file's absolute path.
+   * Records that the user chose a file for a document, as it is now.
+   * @param grant The file, pinned, and the document.
    * @returns Returns a promise resolving once recorded.
    */
-  public async grant(path: string): Promise<void> {
-    const paths: string[] = (await this.load()).filter((kept: string): boolean => kept !== path);
-    paths.push(path);
-    this.paths = paths.slice(Math.max(0, paths.length - MAX_GRANTS));
-    await this.file.write(Buffer.from(JSON.stringify(this.paths), 'utf8'));
+  public async grant(grant: UploadGrant): Promise<void> {
+    const grants: UploadGrant[] = (await this.load()).filter(
+      (kept: UploadGrant): boolean => kept.scope !== grant.scope || kept.path !== grant.path,
+    );
+    grants.push(grant);
+    this.grants = grants.slice(Math.max(0, grants.length - MAX_GRANTS));
+    await this.file.write(Buffer.from(JSON.stringify(this.grants), 'utf8'));
   }
 
   /**
-   * Reads the chosen paths, once. A file that can't be read is taken for none: the user chooses the
-   * file again, which is all that is lost.
-   * @returns Returns a promise resolving the paths.
+   * Reads the grants, once. A file that can't be read is taken for none: the user chooses the file
+   * again, which is all that is lost. Grants from a build that kept bare paths are dropped the same way.
+   * @returns Returns a promise resolving the grants.
    */
-  private async load(): Promise<string[]> {
-    if (this.paths !== null) {
-      return this.paths;
+  private async load(): Promise<UploadGrant[]> {
+    if (this.grants !== null) {
+      return this.grants;
     }
-    let paths: string[] = [];
+    let grants: UploadGrant[] = [];
     const data: Buffer | null = await this.file.read();
     if (data !== null) {
       try {
         const parsed: unknown = JSON.parse(data.toString('utf8'));
-        paths = Array.isArray(parsed)
-          ? parsed.filter((item: unknown): item is string => typeof item === 'string')
+        grants = Array.isArray(parsed)
+          ? parsed
+              .map(sanitizeGrant)
+              .filter((grant: UploadGrant | undefined): grant is UploadGrant => grant !== undefined)
           : [];
       } catch {
         // Unreadable: none, as above.
       }
     }
-    this.paths = paths;
-    return paths;
+    this.grants = grants;
+    return grants;
   }
 }
 
 /**
- * Reads a file to send: an ordinary file only — not a folder, a device or a FIFO — and only up to a
- * number of bytes, past which the send is refused rather than the file cut.
- * @param path The file's absolute path.
+ * Reads a file the user chose: its real path, never through a link, and only while it is still the
+ * file they chose (the same device and inode); an ordinary file only, and only up to a number of
+ * bytes, past which the send is refused rather than the file cut.
+ * @param grant The file as the user chose it.
  * @param budget The most bytes it may have.
  * @returns Returns a promise resolving the file's bytes.
+ * @throws {UploadChangedError} When it is no longer the file chosen.
  * @throws {Error} When it isn't an ordinary file, or is over the budget.
  */
-export async function readUploadFile(path: string, budget: number): Promise<Buffer> {
+export async function readUploadFile(grant: UploadGrant, budget: number): Promise<Buffer> {
   let handle: FileHandle | undefined;
   try {
-    handle = await open(path, UPLOAD_OPEN_FLAGS);
-    const stats: { isFile(): boolean; size: number } = await handle.stat();
+    try {
+      handle = await open(grant.real, UPLOAD_OPEN_FLAGS);
+    } catch {
+      // Gone, or now a link: either way not what was chosen.
+      throw new UploadChangedError(grant.path);
+    }
+    const stats: { isFile(): boolean; size: number; dev: number; ino: number } =
+      await handle.stat();
+    if (stats.dev !== grant.dev || stats.ino !== grant.ino) {
+      throw new UploadChangedError(grant.path);
+    }
     if (!stats.isFile()) {
-      throw new Error(`${fileNameOf(path)} isn't a file that can be sent`);
+      throw new Error(`${fileNameOf(grant.path)} isn't a file that can be sent`);
     }
     if (stats.size > budget) {
       throw new Error(
@@ -137,39 +244,45 @@ export async function readUploadFile(path: string, budget: number): Promise<Buff
 }
 
 /**
- * Reads a file, as {@link readUploadFile} does.
+ * Reads a file the user chose, as {@link readUploadFile} does.
  */
-export type UploadReader = (path: string, budget: number) => Promise<Buffer>;
+export type UploadReader = (grant: UploadGrant, budget: number) => Promise<Buffer>;
 
 /**
  * Builds the body of an upload: one file's bytes, or a multipart form of its text fields and files, as
- * the HTML standard writes one. Every file must be one the user chose, and together they must fit in
- * {@link MAX_UPLOAD_BYTES}.
+ * the HTML standard writes one. Every file must be one the user chose for the upload's document, and
+ * together they must fit in {@link MAX_UPLOAD_BYTES}.
  * @param upload The upload, already checked to be one.
  * @param grants The files the user chose.
  * @param read Reads a file; from disk by default.
  * @returns Returns a promise resolving the body.
- * @throws {UploadNotChosenError} When a file wasn't chosen by the user.
+ * @throws {UploadNotChosenError} When a file wasn't chosen by the user for the document.
  */
 export async function uploadBody(
   upload: ResolvedUpload,
-  grants: Pick<ApiUploadGrants, 'has'>,
+  grants: Pick<ApiUploadGrants, 'find'>,
   read: UploadReader = readUploadFile,
 ): Promise<Buffer> {
+  const chosen: Map<string, UploadGrant> = new Map<string, UploadGrant>();
   for (const path of uploadPaths(upload)) {
-    if (!(await grants.has(path))) {
+    const grant: UploadGrant | undefined = await grants.find(upload.scope, path);
+    if (grant === undefined) {
       throw new UploadNotChosenError(path);
     }
+    chosen.set(path, grant);
   }
+  const grantOf: (path: string) => UploadGrant = (path: string): UploadGrant =>
+    // Every path the upload reads was found above, or it threw.
+    chosen.get(path)!;
   if (upload.kind === 'file') {
-    return read(upload.path, MAX_UPLOAD_BYTES);
+    return read(grantOf(upload.path), MAX_UPLOAD_BYTES);
   }
   let budget: number = MAX_UPLOAD_BYTES;
   const chunks: Buffer[] = [];
   for (const part of upload.parts) {
     chunks.push(Buffer.from(partHead(upload.boundary, part), 'utf8'));
     const content: Buffer =
-      'path' in part ? await read(part.path, budget) : Buffer.from(part.value, 'utf8');
+      'path' in part ? await read(grantOf(part.path), budget) : Buffer.from(part.value, 'utf8');
     budget -= content.byteLength;
     chunks.push(content, Buffer.from('\r\n', 'utf8'));
   }

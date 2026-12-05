@@ -24,6 +24,23 @@ import { queryXPath, XPathFilterError } from './xpath-filter';
 export const HEX_VIEW_BYTES: number = 64 * 1024;
 
 /**
+ * How much of a body's base64 the hex view decodes: what {@link HEX_VIEW_BYTES} takes, no more.
+ */
+const HEX_VIEW_CHARACTERS: number = Math.ceil(HEX_VIEW_BYTES / 3) * 4;
+
+/**
+ * The longest body an example keeps, in characters: an example is saved in the `*.api.json` file,
+ * which is no place for a large download. A longer text body is cut there, and bytes are left out.
+ */
+export const MAX_EXAMPLE_CHARACTERS: number = 1024 * 1024;
+
+/**
+ * The longest XML body XPath filters, in characters: the browser's XPath can't be stopped once it
+ * starts, so a body it could spend long on isn't given to it.
+ */
+const MAX_XPATH_CHARACTERS: number = 4 * 1024 * 1024;
+
+/**
  * How many bytes a hex view line shows.
  */
 const HEX_LINE_BYTES: number = 16;
@@ -112,6 +129,12 @@ export function filterBody(response: HttpResponse, expression: string): FilterRe
       };
     }
     if (kind === 'xml') {
+      if (response.body.length > MAX_XPATH_CHARACTERS) {
+        return {
+          ok: false,
+          message: $localize`:Shown when an XML response is too large to filter with XPath:The body is too large to filter with XPath.`,
+        };
+      }
       return { ok: true, text: queryXPath(response.body, expression), language: 'xml' };
     }
   } catch (error: unknown) {
@@ -148,6 +171,15 @@ export function base64OfText(text: string): string {
     binary += String.fromCharCode(byte);
   }
   return btoa(binary);
+}
+
+/**
+ * Writes the start of a base64 body as a hex dump, decoding only what the dump shows.
+ * @param base64 The body.
+ * @returns Returns the dump.
+ */
+export function hexDumpOf(base64: string): string {
+  return hexDump(bytesOf(base64.slice(0, HEX_VIEW_CHARACTERS)));
 }
 
 /**
@@ -270,8 +302,10 @@ export function exampleOf(response: HttpResponse, id: string, now: number): ApiE
     status: response.status,
     statusText: response.statusText,
     headers: withoutCookies(response.headers),
-    body: response.body,
-    ...(response.bodyBase64 === undefined ? {} : { bodyBase64: response.bodyBase64 }),
+    body: response.body.slice(0, MAX_EXAMPLE_CHARACTERS),
+    ...(response.bodyBase64 === undefined || response.bodyBase64.length > MAX_EXAMPLE_CHARACTERS
+      ? {}
+      : { bodyBase64: response.bodyBase64 }),
   };
 }
 

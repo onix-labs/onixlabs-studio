@@ -5,7 +5,12 @@ import {
   type ResolvedUpload,
   type ResolvedUploadPart,
 } from '@shared/api/api-client-bytes';
-import type { HttpBody, HttpField, HttpResponse } from '@shared/api/api-client-types';
+import type {
+  ApiHistoryEntry,
+  HttpBody,
+  HttpField,
+  HttpResponse,
+} from '@shared/api/api-client-types';
 
 /**
  * How a request's body of files is resolved for a send (#1672). The renderer never reads a file: it
@@ -41,13 +46,18 @@ export function isUploadBody(body: HttpBody): boolean {
  * one: the file's type by its extension for a file body, or `multipart/form-data` with the send's
  * boundary for a form.
  * @param body The body.
- * @param into The headers being built, mutated in place, and the identifier the boundary is made from.
+ * @param into The headers being built, mutated in place, the identifier the boundary is made from,
+ * and the document the files were chosen for.
  * @param sub Substitutes the references in a field's name or value.
  * @returns Returns the upload, or undefined when the body is text (or a file body with no file).
  */
 export function uploadOf(
   body: HttpBody,
-  into: { readonly headers: Record<string, string>; readonly boundary: string },
+  into: {
+    readonly headers: Record<string, string>;
+    readonly boundary: string;
+    readonly scope: string;
+  },
   sub: (text: string) => string,
 ): ResolvedUpload | undefined {
   const setType: (value: string) => void = (value: string): void => {
@@ -64,7 +74,7 @@ export function uploadOf(
       return undefined;
     }
     setType(contentTypeForFile(body.file));
-    return { kind: 'file', path: body.file };
+    return { kind: 'file', scope: into.scope, path: body.file };
   }
   if (!isUploadBody(body)) {
     return undefined;
@@ -83,7 +93,7 @@ export function uploadOf(
       path: part.path,
     })),
   ];
-  return { kind: 'multipart', boundary, parts };
+  return { kind: 'multipart', scope: into.scope, boundary, parts };
 }
 
 /**
@@ -106,5 +116,43 @@ const SESSION_PARTS: ReadonlySet<string> = new Set<string>([
 export function withoutSessionParts(response: HttpResponse): HttpResponse {
   return Object.fromEntries(
     Object.entries(response).filter(([key]: [string, unknown]): boolean => !SESSION_PARTS.has(key)),
+  ) as unknown as HttpResponse;
+}
+
+/**
+ * How many of the newest sends in the History keep a body of bytes this session: an image or an
+ * archive can be tens of megabytes, and a long History would hold every one.
+ */
+export const HISTORY_BYTES_KEPT: number = 3;
+
+/**
+ * Drops the bytes of every History entry but the newest few, keeping the rest of each.
+ * @param history The history, newest first.
+ * @returns Returns the history, bytes dropped from the older entries.
+ */
+export function withBytesOnlyRecent(
+  history: readonly ApiHistoryEntry[],
+): readonly ApiHistoryEntry[] {
+  return history.map((entry: ApiHistoryEntry, index: number): ApiHistoryEntry => {
+    const outcome: ApiHistoryEntry['outcome'] = entry.outcome;
+    if (
+      index < HISTORY_BYTES_KEPT ||
+      outcome.kind !== 'response' ||
+      outcome.bodyBase64 === undefined
+    ) {
+      return entry;
+    }
+    return { ...entry, outcome: withoutBytes(outcome) };
+  });
+}
+
+/**
+ * Copies a response without its bytes.
+ * @param response The response.
+ * @returns Returns the copy.
+ */
+function withoutBytes(response: HttpResponse): HttpResponse {
+  return Object.fromEntries(
+    Object.entries(response).filter(([key]: [string, unknown]): boolean => key !== 'bodyBase64'),
   ) as unknown as HttpResponse;
 }

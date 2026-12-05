@@ -181,9 +181,10 @@ export enum ApiClientChannel {
   RunScript = 'api-client:run-script',
 
   /**
-   * Asks the user for a file to send, in main's own dialog (invoke, no arguments), and resolves an
-   * `ApiUploadFile`, or null when they cancelled. Only a file chosen here is ever read for a send: a
-   * path the renderer names that the user didn't choose is refused (#1672).
+   * Asks the user for a file to send, in main's own dialog (invoke), and resolves an `ApiUploadFile`,
+   * or null when they cancelled. Takes the document it is chosen for (`uploadScopeOf`). Only a file
+   * chosen here, for that document, is ever read for a send: a path the renderer names that the user
+   * didn't choose is refused (#1672).
    */
   PickUploadFile = 'api-client:pick-upload-file',
 

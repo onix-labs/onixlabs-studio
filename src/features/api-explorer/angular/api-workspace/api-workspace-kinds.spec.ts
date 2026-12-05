@@ -58,6 +58,14 @@ class FakeHttp {
   public dotenvEntries: Record<string, string> | null = null;
 
   /**
+   * Lists the cookies a jar keeps: none (#1672).
+   * @returns Returns none.
+   */
+  public cookies(): Promise<readonly unknown[]> {
+    return Promise.resolve([]);
+  }
+
+  /**
    * Reads the `.env` file.
    * @returns Returns what it holds.
    */

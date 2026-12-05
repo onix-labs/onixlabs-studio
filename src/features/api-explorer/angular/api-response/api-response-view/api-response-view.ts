@@ -29,12 +29,11 @@ import type { ApiCookie } from '@shared/api/api-cookies';
 import type { ApiConsoleLine } from '@shared/api/api-scripts';
 import { ApiHttp } from '../../api-http/api-http';
 import {
-  bytesOf,
   filterBody,
   filterKind,
   FilterResult,
   headerRows,
-  hexDump,
+  hexDumpOf,
   imageDataUrl,
   prettyBody,
   responseLanguage,
@@ -249,7 +248,7 @@ export class ApiResponseView {
    */
   protected readonly hex: Signal<string> = computed((): string => {
     const base64: string | undefined = this.response().bodyBase64;
-    return base64 === undefined ? '' : hexDump(bytesOf(base64));
+    return base64 === undefined ? '' : hexDumpOf(base64);
   });
 
   /**

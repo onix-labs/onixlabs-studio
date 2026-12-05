@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { stat, mkdir, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { rmSync } from 'node:fs';
+import { mkdtemp, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type {
   IpcMainInvokeEvent,
@@ -14,7 +14,7 @@ import {
   type ApiUploadFile,
   fileNameOf,
   isBinaryBody,
-  MAX_UPLOAD_BYTES,
+  isUploadScope,
   type ResolvedUpload,
   sanitizeUpload,
 } from '@shared/api/api-client-bytes';
@@ -22,12 +22,14 @@ import type { HttpResponse, ResolvedHttpRequest } from '@shared/api/api-client-t
 import { type ApiCookie, type ApiCookieJar, parseSetCookie } from '@shared/api/api-cookies';
 import { showOpenDialog, showSaveDialog } from '../../dialog-parent';
 import type { ContributionContext } from '../main-contribution';
-import { ApiCookieJars, isJarName } from './api-client-cookie-jars';
+import { ApiCookieJars, isJarName, isPublicSuffix } from './api-client-cookie-jars';
 import type { TransportCookies } from './api-client-hops';
 import type { TransportRequest, TransportResponse } from './api-client-transport';
 import {
   type ApiUploadGrants,
+  identify,
   readUploadFile,
+  type UploadGrant,
   uploadBody,
   type UploadReader,
 } from './api-client-uploads';
@@ -38,10 +40,15 @@ import {
 const BODYLESS_METHODS: ReadonlySet<string> = new Set<string>(['GET', 'HEAD']);
 
 /**
+ * The largest response body the engine reads, in bytes: Maximum Response Size at its largest.
+ */
+const MAX_RESPONSE_BYTES: number = 128 * 1024 * 1024;
+
+/**
  * The longest response body accepted to save or open, in characters: a response read at the engine's
  * largest, as base64.
  */
-const MAX_SAVED_CHARACTERS: number = 2 * MAX_UPLOAD_BYTES;
+export const MAX_SAVED_CHARACTERS: number = Math.ceil(MAX_RESPONSE_BYTES / 3) * 4;
 
 /**
  * The longest file name suggested for a saved response.
@@ -89,9 +96,10 @@ export interface ApiByteServices {
   readonly readUpload?: UploadReader;
 
   /**
-   * Gets the folder a PDF is written to before it is opened; the system's temporary folder by default.
+   * Gets the folder a PDF's own folder is made in before it is opened; Electron's temporary folder by
+   * default.
    */
-  readonly tempFolder?: () => string;
+  readonly tempFolder?: () => Promise<string>;
 }
 
 /**
@@ -119,6 +127,15 @@ async function dialogSaveTarget(sender: WebContents, suggested: string): Promise
   return result.canceled || result.filePath === undefined || result.filePath === ''
     ? null
     : result.filePath;
+}
+
+/**
+ * Gets Electron's temporary folder.
+ * @returns Returns a promise resolving the folder.
+ */
+async function electronTemp(): Promise<string> {
+  const { app } = await import('electron');
+  return app.getPath('temp');
 }
 
 /**
@@ -159,6 +176,12 @@ export class ApiByteChannels {
   private readonly services: Required<ApiByteServices>;
 
   /**
+   * Holds the folders PDFs were written to, removed when Studio quits: the viewer reads a PDF after
+   * it is opened, so it can't be removed sooner.
+   */
+  private readonly tempFolders: string[] = [];
+
+  /**
    * Initializes a new instance of the {@link ApiByteChannels} class.
    * @param grants The files the user chose to send.
    * @param jars The cookie jars.
@@ -174,7 +197,7 @@ export class ApiByteChannels {
       pickSaveTarget: services.pickSaveTarget ?? dialogSaveTarget,
       openPath: services.openPath ?? shellOpenPath,
       readUpload: services.readUpload ?? readUploadFile,
-      tempFolder: services.tempFolder ?? tmpdir,
+      tempFolder: services.tempFolder ?? electronTemp,
     };
   }
 
@@ -183,17 +206,23 @@ export class ApiByteChannels {
    * @param context The surface the contribution reaches the application through.
    */
   public activate(context: ContributionContext): void {
-    // The renderer sends nothing: the file is the one the user picks in main's own dialog.
+    // The renderer names only the document: the file is the one the user picks in main's own dialog,
+    // pinned as it is now, for that document alone.
     context.handle(
       ApiClientChannel.PickUploadFile,
-      async (event: IpcMainInvokeEvent): Promise<ApiUploadFile | null> => {
+      async (event: IpcMainInvokeEvent, ...args: unknown[]): Promise<ApiUploadFile | null> => {
+        const scope: unknown = args[0];
+        if (!isUploadScope(scope)) {
+          throw new Error('Not a document');
+        }
         const path: string | null = await this.services.pickUpload(event.sender);
         if (path === null) {
           return null;
         }
-        await this.grants.grant(path);
-        context.log.info('Chose a file to send', { path });
-        return { path, name: fileNameOf(path), size: (await stat(path)).size };
+        const pinned: Pick<UploadGrant, 'real' | 'dev' | 'ino'> = await identify(path);
+        await this.grants.grant({ scope, path, ...pinned });
+        context.log.info('Chose a file to send', { path, scope });
+        return { path, name: fileNameOf(path), size: (await stat(pinned.real)).size };
       },
     );
 
@@ -230,10 +259,14 @@ export class ApiByteChannels {
         if (bytes.subarray(0, 5).toString('latin1') !== '%PDF-') {
           throw new Error('Not a PDF');
         }
-        const folder: string = join(this.services.tempFolder(), 'onixlabs-studio-responses');
-        await mkdir(folder, { recursive: true, mode: 0o700 });
+        // A folder of its own, named at random and readable by this user only, so nobody can put a
+        // file where the PDF is about to go; removed when Studio quits (see dispose).
+        const folder: string = await mkdtemp(
+          join(await this.services.tempFolder(), 'onixlabs-studio-pdf-'),
+        );
+        this.tempFolders.push(folder);
         const file: string = join(folder, `${randomUUID()}.pdf`);
-        await writeFile(file, bytes, { mode: 0o600 });
+        await writeFile(file, bytes, { mode: 0o600, flag: 'wx' });
         const failed: string = await this.services.openPath(file);
         if (failed !== '') {
           throw new Error(failed);
@@ -265,6 +298,15 @@ export class ApiByteChannels {
         context.log.info('Cleared a cookie jar', { jar: name });
       },
     );
+  }
+
+  /**
+   * Removes the folders PDFs were written to.
+   */
+  public dispose(): void {
+    for (const folder of this.tempFolders.splice(0)) {
+      rmSync(folder, { recursive: true, force: true });
+    }
   }
 
   /**
@@ -320,7 +362,9 @@ export class ApiByteChannels {
     const url: URL = new URL(response.finalUrl);
     const cookies: readonly ApiCookie[] = lines
       .filter(([name]: ApiHeaderLine): boolean => name === 'set-cookie')
-      .map(([, value]: ApiHeaderLine): ApiCookie | undefined => parseSetCookie(value, url, now))
+      .map(([, value]: ApiHeaderLine): ApiCookie | undefined =>
+        parseSetCookie(value, url, now, isPublicSuffix),
+      )
       .filter((cookie: ApiCookie | undefined): cookie is ApiCookie => cookie !== undefined);
     return {
       body: binary ? '' : new TextDecoder().decode(response.body),

@@ -145,6 +145,26 @@ describe('parseSetCookie', () => {
     expect(parseSetCookie('__Host-a=1; Secure; Path=/', url, NOW)?.hostOnly).toBe(true);
   });
 
+  it('parseSetCookie_refusesADomainThatIsAPublicSuffix_byTheCheckItIsGiven', () => {
+    const suffixes: ReadonlySet<string> = new Set<string>(['co.uk', 'github.io']);
+    const check: (domain: string) => boolean = (domain: string): boolean => suffixes.has(domain);
+
+    expect(
+      parseSetCookie('a=1; Domain=co.uk', new URL('https://shop.co.uk/'), NOW, check),
+    ).toBeUndefined();
+    expect(
+      parseSetCookie('a=1; Domain=github.io', new URL('https://me.github.io/'), NOW, check),
+    ).toBeUndefined();
+    expect(
+      parseSetCookie('a=1; Domain=shop.co.uk', new URL('https://www.shop.co.uk/'), NOW, check)
+        ?.domain,
+    ).toBe('shop.co.uk');
+    // A suffix that is the host itself makes a host-only cookie, as §5.3 step 5 says.
+    expect(
+      parseSetCookie('a=1; Domain=github.io', new URL('https://github.io/'), NOW, check),
+    ).toMatchObject({ domain: 'github.io', hostOnly: true });
+  });
+
   it('parseSetCookie_ofADomainEqualToTheHost_isHostOnly', () => {
     expect(cookie('a=1; Domain=www.example.com').hostOnly).toBe(true);
   });
@@ -210,6 +230,15 @@ describe('ApiCookieJar', () => {
 
     expect(set).toHaveLength(1);
     expect(jar.header(site, NOW)).toBeUndefined();
+  });
+
+  it('store_fromPlainHttp_neverReplacesOrShadowsASecureCookie', () => {
+    const jar: ApiCookieJar = new ApiCookieJar();
+    jar.store(new URL('https://www.example.com/'), ['sid=good; Secure; Path=/'], NOW);
+
+    jar.store(new URL('http://www.example.com/'), ['sid=evil; Path=/', 'other=1; Path=/'], NOW);
+
+    expect(jar.header(new URL('https://www.example.com/'), NOW)).toBe('sid=good; other=1');
   });
 
   it('store_skipsWhatItCannotRead', () => {

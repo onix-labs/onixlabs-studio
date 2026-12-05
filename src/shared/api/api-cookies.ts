@@ -260,17 +260,37 @@ function readAttributes(pieces: readonly string[], now: number): CookieAttribute
 }
 
 /**
+ * Determines whether a domain is a public suffix — `com`, `co.uk`, `github.io` — which no cookie may
+ * name as its Domain, or every site under it would get it.
+ */
+export type PublicSuffixCheck = (domain: string) => boolean;
+
+/**
+ * Takes only a name with no dot in it for a public suffix: what can be told without the suffix list.
+ * The main process passes the list's own check.
+ * @param domain The domain, lower-cased.
+ * @returns Returns true when it has no dot.
+ */
+export const DOTLESS_SUFFIX: PublicSuffixCheck = (domain: string): boolean => !domain.includes('.');
+
+/**
  * Reads a `Set-Cookie` a response to a URL carried into the cookie it sets (RFC 6265 §5.2–5.3), or
- * nothing when a browser would ignore it: no name-value pair, a Domain the host isn't under (or one
- * with no dot in it, which a browser takes for a public suffix), a Secure cookie from a page that
- * isn't secure, or a `__Secure-` or `__Host-` name that breaks its prefix's rules. A cookie that has
- * already expired is returned, so it can take the one it names out of the jar.
+ * nothing when a browser would ignore it: no name-value pair, a Domain the host isn't under or one that
+ * is a public suffix (§5.3 step 5; one equal to the host makes a host-only cookie), a Secure cookie
+ * from a page that isn't secure, or a `__Secure-` or `__Host-` name that breaks its prefix's rules. A
+ * cookie that has already expired is returned, so it can take the one it names out of the jar.
  * @param header The header's value.
  * @param url The URL it answered.
  * @param now The time now, in epoch milliseconds.
+ * @param isPublicSuffix Says whether a domain is a public suffix; a dotless name by default.
  * @returns Returns the cookie, or undefined.
  */
-export function parseSetCookie(header: string, url: URL, now: number): ApiCookie | undefined {
+export function parseSetCookie(
+  header: string,
+  url: URL,
+  now: number,
+  isPublicSuffix: PublicSuffixCheck = DOTLESS_SUFFIX,
+): ApiCookie | undefined {
   if (header.length > MAX_SET_COOKIE_LENGTH) {
     return undefined;
   }
@@ -292,8 +312,8 @@ export function parseSetCookie(header: string, url: URL, now: number): ApiCookie
   let domain: string = host;
   let hostOnly: boolean = true;
   if (attributes.domain !== undefined && attributes.domain !== host) {
-    // A Domain must be one the host is under, and not a top-level name such as `com`.
-    if (!attributes.domain.includes('.') || !domainMatches(host, attributes.domain)) {
+    // A Domain must be one the host is under, and not a public suffix such as `com` or `co.uk`.
+    if (isPublicSuffix(attributes.domain) || !domainMatches(host, attributes.domain)) {
       return undefined;
     }
     domain = attributes.domain;
@@ -419,8 +439,12 @@ export class ApiCookieJar {
   /**
    * Initializes a new instance of the {@link ApiCookieJar} class.
    * @param kept The cookies kept across launches, or none.
+   * @param isPublicSuffix Says whether a domain is a public suffix; a dotless name by default.
    */
-  public constructor(kept: readonly unknown[] = []) {
+  public constructor(
+    kept: readonly unknown[] = [],
+    private readonly isPublicSuffix: PublicSuffixCheck = DOTLESS_SUFFIX,
+  ) {
     this.cookies = kept
       .map(sanitizeCookie)
       .filter((cookie: ApiCookie | undefined): cookie is ApiCookie => cookie !== undefined);
@@ -436,8 +460,8 @@ export class ApiCookieJar {
   public store(url: URL, headers: readonly string[], now: number): readonly ApiCookie[] {
     const set: ApiCookie[] = [];
     for (const header of headers) {
-      const cookie: ApiCookie | undefined = parseSetCookie(header, url, now);
-      if (cookie === undefined) {
+      const cookie: ApiCookie | undefined = parseSetCookie(header, url, now, this.isPublicSuffix);
+      if (cookie === undefined || this.shadowsSecure(cookie, url)) {
         continue;
       }
       set.push(cookie);
@@ -499,6 +523,27 @@ export class ApiCookieJar {
    */
   public clear(): void {
     this.cookies = [];
+  }
+
+  /**
+   * Determines whether a cookie from a page that isn't secure would replace or shadow a Secure one
+   * (RFC 6265bis §5.7 step 16): one of the same name whose domain matches either way and whose path
+   * the new one's is under. Plain HTTP mustn't be able to overwrite an HTTPS session.
+   * @param cookie The new cookie.
+   * @param url The URL that set it.
+   * @returns Returns true when it is ignored.
+   */
+  private shadowsSecure(cookie: ApiCookie, url: URL): boolean {
+    if (isSecureOrigin(url)) {
+      return false;
+    }
+    return this.cookies.some(
+      (kept: ApiCookie): boolean =>
+        kept.secure &&
+        kept.name === cookie.name &&
+        (domainMatches(kept.domain, cookie.domain) || domainMatches(cookie.domain, kept.domain)) &&
+        pathMatches(cookie.path, kept.path),
+    );
   }
 
   /**
