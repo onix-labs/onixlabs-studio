@@ -306,6 +306,20 @@ export const OPEN_DIFF: string = 'open_diff';
 export const READ_SOURCE_CONTROL_STATUS: string = 'read_source_control_status';
 
 /**
+ * The workspace-surface capability that puts an agent's resolution of a conflicted file into that
+ * file's merge tool for the user to review (#1531). The proposal lands in the merge tool's result pane
+ * — the file's open document — and nothing more: nothing is saved, staged or marked resolved, which
+ * stays the user's Mark Resolved to do.
+ */
+export const PROPOSE_MERGE_RESOLUTION: string = 'propose_merge_resolution';
+
+/**
+ * The longest resolution {@link PROPOSE_MERGE_RESOLUTION} takes, in characters: the same bound an
+ * attached selection has, so a proposal can be no larger than what the agent could be shown.
+ */
+export const MAX_MERGE_PROPOSAL_LENGTH: number = 200_000;
+
+/**
  * The workspace-surface capability that lists the terminals in the workspace's dock, so an agent that
  * did not open one itself can still find one to drive (#713).
  */
