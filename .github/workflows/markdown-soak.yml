@@ -1,0 +1,115 @@
+# Markdown editor soak — the scale and soak half of the editor's chaos tests (#1609 item 11), nightly.
+#
+# The 1 MB document's time to ready and keystroke latency run with every pull request, in the E2E job.
+# What is here takes too long for that: the heap after 50 opens and closes of the 1 MB document, and ten
+# minutes of the command fuzzer driving the real editor. Both are switched on by STUDIO_SOAK (see
+# e2e/soak.ts), and skip themselves in the pull-request run.
+#
+# Locally, in Docker as always: `STUDIO_SOAK=1 npm run e2e:docker -- markdown-scale markdown-soak`.
+name: Markdown soak
+
+on:
+  schedule:
+    # Nightly, 04:00 UTC — clear of the released-plugins check (05:00), CodeQL (06:00 Monday) and the
+    # plugin index (07:00 Monday).
+    - cron: '0 4 * * *'
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: How long the fuzzer runs, in minutes
+        default: '10'
+      seed:
+        description: The fuzzer's seed (a failure names the one to replay)
+        default: '1609'
+
+permissions:
+  contents: read
+
+jobs:
+  soak:
+    name: Soak (Playwright + Electron)
+    runs-on: ubuntu-latest
+    # About 10 minutes to build, 10 of fuzzing and up to 15 for the 50 opens and closes.
+    timeout-minutes: 60
+    env:
+      STUDIO_SOAK: '1'
+      STUDIO_SOAK_MINUTES: ${{ inputs.minutes || '10' }}
+      STUDIO_SOAK_SEED: ${{ inputs.seed || '1609' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Node (version from .nvmrc)
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      # Fetched as a step of its own and retried, as in the CI workflow's E2E job: it is the one download
+      # from outside the runner, and an outage must not read as the soak failing.
+      - name: Install the Electron binary
+        run: |
+          for attempt in 1 2 3; do
+            npx install-electron && exit 0
+            echo "::warning::The Electron download failed (attempt $attempt of 3)"
+            sleep $((attempt * 20))
+          done
+          exit 1
+
+      - name: Build renderer (Angular)
+        run: npm run build
+
+      - name: Build Electron main + preload
+        run: npm run build:electron
+
+      - name: Run the scale and soak suites
+        run: xvfb-run --auto-servernum -- npm run e2e -- markdown-scale markdown-soak
+
+      - name: Upload Playwright report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: markdown-soak-report
+          path: |
+            playwright-report
+            test-results
+          retention-days: 14
+
+  # A red tick on a scheduled run is a red tick nobody watches, so a failure is raised where it will be
+  # seen, once: a later failure comments on the open issue rather than opening another.
+  report:
+    name: Raise an issue on failure
+    needs: soak
+    if: failure() && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: Open or update the report
+        shell: bash
+        run: |
+          title='[Markdown] The nightly editor soak failed'
+          existing=$(gh issue list --repo "$REPO" --state open --search "$title in:title" \
+            --json number --jq '.[0].number // empty')
+          body=$(printf '%s\n' \
+            'The nightly scale and soak run of the Markdown editor failed.' \
+            '' \
+            "Run: $RUN" \
+            '' \
+            'A fuzzer failure names its seed and the steps that led to it. Replay it locally with' \
+            '`STUDIO_SOAK=1 STUDIO_SOAK_SEED=<seed> npm run e2e:docker -- markdown-soak`. A scale' \
+            'failure names the budget it went over; the report attached to the run has the numbers.')
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --repo "$REPO" --body "$body"
+          else
+            gh issue create --repo "$REPO" --title "$title" \
+              --label bug --label area:editor-markdown --body "$body"
+          fi
