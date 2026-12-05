@@ -54,7 +54,8 @@ export interface MergeProposal {
   readonly documentId: string;
 
   /**
-   * Gets the file's text as it stood just before the latest proposal, which Discard puts back.
+   * Gets the file's text as it stood before the agent's first proposal into this document — the user's
+   * own text, which Discard puts back.
    */
   readonly previous: string;
 
@@ -150,8 +151,8 @@ export class MergeTools {
   }
 
   /**
-   * Records an agent's proposal for a file (#1531), replacing any earlier one: Discard puts back the
-   * file as it was just before the latest proposal.
+   * Records an agent's proposal for a file (#1531), replacing any earlier one. The caller carries the
+   * first proposal's {@link MergeProposal.previous} forward, so Discard puts back the user's own text.
    * @param path The file's absolute path.
    * @param proposal The proposal.
    */

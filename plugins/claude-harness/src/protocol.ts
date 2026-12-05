@@ -79,6 +79,7 @@ export interface ContextRef {
   readonly path: string;
   readonly kind: 'file' | 'folder' | 'selection';
   readonly content?: string;
+  readonly origin?: 'repository';
 }
 
 /**

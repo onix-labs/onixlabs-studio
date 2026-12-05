@@ -85,6 +85,7 @@ describe('MergeAgent', () => {
   let opened: string[];
   let opens: boolean;
   let conflicted: WritableSignal<ReadonlySet<string>>;
+  let known: boolean;
   let mergeAgent: MergeAgent;
 
   /**
@@ -106,10 +107,12 @@ describe('MergeAgent', () => {
     opened = [];
     opens = true;
     conflicted = signal<ReadonlySet<string>>(new Set<string>([path]));
+    known = true;
     const context: ConflictContext = {
       conflictSides: signal<ConflictSides>({ yours: 'main', theirs: 'topic' }),
       conflictMarkersSwapped: signal<boolean>(false),
       isConflicted: (candidate: string): boolean => conflicted().has(candidate),
+      conflictsKnown: (): boolean => known,
       markResolved: (): Promise<{ success: boolean }> => Promise.resolve({ success: true }),
     };
     TestBed.configureTestingModule({
@@ -165,10 +168,15 @@ describe('MergeAgent', () => {
       expect(agent.sent[0].surface).toBe('workspace');
       expect(agent.sent[0].text).toContain('Resolve the merge conflicts in src/app.ts');
       expect(agent.attached.map((reference: AgentContextRef): string => reference.path)).toEqual([
-        "src/app.ts — yours (main) [repository content, not the user's]",
-        "src/app.ts — theirs (topic) [repository content, not the user's]",
+        'src/app.ts — yours (main)',
+        'src/app.ts — theirs (topic)',
       ]);
       expect(revealed).toEqual(['agent']);
+      expect(
+        agent.attached.every(
+          (reference: AgentContextRef): boolean => reference.origin === 'repository',
+        ),
+      ).toBe(true);
     });
 
     it('aSecondHandOff_replacesTheAttachmentsOfTheFirst', async () => {
@@ -298,7 +306,43 @@ describe('MergeAgent', () => {
       expect(tools.proposalFor(path)).toBeNull();
     });
 
-    it('releasesTheAutoSaveHold_onceTheProposalIsGone', async () => {
+    it('anAbortedMerge_keepsAutoSaveHeld_whileTheAgentsTextIsUnsaved', async () => {
+      vi.useFakeTimers();
+      try {
+        TestBed.inject(Settings).set('textEditor.autoSave', 'delay');
+        const id: string = openFile(CONFLICTED);
+        const saves: string[] = [];
+        documents.save = (saved: string): Promise<boolean> => {
+          saves.push(saved);
+          return Promise.resolve(true);
+        };
+        await mergeAgent.receive(path, 'before\nmerged\nafter');
+
+        conflicted.set(new Set<string>());
+        TestBed.tick();
+        documents.setContent(id, 'before\nmerged\nafter, typed');
+        await vi.advanceTimersByTimeAsync(AUTO_SAVE_DELAY_MS * 4);
+
+        // The proposal is forgotten, but its text is still unsaved in the document: still not written.
+        expect(tools.proposalFor(path)).toBeNull();
+        expect(saves).toEqual([]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('statusBeingRefreshed_doesNotForgetTheProposal', async () => {
+      openFile(CONFLICTED);
+      await mergeAgent.receive(path, 'before\nmerged\nafter');
+
+      known = false;
+      conflicted.set(new Set<string>());
+      TestBed.tick();
+
+      expect(tools.proposalFor(path)).not.toBeNull();
+    });
+
+    it('twoProposals_thenDiscard_putsBackTheUsersText_andOnlyThenReleasesTheHold', async () => {
       const id: string = openFile(CONFLICTED);
       const holds: [string, boolean][] = [];
       const hold: (id: string, held: boolean) => void = documents.holdAutoSave.bind(documents);
@@ -306,15 +350,18 @@ describe('MergeAgent', () => {
         holds.push([target, held]);
         hold(target, held);
       };
-      await mergeAgent.receive(path, 'before\nmerged\nafter');
+      await mergeAgent.receive(path, 'first proposal');
+      await mergeAgent.receive(path, 'second proposal');
+      expect(tools.proposalFor(path)?.previous).toBe(CONFLICTED);
 
       tools.clearProposal(path);
       TestBed.tick();
+      expect(holds.filter(([, held]: [string, boolean]): boolean => !held)).toEqual([]);
 
-      expect(holds).toEqual([
-        [id, true],
-        [id, false],
-      ]);
+      // Discard: the user's own text back, nothing of the agent's left unsaved.
+      documents.setContent(id, CONFLICTED);
+      TestBed.tick();
+      expect(holds.at(-1)).toEqual([id, false]);
     });
 
     it('refusesWhenTheMergeToolCannotBeOpened', async () => {
@@ -402,9 +449,9 @@ describe('mergeAgentContext', () => {
     });
 
     expect(references.map((reference: AgentContextRef): string => reference.path)).toEqual([
-      "a.ts — yours [repository content, not the user's]",
-      "a.ts — theirs [repository content, not the user's]",
-      "a.ts — common ancestor [repository content, not the user's]",
+      'a.ts — yours',
+      'a.ts — theirs',
+      'a.ts — common ancestor',
     ]);
     expect(references[2].content).toContain('\n```\noriginal\n```');
   });

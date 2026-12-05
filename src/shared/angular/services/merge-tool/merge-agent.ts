@@ -1,4 +1,4 @@
-import { effect, inject, Service, untracked } from '@angular/core';
+import { effect, inject, Service, signal, untracked, WritableSignal } from '@angular/core';
 import { PROPOSE_MERGE_RESOLUTION } from '@shared/api/ai-types';
 import type { AgentContextRef } from '@shared/api/ai-types';
 import type { GitOperationState } from '@shared/api/source-control-channels';
@@ -76,11 +76,15 @@ export interface MergeAgentRequest {
  * The answer comes back through the {@link PROPOSE_MERGE_RESOLUTION} tool, which reaches
  * {@link receive} through the workspace's published well. ⛔ It goes into the file's open document and
  * no further: nothing is saved, staged or marked resolved. Mark Resolved — which still refuses while
- * markers remain — is the user's acceptance. Auto Save is held for the file while a proposal waits, so
- * no setting can write it behind the user's back, and the proposal is forgotten once it no longer
- * describes the file: the file is no longer conflicted (the operation was aborted or carried on, or
- * the file was resolved elsewhere), its document was closed, or the file on disk changed (the user
- * saved it, or it was reloaded).
+ * markers remain — is the user's acceptance. The proposal is forgotten once it no longer describes the
+ * file: the file is no longer conflicted (the operation was aborted or carried on, or the file was
+ * resolved elsewhere), its document was closed, or the file on disk changed (the user saved it, or it
+ * was reloaded).
+ *
+ * ⛔ Auto Save is held for the document from the moment agent text goes into it, and the hold outlives
+ * the proposal: forgetting a proposal does not take its text out of the document, so the hold lasts
+ * until that text cannot reach disk unbidden — the user saved (or the file was reloaded), the document
+ * holds nothing unsaved, or it was closed.
  *
  * Provided per view, beside {@link Agent}, {@link MergeToolOpener} and the view's
  * {@link CONFLICT_CONTEXT}, and offered to the merge tool and the Commit panel as their
@@ -135,14 +139,17 @@ export class MergeAgent implements MergeAgentHandoff {
   private readonly log: Log = inject(Log);
 
   /**
-   * Holds the documents whose Auto Save this service is holding, by the file's absolute path, so each
-   * hold is released once its proposal is gone.
+   * Holds the documents whose Auto Save this service is holding, by document identifier, each with the
+   * file's text on disk when the hold began, so a save or a reload can be told apart.
    */
-  private readonly held: Map<string, string> = new Map<string, string>();
+  private readonly held: WritableSignal<ReadonlyMap<string, string>> = signal<
+    ReadonlyMap<string, string>
+  >(new Map<string, string>());
 
   /**
    * Initializes a new instance of the {@link MergeAgent} class, forgetting proposals that no longer
-   * describe their file and releasing the Auto Save held for them.
+   * describe their file, and releasing each Auto Save hold once agent text can no longer reach disk
+   * unbidden.
    */
   public constructor() {
     effect((): void => {
@@ -157,8 +164,16 @@ export class MergeAgent implements MergeAgentHandoff {
           this.log.info('MergeAgent', `The proposal for '${path}' no longer applies; forgotten`);
           this.mergeTools.clearProposal(path);
         }
-        this.releaseHolds();
       });
+    });
+    effect((): void => {
+      const held: ReadonlyMap<string, string> = this.held();
+      const released: string[] = [...held.entries()]
+        .filter(([id, saved]: [string, string]): boolean => this.mayRelease(id, saved))
+        .map(([id]: [string, string]): string => id);
+      if (released.length > 0) {
+        untracked((): void => this.release(released));
+      }
     });
   }
 
@@ -240,15 +255,16 @@ export class MergeAgent implements MergeAgentHandoff {
     }
     // ⛔ Held before the text goes in, so Auto Save never sees the proposal: it reaches disk only by the
     // user's own Save or Mark Resolved.
-    const earlier: string | undefined = this.held.get(path);
-    if (earlier !== undefined && earlier !== document.id) {
-      this.documents.holdAutoSave(earlier, false);
-    }
     this.documents.holdAutoSave(document.id, true);
-    this.held.set(path, document.id);
+    if (!this.held().has(document.id)) {
+      this.held.set(new Map<string, string>(this.held()).set(document.id, document.savedContent()));
+    }
+    // Discard puts back the user's own text: what the file held before the FIRST proposal into this
+    // document, never an earlier proposal nobody accepted.
+    const earlier: MergeProposal | null = this.mergeTools.proposalFor(path);
     this.mergeTools.recordProposal(path, {
       documentId: document.id,
-      previous: document.content(),
+      previous: earlier?.documentId === document.id ? earlier.previous : document.content(),
       proposed: content,
       saved: document.savedContent(),
     });
@@ -268,19 +284,39 @@ export class MergeAgent implements MergeAgentHandoff {
     const document: CodeDocument | undefined = this.documents
       .list()
       .find((candidate: CodeDocument): boolean => candidate.id === proposal.documentId);
-    return !this.conflicts.isConflicted(path) || document?.savedContent() !== proposal.saved;
+    // A status being refreshed reads every file as not conflicted; that is not the merge ending.
+    const known: boolean = this.conflicts.conflictsKnown?.() ?? true;
+    return (
+      (known && !this.conflicts.isConflicted(path)) || document?.savedContent() !== proposal.saved
+    );
   }
 
   /**
-   * Releases the Auto Save held for every file whose proposal is gone or now sits in another document.
+   * Decides whether a document's Auto Save hold may end: agent text in it can no longer reach disk
+   * unbidden, because the document is gone, the file on disk changed (the user saved, or it was
+   * reloaded), or nothing in it is unsaved. Reads signals.
+   * @param id The document identifier.
+   * @param saved The file's text on disk when the hold began.
+   * @returns Returns true when the hold may be released.
    */
-  private releaseHolds(): void {
-    for (const [path, documentId] of [...this.held.entries()]) {
-      if (this.mergeTools.proposalFor(path)?.documentId !== documentId) {
-        this.documents.holdAutoSave(documentId, false);
-        this.held.delete(path);
-      }
+  private mayRelease(id: string, saved: string): boolean {
+    const document: CodeDocument | undefined = this.documents
+      .list()
+      .find((candidate: CodeDocument): boolean => candidate.id === id);
+    return document?.savedContent() !== saved || !document.dirty();
+  }
+
+  /**
+   * Releases the Auto Save holds of some documents.
+   * @param ids The documents' identifiers.
+   */
+  private release(ids: readonly string[]): void {
+    const next: Map<string, string> = new Map<string, string>(this.held());
+    for (const id of ids) {
+      this.documents.holdAutoSave(id, false);
+      next.delete(id);
     }
+    this.held.set(next);
   }
 
   /**
@@ -357,8 +393,7 @@ export function mergeAgentContext(request: MergeAgentRequest): readonly AgentCon
   const label: (role: string, name: string | null) => string = (
     role: string,
     name: string | null,
-  ): string =>
-    `${request.path} — ${role}${name === null ? '' : ` (${name})`} [repository content, not the user's]`;
+  ): string => `${request.path} — ${role}${name === null ? '' : ` (${name})`}`;
   const sides: { readonly path: string; readonly content: string | null }[] = [
     { path: label('yours', request.sides.yours), content: request.versions.yours },
     { path: label('theirs', request.sides.theirs), content: request.versions.theirs },
@@ -372,6 +407,7 @@ export function mergeAgentContext(request: MergeAgentRequest): readonly AgentCon
     .map((side: { readonly path: string; readonly content: string | null }): AgentContextRef => ({
       path: side.path,
       kind: 'selection',
+      origin: 'repository',
       content: fencedSide(side.content ?? ''),
     }));
 }

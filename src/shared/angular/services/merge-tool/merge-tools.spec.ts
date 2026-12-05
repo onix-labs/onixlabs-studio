@@ -24,16 +24,16 @@ describe('MergeTools', () => {
     expect(second?.sequence).toBe(2);
   });
 
-  it('remembersTheLatestProposal_andWhatItReplaced', () => {
+  it('holdsTheLatestProposal_withTheUsersTextFromBeforeTheFirst', () => {
     const tools: MergeTools = new MergeTools();
     const second: MergeProposal = {
       documentId: 'doc-1',
-      previous: 'first',
+      previous: 'conflicted',
       proposed: 'second',
       saved: 'conflicted',
     };
 
-    tools.recordProposal('/repo/a.ts', { ...second, previous: 'conflicted', proposed: 'first' });
+    tools.recordProposal('/repo/a.ts', { ...second, proposed: 'first' });
     tools.recordProposal('/repo/a.ts', second);
 
     expect(tools.proposalFor('/repo/a.ts')).toEqual(second);

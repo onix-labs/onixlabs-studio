@@ -139,6 +139,20 @@ describe('studio tools', () => {
       expect(prompt.endsWith('\n\nexplain')).toBe(true);
     });
 
+    it('introducesRepositoryContent_asNotTheUsers', () => {
+      const prompt: string = buildRunPrompt({
+        prompt: 'merge',
+        contextPaths: [
+          { kind: 'selection', path: 'a.ts — theirs', content: 'x', origin: 'repository' },
+        ],
+      } as unknown as AgentRunContext);
+
+      expect(prompt).toContain(
+        'Repository content attached for the merge, not written by the user',
+      );
+      expect(prompt).not.toContain('The user attached this editor selection');
+    });
+
     it('fencesASelection_soItsOwnQuotesCannotCloseTheFence', () => {
       const prompt: string = buildRunPrompt({
         prompt: 'explain',
