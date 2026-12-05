@@ -38,6 +38,7 @@ import { Icon } from '@shared/angular/icons/icon';
 import { Diagnostic, Diagnostics } from '@shared/angular/services/diagnostics/diagnostics';
 import { DockPanel } from '@shared/angular/services/dock-layout/dock-panel';
 import {
+  ApiHistoryEntry,
   ApiRequest,
   ApiRequestKind,
   ApiSoap,
@@ -70,7 +71,6 @@ import { ApiSoapWsdl } from './api-soap-wsdl/api-soap-wsdl';
 import { ApiGrpcCalls, EMPTY_GRPC } from '../../api-grpc/api-grpc-calls';
 import { EMPTY_SOAP, emptyEnvelope } from '../../api-soap/soap-request';
 import { ENVELOPE_NAMESPACES } from '../../api-soap/wsdl';
-import { indentXml } from '../../api-soap/xml-reader';
 import { ApiRequestOpener } from '../../api-request-opener/api-request-opener';
 import { ApiWorkspace } from '../../api-workspace/api-workspace';
 import { ApiTls } from '../../api-tls/api-tls';
@@ -103,8 +103,11 @@ import { reportCounts } from '../../api-scripts/api-script-runs';
 import { ApiScripts } from '../../api-scripts/api-scripts';
 import type { ApiScriptPhase, ApiTestReport } from '@shared/api/api-scripts';
 import { diagnosticsForBody } from './api-body-diagnostics';
-import { languageForBodyKind, languageForContentType } from './api-body-language';
-import { indentJson } from './indent-json';
+import { languageForBodyKind } from './api-body-language';
+import { ApiResponseView } from '../../api-response/api-response-view/api-response-view';
+import { ApiBodyFiles } from '../../api-response/api-body-files/api-body-files';
+import { ApiExamples } from '../../api-response/api-examples/api-examples';
+import { exampleOf } from '../../api-response/response-body';
 
 /**
  * The editor sections of a request, in the order the tab strip offers them.
@@ -126,7 +129,8 @@ type RequestSection =
   | 'service'
   | 'metadata'
   | 'envelope'
-  | 'wsdl';
+  | 'wsdl'
+  | 'examples';
 
 /**
  * One piece of the URL as the preview beneath the URL bar shows it: text as typed, or a reference
@@ -166,6 +170,10 @@ const SECTIONS: readonly { readonly id: RequestSection; readonly label: string }
     id: 'scripts',
     label: $localize`:Tab of a request holding its pre-request and post-response scripts:Scripts`,
   },
+  {
+    id: 'examples',
+    label: $localize`:Tab of a request holding the responses kept as examples of what it returns:Examples`,
+  },
   { id: 'settings', label: 'Settings' },
 ];
 
@@ -204,7 +212,17 @@ const KIND_SECTIONS: Readonly<
  * WebSocket's messages.
  */
 const SECTIONS_BY_KIND: Readonly<Record<ApiRequestKind, readonly RequestSection[]>> = {
-  http: ['params', 'auth', 'headers', 'body', 'variables', 'tests', 'scripts', 'settings'],
+  http: [
+    'params',
+    'auth',
+    'headers',
+    'body',
+    'variables',
+    'tests',
+    'scripts',
+    'examples',
+    'settings',
+  ],
   graphql: [
     'query',
     'operation',
@@ -214,6 +232,7 @@ const SECTIONS_BY_KIND: Readonly<Record<ApiRequestKind, readonly RequestSection[
     'variables',
     'tests',
     'scripts',
+    'examples',
     'settings',
   ],
   // An event stream runs its pre-request script when it opens; there is no single response to test.
@@ -250,6 +269,10 @@ const BODY_KINDS: readonly { readonly id: HttpBodyKind; readonly label: string }
   { id: 'xml', label: 'XML' },
   { id: 'form', label: 'Form data' },
   { id: 'urlencoded', label: 'URL encoded' },
+  {
+    id: 'binary',
+    label: $localize`:A request body kind that sends one file as it is:File`,
+  },
 ];
 
 /**
@@ -282,7 +305,10 @@ let panelSequence: number = 0;
 @Component({
   selector: 'app-api-request-panel',
   imports: [
+    ApiBodyFiles,
     ApiEventLog,
+    ApiExamples,
+    ApiResponseView,
     ApiGraphqlEditor,
     ApiGraphqlSchemaView,
     ApiGrpcLog,
@@ -645,12 +671,6 @@ export class ApiRequestPanel {
   };
 
   /**
-   * Holds whether the response is shown as headers rather than as its body.
-   */
-  protected readonly showResponseHeaders: WritableSignal<boolean> =
-    this.remembered.acrossLaunches<boolean>('apiExplorer.showResponseHeaders', false);
-
-  /**
    * Gets the choices for this request's own timeout.
    */
   protected readonly timeoutOptions: readonly DropdownOption[] = [
@@ -759,13 +779,6 @@ export class ApiRequestPanel {
     sizeTitle: $localize`:Tooltip on a response body's size:The body's size once decompressed, as shown below`,
     wireTitle: $localize`:Tooltip on a response body's size on the wire:The body's size as it came over the network, compressed`,
   };
-
-  /**
-   * Gets whether a long line of the response wraps.
-   */
-  protected readonly wrapResponse: Signal<boolean> = this.settings.value(
-    'apiExplorer.wrapResponseBody',
-  );
 
   /**
    * Gets the method options offered by the method picker.
@@ -1481,29 +1494,6 @@ export class ApiRequestPanel {
   }
 
   /**
-   * Renders the response body for display, pretty-printing JSON so a one-line payload is readable.
-   * Anything that does not parse is shown exactly as it arrived.
-   * @param response The response to render.
-   * @returns Returns the body text to show.
-   */
-  protected prettyBody(response: HttpResponse): string {
-    const type: string = response.headers['content-type'] ?? '';
-    // A SOAP answer is XML, often on one line: it is laid out one element to a line (#1673).
-    if (this.kind() === 'soap' && type.includes('xml')) {
-      return indentXml(response.body) ?? response.body;
-    }
-    if (!type.includes('json') || !this.settings.get('apiExplorer.prettyPrintJson')) {
-      return response.body;
-    }
-    try {
-      JSON.parse(response.body);
-    } catch {
-      return response.body;
-    }
-    return indentJson(response.body);
-  }
-
-  /**
    * Sets this request's own timeout.
    * @param value The choice: seconds, or the empty string for the setting's.
    */
@@ -1557,21 +1547,35 @@ export class ApiRequestPanel {
   }
 
   /**
-   * Resolves the language the response body is shown as, from the content type the server declared.
-   * @param response The response.
-   * @returns Returns the Monaco language identifier.
+   * Gets the cookie jar of the request's collection, whose cookies its response's Cookies tab lists.
+   * @param request The request.
+   * @returns Returns the jar's name, or null for a request outside a collection.
    */
-  protected responseLanguage(response: HttpResponse): string {
-    return languageForContentType(response.headers['content-type']);
+  protected cookieJar(request: ApiRequest): string | null {
+    return this.workspace.cookieJarOf(request);
   }
 
   /**
-   * Gets the response headers as rows for display.
-   * @param response The response whose headers are shown.
-   * @returns Returns the header rows.
+   * Keeps a response on the request as an example, in its Examples tab.
+   * @param response The response.
    */
-  protected headerEntries(response: HttpResponse): readonly (readonly [string, string])[] {
-    return Object.entries(response.headers);
+  protected keepExample(response: HttpResponse): void {
+    const request: ApiRequest | undefined = this.request();
+    if (request === undefined) {
+      return;
+    }
+    // The history's copy of this send has any secret a server echoed back masked: an example goes
+    // into the file, where a secret never does (#1665).
+    const kept: HttpOutcome | undefined = this.workspace
+      .history()
+      .find((entry: ApiHistoryEntry): boolean => entry.requestId === request.id)?.outcome;
+    const source: HttpResponse =
+      kept?.kind === 'response' && kept.id === response.id && kept.status === response.status
+        ? kept
+        : response;
+    this.update({
+      examples: [...(request.examples ?? []), exampleOf(source, crypto.randomUUID(), Date.now())],
+    });
   }
 
   /**

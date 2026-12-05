@@ -62,6 +62,14 @@ class FakeRuntime {
  */
 class FakeHttp {
   /**
+   * Lists the cookies a jar keeps: none (#1672).
+   * @returns Returns none.
+   */
+  public cookies(): Promise<readonly unknown[]> {
+    return Promise.resolve([]);
+  }
+
+  /**
    * Holds the outcome every send resolves with.
    */
   public outcome: HttpOutcome = {

@@ -1,0 +1,55 @@
+@if (body().kind === 'binary') {
+  <div class="body-files__file" data-testid="body-file">
+    <app-button
+      size="small"
+      data-testid="body-file-choose"
+      [icon]="Icon.ATTACH"
+      [label]="text['choose']"
+      (click)="chooseBodyFile()"
+    />
+    <span class="body-files__name" [title]="body().file ?? ''">{{ nameOf(body().file) }}</span>
+  </div>
+  <p class="body-files__hint">{{ text['fileHint'] }}</p>
+} @else {
+  <div class="body-files" data-testid="body-files">
+    <h3 class="body-files__heading">{{ text['files'] }}</h3>
+    @for (part of parts(); track part.id) {
+      <div class="body-files__part">
+        <app-checkbox
+          [checked]="part.enabled"
+          (checkedChange)="editPart(part.id, { enabled: $event })"
+        />
+        <app-text-field
+          class="body-files__field"
+          [value]="part.name"
+          [placeholder]="text['field']"
+          [ariaLabel]="text['field']"
+          (valueChange)="editPart(part.id, { name: $event })"
+        />
+        <app-button
+          size="small"
+          [icon]="Icon.ATTACH"
+          [label]="nameOf(part.path)"
+          [tooltip]="part.path"
+          (click)="choosePartFile(part.id)"
+        />
+        <app-button
+          variant="none"
+          size="small"
+          [icon]="Icon.CLOSE"
+          [ariaLabel]="text['remove'] + ' ' + part.name"
+          [tooltip]="text['remove']"
+          (click)="removePart(part.id)"
+        />
+      </div>
+    }
+    <app-button
+      size="small"
+      data-testid="body-files-add"
+      [icon]="Icon.ATTACH"
+      [label]="text['add']"
+      (click)="addPart()"
+    />
+    <p class="body-files__hint">{{ text['filesHint'] }}</p>
+  </div>
+}

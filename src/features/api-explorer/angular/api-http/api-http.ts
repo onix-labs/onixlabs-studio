@@ -14,7 +14,9 @@ import {
   ApiSocketUpdate,
   ApiStreamUpdate,
 } from '@shared/api/api-client-streams';
+import type { ApiUploadFile } from '@shared/api/api-client-bytes';
 import { HttpFailure, HttpOutcome, ResolvedHttpRequest } from '@shared/api/api-client-types';
+import type { ApiCookie } from '@shared/api/api-cookies';
 import { ApiDotenv } from '@shared/api/api-dotenv';
 import type { ApiImportOutcome } from '@shared/api/api-import-types';
 import type { ApiScriptOutcome, ApiScriptRun } from '@shared/api/api-scripts';
@@ -354,6 +356,83 @@ export class ApiHttp {
    */
   public async shareDocument(documentId: string, path: string): Promise<void> {
     await this.bridge?.invoke<void>(ApiClientChannel.ShareDocument, documentId, path);
+  }
+
+  /**
+   * Asks the user for a file to send, in main's own dialog: the only way a file is ever sent.
+   * @param scope The document it is chosen for, from `uploadScopeOf`.
+   * @returns Returns a promise resolving the chosen file, or null when they cancelled or outside
+   * Electron, where there is no dialog.
+   */
+  public async pickUploadFile(scope: string): Promise<ApiUploadFile | null> {
+    try {
+      return (
+        (await this.bridge?.invoke<ApiUploadFile | null>(ApiClientChannel.PickUploadFile, scope)) ??
+        null
+      );
+    } catch (error: unknown) {
+      this.log.error('api-explorer.http', 'Could not choose a file to send', error);
+      return null;
+    }
+  }
+
+  /**
+   * Saves a response body to a file the user chooses.
+   * @param body The body: text, or base64 for a body of bytes.
+   * @param base64 Whether the body is base64.
+   * @param name The file name suggested.
+   * @returns Returns a promise resolving whether it was saved.
+   */
+  public async saveResponse(body: string, base64: boolean, name: string): Promise<boolean> {
+    try {
+      return (
+        (await this.bridge?.invoke<boolean>(ApiClientChannel.SaveResponse, body, base64, name)) ??
+        false
+      );
+    } catch (error: unknown) {
+      this.log.error('api-explorer.http', 'Could not save a response', error);
+      return false;
+    }
+  }
+
+  /**
+   * Opens a PDF response in the system's PDF viewer.
+   * @param base64 The PDF, as base64.
+   * @returns Returns a promise resolving once it was asked to open.
+   */
+  public async openPdf(base64: string): Promise<void> {
+    try {
+      await this.bridge?.invoke<void>(ApiClientChannel.OpenPdf, base64);
+    } catch (error: unknown) {
+      this.log.error('api-explorer.http', 'Could not open a PDF response', error);
+    }
+  }
+
+  /**
+   * Lists the cookies a collection's jar keeps.
+   * @param jar The jar's name.
+   * @returns Returns a promise resolving the cookies; none outside Electron or when asking fails.
+   */
+  public async cookies(jar: string): Promise<readonly ApiCookie[]> {
+    try {
+      return (await this.bridge?.invoke<readonly ApiCookie[]>(ApiClientChannel.Cookies, jar)) ?? [];
+    } catch (error: unknown) {
+      this.log.error('api-explorer.http', 'Could not list the cookies', error);
+      return [];
+    }
+  }
+
+  /**
+   * Forgets every cookie a collection's jar keeps.
+   * @param jar The jar's name.
+   * @returns Returns a promise resolving once forgotten.
+   */
+  public async clearCookies(jar: string): Promise<void> {
+    try {
+      await this.bridge?.invoke<void>(ApiClientChannel.ClearCookies, jar);
+    } catch (error: unknown) {
+      this.log.error('api-explorer.http', 'Could not clear the cookies', error);
+    }
   }
 }
 

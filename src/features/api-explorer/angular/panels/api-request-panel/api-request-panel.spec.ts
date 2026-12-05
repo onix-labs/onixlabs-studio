@@ -1,15 +1,18 @@
 import { signal, WritableSignal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import type * as MonacoApi from 'monaco-editor';
-import type { MockInstance } from 'vitest';
-import type { ApiRequest, HttpOutcome, HttpResponse } from '@shared/api/api-client-types';
+import type {
+  ApiHistoryEntry,
+  ApiRequest,
+  HttpOutcome,
+  HttpResponse,
+} from '@shared/api/api-client-types';
 import {
   type ApiVariableReference,
   type ApiVariableSources,
   referencesIn,
   substituteVariables,
 } from '@shared/api/api-variables';
-import { Settings } from '@shared/angular/services/settings/settings';
 import { ApiFind } from '../../api-find/api-find';
 import { ApiRequestOpener } from '../../api-request-opener/api-request-opener';
 import { ApiVariableUse, ApiWorkspace } from '../../api-workspace/api-workspace';
@@ -45,16 +48,15 @@ interface PanelHandlers {
   formatSize(bytes: number): string;
   firstByteText(response: HttpResponse): string;
   wireSizeText(response: HttpResponse): string | null;
-  prettyBody(response: HttpResponse): string;
   setTimeoutChoice(value: string): void;
   setTags(text: string): void;
   tagsText(tags: readonly string[] | undefined): string;
   setRedirectChoice(value: string): void;
   setHttp2Choice(value: string): void;
   statusTone(status: number): string;
-  headerEntries(response: HttpResponse): readonly (readonly [string, string])[];
   bodyLanguage(kind: string): string;
-  responseLanguage(response: HttpResponse): string;
+  keepExample(response: HttpResponse): void;
+  cookieJar(request: ApiRequest): string | null;
 }
 
 /**
@@ -87,6 +89,14 @@ class FakeWorkspace {
   public outcome(id: string): HttpOutcome | null {
     return this.outcomes.get(id) ?? null;
   }
+
+  public cookieJarOf(): string | null {
+    return 'doc:collection';
+  }
+
+  public readonly history: WritableSignal<readonly ApiHistoryEntry[]> = signal<
+    readonly ApiHistoryEntry[]
+  >([]);
 
   public substitute(text: string): string {
     return this.variables.get(text) ?? text;
@@ -509,49 +519,48 @@ describe('ApiRequestPanel', () => {
       expect(panel.statusTone(500)).toBe('error');
     });
 
-    it('prettyBody_indentsJson', () => {
-      vi.spyOn(TestBed.inject(Settings), 'get').mockReturnValue(true);
-
-      expect(panel.prettyBody(jsonResponse('{"a":1}'))).toBe('{\n  "a": 1\n}');
-    });
-
-    it('prettyBody_ofBrokenJson_showsItAsItCame', () => {
-      vi.spyOn(TestBed.inject(Settings), 'get').mockReturnValue(true);
-
-      expect(panel.prettyBody(jsonResponse('{"a":'))).toBe('{"a":');
-    });
-
-    it('prettyBody_keepsTheDigitsOfALargeInteger', () => {
-      vi.spyOn(TestBed.inject(Settings), 'get').mockReturnValue(true);
-
-      expect(panel.prettyBody(jsonResponse('{"id":12345678901234567890}'))).toBe(
-        '{\n  "id": 12345678901234567890\n}',
-      );
-    });
-
-    it('prettyBody_leavesOtherTypesAlone_andRespectsTheSetting', () => {
-      const get: MockInstance<Settings['get']> = vi
-        .spyOn(TestBed.inject(Settings), 'get')
-        .mockReturnValue(true);
-      expect(panel.prettyBody(jsonResponse('{"a":1}', 'text/plain'))).toBe('{"a":1}');
-
-      get.mockReturnValue(false);
-
-      expect(panel.prettyBody(jsonResponse('{"a":1}'))).toBe('{"a":1}');
-    });
-
-    it('prettyBody_withoutAContentType_showsTheBody', () => {
-      const response: HttpResponse = { headers: {}, body: '{}' } as unknown as HttpResponse;
-
-      expect(panel.prettyBody(response)).toBe('{}');
-    });
-
     it('languages_followTheContent', () => {
       expect(panel.bodyLanguage('json')).toBe('json');
-      expect(panel.responseLanguage(jsonResponse('{}'))).toBe('json');
-      expect(panel.headerEntries(jsonResponse('{}'))).toEqual([
-        ['content-type', 'application/json'],
+    });
+
+    it('keepExample_keepsTheResponseOnTheRequest_withoutItsCookies (#1672)', () => {
+      const response: HttpResponse = {
+        ...jsonResponse('{"a":1}'),
+        headers: { 'content-type': 'application/json', 'set-cookie': 'sid=1' },
+      };
+
+      panel.keepExample(response);
+
+      const kept: ApiRequest = workspace.requests()[0];
+      expect(kept.examples).toHaveLength(1);
+      expect(kept.examples?.[0]).toMatchObject({
+        status: 200,
+        body: '{"a":1}',
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+
+    it('keepExample_takesTheHistorysMaskedCopy_soNoEchoedSecretReachesTheFile (#1672)', () => {
+      const shown: HttpResponse = jsonResponse('{"token":"s3cret"}');
+      workspace.history.set([
+        {
+          id: 'h1',
+          requestId: 'request-1',
+          name: 'r',
+          method: 'GET',
+          url: 'https://a.test/',
+          at: 0,
+          outcome: { ...shown, body: '{"token":"••••"}' },
+        },
       ]);
+
+      panel.keepExample(shown);
+
+      expect(workspace.requests()[0].examples?.[0].body).toBe('{"token":"••••"}');
+    });
+
+    it('cookieJar_isTheCollections (#1672)', () => {
+      expect(panel.cookieJar(workspace.requests()[0])).toBe('doc:collection');
     });
   });
 

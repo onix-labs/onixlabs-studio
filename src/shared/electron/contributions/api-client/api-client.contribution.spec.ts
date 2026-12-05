@@ -664,11 +664,18 @@ describe('ApiClientContribution', () => {
 
     it('oauth2Token_whileThatRequestIsBeingSent_leavesTheSendCancellable', async () => {
       let release: () => void = (): void => undefined;
+      let reached: () => void = (): void => undefined;
+      const going: Promise<void> = new Promise<void>((resolve: () => void): void => {
+        reached = resolve;
+      });
       transport = (): Promise<TransportResponse> =>
         new Promise<TransportResponse>((resolve: (value: TransportResponse) => void): void => {
           release = (): void => resolve(answer());
+          reached();
         });
       const sending: Promise<HttpOutcome> = send(request());
+      // The send reads its files and opens its cookie jar (#1672) before it reaches the transport.
+      await going;
 
       const outcome: unknown = await context.handlers.get(ApiClientChannel.OAuth2Token)!(
         {} as never,

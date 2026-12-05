@@ -13,6 +13,14 @@ import type {
   ResolvedSigning,
 } from './api-auth-types';
 import type { ApiAssertion, ApiTestReport } from './api-scripts';
+import type {
+  ApiExample,
+  ApiHeaderLine,
+  ApiTimelineHop,
+  HttpFilePart,
+  ResolvedUpload,
+} from './api-client-bytes';
+import type { ApiCookie } from './api-cookies';
 
 /**
  * The HTTP methods the API Explorer can send. Deliberately the common set rather than every method
@@ -239,9 +247,10 @@ export interface HttpField {
 /**
  * How a request carries its body. `none` is the absence of a body (the default for a GET); `json`,
  * `text` and `xml` are raw text with a matching content type; `form` is `multipart/form-data` and
- * `urlencoded` is `application/x-www-form-urlencoded`, both built from {@link HttpBody.fields}.
+ * `urlencoded` is `application/x-www-form-urlencoded`, both built from {@link HttpBody.fields} (and a
+ * form's {@link HttpBody.files}); `binary` is one file's bytes, {@link HttpBody.file} (#1672).
  */
-export type HttpBodyKind = 'none' | 'json' | 'text' | 'xml' | 'form' | 'urlencoded';
+export type HttpBodyKind = 'none' | 'json' | 'text' | 'xml' | 'form' | 'urlencoded' | 'binary';
 
 /**
  * A request's body: its kind, the raw text for the text kinds, and the fields for the form kinds.
@@ -263,6 +272,16 @@ export interface HttpBody {
    * Gets the form fields, used by the `form` and `urlencoded` kinds.
    */
   readonly fields: readonly HttpField[];
+
+  /**
+   * Gets a `form` body's file parts, sent after its fields, or undefined for none (#1672).
+   */
+  readonly files?: readonly HttpFilePart[];
+
+  /**
+   * Gets the absolute path of the file a `binary` body sends, or undefined until one is chosen.
+   */
+  readonly file?: string;
 }
 
 /**
@@ -606,6 +625,11 @@ export interface ApiRequest {
    * undefined for none.
    */
   readonly postResponseScript?: string;
+
+  /**
+   * Gets the responses kept as examples of what the request returns, or undefined for none (#1672).
+   */
+  readonly examples?: readonly ApiExample[];
 }
 
 /**
@@ -906,6 +930,18 @@ export interface ResolvedHttpRequest {
    * when the headers already carry it.
    */
   readonly signing?: ResolvedSigning;
+
+  /**
+   * Gets the body the main process builds from files the user chose, in place of {@link body}, or
+   * undefined when the body is text (#1672).
+   */
+  readonly upload?: ResolvedUpload;
+
+  /**
+   * Gets the cookie jar the send takes cookies from and keeps them in — its document's and
+   * collection's — or undefined to send no cookies but the request's own (#1672).
+   */
+  readonly cookieJar?: string;
 }
 
 /**
@@ -962,10 +998,33 @@ export interface HttpResponse {
   readonly headers: Readonly<Record<string, string>>;
 
   /**
-   * Gets the response body decoded as text. Binary bodies are returned as their decoded text form;
-   * rendering them sensibly is the viewer's problem, not the engine's.
+   * Gets the response body decoded as text, or an empty string for a body kept as bytes
+   * ({@link bodyBase64}).
    */
   readonly body: string;
+
+  /**
+   * Gets a body that isn't text — an image, a PDF, an archive — as base64, or undefined for a text
+   * body (#1672).
+   */
+  readonly bodyBase64?: string;
+
+  /**
+   * Gets the response's headers a line each, as the server sent them, or undefined in history kept
+   * by builds that didn't record them.
+   */
+  readonly headerLines?: readonly ApiHeaderLine[];
+
+  /**
+   * Gets the cookies the response set, or undefined for none.
+   */
+  readonly cookies?: readonly ApiCookie[];
+
+  /**
+   * Gets each hop of the send as it went and was answered, redirects included, or undefined where it
+   * isn't kept: it is shown, never kept across launches.
+   */
+  readonly timeline?: readonly ApiTimelineHop[];
 
   /**
    * Gets the body's size in bytes once decoded — what the body pane shows. History kept by builds

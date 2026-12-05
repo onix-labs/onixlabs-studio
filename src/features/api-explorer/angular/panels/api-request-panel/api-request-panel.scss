@@ -157,6 +157,7 @@
 
 .request__summary {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.75rem;
   font-family: 'JetBrains Mono', ui-monospace, monospace;
@@ -192,18 +193,6 @@
   color: var(--warning-color, var(--error-color));
 }
 
-.request__toggle {
-  margin-inline-start: auto;
-  padding: 0.15rem 0.5rem;
-  font: inherit;
-  font-size: 0.6875rem;
-  color: var(--accent-color);
-  background: transparent;
-  border: 0.0625rem solid var(--accent-surface-border-color);
-  border-radius: calc(0.35rem * var(--border-radius-multiplier));
-  cursor: pointer;
-}
-
 .request__failure {
   display: flex;
   align-items: center;
@@ -211,34 +200,6 @@
   margin: 0;
   font-size: 0.75rem;
   color: var(--error-color);
-}
-
-.request__headers {
-  display: grid;
-  flex: 1 1 auto;
-  grid-template-columns: auto 1fr;
-  align-content: start;
-  gap: 0.15rem 0.75rem;
-  margin: 0;
-  min-block-size: 0;
-  overflow: auto;
-  font-family: 'JetBrains Mono', ui-monospace, monospace;
-  font-size: 0.6875rem;
-
-  dt {
-    color: var(--form-muted-foreground-color);
-  }
-
-  dd {
-    margin: 0;
-    overflow-wrap: anywhere;
-  }
-}
-
-// The response body fills what the summary leaves of the pane.
-.request__payload {
-  flex: 1 1 auto;
-  min-block-size: 0;
 }
 
 // The Scripts tab: both editors at the full width of the pane, their words at the form's.
@@ -250,13 +211,9 @@
   }
 }
 
-// The results button sits at the end of the summary, before Body/Headers.
+// The results button sits at the end of the summary.
 .request__tests-toggle {
   margin-inline-start: auto;
-
-  + .request__toggle {
-    margin-inline-start: 0;
-  }
 }
 
 // A SOAP request's version and action, above its envelope (#1673).
