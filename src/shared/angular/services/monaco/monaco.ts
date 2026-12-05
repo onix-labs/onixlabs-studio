@@ -68,7 +68,12 @@ import { registerSvelteLanguage } from './monaco-svelte-language';
 import { captureBuiltInFormatters } from './monaco-formatting-route';
 import { installFileLinkOpener } from './monaco-link-opener';
 import { registerTomlLanguage } from './monaco-toml-language';
-import { AppliedGrammar, applyPluginGrammars, coreGrammar } from './monaco-plugin-grammars';
+import {
+  AppliedGrammar,
+  applyPluginGrammars,
+  coreGrammar,
+  pluginGrammarDefinition,
+} from './monaco-plugin-grammars';
 import { PluginGrammars } from './plugin-grammars';
 import type { ContributedGrammar } from '@shared/api/plugin-channels';
 import { registerDocCommentRules } from './monaco-doc-comment-rules';
@@ -912,7 +917,8 @@ export class Monaco {
       (grammar: ContributedGrammar): boolean => grammar.language === language,
     );
     if (plugin !== undefined) {
-      return monarchLanguageGrammar(plugin.grammar, language);
+      // Read as registered, with the postfix Studio gives it rather than the one it says.
+      return monarchLanguageGrammar(pluginGrammarDefinition(plugin), language);
     }
     const core: MonacoApi.languages.IMonarchLanguage | undefined = coreGrammar(language);
     if (core !== undefined) {
