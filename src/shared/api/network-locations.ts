@@ -1,28 +1,38 @@
 /**
- * Hosts that are refused whatever the user has configured. The cloud-metadata address is the classic
+ * Host names that are refused whatever the user has configured. A cloud metadata service is the classic
  * pivot from "the agent can make a request" to "the agent has your cloud credentials": it answers only
  * from inside an instance, needs no authentication, and hands out role credentials. Nobody points an
- * API client at it deliberately, so denying it costs nothing and closes the sharpest edge.
+ * API client at it deliberately, so denying it costs nothing and closes the sharpest edge. The
+ * addresses are refused by {@link isAlwaysDeniedHost}, however they are spelled.
  *
  * Loopback is deliberately NOT here. Testing a service on localhost is the API Explorer's most common
  * use, and the agent helping with it is the point of the feature.
+ *
+ * ⚠️ A name is refused only as written. Another DNS name that resolves into the link-local range cannot
+ * be caught here, because nothing in Studio resolves it first; the OS sandbox's deny list and the
+ * network it runs on are what stand behind that.
  */
-const ALWAYS_DENIED_HOSTS: ReadonlySet<string> = new Set<string>([
-  '169.254.169.254',
+const ALWAYS_DENIED_NAMES: readonly string[] = [
   'metadata.google.internal',
   'metadata.goog',
   'metadata',
-  // AWS's IPv6 instance metadata, and Alibaba Cloud's, which sits outside the link-local range.
-  'fd00:ec2::254',
-  '100.100.100.200',
-]);
+];
 
 /**
- * Matches an IPv4 address in the link-local range, 169.254.0.0/16. Every cloud's metadata service and
- * a container task's credentials endpoint (169.254.170.2) live in it, and nothing a developer installs
- * from does, so the whole range is refused rather than a list of the addresses known today.
+ * Matches one label of an address some resolver would read as IPv4: decimal, octal with a leading
+ * zero, or hexadecimal. Single classes and no nesting, so it cannot backtrack.
  */
-const LINK_LOCAL_IPV4: RegExp = /^169\.254\.\d{1,3}\.\d{1,3}$/;
+const NUMERIC_LABEL: RegExp = /^(?:0x[0-9a-f]*|[0-9]+)$/;
+
+/**
+ * Matches one octet written the one way accepted: plain decimal with no leading zero.
+ */
+const PLAIN_OCTET: RegExp = /^(?:0|[1-9][0-9]{0,2})$/;
+
+/**
+ * Matches one IPv6 group.
+ */
+const HEXTET: RegExp = /^[0-9a-f]{1,4}$/;
 
 /**
  * The hosts the agent's sandbox reaches without asking on a fresh install (#1161): the code host, the
@@ -30,9 +40,10 @@ const LINK_LOCAL_IPV4: RegExp = /^169\.254\.\d{1,3}\.\d{1,3}$/;
  * is served from (`raw.githubusercontent.com`). Without them every `gh`, `git push` and `npm install`
  * stopped to ask, and the agent left the sandbox to avoid asking.
  *
- * They only ever widen. A consumer that reads an empty allowed list as "anywhere" — the API tools, and
- * a harness whose network is a single switch — must not be narrowed by hosts the user never chose,
- * which is what {@link ownNetworkLocations} is for.
+ * They are a setting of their own, `ai.developmentHosts`, never mixed into the user's allowed list. A
+ * consumer that reads an empty allowed list as "anywhere" (the API tools, and a harness whose network
+ * is a single switch) must be narrowed only by hosts the user chose, and once the two are mixed which
+ * hosts those are cannot be told apart by name.
  */
 export const DEVELOPMENT_HOSTS: readonly string[] = [
   'github.com',
@@ -53,34 +64,160 @@ export const DEVELOPMENT_HOSTS: readonly string[] = [
 ];
 
 /**
- * Determines whether a host is one that is refused whatever the user has configured: a cloud metadata
- * service, or anything in the link-local range where those services live.
- * @param host The host, lower-cased, without brackets, port or scheme.
+ * Determines whether a host is refused whatever the user has configured: a cloud metadata name, an
+ * address in the IPv4 or IPv6 link-local ranges, or another metadata address, in any spelling.
+ *
+ * An IPv4 address not written as four plain decimal octets (`2852039166`, `0xa9fea9fe`,
+ * `0251.0376.0251.0376`) is refused outright rather than decoded, because resolvers disagree on how to
+ * read one. An IPv6 address is read in full, so a mapped (`::ffff:169.254.169.254`), translated
+ * (`64:ff9b::a9fe:a9fe`) or expanded spelling is judged by the address it carries, and one that cannot
+ * be read is refused.
+ * @param value The host, without a scheme or port; brackets and a trailing dot are allowed.
  * @returns Returns true when the host may never be reached or allowed.
  */
-export function isAlwaysDeniedHost(host: string): boolean {
-  return ALWAYS_DENIED_HOSTS.has(host) || LINK_LOCAL_IPV4.test(host);
+export function isAlwaysDeniedHost(value: string): boolean {
+  let host: string = value.toLowerCase();
+  if (host.startsWith('[') && host.endsWith(']')) {
+    host = host.slice(1, -1);
+  }
+  if (host.endsWith('.')) {
+    host = host.slice(0, -1);
+  }
+  if (ALWAYS_DENIED_NAMES.includes(host)) {
+    return true;
+  }
+  if (host.includes(':')) {
+    const groups: readonly number[] | null = ipv6Groups(host);
+    return groups === null || isDeniedIpv6(groups);
+  }
+  if (host.split('.').every((label: string): boolean => NUMERIC_LABEL.test(label))) {
+    const octets: readonly number[] | null = plainIpv4(host);
+    return octets === null || isDeniedIpv4(octets);
+  }
+  return false;
 }
 
 /**
- * Gets the entries of an allowed list the user chose themselves, leaving out the development hosts
- * Studio put there (#1161). This is the list for a consumer that reads empty as "anywhere": the
- * development hosts would otherwise turn an untouched list into a restriction to package registries.
- * @param locations The allowed list, already sanitized.
- * @returns Returns the user's own entries.
+ * Reads an IPv4 address written as four plain decimal octets.
+ * @param text The text.
+ * @returns Returns the octets, or null for any other spelling.
  */
-export function ownNetworkLocations(locations: readonly string[]): readonly string[] {
-  return locations.filter((location: string): boolean => !DEVELOPMENT_HOSTS.includes(location));
+function plainIpv4(text: string): readonly number[] | null {
+  const labels: readonly string[] = text.split('.');
+  if (labels.length !== 4 || !labels.every((label: string): boolean => PLAIN_OCTET.test(label))) {
+    return null;
+  }
+  const octets: readonly number[] = labels.map((label: string): number => Number(label));
+  return octets.every((octet: number): boolean => octet <= 255) ? octets : null;
 }
 
 /**
- * Gets the development hosts that are still on an allowed list: the user can remove any of them, and a
- * removed one must ask again.
- * @param locations The allowed list, already sanitized.
- * @returns Returns the development hosts the list keeps.
+ * Determines whether an IPv4 address is a metadata address: the link-local range, where every cloud's
+ * service and a container task's credentials endpoint live, or Alibaba Cloud's, which sits outside it.
+ * @param octets The address.
+ * @returns Returns true when it is refused.
  */
-export function keptDevelopmentHosts(locations: readonly string[]): readonly string[] {
-  return locations.filter((location: string): boolean => DEVELOPMENT_HOSTS.includes(location));
+function isDeniedIpv4(octets: readonly number[]): boolean {
+  return (
+    (octets[0] === 169 && octets[1] === 254) ||
+    (octets[0] === 100 && octets[1] === 100 && octets[2] === 100 && octets[3] === 200)
+  );
+}
+
+/**
+ * Reads an IPv6 address into its eight groups, expanding `::` and an IPv4 tail.
+ * @param text The address, without brackets.
+ * @returns Returns the groups, or null when it is not an IPv6 address.
+ */
+function ipv6Groups(text: string): readonly number[] | null {
+  let body: string = text;
+  let tail: readonly number[] = [];
+  const last: number = text.lastIndexOf(':');
+  if (text.slice(last + 1).includes('.')) {
+    const octets: readonly number[] | null = plainIpv4(text.slice(last + 1));
+    if (octets === null) {
+      return null;
+    }
+    tail = [octets[0] * 256 + octets[1], octets[2] * 256 + octets[3]];
+    body = text.slice(0, last + 1);
+    body = body.endsWith('::') ? body : body.slice(0, -1);
+  }
+  const halves: readonly string[] = body.split('::');
+  if (halves.length > 2) {
+    return null;
+  }
+  const head: readonly number[] | null = hextets(halves[0]);
+  const rest: readonly number[] | null = halves.length === 2 ? hextets(halves[1]) : [];
+  if (head === null || rest === null) {
+    return null;
+  }
+  const missing: number = 8 - tail.length - head.length - rest.length;
+  if (halves.length === 1 ? missing !== 0 : missing < 1) {
+    return null;
+  }
+  return [...head, ...new Array<number>(missing).fill(0), ...rest, ...tail];
+}
+
+/**
+ * Reads colon-separated IPv6 groups.
+ * @param text The groups, or an empty string for none.
+ * @returns Returns the values, or null when one is not a group.
+ */
+function hextets(text: string): readonly number[] | null {
+  if (text === '') {
+    return [];
+  }
+  const groups: readonly string[] = text.split(':');
+  return groups.every((group: string): boolean => HEXTET.test(group))
+    ? groups.map((group: string): number => parseInt(group, 16))
+    : null;
+}
+
+/**
+ * Determines whether an IPv6 address is refused: AWS's metadata address, the link-local range, or an
+ * IPv4 address carried inside one (mapped, compatible, or translated by NAT64) that is refused.
+ * @param groups The address's eight groups.
+ * @returns Returns true when it is refused.
+ */
+function isDeniedIpv6(groups: readonly number[]): boolean {
+  const zeroes: (from: number, to: number) => boolean = (from: number, to: number): boolean =>
+    groups.slice(from, to).every((group: number): boolean => group === 0);
+  const carried: readonly number[] = [
+    groups[6] >> 8,
+    groups[6] & 0xff,
+    groups[7] >> 8,
+    groups[7] & 0xff,
+  ];
+  const awsMetadata: boolean =
+    groups[0] === 0xfd00 && groups[1] === 0xec2 && zeroes(2, 7) && groups[7] === 0x254;
+  const linkLocal: boolean = (groups[0] & 0xffc0) === 0xfe80;
+  const carriesIpv4: boolean =
+    (zeroes(0, 5) && (groups[5] === 0xffff || groups[5] === 0)) ||
+    (groups[0] === 0x64 && groups[1] === 0xff9b && zeroes(2, 6)) ||
+    (groups[0] === 0x64 && groups[1] === 0xff9b && groups[2] === 1);
+  return awsMetadata || linkLocal || (carriesIpv4 && isDeniedIpv4(carried));
+}
+
+/**
+ * Determines whether a wildcard pattern would cover an always-denied name, such as
+ * `*.google.internal`. Judged by the loosest reading any matcher gives a wildcard (a prefix and a
+ * suffix of the whole name), so no matcher can read it as covering one.
+ * @param pattern The pattern, lower-cased.
+ * @returns Returns true when it covers one.
+ */
+function coversAlwaysDenied(pattern: string): boolean {
+  const star: number = pattern.indexOf('*');
+  if (star < 0) {
+    return false;
+  }
+  const prefix: string = pattern.slice(0, star);
+  const suffix: string = pattern.slice(star + 1);
+  return ALWAYS_DENIED_NAMES.some(
+    (name: string): boolean =>
+      name.length >= prefix.length + suffix.length &&
+      name.startsWith(prefix) &&
+      name.endsWith(suffix),
+  );
 }
 
 /**
@@ -156,11 +293,7 @@ export function sanitizeNetworkLocations(value: unknown): readonly string[] {
   const hosts: string[] = value
     .filter((entry: unknown): entry is string => typeof entry === 'string')
     .map((entry: string): string => normaliseNetworkLocation(entry))
-    // An always-denied host is dropped from both lists: on the allowed list it would hand the
-    // sandbox a host to open that is refused everywhere else, and the deny list needs no copy of it.
-    .filter(
-      (entry: string): boolean => isValidNetworkLocation(entry) && !isAlwaysDeniedHost(entry),
-    );
+    .filter((entry: string): boolean => isValidNetworkLocation(entry));
   return [...new Set<string>(hosts)];
 }
 
@@ -177,6 +310,11 @@ export function sanitizeNetworkLocations(value: unknown): readonly string[] {
  */
 export function isValidNetworkLocation(pattern: string): boolean {
   if (pattern === '' || pattern.includes(' ')) {
+    return false;
+  }
+  // An always-denied host, or a wildcard that would cover one, would hand the sandbox something to
+  // open that is refused everywhere else; dropped from both lists, the deny list needing no copy.
+  if (isAlwaysDeniedHost(pattern) || coversAlwaysDenied(pattern)) {
     return false;
   }
   const labels: readonly string[] = pattern.split('.');

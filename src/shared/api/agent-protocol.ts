@@ -264,7 +264,7 @@ import { AiEvent } from './ai/ai-event-types';
  * `1.21.0` adds a turn's optional `trustedNetworkLocations` (#1161): hosts a sandboxed command reaches
  * without asking on top of the allowed list, which, unlike it, never narrow anything. It also adds the
  * `Network` permission a harness asks under for one host at a time, which Studio draws as the network
- * card (Allow once, Allow always, Deny) and remembers for that host alone. A harness asks under it only
+ * card (Allow for this conversation, Allow always, Deny) and remembers for that host alone. A harness asks under it only
  * of a Studio whose `initialize` declared 1.21.0 or later: an older one would offer to remember the
  * grant for the network as a whole. Optional, so every published harness is unaffected.
  */

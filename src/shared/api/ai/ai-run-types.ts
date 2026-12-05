@@ -161,6 +161,13 @@ export interface AiRunRequest {
   readonly allowedNetworkLocations?: readonly string[];
 
   /**
+   * Gets the development hosts the agent's shell reaches without asking (#1161), the `ai.developmentHosts`
+   * setting. Unlike {@link allowedNetworkLocations} they only widen: they never narrow the API tools or
+   * a harness whose network is one switch. Absent or empty for none.
+   */
+  readonly developmentHosts?: readonly string[];
+
+  /**
    * Gets the hosts the agent may never reach, even when {@link allowedNetworkLocations} would permit
    * them. Absent or empty when the user has configured none.
    */

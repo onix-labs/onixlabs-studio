@@ -883,13 +883,15 @@ describe('AiManager', () => {
     });
 
     it('networkLocations_theDevelopmentHosts_onlyWiden_andMetadataIsDropped', async () => {
-      // #1161: a harness whose network is one switch reads a non-empty allowed list as "only these".
+      // #1161: a harness whose network is one switch reads a non-empty allowed list as "only these",
+      // so the user's own list goes through as it is, a development host the user typed included.
       const context: AgentRunContext = await contextOf({
         allowedNetworkLocations: ['github.com', 'api.example.com', '169.254.169.254'],
+        developmentHosts: ['registry.npmjs.org', '0xa9fea9fe'],
       });
 
-      expect(context.allowedNetworkLocations).toEqual(['api.example.com']);
-      expect(context.trustedNetworkLocations).toEqual(['github.com']);
+      expect(context.allowedNetworkLocations).toEqual(['github.com', 'api.example.com']);
+      expect(context.trustedNetworkLocations).toEqual(['registry.npmjs.org']);
     });
 
     it('excludedCommands_joinTheGlobalList_withTheWorkspacesPrivateOne', async () => {
@@ -1397,7 +1399,15 @@ describe('AiManager', () => {
       expect(await invoke(AiChannel.ListPermissionGrants)).toEqual([]);
     });
 
-    it.each([['169.254.169.254'], ['metadata.google.internal'], ['https://a.org/'], ['*'], ['']])(
+    it.each([
+      ['169.254.169.254'],
+      ['metadata.google.internal'],
+      ['2852039166'],
+      ['::ffff:a9fe:a9fe'],
+      ['https://a.org/'],
+      ['*'],
+      [''],
+    ])(
       'permission_forANetworkHostNobodyMayReach_isRefusedWithoutAPrompt %#',
       async (host: string) => {
         const before: number = eventsOf('permission').length;

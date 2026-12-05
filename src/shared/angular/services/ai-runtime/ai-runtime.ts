@@ -92,6 +92,11 @@ export interface AiRunOptions {
   readonly allowedNetworkLocations?: readonly string[];
 
   /**
+   * Gets the development hosts the agent's shell reaches without asking, which only widen (#1161).
+   */
+  readonly developmentHosts?: readonly string[];
+
+  /**
    * Gets the hosts the agent may never reach.
    */
   readonly deniedNetworkLocations?: readonly string[];
@@ -317,6 +322,9 @@ export class AiRuntime {
       allowedWritePaths: options.allowedWritePaths ?? [],
       deniedWritePaths: options.deniedWritePaths ?? [],
       allowedNetworkLocations: options.allowedNetworkLocations ?? [],
+      ...((options.developmentHosts ?? []).length === 0
+        ? {}
+        : { developmentHosts: options.developmentHosts }),
       deniedNetworkLocations: options.deniedNetworkLocations ?? [],
       ...((options.excludedCommands ?? []).length === 0
         ? {}

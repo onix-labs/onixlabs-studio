@@ -184,14 +184,14 @@ describe('AgentPermissionCard', () => {
       permissionRemembers: 'host',
     };
 
-    it('namesTheHost_andOffersAllowOnceAllowAlwaysAndDeny', () => {
+    it('namesTheHost_andOffersTheConversationAlwaysAndDeny', () => {
       const fixture: ComponentFixture<AgentPermissionCard> = render(AgentPermissionCard, network);
       const labels: readonly string[] = [
         ...(fixture.nativeElement as HTMLElement).querySelectorAll('app-button'),
       ].map((button: Element): string => (button.textContent ?? '').trim());
 
       expect(text(fixture)).toContain('Allow the agent to reach example.org?');
-      expect(labels).toEqual(['Allow once', 'Allow always', 'Deny']);
+      expect(labels).toEqual(['Allow for this conversation', 'Allow always', 'Deny']);
     });
 
     it('answersEachChoice_withWhereAllowAlwaysApplies', () => {
@@ -235,7 +235,7 @@ describe('AgentPermissionCard', () => {
       const settled: (patch: Partial<AgentItem>) => string = (patch: Partial<AgentItem>): string =>
         text(render(AgentPermissionCard, { ...network, ...patch }));
 
-      expect(settled({ permissionState: 'allowed' })).toContain('Allowed once');
+      expect(settled({ permissionState: 'allowed' })).toContain('Allowed for this conversation');
       expect(settled({ permissionState: 'allowed', permissionRemember: 'workspace' })).toContain(
         'Always allowed in this workspace',
       );

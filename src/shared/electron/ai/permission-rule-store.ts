@@ -32,6 +32,22 @@ const COMMAND_TOOLS: ReadonlySet<string> = new Set<string>([
 const MAX_WHOLE_COMMAND_CHARS: number = 117;
 
 /**
+ * The tool an older Claude harness asks under when a sandboxed command reaches a host off the allowed
+ * list (#1161). Its prompt names no host, so a grant for it covers every host: it is remembered for the
+ * session at most, never beyond it.
+ */
+export const SANDBOX_NETWORK_ACCESS: string = 'SandboxNetworkAccess';
+
+/**
+ * The tools whose tool-wide grants are dropped when the store is read, because a tool-wide grant for
+ * one of them allowed far more than the prompt showed: every command, or every host.
+ */
+const NARROWED_TOOLS: ReadonlySet<string> = new Set<string>([
+  ...COMMAND_TOOLS,
+  SANDBOX_NETWORK_ACCESS,
+]);
+
+/**
  * Separates a command tool's name from its command in a rule key. A NUL never appears in either, so a
  * key cannot be forged by a tool name or a command that contains the separator.
  */
@@ -60,6 +76,9 @@ export function permissionRuleScope(tool: string, detail: string): PermissionRul
   }
   if (tool === NETWORK_PERMISSION) {
     return 'host';
+  }
+  if (tool === SANDBOX_NETWORK_ACCESS) {
+    return 'session';
   }
   if (!COMMAND_TOOLS.has(tool)) {
     return 'tool';
@@ -336,7 +355,7 @@ export class PermissionRuleStore {
       this.grantedAt = this.storedDates(parsed.grantedAt);
       const dropped: readonly string[] = [parsed.always, ...Object.values(parsed.workspaces)]
         .flat()
-        .filter((key: string): boolean => COMMAND_TOOLS.has(key));
+        .filter((key: string): boolean => NARROWED_TOOLS.has(key));
       this.narrowed = new Set<string>([...this.storedNarrowed(parsed.narrowed), ...dropped]);
       if (dropped.length > 0) {
         // A grant saved before #979 allowed a command tool outright. It is forgotten, so the next use
@@ -364,7 +383,7 @@ export class PermissionRuleStore {
    * @returns Returns the keys that remain valid.
    */
   private withoutCommandTools(keys: readonly string[]): Set<string> {
-    return new Set<string>(keys.filter((key: string): boolean => !COMMAND_TOOLS.has(key)));
+    return new Set<string>(keys.filter((key: string): boolean => !NARROWED_TOOLS.has(key)));
   }
 
   /**
@@ -392,7 +411,7 @@ export class PermissionRuleStore {
     return Array.isArray(value)
       ? value.filter(
           (entry: unknown): entry is string =>
-            typeof entry === 'string' && COMMAND_TOOLS.has(entry),
+            typeof entry === 'string' && NARROWED_TOOLS.has(entry),
         )
       : [];
   }

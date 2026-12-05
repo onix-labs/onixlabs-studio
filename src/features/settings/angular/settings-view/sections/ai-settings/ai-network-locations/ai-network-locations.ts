@@ -1,6 +1,7 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  computed,
   inject,
   signal,
   Signal,
@@ -13,6 +14,7 @@ import { Log } from '@shared/angular/services/log/log';
 import { Icon } from '@shared/angular/icons/icon';
 import { Settings } from '@shared/angular/services/settings/settings';
 import {
+  DEVELOPMENT_HOSTS,
   isAlwaysDeniedHost,
   isValidNetworkLocation,
   normaliseNetworkLocation,
@@ -22,7 +24,7 @@ import {
  * Which network list a row belongs to: the allow list (the only hosts the agent may reach) or the
  * deny list (hosts it may never reach).
  */
-type ListKind = 'allow' | 'deny';
+type ListKind = 'allow' | 'deny' | 'development';
 
 /**
  * Represents the network-location editor in the AI settings section: two host lists governing where
@@ -68,6 +70,21 @@ export class AiNetworkLocations {
   protected readonly denied: Signal<readonly string[]> = this.settings.aiDeniedNetworkLocations;
 
   /**
+   * Gets the development hosts the agent's shell reaches without asking (#1161).
+   */
+  protected readonly development: Signal<readonly string[]> = this.settings.aiDevelopmentHosts;
+
+  /**
+   * Gets whether the development hosts differ from the defaults, so restoring them would change
+   * something.
+   */
+  protected readonly developmentChanged: Signal<boolean> = computed(
+    (): boolean =>
+      this.development().length !== DEVELOPMENT_HOSTS.length ||
+      DEVELOPMENT_HOSTS.some((host: string): boolean => !this.development().includes(host)),
+  );
+
+  /**
    * Holds what is being typed into the allow list's field.
    */
   protected readonly allowDraft: WritableSignal<string> = signal<string>('');
@@ -88,22 +105,23 @@ export class AiNetworkLocations {
    * Adds what has been typed to a list, normalised to a host and ignoring a duplicate or a blank.
    * @param kind Which list to add to.
    */
-  protected add(kind: ListKind): void {
+  protected add(kind: Exclude<ListKind, 'development'>): void {
     const draft: WritableSignal<string> = kind === 'allow' ? this.allowDraft : this.denyDraft;
     const host: string = normaliseNetworkLocation(draft());
     if (host === '') {
       return;
     }
-    if (!isValidNetworkLocation(host)) {
-      this.error.set(
-        `"${host}" is too broad or malformed. Use a host (api.example.com) or a wildcard on its ` +
-          `first label (*.example.com); "*" and "*.com" are refused.`,
-      );
-      return;
-    }
     if (isAlwaysDeniedHost(host)) {
       // Dropped wherever the list is read, so refused here rather than saved to do nothing.
       this.error.set(`"${host}" is a cloud metadata address, which agents may never reach.`);
+      return;
+    }
+    if (!isValidNetworkLocation(host)) {
+      this.error.set(
+        `"${host}" is too broad, malformed or covers a cloud metadata address. Use a host ` +
+          `(api.example.com) or a wildcard on its first label (*.example.com); "*" and "*.com" ` +
+          `are refused.`,
+      );
       return;
     }
     this.error.set('');
@@ -135,7 +153,22 @@ export class AiNetworkLocations {
    * @returns Returns the entries.
    */
   private current(kind: ListKind): readonly string[] {
-    return kind === 'allow' ? this.allowed() : this.denied();
+    switch (kind) {
+      case 'allow':
+        return this.allowed();
+      case 'deny':
+        return this.denied();
+      default:
+        return this.development();
+    }
+  }
+
+  /**
+   * Puts the development hosts back to the ones Studio lists by default.
+   */
+  protected restoreDevelopmentHosts(): void {
+    this.log.info('settings.ai', 'Development hosts restored');
+    this.settings.setAiDevelopmentHosts(DEVELOPMENT_HOSTS);
   }
 
   /**
@@ -146,8 +179,10 @@ export class AiNetworkLocations {
   private commit(kind: ListKind, next: readonly string[]): void {
     if (kind === 'allow') {
       this.settings.setAiAllowedNetworkLocations(next);
-    } else {
+    } else if (kind === 'deny') {
       this.settings.setAiDeniedNetworkLocations(next);
+    } else {
+      this.settings.setAiDevelopmentHosts(next);
     }
   }
 }

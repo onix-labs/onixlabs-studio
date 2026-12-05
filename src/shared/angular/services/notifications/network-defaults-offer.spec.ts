@@ -14,7 +14,7 @@ describe('NetworkDefaultsOffer (#1161)', () => {
   });
 
   /**
-   * Starts the offer over an allowed list.
+   * Starts the offer over the allowed list a user upgrades with.
    * @param hosts The list as the user left it.
    */
   function start(hosts: readonly string[]): void {
@@ -32,31 +32,39 @@ describe('NetworkDefaultsOffer (#1161)', () => {
   }
 
   /**
-   * Reads the allowed list as it stands.
-   * @returns Returns the list.
+   * Gets the settings.
+   * @returns Returns them.
    */
-  function list(): readonly string[] {
-    return TestBed.inject(Settings).aiAllowedNetworkLocations();
+  function settings(): Settings {
+    return TestBed.inject(Settings);
   }
 
-  it('anEmptyList_becomesTheDevelopmentHosts_withoutAsking', () => {
+  it('anEmptyList_getsTheDevelopmentHosts_withoutAsking', () => {
     start([]);
 
-    expect(list()).toEqual(DEVELOPMENT_HOSTS);
+    expect(settings().aiAllowedNetworkLocations()).toEqual([]);
+    expect(settings().aiDevelopmentHosts()).toEqual(DEVELOPMENT_HOSTS);
     expect(TestBed.inject(Notifications).toasts()).toEqual([]);
   });
 
-  it('aListTheUserWrote_isKept_andTheDefaultsAreOffered', () => {
-    start(['api.example.com']);
+  it('upgrade_aListNamingADevelopmentHost_staysTheUsersOwn_andStaysRestrictive', () => {
+    // A user who had typed github.com: it stays on their own list, which is what narrows Codex and
+    // the API tools, and nothing is widened without asking.
+    start(['github.com']);
 
+    expect(settings().aiAllowedNetworkLocations()).toEqual(['github.com']);
+    expect(settings().aiDevelopmentHosts()).toEqual([]);
+    expect(TestBed.inject(Notifications).toasts()).toHaveLength(1);
+  });
+
+  it('aListTheUserWrote_isOfferedTheDevelopmentHosts', () => {
+    start(['api.example.com']);
     const toasts: readonly Notification[] = TestBed.inject(Notifications).toasts();
-    expect(list()).toEqual(['api.example.com']);
-    expect(toasts).toHaveLength(1);
-    expect(toasts[0].detail).toContain(`lack ${DEVELOPMENT_HOSTS.length} of the hosts`);
 
     toasts[0].actions[0].run();
 
-    expect(list()).toEqual(['api.example.com', ...DEVELOPMENT_HOSTS]);
+    expect(settings().aiAllowedNetworkLocations()).toEqual(['api.example.com']);
+    expect(settings().aiDevelopmentHosts()).toEqual(DEVELOPMENT_HOSTS);
   });
 
   it('theReviewAction_opensTheSecuritySettings', () => {
@@ -67,20 +75,15 @@ describe('NetworkDefaultsOffer (#1161)', () => {
     expect(opened).toEqual(['ai-security']);
   });
 
-  it('aListWithEveryDefault_isLeftAlone', () => {
-    start([...DEVELOPMENT_HOSTS, 'api.example.com']);
-
-    expect(TestBed.inject(Notifications).toasts()).toEqual([]);
-  });
-
-  it('runsOnce_soAListEmptiedLaterStaysEmpty', () => {
-    start(['api.example.com']);
+  it('runsOnce_soALaterChangeStands', () => {
+    start([]);
     // The remembered flag is written by an effect; let it run before the next "launch".
     TestBed.tick();
     TestBed.resetTestingModule();
 
-    start([]);
+    start(['api.example.com']);
 
-    expect(list()).toEqual([]);
+    expect(settings().aiDevelopmentHosts()).toEqual(DEVELOPMENT_HOSTS);
+    expect(TestBed.inject(Notifications).toasts()).toEqual([]);
   });
 });

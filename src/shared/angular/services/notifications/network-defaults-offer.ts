@@ -7,15 +7,16 @@ import { Settings } from '@shared/angular/services/settings/settings';
 import { SettingsNavigation } from '@shared/angular/services/settings-navigation/settings-navigation';
 
 /**
- * Brings the agent's allowed network locations up to the development hosts once (#1161). An empty
- * list became the defaults, because an empty list asked about every host and the agent left the
- * sandbox rather than ask. A list the user wrote is theirs, so it is kept and the defaults are offered
- * beside it in a notification rather than added behind their back.
+ * Brings the development hosts in once (#1161). They are a setting of their own that defaults to the
+ * code host and package registries, so a user whose allowed network locations were empty simply gets
+ * them. A user who wrote their own list chose what their agents reach, so for them the development
+ * hosts start empty and are offered in a notification rather than added behind their back. Their own
+ * list is never touched either way.
  */
 @Service()
 export class NetworkDefaultsOffer {
   /**
-   * Holds the settings the list is read from and written to.
+   * Holds the settings the lists are read from and written to.
    */
   private readonly settings: Settings = inject(Settings);
 
@@ -25,7 +26,7 @@ export class NetworkDefaultsOffer {
   private readonly notifications: Notifications = inject(Notifications);
 
   /**
-   * Holds the deep link to the page the list is edited on.
+   * Holds the deep link to the page the lists are edited on.
    */
   private readonly navigation: SettingsNavigation = inject(SettingsNavigation);
 
@@ -35,8 +36,8 @@ export class NetworkDefaultsOffer {
   private readonly log: Log = inject(Log);
 
   /**
-   * Holds whether the list has been brought up to the defaults, across launches, so it happens once
-   * and a list the user empties later stays empty.
+   * Holds whether this has run, across launches, so it happens once and a later change by the user
+   * stands.
    */
   private readonly done: WritableSignal<boolean> = inject(RememberedState).acrossLaunches<boolean>(
     'ai.networkDefaultsOffered',
@@ -44,46 +45,33 @@ export class NetworkDefaultsOffer {
   );
 
   /**
-   * Brings the list up to the defaults, or offers them, the first time it runs.
+   * Holds the development hosts back from a user with their own list, and offers them, the first time
+   * it runs.
    */
   public constructor() {
     if (this.done()) {
       return;
     }
     this.done.set(true);
-    const current: readonly string[] = this.settings.aiAllowedNetworkLocations();
-    if (current.length === 0) {
-      this.log.info('settings.ai', 'Allowed network locations set to the development hosts');
-      this.settings.setAiAllowedNetworkLocations(DEVELOPMENT_HOSTS);
+    if (this.settings.aiAllowedNetworkLocations().length === 0) {
       return;
     }
-    const missing: readonly string[] = this.missingFrom(current);
-    if (missing.length > 0) {
-      this.offer(missing.length);
-    }
+    this.log.info('settings.ai', 'Development hosts held back from a configured allowed list');
+    this.settings.setAiDevelopmentHosts([]);
+    this.offer();
   }
 
   /**
-   * Gets the development hosts a list does not have.
-   * @param list The list.
-   * @returns Returns the hosts.
+   * Offers the development hosts to a user who wrote their own allowed list.
    */
-  private missingFrom(list: readonly string[]): readonly string[] {
-    return DEVELOPMENT_HOSTS.filter((host: string): boolean => !list.includes(host));
-  }
-
-  /**
-   * Offers to add the development hosts to a list the user wrote.
-   * @param count How many of them the list lacks.
-   */
-  private offer(count: number): void {
+  private offer(): void {
     this.notifications.notify({
       severity: 'info',
       title: 'Let agents reach development hosts without asking?',
       detail:
-        `Your allowed network locations lack ${count} of the hosts development tools need, such ` +
-        'as github.com and registry.npmjs.org, so commands like gh and npm install ask first. Your ' +
-        'own list stays as it is.',
+        'Studio can let agents reach the hosts development tools need, such as github.com and ' +
+        'registry.npmjs.org, without asking, so commands like gh and npm install run in the ' +
+        'sandbox. Your own allowed network locations stay as they are.',
       sticky: true,
       actions: [
         { label: 'Add them', run: (): void => this.addDefaults() },
@@ -93,11 +81,10 @@ export class NetworkDefaultsOffer {
   }
 
   /**
-   * Adds the development hosts the list lacks, read afresh so an edit made since the offer is kept.
+   * Turns the development hosts on.
    */
   private addDefaults(): void {
-    const current: readonly string[] = this.settings.aiAllowedNetworkLocations();
-    this.log.info('settings.ai', 'Development hosts added to the allowed network locations');
-    this.settings.setAiAllowedNetworkLocations([...current, ...this.missingFrom(current)]);
+    this.log.info('settings.ai', 'Development hosts added');
+    this.settings.setAiDevelopmentHosts(DEVELOPMENT_HOSTS);
   }
 }

@@ -1292,6 +1292,11 @@ export class Settings {
   );
 
   /**
+   * Gets the development hosts the agent's shell reaches without asking, which only widen (#1161).
+   */
+  public readonly aiDevelopmentHosts: Signal<readonly string[]> = this.value('ai.developmentHosts');
+
+  /**
    * Gets the commands excluded from the agent's sandbox in every workspace (#1163).
    */
   public readonly aiExcludedCommands: Signal<readonly string[]> = this.value('ai.excludedCommands');
@@ -1800,6 +1805,14 @@ export class Settings {
    */
   public setAiDeniedNetworkLocations(locations: readonly string[]): void {
     this.set('ai.deniedNetworkLocations', [...locations]);
+  }
+
+  /**
+   * Replaces the development hosts the agent's shell reaches without asking (#1161).
+   * @param hosts The hosts.
+   */
+  public setAiDevelopmentHosts(hosts: readonly string[]): void {
+    this.set('ai.developmentHosts', [...hosts]);
   }
 
   /**

@@ -48,8 +48,6 @@ const PERMISSION_POSTURES: readonly AiPermissionPosture[] = ['prompt', 'auto-edi
 import { AiChannel } from '@shared/api/ai-channels';
 import {
   isAlwaysDeniedHost,
-  keptDevelopmentHosts,
-  ownNetworkLocations,
   readRequestedHost,
   sanitizeNetworkLocations,
 } from '@shared/api/network-locations';
@@ -1161,21 +1159,18 @@ export class AiManager {
       ...sanitizeWritePaths(request.deniedWritePaths, false),
       app.getPath('userData'),
     ];
-    const configuredNetworkLocations: readonly string[] = sanitizeNetworkLocations(
+    const allowedNetworkLocations: readonly string[] = sanitizeNetworkLocations(
       request.allowedNetworkLocations,
     );
     const deniedNetworkLocations: readonly string[] = sanitizeNetworkLocations(
       request.deniedNetworkLocations,
     );
-    // Split in two (#1161). The development hosts Studio lists by default, and the hosts the user
-    // allowed always for this workspace, only ever widen: a harness whose network is one switch reads
-    // a non-empty allowed list as "only these", and must not be shut off by hosts the user never typed.
-    const allowedNetworkLocations: readonly string[] = ownNetworkLocations(
-      configuredNetworkLocations,
-    );
+    // Kept apart from the allowed list (#1161): the development hosts, and the hosts the user allowed
+    // always for this workspace, only ever widen. A harness whose network is one switch reads a
+    // non-empty allowed list as "only these", and must be narrowed only by hosts the user chose.
     const trustedNetworkLocations: readonly string[] = [
       ...new Set<string>([
-        ...keptDevelopmentHosts(configuredNetworkLocations),
+        ...sanitizeNetworkLocations(request.developmentHosts),
         ...sanitizeNetworkLocations(this.rules.allowedHosts(request.workspaceRoot ?? null)),
       ]),
     ];

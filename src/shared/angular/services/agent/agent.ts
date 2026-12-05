@@ -1630,6 +1630,7 @@ export class Agent {
       allowedWritePaths: this.settings.aiAllowedWritePaths(),
       deniedWritePaths: this.settings.aiDeniedWritePaths(),
       allowedNetworkLocations: this.settings.aiAllowedNetworkLocations(),
+      developmentHosts: this.settings.aiDevelopmentHosts(),
       deniedNetworkLocations: this.settings.aiDeniedNetworkLocations(),
       excludedCommands: this.settings.aiExcludedCommands(),
       tokenCap: this.settings.aiTokenCap(),

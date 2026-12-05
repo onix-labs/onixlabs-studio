@@ -44,6 +44,11 @@ describe('a run outside the sandbox', () => {
 });
 
 describe('a network host (#1161)', () => {
+  it('askedTheOldWay_isRememberedForTheSessionAtMost', () => {
+    expect(permissionRuleScope('SandboxNetworkAccess', '')).toBe('session');
+    expect(permissionRuleKey('SandboxNetworkAccess', '')).toBeNull();
+  });
+
   it('isRememberedPerHost_inTheSessionAndBeyondIt', () => {
     expect(permissionRuleScope(NETWORK_PERMISSION, 'example.org')).toBe('host');
     expect(permissionSessionKey(NETWORK_PERMISSION, 'example.org')).not.toBe(
@@ -88,6 +93,17 @@ describe('PermissionRuleStore', () => {
 
   afterEach(() => {
     rmSync(electron.userData, { recursive: true, force: true });
+  });
+
+  it('dropsAnOldToolWideNetworkGrant_andSaysSo (#1161)', () => {
+    writeFileSync(
+      join(electron.userData, 'agent-permission-rules.json'),
+      JSON.stringify({ always: ['SandboxNetworkAccess'], workspaces: {} }),
+    );
+    const store: PermissionRuleStore = new PermissionRuleStore();
+
+    expect(store.isAllowed('SandboxNetworkAccess', null)).toBe(false);
+    expect(store.takeNarrowed()).toEqual(['SandboxNetworkAccess']);
   });
 
   it('remembersANetworkHost_forThatHostAlone_andListsItForItsWorkspace', () => {

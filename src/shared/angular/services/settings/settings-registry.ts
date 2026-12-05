@@ -887,6 +887,7 @@ export interface SettingsValues {
   readonly 'ai.allowedWritePaths': readonly string[];
   readonly 'ai.deniedWritePaths': readonly string[];
   readonly 'ai.allowedNetworkLocations': readonly string[];
+  readonly 'ai.developmentHosts': readonly string[];
   readonly 'ai.deniedNetworkLocations': readonly string[];
   readonly 'ai.excludedCommands': readonly string[];
   readonly 'ai.tokenCap': number;
@@ -5188,12 +5189,23 @@ export const SETTINGS_REGISTRY: readonly SectionDef[] = [
         title: 'Allowed Network Locations',
         description:
           'Hosts the agent\u2019s shell commands reach without asking (e.g. api.example.com, ' +
-          '*.corp.example). Any other host asks first: Allow once, Allow always, which adds it here ' +
-          'or to the workspace, or Deny. The list starts with the code host and package registries ' +
-          'that development tools need; you can remove any of them. Cloud metadata addresses are ' +
-          'always blocked. Hosts you add yourself also limit the requests the agent sends with the ' +
-          'API tools, which may otherwise reach any host. Codex has no per-host control, so a host ' +
-          'you add yourself turns its network access off entirely.',
+          '*.corp.example). Any other host asks first: Allow for this conversation, Allow always ' +
+          '(which adds it here, or to the workspace), or Deny. A non-empty list also limits the ' +
+          'requests the agent sends with the API tools, which may otherwise reach any host. Cloud ' +
+          'metadata addresses are always blocked. Codex has no per-host control, so a non-empty ' +
+          'list turns its network access off entirely.',
+        control: { kind: 'custom', component: 'ai-network-locations' },
+        default: [],
+      },
+      {
+        key: 'ai.developmentHosts',
+        title: 'Development Hosts',
+        description:
+          'The code host and package registries the agent\u2019s shell commands reach without ' +
+          'asking, so gh, git push and npm install run inside the sandbox. They only widen: they ' +
+          'never limit the API tools or Codex. Remove any you do not want. Note that github.com ' +
+          'and api.github.com let a command use your gh or git credentials, for example to push ' +
+          'or to create a gist.',
         control: { kind: 'custom', component: 'ai-network-locations' },
         default: DEVELOPMENT_HOSTS,
       },

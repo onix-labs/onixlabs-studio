@@ -70,7 +70,7 @@ export class AgentPermissionCard {
 
   /**
    * Gets whether this prompt is the network card (#1161): one host a sandboxed command wants to reach,
-   * answered Allow once, Allow always or Deny rather than with the remember dropdown.
+   * answered Allow for this conversation, Allow always or Deny rather than with the remember dropdown.
    */
   protected readonly network: Signal<boolean> = computed(
     (): boolean => this.item().permissionRemembers === 'host',
@@ -182,7 +182,7 @@ export class AgentPermissionCard {
         case 'always':
           return 'Always allowed, everywhere';
         default:
-          return 'Allowed once';
+          return 'Allowed for this conversation';
       }
     }
     const command: boolean = item.permissionRemembers === 'command';
