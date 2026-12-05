@@ -8,6 +8,8 @@ import type {
   WebContents,
 } from 'electron';
 import type { ApiImportOutcome } from '@shared/api/api-import-types';
+import type { ApiHeaderLine, ApiTimelineHop } from '@shared/api/api-client-bytes';
+import type { ApiCookie } from '@shared/api/api-cookies';
 import type {
   ApiOAuth2Outcome,
   ApiOAuth2Status,
@@ -32,6 +34,7 @@ import {
   shownMessage,
 } from '@shared/api/api-client-streams';
 import {
+  ApiProxy,
   HttpFailure,
   HttpOutcome,
   HttpResponse,
@@ -49,18 +52,24 @@ import { isSessionDocument } from '../../session-documents';
 import { ApiDocumentPaths, DISK_PATHS } from './api-client-document-paths';
 import { ApiPassphrases, SecretFile, SecretStorage } from './api-client-passphrases';
 import { ApiSecretChannels } from './api-client-secret-channels';
-import { systemLookup } from './api-client-proxy';
+import { type Route, systemLookup } from './api-client-proxy';
 import { PassphraseNeededError, readCertificateFile } from './api-client-tls';
 import { defaultScriptRunner, ScriptRunner } from './api-script-runner';
 import {
   ApiTransport,
   createApiTransport,
+  routesFor,
   TransportHead,
   TransportRequest,
   TransportResponse,
   UpgradedConnection,
 } from './api-client-transport';
 import { UpdateBatcher } from './api-client-batcher';
+import { ApiByteChannels } from './api-client-byte-channels';
+import { ApiCookieJars } from './api-client-cookie-jars';
+import { ApiUploadGrants } from './api-client-uploads';
+import { ApiFileDialogs } from './api-client-file-dialogs';
+import { ApiGrpcCalls } from './grpc/grpc-calls';
 import { acceptFor, WebSocketSession, webSocketKey } from './api-client-websocket';
 import { ApiOAuth2Tokens, isAllowedEndpoint } from './auth/oauth2-tokens';
 import { connectionOf, sendSigned, SigningServices } from './auth/signed-send';
@@ -87,6 +96,16 @@ const SECRET_FILE: string = 'api-client-secrets.bin';
  * The file in the profile where each API document's id was opened and saved is kept (#1665).
  */
 const DOCUMENT_PATHS_FILE: string = 'api-client-document-paths.json';
+
+/**
+ * The file in the profile the files the user chose to send are remembered in (#1672): paths only.
+ */
+const UPLOAD_GRANTS_FILE: string = 'api-client-upload-files.json';
+
+/**
+ * The file in the profile the encrypted cookies that outlast a session are kept in (#1672), by jar.
+ */
+const COOKIE_FILE: string = 'api-client-cookies.bin';
 
 /**
  * The longest passphrase accepted, bounding what the renderer can hand over.
@@ -314,8 +333,10 @@ async function openInSystemBrowser(url: string): Promise<void> {
 }
 
 /**
- * Masks an OAuth 2.0 access token wherever a response repeats it — its body and its headers — as it
- * was sent and URL-encoded, the forms a server echoing a request writes it in.
+ * Masks an OAuth 2.0 access token wherever a response repeats it — its body, its headers and header
+ * lines, the cookies it set and the timeline's answers — as it was sent and URL-encoded, the forms a
+ * server echoing a request writes it in. A body kept as bytes can't be masked in place, so bytes that
+ * hold the token aren't kept at all (#1672).
  * @param response The response.
  * @param token The token.
  * @returns Returns the response with the token masked.
@@ -324,8 +345,18 @@ export function withoutToken(response: HttpResponse, token: string): HttpRespons
   const forms: readonly string[] = [...new Set<string>([token, encodeURIComponent(token)])];
   const mask: (text: string) => string = (text: string): string =>
     forms.reduce((masked: string, form: string): string => masked.split(form).join('••••'), text);
+  const lines: (headers: readonly ApiHeaderLine[]) => ApiHeaderLine[] = (
+    headers: readonly ApiHeaderLine[],
+  ): ApiHeaderLine[] =>
+    headers.map(([name, value]: ApiHeaderLine): ApiHeaderLine => [name, mask(value)]);
+  const bytes: Buffer | undefined =
+    response.bodyBase64 === undefined ? undefined : Buffer.from(response.bodyBase64, 'base64');
+  const bytesHoldToken: boolean =
+    bytes !== undefined && forms.some((form: string): boolean => bytes.includes(form, 0, 'utf8'));
+  const { bodyBase64, ...rest } = response;
   return {
-    ...response,
+    ...rest,
+    ...(bodyBase64 === undefined || bytesHoldToken ? {} : { bodyBase64 }),
     body: mask(response.body),
     headers: Object.fromEntries(
       Object.entries(response.headers).map(([name, value]: [string, string]): [string, string] => [
@@ -333,6 +364,25 @@ export function withoutToken(response: HttpResponse, token: string): HttpRespons
         mask(value),
       ]),
     ),
+    ...(response.headerLines === undefined ? {} : { headerLines: lines(response.headerLines) }),
+    ...(response.cookies === undefined
+      ? {}
+      : {
+          cookies: response.cookies.map((cookie: ApiCookie): ApiCookie => ({
+            ...cookie,
+            value: mask(cookie.value),
+          })),
+        }),
+    ...(response.timeline === undefined
+      ? {}
+      : {
+          timeline: response.timeline.map((hop: ApiTimelineHop): ApiTimelineHop => ({
+            ...hop,
+            url: mask(hop.url),
+            requestHeaders: lines(hop.requestHeaders),
+            responseHeaders: lines(hop.responseHeaders),
+          })),
+        }),
   };
 }
 
@@ -572,6 +622,21 @@ export class ApiClientContribution implements MainContribution {
   private readonly signingServices: ApiAuthServices;
 
   /**
+   * Holds the byte path: the files a send reads, the cookie jars, and saving a response (#1672).
+   */
+  private readonly byteChannels: ApiByteChannels;
+
+  /**
+   * Holds the gRPC calls (#1673), made with the same certificates and OAuth 2.0 tokens as a send.
+   */
+  private readonly grpc: ApiGrpcCalls;
+
+  /**
+   * Holds the open dialogs of the gRPC and SOAP request kinds.
+   */
+  private readonly fileDialogs: ApiFileDialogs = new ApiFileDialogs();
+
+  /**
    * Initializes a new instance of the {@link ApiClientContribution} class.
    * @param transport Sends a request and reads its response; by default Node's client, reading
    * certificate files from disk and their passphrases from {@link passphrases}, and proxy passwords
@@ -584,6 +649,8 @@ export class ApiClientContribution implements MainContribution {
    * @param documentPaths Remembers where each document's id lives; by default in the profile.
    * @param auth Opens the browser for OAuth 2.0 and gives signatures their time and nonces; by
    * default the system browser, the clock and random bytes.
+   * @param byteChannels The byte path; by default with the files chosen remembered in the profile
+   * and the cookies kept in the system's secure storage.
    */
   public constructor(
     transport?: ApiTransport,
@@ -594,8 +661,15 @@ export class ApiClientContribution implements MainContribution {
     secrets?: ApiPassphrases,
     documentPaths?: ApiDocumentPaths,
     auth: ApiAuthServices = {},
+    byteChannels?: ApiByteChannels,
   ) {
     this.signingServices = auth;
+    this.byteChannels =
+      byteChannels ??
+      new ApiByteChannels(
+        new ApiUploadGrants(profileFile(UPLOAD_GRANTS_FILE)),
+        new ApiCookieJars(electronSecrets(COOKIE_FILE)),
+      );
     this.passphrases = passphrases ?? electronSecrets(PASSPHRASE_FILE);
     this.proxyPasswords = proxyPasswords ?? electronSecrets(PROXY_PASSWORD_FILE);
     this.secretChannels = new ApiSecretChannels(
@@ -624,6 +698,23 @@ export class ApiClientContribution implements MainContribution {
       transport: this.transport,
       openBrowser: auth.openBrowser ?? openInSystemBrowser,
       ...(auth.now === undefined ? {} : { now: auth.now }),
+    });
+    this.grpc = new ApiGrpcCalls({
+      certificates: {
+        read: readCertificateFile,
+        passphrase: (path: string): Promise<string | undefined> => this.passphrases.get(path),
+      },
+      accessToken: async (
+        request: ResolvedHttpRequest,
+        signal: AbortSignal,
+      ): Promise<string | undefined> =>
+        (await this.prepareSigning(request, this.transportRequest(request, signal))).token,
+      watchWindow: whenWindowGoes,
+      routes: (url: URL, proxy: ApiProxy): Promise<readonly Route[]> =>
+        routesFor(url, proxy, async (address: string): Promise<string> => {
+          const { session } = await import('electron');
+          return session.defaultSession.resolveProxy(address);
+        }),
     });
   }
 
@@ -773,6 +864,9 @@ export class ApiClientContribution implements MainContribution {
     );
 
     this.secretChannels.activate(context);
+    this.byteChannels.activate(context);
+    this.grpc.activate(context);
+    this.fileDialogs.activate(context);
 
     context.handle(
       ApiClientChannel.Dotenv,
@@ -878,6 +972,8 @@ export class ApiClientContribution implements MainContribution {
       open.session.destroy();
     }
     this.sockets.clear();
+    this.byteChannels.dispose();
+    this.grpc.dispose();
   }
 
   /**
@@ -1261,7 +1357,7 @@ export class ApiClientContribution implements MainContribution {
       status: response.status,
       statusText: response.statusText,
       headers: response.headers,
-      body: new TextDecoder().decode(response.body),
+      ...this.byteChannels.describe(response),
       sizeBytes: response.sizeBytes + streamed,
       ...(response.wireBytes === undefined ? {} : { wireBytes: response.wireBytes }),
       truncated: response.truncated,
@@ -1296,7 +1392,11 @@ export class ApiClientContribution implements MainContribution {
 
     try {
       context.log.info('Sending request', { method: request.method, url: loggedUrl(request) });
-      const going: TransportRequest = this.transportRequest(request, controller.signal);
+      // The files the user chose are read, and the collection's cookie jar opened, before it goes.
+      const going: TransportRequest = await this.byteChannels.prepare(
+        request,
+        this.transportRequest(request, controller.signal),
+      );
       // Before the timeout starts: signing in through the browser takes longer than a request is
       // given, and has a limit of its own. Got once, and handed to the send.
       const signed: PreparedSigning = await this.prepareSigning(request, going);
@@ -1314,6 +1414,7 @@ export class ApiClientContribution implements MainContribution {
         this.signingFor(request, signed),
       );
       const outcome: HttpResponse = this.toResponse(request, response, performance.now() - started);
+      await this.keepCookies(request, context);
       // A send that may not get a token is the agent's: a server that echoes the request would
       // otherwise hand it the token, which the renderer never had and so can't mask.
       return signed.signing?.kind === 'oauth2' &&
@@ -1326,6 +1427,24 @@ export class ApiClientContribution implements MainContribution {
     } finally {
       clearTimeout(timeout);
       this.inFlight.delete(request.id);
+    }
+  }
+
+  /**
+   * Keeps a send's cookie jar across launches. A jar that can't be kept is still used this session,
+   * so a failure is logged rather than failing the send.
+   * @param request The resolved request.
+   * @param context The contribution context, for logging.
+   * @returns Returns a promise resolving once kept, or once the failure is logged.
+   */
+  private async keepCookies(
+    request: ResolvedHttpRequest,
+    context: ContributionContext,
+  ): Promise<void> {
+    try {
+      await this.byteChannels.settle(request);
+    } catch (error: unknown) {
+      context.log.warn('Could not keep the cookie jar', { message: this.describe(error) });
     }
   }
 

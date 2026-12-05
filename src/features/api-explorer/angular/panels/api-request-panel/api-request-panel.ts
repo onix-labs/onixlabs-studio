@@ -38,8 +38,10 @@ import { Icon } from '@shared/angular/icons/icon';
 import { Diagnostic, Diagnostics } from '@shared/angular/services/diagnostics/diagnostics';
 import { DockPanel } from '@shared/angular/services/dock-layout/dock-panel';
 import {
+  ApiHistoryEntry,
   ApiRequest,
   ApiRequestKind,
+  ApiSoap,
   isApiRequestKind,
   requestKindOf,
   HttpAuth,
@@ -62,6 +64,13 @@ import { ApiGraphqlEditor, EMPTY_GRAPHQL } from './api-graphql-editor/api-graphq
 import { ApiGraphqlSchemaView } from './api-graphql-schema-view/api-graphql-schema-view';
 import { ApiSocketComposer } from './api-socket-composer/api-socket-composer';
 import { ApiSocketLog } from './api-socket-log/api-socket-log';
+import { ApiGrpcLog } from './api-grpc-log/api-grpc-log';
+import { ApiGrpcMessage } from './api-grpc-message/api-grpc-message';
+import { ApiGrpcServiceSection } from './api-grpc-service/api-grpc-service';
+import { ApiSoapWsdl } from './api-soap-wsdl/api-soap-wsdl';
+import { ApiGrpcCalls, EMPTY_GRPC } from '../../api-grpc/api-grpc-calls';
+import { EMPTY_SOAP, emptyEnvelope } from '../../api-soap/soap-request';
+import { ENVELOPE_NAMESPACES } from '../../api-soap/wsdl';
 import { ApiRequestOpener } from '../../api-request-opener/api-request-opener';
 import { ApiWorkspace } from '../../api-workspace/api-workspace';
 import { ApiTls } from '../../api-tls/api-tls';
@@ -70,6 +79,7 @@ import { ApiSecretField } from '../../api-secret-field/api-secret-field';
 import { withAuthSecret } from '@shared/api/api-secrets';
 import { addField, editField, removeField } from '../../api-field-edits/api-field-edits';
 import { ApiScopeEditor } from '../../api-scope-editor/api-scope-editor';
+import { parseTags, tagsText } from '../../api-runner/run-plan';
 import {
   authKindText,
   useText,
@@ -93,8 +103,11 @@ import { reportCounts } from '../../api-scripts/api-script-runs';
 import { ApiScripts } from '../../api-scripts/api-scripts';
 import type { ApiScriptPhase, ApiTestReport } from '@shared/api/api-scripts';
 import { diagnosticsForBody } from './api-body-diagnostics';
-import { languageForBodyKind, languageForContentType } from './api-body-language';
-import { indentJson } from './indent-json';
+import { languageForBodyKind } from './api-body-language';
+import { ApiResponseView } from '../../api-response/api-response-view/api-response-view';
+import { ApiBodyFiles } from '../../api-response/api-body-files/api-body-files';
+import { ApiExamples } from '../../api-response/api-examples/api-examples';
+import { exampleOf } from '../../api-response/response-body';
 
 /**
  * The editor sections of a request, in the order the tab strip offers them.
@@ -111,7 +124,13 @@ type RequestSection =
   | 'variables'
   | 'operation'
   | 'schema'
-  | 'messages';
+  | 'messages'
+  | 'message'
+  | 'service'
+  | 'metadata'
+  | 'envelope'
+  | 'wsdl'
+  | 'examples';
 
 /**
  * One piece of the URL as the preview beneath the URL bar shows it: text as typed, or a reference
@@ -151,18 +170,41 @@ const SECTIONS: readonly { readonly id: RequestSection; readonly label: string }
     id: 'scripts',
     label: $localize`:Tab of a request holding its pre-request and post-response scripts:Scripts`,
   },
+  {
+    id: 'examples',
+    label: $localize`:Tab of a request holding the responses kept as examples of what it returns:Examples`,
+  },
   { id: 'settings', label: 'Settings' },
 ];
 
 /**
  * The sections only the newer request kinds have (#1673), with their labels.
  */
-const KIND_SECTIONS: Readonly<Record<'query' | 'operation' | 'schema' | 'messages', string>> = {
+const KIND_SECTIONS: Readonly<
+  Record<
+    | 'query'
+    | 'operation'
+    | 'schema'
+    | 'messages'
+    | 'message'
+    | 'service'
+    | 'metadata'
+    | 'envelope'
+    | 'wsdl',
+    string
+  >
+> = {
   query: $localize`:Tab of a GraphQL request holding its query:Query`,
   // The operation's own variables, as JSON; the request's variables (#1667) are the Variables tab.
   operation: $localize`:Tab of a GraphQL request holding the GraphQL operation's variables, as JSON:GraphQL Variables`,
   schema: $localize`:Tab of a GraphQL request showing the endpoint's schema:Schema`,
   messages: $localize`:Tab of a WebSocket request holding the messages to send:Messages`,
+  message: $localize`:Tab of a gRPC request holding the message it sends, as JSON:Message`,
+  service: $localize`:Tab of a gRPC request holding where its services come from and the method it calls:Service`,
+  // gRPC carries its headers as metadata; the rows are the request's headers all the same.
+  metadata: $localize`:Tab of a gRPC request holding the metadata sent with the call:Metadata`,
+  envelope: $localize`:Tab of a SOAP request holding its version, action and envelope:Envelope`,
+  wsdl: 'WSDL',
 };
 
 /**
@@ -170,7 +212,17 @@ const KIND_SECTIONS: Readonly<Record<'query' | 'operation' | 'schema' | 'message
  * WebSocket's messages.
  */
 const SECTIONS_BY_KIND: Readonly<Record<ApiRequestKind, readonly RequestSection[]>> = {
-  http: ['params', 'auth', 'headers', 'body', 'variables', 'tests', 'scripts', 'settings'],
+  http: [
+    'params',
+    'auth',
+    'headers',
+    'body',
+    'variables',
+    'tests',
+    'scripts',
+    'examples',
+    'settings',
+  ],
   graphql: [
     'query',
     'operation',
@@ -180,12 +232,26 @@ const SECTIONS_BY_KIND: Readonly<Record<ApiRequestKind, readonly RequestSection[
     'variables',
     'tests',
     'scripts',
+    'examples',
     'settings',
   ],
   // An event stream runs its pre-request script when it opens; there is no single response to test.
   // A WebSocket runs no scripts (#1669).
   sse: ['params', 'auth', 'headers', 'body', 'variables', 'scripts', 'settings'],
   websocket: ['messages', 'params', 'auth', 'headers', 'variables', 'settings'],
+  // A gRPC call runs no scripts: like a WebSocket, it has no one request and response for them.
+  grpc: ['message', 'service', 'auth', 'metadata', 'variables', 'settings'],
+  soap: [
+    'envelope',
+    'wsdl',
+    'params',
+    'auth',
+    'headers',
+    'variables',
+    'tests',
+    'scripts',
+    'settings',
+  ],
 };
 
 /**
@@ -203,6 +269,10 @@ const BODY_KINDS: readonly { readonly id: HttpBodyKind; readonly label: string }
   { id: 'xml', label: 'XML' },
   { id: 'form', label: 'Form data' },
   { id: 'urlencoded', label: 'URL encoded' },
+  {
+    id: 'binary',
+    label: $localize`:A request body kind that sends one file as it is:File`,
+  },
 ];
 
 /**
@@ -235,9 +305,16 @@ let panelSequence: number = 0;
 @Component({
   selector: 'app-api-request-panel',
   imports: [
+    ApiBodyFiles,
     ApiEventLog,
+    ApiExamples,
+    ApiResponseView,
     ApiGraphqlEditor,
     ApiGraphqlSchemaView,
+    ApiGrpcLog,
+    ApiGrpcMessage,
+    ApiGrpcServiceSection,
+    ApiSoapWsdl,
     ApiSocketComposer,
     ApiSocketLog,
     Button,
@@ -460,6 +537,11 @@ export class ApiRequestPanel {
   private readonly sockets: ApiSockets = inject(ApiSockets);
 
   /**
+   * Holds the tab's gRPC calls.
+   */
+  private readonly grpcCalls: ApiGrpcCalls = inject(ApiGrpcCalls);
+
+  /**
    * Holds the section last chosen, remembered across requests and launches.
    */
   protected readonly section: WritableSignal<RequestSection> =
@@ -508,7 +590,49 @@ export class ApiRequestPanel {
       label: $localize`:A request kind that reads server-sent events:Event Stream`,
     },
     { value: 'websocket', label: 'WebSocket' },
+    { value: 'grpc', label: 'gRPC' },
+    { value: 'soap', label: 'SOAP' },
   ];
+
+  /**
+   * Gets the SOAP versions offered by the version picker.
+   */
+  protected readonly soapVersionOptions: readonly DropdownOption[] = [
+    { value: '1.1', label: 'SOAP 1.1' },
+    { value: '1.2', label: 'SOAP 1.2' },
+  ];
+
+  /**
+   * Gets the texts of the gRPC and SOAP kinds, marked here because a binding can't be.
+   */
+  protected readonly rpcText: Readonly<
+    Record<
+      | 'call'
+      | 'cancel'
+      | 'callTitle'
+      | 'cancelTitle'
+      | 'grpcHint'
+      | 'soapHint'
+      | 'version'
+      | 'action'
+      | 'envelope'
+      | 'metadata'
+      | 'metadataKey',
+      string
+    >
+  > = {
+    metadata: $localize`:Accessible name of a gRPC request's metadata list:gRPC metadata`,
+    metadataKey: $localize`:Column heading of a gRPC metadata key:Key`,
+    call: $localize`:Button that starts a gRPC call:Call`,
+    cancel: $localize`:Button that cancels a running gRPC call:Cancel`,
+    callTitle: $localize`:Tooltip of the button that starts a gRPC call:Call the method and show what the server sends`,
+    cancelTitle: $localize`:Tooltip of the button that cancels a gRPC call:Cancel the call`,
+    grpcHint: $localize`:Shown under a gRPC request's address:The address is grpc://host:port, or grpcs://host:port for TLS. Headers go as metadata. Calls go directly, not through a proxy.`,
+    soapHint: $localize`:Shown under a SOAP request's address:The envelope is sent as a POST, with the action in a SOAPAction header for SOAP 1.1 or in the content type for SOAP 1.2.`,
+    version: $localize`:Accessible name of the picker of a SOAP request's version:SOAP version`,
+    action: $localize`:Label and placeholder of a SOAP request's action field:SOAP action`,
+    envelope: $localize`:Accessible name of a SOAP request's envelope editor:SOAP envelope`,
+  };
 
   /**
    * Gets the texts of the newer request kinds, marked here because a binding can't be.
@@ -545,12 +669,6 @@ export class ApiRequestPanel {
     socketHint: $localize`:Shown under a WebSocket request's address:The address starts with ws:// or wss://. Headers, auth and query parameters go with the opening handshake.`,
     streamHint: $localize`:Shown under an event-stream request's address:Events show as they arrive. The timeout covers only the wait for the stream to begin, and a stream that ends isn't reconnected.`,
   };
-
-  /**
-   * Holds whether the response is shown as headers rather than as its body.
-   */
-  protected readonly showResponseHeaders: WritableSignal<boolean> =
-    this.remembered.acrossLaunches<boolean>('apiExplorer.showResponseHeaders', false);
 
   /**
    * Gets the choices for this request's own timeout.
@@ -663,13 +781,6 @@ export class ApiRequestPanel {
   };
 
   /**
-   * Gets whether a long line of the response wraps.
-   */
-  protected readonly wrapResponse: Signal<boolean> = this.settings.value(
-    'apiExplorer.wrapResponseBody',
-  );
-
-  /**
    * Gets the method options offered by the method picker.
    */
   protected readonly methodOptions: readonly DropdownOption[] = HTTP_METHODS.map(
@@ -708,6 +819,10 @@ export class ApiRequestPanel {
         const status: string | undefined = this.sockets.stateOf(id)?.status;
         return status === 'connecting' || status === 'open';
       }
+      case 'grpc': {
+        const status: string | undefined = this.grpcCalls.stateOf(id)?.status;
+        return status === 'starting' || status === 'open';
+      }
       default:
         return this.workspace.inFlight().has(id);
     }
@@ -740,6 +855,10 @@ export class ApiRequestPanel {
               tooltip: this.kindText.connectTitle,
               icon: Icon.PLAY,
             };
+      case 'grpc':
+        return busy
+          ? { label: this.rpcText.cancel, tooltip: this.rpcText.cancelTitle, icon: Icon.STOP }
+          : { label: this.rpcText.call, tooltip: this.rpcText.callTitle, icon: Icon.SEND };
       default:
         return busy
           ? { label: 'Cancel', tooltip: 'Cancel this request', icon: Icon.STOP }
@@ -768,6 +887,8 @@ export class ApiRequestPanel {
         return this.streams.stateOf(id) !== undefined;
       case 'websocket':
         return this.sockets.stateOf(id) !== undefined;
+      case 'grpc':
+        return this.grpcCalls.stateOf(id) !== undefined;
       default:
         return this.sending() || this.outcome() !== null;
     }
@@ -920,6 +1041,13 @@ export class ApiRequestPanel {
           void this.sockets.connect(id);
         }
         return;
+      case 'grpc':
+        if (busy) {
+          this.grpcCalls.cancel(id);
+        } else {
+          void this.grpcCalls.start(id);
+        }
+        return;
       case null:
         return;
       default:
@@ -944,7 +1072,77 @@ export class ApiRequestPanel {
     this.update({
       kind: value === 'http' ? undefined : value,
       ...(value === 'graphql' && request.graphql === undefined ? { graphql: EMPTY_GRAPHQL } : {}),
+      ...(value === 'grpc' && request.grpc === undefined ? { grpc: EMPTY_GRPC } : {}),
+      ...(value === 'soap' ? this.asSoap(request) : {}),
     });
+  }
+
+  /**
+   * Gets what a request becomes a SOAP request with: version 1.1 and no action, unless it has them
+   * already, and an XML body — an empty envelope when it has no text yet.
+   * @param request The request.
+   * @returns Returns the fields to change.
+   */
+  private asSoap(request: ApiRequest): Partial<ApiRequest> {
+    return {
+      ...(request.soap === undefined ? { soap: EMPTY_SOAP } : {}),
+      body: {
+        kind: 'xml',
+        text:
+          request.body.text.trim() === ''
+            ? emptyEnvelope(request.soap?.version ?? EMPTY_SOAP.version)
+            : request.body.text,
+        fields: request.body.fields,
+      },
+    };
+  }
+
+  /**
+   * Changes a SOAP request's version, and its envelope's namespace with it when the envelope uses the
+   * old version's.
+   * @param value The version picked.
+   */
+  protected setSoapVersion(value: string): void {
+    const request: ApiRequest | undefined = this.request();
+    if (request === undefined || (value !== '1.1' && value !== '1.2')) {
+      return;
+    }
+    const soap: ApiSoap = request.soap ?? EMPTY_SOAP;
+    if (soap.version === value) {
+      return;
+    }
+    this.update({
+      soap: { ...soap, version: value },
+      body: {
+        ...request.body,
+        text: request.body.text.replaceAll(
+          ENVELOPE_NAMESPACES[soap.version],
+          ENVELOPE_NAMESPACES[value],
+        ),
+      },
+    });
+  }
+
+  /**
+   * Changes a SOAP request's action.
+   * @param action The action.
+   */
+  protected setSoapAction(action: string): void {
+    const request: ApiRequest | undefined = this.request();
+    if (request !== undefined) {
+      this.update({ soap: { ...(request.soap ?? EMPTY_SOAP), action } });
+    }
+  }
+
+  /**
+   * Changes a SOAP request's envelope.
+   * @param text The envelope.
+   */
+  protected setEnvelope(text: string): void {
+    const request: ApiRequest | undefined = this.request();
+    if (request !== undefined) {
+      this.update({ body: { kind: 'xml', text, fields: request.body.fields } });
+    }
   }
 
   /**
@@ -985,6 +1183,31 @@ export class ApiRequestPanel {
    */
   protected update(changes: Partial<ApiRequest>): void {
     this.workspace.updateRequest(this.panel().id, changes);
+  }
+
+  /**
+   * Gets the texts of the Tags row, marked here because a binding can't be.
+   */
+  protected readonly runText: Readonly<
+    Record<'tags' | 'tagsDescription' | 'tagsPlaceholder', string>
+  > = {
+    tags: $localize`:Label of the tags of an API request, which a collection run picks requests by:Tags`,
+    tagsDescription: $localize`:Explains the tags of an API request:A collection run can be limited to requests with a tag.`,
+    tagsPlaceholder: $localize`:Placeholder of the tags of an API request:smoke, orders`,
+  };
+
+  /**
+   * Gets the request's tags as they are typed: separated by commas (#1670).
+   */
+  protected readonly tagsText: (tags: readonly string[] | undefined) => string = tagsText;
+
+  /**
+   * Stores the tags typed, once the field is left, so a comma typed is not tidied away mid-word.
+   * @param text The tags, separated by commas.
+   */
+  protected setTags(text: string): void {
+    const tags: readonly string[] = parseTags(text);
+    this.update({ tags: tags.length === 0 ? undefined : tags });
   }
 
   /**
@@ -1271,25 +1494,6 @@ export class ApiRequestPanel {
   }
 
   /**
-   * Renders the response body for display, pretty-printing JSON so a one-line payload is readable.
-   * Anything that does not parse is shown exactly as it arrived.
-   * @param response The response to render.
-   * @returns Returns the body text to show.
-   */
-  protected prettyBody(response: HttpResponse): string {
-    const type: string = response.headers['content-type'] ?? '';
-    if (!type.includes('json') || !this.settings.get('apiExplorer.prettyPrintJson')) {
-      return response.body;
-    }
-    try {
-      JSON.parse(response.body);
-    } catch {
-      return response.body;
-    }
-    return indentJson(response.body);
-  }
-
-  /**
    * Sets this request's own timeout.
    * @param value The choice: seconds, or the empty string for the setting's.
    */
@@ -1343,21 +1547,35 @@ export class ApiRequestPanel {
   }
 
   /**
-   * Resolves the language the response body is shown as, from the content type the server declared.
-   * @param response The response.
-   * @returns Returns the Monaco language identifier.
+   * Gets the cookie jar of the request's collection, whose cookies its response's Cookies tab lists.
+   * @param request The request.
+   * @returns Returns the jar's name, or null for a request outside a collection.
    */
-  protected responseLanguage(response: HttpResponse): string {
-    return languageForContentType(response.headers['content-type']);
+  protected cookieJar(request: ApiRequest): string | null {
+    return this.workspace.cookieJarOf(request);
   }
 
   /**
-   * Gets the response headers as rows for display.
-   * @param response The response whose headers are shown.
-   * @returns Returns the header rows.
+   * Keeps a response on the request as an example, in its Examples tab.
+   * @param response The response.
    */
-  protected headerEntries(response: HttpResponse): readonly (readonly [string, string])[] {
-    return Object.entries(response.headers);
+  protected keepExample(response: HttpResponse): void {
+    const request: ApiRequest | undefined = this.request();
+    if (request === undefined) {
+      return;
+    }
+    // The history's copy of this send has any secret a server echoed back masked: an example goes
+    // into the file, where a secret never does (#1665).
+    const kept: HttpOutcome | undefined = this.workspace
+      .history()
+      .find((entry: ApiHistoryEntry): boolean => entry.requestId === request.id)?.outcome;
+    const source: HttpResponse =
+      kept?.kind === 'response' && kept.id === response.id && kept.status === response.status
+        ? kept
+        : response;
+    this.update({
+      examples: [...(request.examples ?? []), exampleOf(source, crypto.randomUUID(), Date.now())],
+    });
   }
 
   /**

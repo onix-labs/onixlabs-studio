@@ -423,6 +423,12 @@ export class Documents implements UnsavedWorkSource {
   private readonly autoSaving: Set<string> = new Set<string>();
 
   /**
+   * Holds the documents Auto Save must leave alone whatever the setting says: one holding an agent's
+   * proposed merge resolution (#1531), which reaches disk only when the user accepts it.
+   */
+  private readonly autoSaveHeld: Set<string> = new Set<string>();
+
+  /**
    * Holds what readies each document open in an editor for saving.
    */
   private readonly savePreparers: Map<string, DocumentSavePreparer> = new Map<
@@ -522,7 +528,7 @@ export class Documents implements UnsavedWorkSource {
       clearTimeout(pending);
       this.autoSaveTimers.delete(id);
     }
-    if (this.settings.get('textEditor.autoSave') !== 'delay') {
+    if (this.autoSaveHeld.has(id) || this.settings.get('textEditor.autoSave') !== 'delay') {
       return;
     }
     this.autoSaveTimers.set(
@@ -532,6 +538,26 @@ export class Documents implements UnsavedWorkSource {
         void this.autoSave(id, true);
       }, AUTO_SAVE_DELAY_MS),
     );
+  }
+
+  /**
+   * Holds or releases a document's Auto Save (#1531). While held, neither Auto Save After a Delay nor
+   * When Focus Changes writes it, and a pending delayed save is cancelled; a save the user asks for
+   * still writes. Released when the document is removed.
+   * @param id The document identifier.
+   * @param held Whether Auto Save must leave the document alone.
+   */
+  public holdAutoSave(id: string, held: boolean): void {
+    if (!held) {
+      this.autoSaveHeld.delete(id);
+      return;
+    }
+    this.autoSaveHeld.add(id);
+    const pending: ReturnType<typeof setTimeout> | undefined = this.autoSaveTimers.get(id);
+    if (pending !== undefined) {
+      clearTimeout(pending);
+      this.autoSaveTimers.delete(id);
+    }
   }
 
   /**
@@ -553,7 +579,8 @@ export class Documents implements UnsavedWorkSource {
       entry.deleted() ||
       entry.outgrown() ||
       !entry.document.dirty() ||
-      this.autoSaving.has(id)
+      this.autoSaving.has(id) ||
+      this.autoSaveHeld.has(id)
     ) {
       return;
     }
@@ -585,6 +612,7 @@ export class Documents implements UnsavedWorkSource {
       clearTimeout(pending);
       this.autoSaveTimers.delete(id);
     }
+    this.autoSaveHeld.delete(id);
     this.entries.get(id)?.watchDisposer?.();
     this.entries.get(id)?.editorConfigDisposer?.();
     this.entries.get(id)?.modelSlot.release();
@@ -663,10 +691,13 @@ export class Documents implements UnsavedWorkSource {
   });
 
   /**
-   * Lists the documents with unsaved changes, in insertion order.
+   * Lists the documents with unsaved changes, in insertion order. Edits an editor has not reported yet
+   * (typing inside its debounce, text in a markdown diagram's open source box) are asked for first, so
+   * closing a tab or quitting straight after them still asks before throwing them away (#1726).
    * @returns Returns each dirty document's id and display name.
    */
   public dirtyDocuments(): readonly UnsavedDocument[] {
+    this.flushPendingEdits();
     const dirty: UnsavedDocument[] = [];
     for (const entry of this.entries.values()) {
       if (entry.document.dirty()) {
@@ -674,6 +705,15 @@ export class Documents implements UnsavedWorkSource {
       }
     }
     return dirty;
+  }
+
+  /**
+   * Asks every editor holding edits it has not reported yet to report them now.
+   */
+  private flushPendingEdits(): void {
+    for (const flush of [...this.pendingEdits.values()]) {
+      flush();
+    }
   }
 
   /**
@@ -956,9 +996,7 @@ export class Documents implements UnsavedWorkSource {
    */
   public async saveAll(): Promise<boolean> {
     // First, so a document whose only edit is typing not yet reported counts as edited.
-    for (const flush of [...this.pendingEdits.values()]) {
-      flush();
-    }
+    this.flushPendingEdits();
     let saved: boolean = true;
     for (const document of this.dirtyDocuments()) {
       if (!(await this.save(document.id))) {

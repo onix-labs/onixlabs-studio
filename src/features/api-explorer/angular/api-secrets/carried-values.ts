@@ -25,6 +25,36 @@ export interface ApiCarriedValues {
    * none for most sends.
    */
   readonly tokens?: readonly string[];
+
+  /**
+   * Gets the files on this computer it uploads (#1672), by path; none for most sends.
+   */
+  readonly files?: readonly string[];
+
+  /**
+   * Gets the cookies the collection's jar adds to it (#1672), by name; none for most sends.
+   */
+  readonly cookies?: readonly string[];
+}
+
+/**
+ * Defines what a send carries besides its texts' values: OAuth 2.0 tokens, files and cookies.
+ */
+export interface ApiCarriedExtras {
+  /**
+   * Gets the OAuth 2.0 tokens, by name.
+   */
+  readonly tokens?: readonly string[];
+
+  /**
+   * Gets the files it uploads, by path.
+   */
+  readonly files?: readonly string[];
+
+  /**
+   * Gets the cookies the jar adds, by name.
+   */
+  readonly cookies?: readonly string[];
 }
 
 /**
@@ -46,14 +76,17 @@ export interface ApiSendScope {
  * Sorts the values a send takes from outside the document by where they come from.
  * @param reached Every value the send's texts take.
  * @param authSecrets The secret fields of the auth it is sent with.
- * @param tokens The OAuth 2.0 tokens it is sent with, by name; none by default.
+ * @param extras The OAuth 2.0 tokens, files and cookies it is sent with; none by default.
  * @returns Returns the names, each group sorted, each name once.
  */
 export function carriedValues(
   reached: readonly ApiResolvedVariable[],
   authSecrets: readonly string[],
-  tokens: readonly string[] = [],
+  extras: ApiCarriedExtras = {},
 ): ApiCarriedValues {
+  const tokens: readonly string[] = extras.tokens ?? [];
+  const files: readonly string[] = [...new Set<string>(extras.files ?? [])].sort();
+  const cookies: readonly string[] = [...new Set<string>(extras.cookies ?? [])].sort();
   const names: (keep: (variable: ApiResolvedVariable) => boolean) => readonly string[] = (
     keep: (variable: ApiResolvedVariable) => boolean,
   ): readonly string[] =>
@@ -74,7 +107,29 @@ export function carriedValues(
       ...authSecrets.map((field: string): string => `auth.${field}`),
     ],
     ...(tokens.length === 0 ? {} : { tokens }),
+    ...(files.length === 0 ? {} : { files }),
+    ...(cookies.length === 0 ? {} : { cookies }),
   };
+}
+
+/**
+ * Lists every name a send carries, each prefixed by where it comes from where that could clash: a
+ * file's path and a cookie's name aren't variables, and an answer remembered for a variable mustn't
+ * cover a file of the same name.
+ * @param groups The names, by where they come from.
+ * @returns Returns the names, sorted, each once.
+ */
+export function carriedNames(groups: ApiCarriedValues): readonly string[] {
+  return [
+    ...new Set<string>([
+      ...groups.dotenv,
+      ...groups.globals,
+      ...groups.keychain,
+      ...(groups.tokens ?? []),
+      ...(groups.files ?? []).map((path: string): string => `file:${path}`),
+      ...(groups.cookies ?? []).map((name: string): string => `cookie:${name}`),
+    ]),
+  ].sort();
 }
 
 /**
@@ -100,6 +155,14 @@ export function carriedDetail(groups: ApiCarriedValues): string {
     [
       $localize`:Heading over the .env values a request would send, in the question asked before it does:Values from the .env file beside the document:`,
       groups.dotenv,
+    ],
+    [
+      $localize`:Heading over the files a request would upload, in the question asked before it does:Files from this computer:`,
+      groups.files ?? [],
+    ],
+    [
+      $localize`:Heading over the cookies a request would send, in the question asked before it does:Cookies this collection keeps:`,
+      groups.cookies ?? [],
     ],
   ];
   return [

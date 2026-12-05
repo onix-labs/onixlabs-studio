@@ -377,6 +377,20 @@ describe('Documents', () => {
     expect(documents.dirtyDocumentsFor('another-tab')).toEqual([]);
   });
 
+  it('dirtyDocumentsFor_asksForEditsNotYetReported_soClosingStillAsks (#1726)', () => {
+    // Text in a markdown diagram's open source box, or typing inside the editor's debounce: a tab
+    // closed straight after it must still count as edited, or the close drops it without asking.
+    const tab: Tab = documents.openFileInfo(SAMPLE_FILE, 'markdown');
+    const unregister: () => void = documents.registerPendingEdits(tab.id, (): void =>
+      documents.setContent(tab.id, 'typed in the box'),
+    );
+
+    expect(documents.dirtyDocumentsFor(tab.id).map((d: { id: string }): string => d.id)).toEqual([
+      tab.id,
+    ]);
+    unregister();
+  });
+
   it('get_whenDocumentCreatedAfterFirstRead_reflectsTheNewDocument', () => {
     const tab: Tab = tabs.open('code');
     const resolved: Signal<CodeDocument | undefined> = computed((): CodeDocument | undefined =>
@@ -680,6 +694,23 @@ describe('Documents, with files on disk (#1236)', () => {
     expect(written).toEqual(['ab']);
     expect(documents.get(tab.id)?.dirty()).toBe(false);
     expect(documents.get(untitled.id)?.dirty()).toBe(true);
+  });
+
+  it('autoSaveHeld_writesNothingAfterADelay_untilReleased (#1531)', async () => {
+    vi.useFakeTimers();
+    settings.set('textEditor.autoSave', 'delay');
+    const tab: Tab = documents.openFileInfo(SAMPLE_FILE, 'code');
+    documents.setContent(tab.id, 'typed');
+
+    documents.holdAutoSave(tab.id, true);
+    documents.setContent(tab.id, 'proposed');
+    await vi.advanceTimersByTimeAsync(AUTO_SAVE_DELAY_MS * 2);
+    expect(written).toEqual([]);
+
+    documents.holdAutoSave(tab.id, false);
+    documents.setContent(tab.id, 'accepted');
+    await vi.advanceTimersByTimeAsync(AUTO_SAVE_DELAY_MS);
+    expect(written).toEqual(['accepted']);
   });
 
   it('autoSaveWhenFocusChanges_savesTheDocumentLeft_andOnWindowBlur', async () => {

@@ -13,6 +13,14 @@ import type {
   ResolvedSigning,
 } from './api-auth-types';
 import type { ApiAssertion, ApiTestReport } from './api-scripts';
+import type {
+  ApiExample,
+  ApiHeaderLine,
+  ApiTimelineHop,
+  HttpFilePart,
+  ResolvedUpload,
+} from './api-client-bytes';
+import type { ApiCookie } from './api-cookies';
 
 /**
  * The HTTP methods the API Explorer can send. Deliberately the common set rather than every method
@@ -239,9 +247,10 @@ export interface HttpField {
 /**
  * How a request carries its body. `none` is the absence of a body (the default for a GET); `json`,
  * `text` and `xml` are raw text with a matching content type; `form` is `multipart/form-data` and
- * `urlencoded` is `application/x-www-form-urlencoded`, both built from {@link HttpBody.fields}.
+ * `urlencoded` is `application/x-www-form-urlencoded`, both built from {@link HttpBody.fields} (and a
+ * form's {@link HttpBody.files}); `binary` is one file's bytes, {@link HttpBody.file} (#1672).
  */
-export type HttpBodyKind = 'none' | 'json' | 'text' | 'xml' | 'form' | 'urlencoded';
+export type HttpBodyKind = 'none' | 'json' | 'text' | 'xml' | 'form' | 'urlencoded' | 'binary';
 
 /**
  * A request's body: its kind, the raw text for the text kinds, and the fields for the form kinds.
@@ -263,6 +272,16 @@ export interface HttpBody {
    * Gets the form fields, used by the `form` and `urlencoded` kinds.
    */
   readonly fields: readonly HttpField[];
+
+  /**
+   * Gets a `form` body's file parts, sent after its fields, or undefined for none (#1672).
+   */
+  readonly files?: readonly HttpFilePart[];
+
+  /**
+   * Gets the absolute path of the file a `binary` body sends, or undefined until one is chosen.
+   */
+  readonly file?: string;
 }
 
 /**
@@ -310,16 +329,24 @@ export interface HttpAuthSecrets {
 
 /**
  * What a saved request is: an ordinary HTTP call, a GraphQL operation (sent as an HTTP POST), a
- * server-sent event stream, or a WebSocket. Absent in a file means `http`, which is all a request was
- * before #1673; a build that predates a kind reads such a request as plain HTTP and keeps the fields it
- * doesn't know, so nothing is lost by opening a newer collection in an older Studio.
+ * server-sent event stream, a WebSocket, a gRPC call, or a SOAP operation (sent as an HTTP POST of its
+ * envelope). Absent in a file means `http`, which is all a request was before #1673; a build that
+ * predates a kind reads such a request as plain HTTP and keeps the fields it doesn't know, so nothing
+ * is lost by opening a newer collection in an older Studio.
  */
-export type ApiRequestKind = 'http' | 'graphql' | 'sse' | 'websocket';
+export type ApiRequestKind = 'http' | 'graphql' | 'sse' | 'websocket' | 'grpc' | 'soap';
 
 /**
  * Every {@link ApiRequestKind}, in the order the kind picker offers them.
  */
-export const API_REQUEST_KINDS: readonly ApiRequestKind[] = ['http', 'graphql', 'sse', 'websocket'];
+export const API_REQUEST_KINDS: readonly ApiRequestKind[] = [
+  'http',
+  'graphql',
+  'sse',
+  'websocket',
+  'grpc',
+  'soap',
+];
 
 /**
  * Determines whether a value is a request kind this build knows.
@@ -395,6 +422,73 @@ export interface ApiSavedMessage {
 }
 
 /**
+ * Where a gRPC request learns its services from: `.proto` files on this computer, or the server's
+ * reflection service.
+ */
+export type ApiGrpcSource = 'proto' | 'reflection';
+
+/**
+ * A gRPC call: where its services are described, which method it calls, and the message it sends, as
+ * JSON. The message may hold `{{variables}}`, substituted when the call starts.
+ */
+export interface ApiGrpc {
+  /**
+   * Gets where the services are described.
+   */
+  readonly source: ApiGrpcSource;
+
+  /**
+   * Gets the absolute paths of the `.proto` files, used when {@link source} is `proto`. Their imports
+   * are found beside them.
+   */
+  readonly protoFiles: readonly string[];
+
+  /**
+   * Gets the full name of the service, such as `helloworld.Greeter`, or an empty string for none yet.
+   */
+  readonly service: string;
+
+  /**
+   * Gets the name of the method, such as `SayHello`, or an empty string for none yet.
+   */
+  readonly method: string;
+
+  /**
+   * Gets the message sent, as JSON: the only one of a unary or server-streaming call, the first of a
+   * client-streaming or bidirectional one.
+   */
+  readonly message: string;
+}
+
+/**
+ * The versions of SOAP a request can be sent as. They differ in the envelope's namespace, the content
+ * type, and where the action goes: a `SOAPAction` header for 1.1, the content type's `action`
+ * parameter for 1.2.
+ */
+export type ApiSoapVersion = '1.1' | '1.2';
+
+/**
+ * A SOAP operation's version and action. The envelope is the request's body; the request is sent as
+ * an HTTP POST of it.
+ */
+export interface ApiSoap {
+  /**
+   * Gets the SOAP version.
+   */
+  readonly version: ApiSoapVersion;
+
+  /**
+   * Gets the operation's action, or an empty string for none. May hold `{{variables}}`.
+   */
+  readonly action: string;
+
+  /**
+   * Gets where the WSDL was last read from, an address or a file's name, or undefined for none.
+   */
+  readonly wsdl?: string;
+}
+
+/**
  * A saved request as the user edits it — the unit the API Explorer stores, the well opens as a tab,
  * and the agent creates. Values may contain `{{variable}}` references; they are substituted from the
  * active environment when the request is resolved for sending, never in place.
@@ -415,6 +509,17 @@ export interface ApiRequest {
    * Gets a WebSocket request's saved messages, or undefined for none.
    */
   readonly messages?: readonly ApiSavedMessage[];
+
+  /**
+   * Gets a gRPC request's service, method and message, or undefined for any other kind.
+   */
+  readonly grpc?: ApiGrpc;
+
+  /**
+   * Gets a SOAP request's version and action, or undefined for any other kind. Its envelope is the
+   * request's {@link body}, as XML.
+   */
+  readonly soap?: ApiSoap;
 
   /**
    * Gets the stable identifier of the request. Also the dock panel id when it is open in the well.
@@ -474,6 +579,11 @@ export interface ApiRequest {
   readonly description: string;
 
   /**
+   * Gets the tags a collection run can pick requests by (#1670), or undefined for none.
+   */
+  readonly tags?: readonly string[];
+
+  /**
    * Gets this request's own timeout, in seconds (zero for none), or undefined for the setting's.
    */
   readonly timeoutSeconds?: number;
@@ -515,6 +625,11 @@ export interface ApiRequest {
    * undefined for none.
    */
   readonly postResponseScript?: string;
+
+  /**
+   * Gets the responses kept as examples of what the request returns, or undefined for none (#1672).
+   */
+  readonly examples?: readonly ApiExample[];
 }
 
 /**
@@ -815,6 +930,18 @@ export interface ResolvedHttpRequest {
    * when the headers already carry it.
    */
   readonly signing?: ResolvedSigning;
+
+  /**
+   * Gets the body the main process builds from files the user chose, in place of {@link body}, or
+   * undefined when the body is text (#1672).
+   */
+  readonly upload?: ResolvedUpload;
+
+  /**
+   * Gets the cookie jar the send takes cookies from and keeps them in — its document's and
+   * collection's — or undefined to send no cookies but the request's own (#1672).
+   */
+  readonly cookieJar?: string;
 }
 
 /**
@@ -871,10 +998,33 @@ export interface HttpResponse {
   readonly headers: Readonly<Record<string, string>>;
 
   /**
-   * Gets the response body decoded as text. Binary bodies are returned as their decoded text form;
-   * rendering them sensibly is the viewer's problem, not the engine's.
+   * Gets the response body decoded as text, or an empty string for a body kept as bytes
+   * ({@link bodyBase64}).
    */
   readonly body: string;
+
+  /**
+   * Gets a body that isn't text — an image, a PDF, an archive — as base64, or undefined for a text
+   * body (#1672).
+   */
+  readonly bodyBase64?: string;
+
+  /**
+   * Gets the response's headers a line each, as the server sent them, or undefined in history kept
+   * by builds that didn't record them.
+   */
+  readonly headerLines?: readonly ApiHeaderLine[];
+
+  /**
+   * Gets the cookies the response set, or undefined for none.
+   */
+  readonly cookies?: readonly ApiCookie[];
+
+  /**
+   * Gets each hop of the send as it went and was answered, redirects included, or undefined where it
+   * isn't kept: it is shown, never kept across launches.
+   */
+  readonly timeline?: readonly ApiTimelineHop[];
 
   /**
    * Gets the body's size in bytes once decoded — what the body pane shows. History kept by builds

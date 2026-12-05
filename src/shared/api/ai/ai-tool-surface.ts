@@ -195,6 +195,19 @@ export const IMPORT_API_CURL: string = 'import_api_curl';
 export const SCRIPT_API_REQUEST: string = 'script_api_request';
 
 /**
+ * The in-app capability that runs a collection or folder of the API Explorer — its requests in order,
+ * with their assertions and tests — and returns how it went (#1670). A run is many real calls to a
+ * real service, so it is gated by the permission posture as a send is.
+ */
+export const RUN_API_COLLECTION: string = 'run_api_collection';
+
+/**
+ * The in-app capability that reads the results of the last collection run in the API Explorer tab,
+ * whoever started it.
+ */
+export const READ_API_RUN_RESULTS: string = 'read_api_run_results';
+
+/**
  * The in-app capability that lists the Database Explorer's connections — their engines, whether each
  * is connected, and the server it reaches — so the agent knows what it can inspect.
  */
@@ -304,6 +317,20 @@ export const OPEN_DIFF: string = 'open_diff';
  * aware, and available to a harness that has no shell to run `git status` with.
  */
 export const READ_SOURCE_CONTROL_STATUS: string = 'read_source_control_status';
+
+/**
+ * The workspace-surface capability that puts an agent's resolution of a conflicted file into that
+ * file's merge tool for the user to review (#1531). The proposal lands in the merge tool's result pane
+ * — the file's open document — and nothing more: nothing is saved, staged or marked resolved, which
+ * stays the user's Mark Resolved to do.
+ */
+export const PROPOSE_MERGE_RESOLUTION: string = 'propose_merge_resolution';
+
+/**
+ * The longest resolution {@link PROPOSE_MERGE_RESOLUTION} takes, in characters: the same bound an
+ * attached selection has, so a proposal can be no larger than what the agent could be shown.
+ */
+export const MAX_MERGE_PROPOSAL_LENGTH: number = 200_000;
 
 /**
  * The workspace-surface capability that lists the terminals in the workspace's dock, so an agent that
