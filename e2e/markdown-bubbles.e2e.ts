@@ -238,10 +238,10 @@ const REPLY_ALERTS: Pinned = (_: Look, side: keyof Measured, kind: string): bool
   side === 'reply' && kind.endsWith(' alert');
 
 /**
- * Code in the light theme, whose green tokens sit on a pale panel.
+ * Code in the light theme: its green tokens on a pale panel, and its faded footer.
  */
 const LIGHT_CODE: Pinned = (look: Look, _: keyof Measured, kind: string): boolean =>
-  look.mode === 'light' && kind === 'code';
+  look.mode === 'light' && kind.startsWith('code');
 
 /**
  * Holds every kind of text pinned below AA, which the passing test leaves to the pins.
@@ -338,9 +338,10 @@ test.describe('the conversation bubbles', () => {
   );
 
   // #1745: in the light theme a fence's green tokens (#098658) read below AA on the code
-  // panel: 4.37:1 in a request and 3.63:1 in a reply.
+  // panel: 4.37:1 in a request and 3.63:1 in a reply. So does its footer, faded by its opacity:
+  // 3.83:1 in a request and 3.89:1 in a reply.
   test.fail(
-    'codeInTheLightTheme_readsAtAA (#1745: light-theme code tokens read below AA)',
+    'codeInTheLightTheme_readsAtAA (#1745: light-theme code tokens and footer read below AA)',
     async ({ app, page }) => {
       test.setTimeout(180_000);
       expectPinnedAtAA(await measured(app, page, LOOKS, 1280), LIGHT_CODE);
