@@ -22,8 +22,11 @@ describe('resolveLanguage', () => {
     expect(resolveLanguage('system', ['zh-CN', 'en-GB'])).toBe('zh-Hans');
   });
 
-  it('passes over Traditional Chinese, which Studio does not speak yet', () => {
-    expect(resolveLanguage('system', ['zh-TW', 'zh-HK', 'fr-FR'])).toBe('fr');
+  it('takes Traditional Chinese from a region that writes it', () => {
+    expect(resolveLanguage('system', ['zh-TW', 'fr-FR'])).toBe('zh-Hant');
+    expect(resolveLanguage('system', ['zh-HK'])).toBe('zh-Hant');
+    expect(resolveLanguage('system', ['zh-MO'])).toBe('zh-Hant');
+    expect(resolveLanguage('system', ['zh-Hant-TW'])).toBe('zh-Hant');
   });
 
   it('takes Arabic whatever its region', () => {
@@ -31,7 +34,7 @@ describe('resolveLanguage', () => {
   });
 
   it('falls back to English when the system prefers none Studio speaks', () => {
-    expect(resolveLanguage('system', ['ja-JP', 'zh-Hant-TW'])).toBe('en');
+    expect(resolveLanguage('system', ['ja-JP', 'tr-TR'])).toBe('en');
   });
 
   it('falls back to English when the system states no preference', () => {

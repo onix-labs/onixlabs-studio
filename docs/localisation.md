@@ -87,7 +87,7 @@ The script reads every marked message out of the code into `src/shared/app/local
 test language, and reports how much of each language is translated. It runs a build, so on a Mac it
 has to run outside the agent sandbox.
 
-Translators edit `messages.<language>.json` (`fr`, `es`, `de`, `zh-Hans`, `ar`), adding an entry for
+Translators edit `messages.<language>.json` (`fr`, `es`, `de`, `zh-Hans`, `ar`, `zh-Hant`), adding an entry for
 each message id in `messages.json`. `translations.spec.ts` fails if a translation loses a
 placeholder, misses or refers to a message that no longer exists, leaves a brace open, or uses a
 plural category its language doesn't have. Plurals follow each language's own categories: Chinese
