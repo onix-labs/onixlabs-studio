@@ -1,6 +1,7 @@
 # Localisation
 
-Studio's interface can be shown in English, French, Spanish, German, Simplified Chinese and Arabic.
+Studio's interface can be shown in English, French, Spanish, German, Simplified Chinese, Arabic and
+Traditional Chinese.
 This page says how the translation machinery works, how to mark text for translation, and what is
 still to do. It started as a spike, so most of the interface is not marked yet and reads in English in
 every language.
@@ -28,8 +29,8 @@ when Studio starts rather than baked into a separate build per language.
   The setting is mirrored to the main process with the other startup settings, so the next window
   knows it before any of Studio's code has loaded. Chinese is matched by script, not region
   (`spokenLanguageOf`): `zh-CN`, `zh-SG` and a bare `zh` are Simplified Chinese, while `zh-TW`,
-  `zh-HK` and `zh-MO` are Traditional, which Studio doesn't have yet, so the next preference is
-  tried.
+  `zh-HK`, `zh-MO` and any `zh-Hant-*` are Traditional Chinese (`zh-Hant`), with Taiwan's terms
+  for all three regions.
 - **Loading.** `src/shared/app/main.ts` loads the language (`locale/load-language.ts`) and only then
   imports the rest of Studio (`start-studio.ts`). The order matters: text in plain TypeScript, such as
   the settings registry and the menus, is translated as its module is first read.
@@ -87,7 +88,8 @@ The script reads every marked message out of the code into `src/shared/app/local
 test language, and reports how much of each language is translated. It runs a build, so on a Mac it
 has to run outside the agent sandbox.
 
-Translators edit `messages.<language>.json` (`fr`, `es`, `de`, `zh-Hans`, `ar`, `zh-Hant`), adding an entry for
+Translators edit `messages.<language>.json` (`fr`, `es`, `de`, `zh-Hans`, `ar`, `zh-Hant`), adding an
+entry for
 each message id in `messages.json`. `translations.spec.ts` fails if a translation loses a
 placeholder, misses or refers to a message that no longer exists, leaves a brace open, or uses a
 plural category its language doesn't have. Plurals follow each language's own categories: Chinese
@@ -142,7 +144,7 @@ Marked and translated: the application menu (and so the macOS menu bar), the Wel
 and its Get Started and Tools tabs, the first five settings in Settings › Application, Interface Zoom
 and Focus Ring in Settings › Application › Accessibility, and the time helpers (commit ages,
 durations, task timings). The French, Spanish, German,
-Chinese and Arabic were drafted by an AI and need review by native speakers.
+Simplified and Traditional Chinese and Arabic were drafted by an AI and need review by native speakers.
 
 ## What is still to do
 

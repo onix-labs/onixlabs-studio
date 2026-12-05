@@ -31,7 +31,8 @@
 // strokes, and Linux for whichever CJK font fontconfig ranks first. `lang` also picks Simplified or
 // Traditional rather than Japanese forms of the characters they share. Traditional Chinese's `lang` may
 // be its script (`zh-Hant`, `zh-Hant-TW`) or only a region that implies it (`zh-TW`, `zh-HK`, `zh-MO`),
-// so its stack names all of them, after Simplified's so it wins over the shared `zh`.
+// so its stack names all of them, after Simplified's so it wins over the shared `zh`, and never
+// applies to Simplified Chinese with one of those regions (`zh-Hans-HK`).
 :root:lang(zh) {
   --font-sans:
     system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB',
@@ -41,10 +42,7 @@
     'Noto Color Emoji';
 }
 
-:root:lang(zh-Hant),
-:root:lang(zh-TW),
-:root:lang(zh-HK),
-:root:lang(zh-MO) {
+:root:is(:lang(zh-Hant), :lang(zh-TW), :lang(zh-HK), :lang(zh-MO)):not(:lang(zh-Hans)) {
   --font-sans:
     system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang TC', 'Heiti TC',
     'Microsoft JhengHei UI', 'Microsoft JhengHei', 'Noto Sans CJK TC', 'Noto Sans TC',
