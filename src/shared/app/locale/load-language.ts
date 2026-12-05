@@ -36,6 +36,8 @@ async function translationsFor(language: Exclude<SpokenLanguage, 'en'>): Promise
       return import('./messages.ar.json');
     case 'zh-Hant':
       return import('./messages.zh-Hant.json');
+    case 'ja':
+      return import('./messages.ja.json');
     case 'pseudo':
       return import('./messages.pseudo.json');
   }
@@ -65,6 +67,8 @@ async function localeDataFor(language: SpokenLanguage): Promise<unknown> {
       // Registered as `zh` (see `loadLanguage`), as Angular looks a regional locale up by its language
       // alone: `zh-TW` and `zh-HK` would otherwise find no data.
       return (await import('@angular/common/locales/zh-Hant')).default;
+    case 'ja':
+      return (await import('@angular/common/locales/ja')).default;
     case 'en':
     case 'pseudo':
       return (await import('@angular/common/locales/en-GB')).default;
@@ -85,7 +89,7 @@ async function localeDataFor(language: SpokenLanguage): Promise<unknown> {
  * is shown.
  *
  * The document's `lang` is set here too, before the first paint: it picks the fonts for the script
- * (Simplified rather than Japanese forms of shared Han characters), and child windows copy it from
+ * (Simplified or Japanese forms of shared Han characters), and child windows copy it from
  * their opener (see `ChildWindowStyling`). The layout stays left to right in every language, as most
  * IDEs' do; right-to-left text takes its direction paragraph by paragraph instead (see
  * `styles/_direction.scss`).

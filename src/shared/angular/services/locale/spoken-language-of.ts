@@ -4,7 +4,16 @@ import type { SpokenLanguage } from './spoken-language';
  * Holds the languages a system preference can resolve to. Pseudo is never one: it is only ever chosen
  * by name.
  */
-const TRANSLATED: readonly SpokenLanguage[] = ['en', 'fr', 'es', 'de', 'zh-Hans', 'ar', 'zh-Hant'];
+const TRANSLATED: readonly SpokenLanguage[] = [
+  'en',
+  'fr',
+  'es',
+  'de',
+  'zh-Hans',
+  'ar',
+  'zh-Hant',
+  'ja',
+];
 
 /**
  * Finds the language Studio speaks that a system's preferred language asks for, whatever its region

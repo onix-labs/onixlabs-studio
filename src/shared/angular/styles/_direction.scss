@@ -58,3 +58,16 @@
     'Noto Sans', 'Helvetica Neue', Arial, sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji',
     'Segoe UI Symbol', 'Noto Color Emoji';
 }
+
+// Japanese: Hiragino Sans on macOS, Yu Gothic UI (then Meiryo on older Windows) on Windows, and Noto
+// Sans CJK JP, which most Linux distributions ship, with IPAex and Takao for those that do not. Naming
+// them keeps Windows off MS UI Gothic's bitmap strokes, and `lang` picks Japanese rather than Chinese
+// forms of the characters the two share.
+:root:lang(ja) {
+  --font-sans:
+    system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Hiragino Sans',
+    'Hiragino Kaku Gothic ProN', 'Yu Gothic UI', 'Meiryo UI', Meiryo, 'Noto Sans CJK JP',
+    'Noto Sans JP', 'Source Han Sans JP', 'IPAexGothic', 'TakaoPGothic', Roboto, Ubuntu, Cantarell,
+    'Noto Sans', 'Helvetica Neue', Arial, sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji',
+    'Segoe UI Symbol', 'Noto Color Emoji';
+}

@@ -1051,6 +1051,7 @@ const LANGUAGE_OPTIONS: readonly ChoiceOption[] = [
   { value: 'zh-Hans', label: '简体中文' },
   { value: 'zh-Hant', label: '繁體中文' },
   { value: 'ar', label: 'العربية' },
+  { value: 'ja', label: '日本語' },
   ...(typeof window !== 'undefined' && window.host?.packaged === true
     ? []
     : [{ value: 'pseudo', label: 'Pseudo (testing)' }]),

@@ -33,6 +33,10 @@ describe('resolveLanguage', () => {
     expect(resolveLanguage('system', ['ar-EG'])).toBe('ar');
   });
 
+  it('takes Japanese', () => {
+    expect(resolveLanguage('system', ['ja-JP', 'en-GB'])).toBe('ja');
+  });
+
   it('falls back to English when the system prefers none Studio speaks', () => {
     expect(resolveLanguage('system', ['sv-SE', 'tr-TR'])).toBe('en');
   });
