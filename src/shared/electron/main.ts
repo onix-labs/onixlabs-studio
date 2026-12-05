@@ -1590,9 +1590,11 @@ class Program {
     contents.on(
       'will-frame-navigate',
       (details: ElectronEvent<WebContentsWillFrameNavigateEventParams>): void => {
+        // Only a navigation that would fetch a page is stopped: the frame's own page, written in
+        // as `srcdoc`, still loads.
         if (
           !details.isMainFrame &&
-          !details.url.startsWith('about:') &&
+          /^(?:https?|ftp|file):/i.test(details.url) &&
           !this.isInternalNavigation(details.url)
         ) {
           details.preventDefault();
