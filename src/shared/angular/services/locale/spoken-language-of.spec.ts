@@ -25,6 +25,13 @@ describe('spokenLanguageOf', () => {
     expect(spokenLanguageOf('ar-MA')).toBe('ar');
   });
 
+  it('matches Brazilian Portuguese for Portuguese from any region', () => {
+    expect(spokenLanguageOf('pt-BR')).toBe('pt-BR');
+    expect(spokenLanguageOf('pt')).toBe('pt-BR');
+    expect(spokenLanguageOf('pt-PT')).toBe('pt-BR');
+    expect(spokenLanguageOf('pt-AO')).toBe('pt-BR');
+  });
+
   it('never matches the test language', () => {
     expect(spokenLanguageOf('pseudo')).toBeUndefined();
   });

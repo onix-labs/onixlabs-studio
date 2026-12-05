@@ -1048,6 +1048,7 @@ const LANGUAGE_OPTIONS: readonly ChoiceOption[] = [
   { value: 'de', label: 'Deutsch' },
   { value: 'zh-Hans', label: '简体中文' },
   { value: 'ar', label: 'العربية' },
+  { value: 'pt-BR', label: 'Português do Brasil' },
   ...(typeof window !== 'undefined' && window.host?.packaged === true
     ? []
     : [{ value: 'pseudo', label: 'Pseudo (testing)' }]),

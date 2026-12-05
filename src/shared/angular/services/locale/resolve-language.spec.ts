@@ -30,6 +30,17 @@ describe('resolveLanguage', () => {
     expect(resolveLanguage('system', ['ar-EG'])).toBe('ar');
   });
 
+  it('takes Brazilian Portuguese for Portuguese from any region', () => {
+    expect(resolveLanguage('system', ['pt-BR'])).toBe('pt-BR');
+    expect(resolveLanguage('system', ['pt', 'en-GB'])).toBe('pt-BR');
+    expect(resolveLanguage('system', ['pt-PT', 'en-GB'])).toBe('pt-BR');
+    expect(resolveLanguage('system', ['pt-MZ', 'fr-FR'])).toBe('pt-BR');
+  });
+
+  it('returns Brazilian Portuguese when it is named', () => {
+    expect(resolveLanguage('pt-BR', ['en-GB'])).toBe('pt-BR');
+  });
+
   it('falls back to English when the system prefers none Studio speaks', () => {
     expect(resolveLanguage('system', ['ja-JP', 'zh-Hant-TW'])).toBe('en');
   });

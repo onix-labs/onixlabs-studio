@@ -35,7 +35,8 @@ export type CornerStyle = 'automatic' | 'squircle' | 'rounded' | 'square';
  * Chinese is Simplified Chinese (`zh-Hans`), named by its script rather than a region, since it is
  * read in mainland China, Singapore and Malaysia alike; Traditional Chinese would be `zh-Hant`.
  */
-export type InterfaceLanguage = 'system' | 'en' | 'fr' | 'es' | 'de' | 'zh-Hans' | 'ar' | 'pseudo';
+export type InterfaceLanguage =
+  'system' | 'en' | 'fr' | 'es' | 'de' | 'zh-Hans' | 'ar' | 'pt-BR' | 'pseudo';
 
 /**
  * When opening a link in the browser asks first: never, only for links from content Studio did not
@@ -295,7 +296,7 @@ export function parseStartupSettings(raw: unknown): StartupSettings {
     ),
     language: oneOf<InterfaceLanguage>(
       record['language'],
-      ['system', 'en', 'fr', 'es', 'de', 'zh-Hans', 'ar', 'pseudo'],
+      ['system', 'en', 'fr', 'es', 'de', 'zh-Hans', 'ar', 'pt-BR', 'pseudo'],
       defaults.language,
     ),
     interfaceZoom: parseInterfaceZoom(record['interfaceZoom']),

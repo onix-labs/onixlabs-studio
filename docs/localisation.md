@@ -29,7 +29,9 @@ when Studio starts rather than baked into a separate build per language.
   knows it before any of Studio's code has loaded. Chinese is matched by script, not region
   (`spokenLanguageOf`): `zh-CN`, `zh-SG` and a bare `zh` are Simplified Chinese, while `zh-TW`,
   `zh-HK` and `zh-MO` are Traditional, which Studio doesn't have yet, so the next preference is
-  tried.
+  tried. Portuguese from any region (`pt`, `pt-PT`, `pt-AO`) is Brazilian Portuguese, the only
+  Portuguese Studio has: European and African Portuguese differ from it in words and spelling, not
+  script, so it reads more easily than the next preference would.
 - **Loading.** `src/shared/app/main.ts` loads the language (`locale/load-language.ts`) and only then
   imports the rest of Studio (`start-studio.ts`). The order matters: text in plain TypeScript, such as
   the settings registry and the menus, is translated as its module is first read.
@@ -87,7 +89,7 @@ The script reads every marked message out of the code into `src/shared/app/local
 test language, and reports how much of each language is translated. It runs a build, so on a Mac it
 has to run outside the agent sandbox.
 
-Translators edit `messages.<language>.json` (`fr`, `es`, `de`, `zh-Hans`, `ar`), adding an entry for
+Translators edit `messages.<language>.json` (`fr`, `es`, `de`, `zh-Hans`, `ar`, `pt-BR`), adding an entry for
 each message id in `messages.json`. `translations.spec.ts` fails if a translation loses a
 placeholder, misses or refers to a message that no longer exists, leaves a brace open, or uses a
 plural category its language doesn't have. Plurals follow each language's own categories: Chinese
