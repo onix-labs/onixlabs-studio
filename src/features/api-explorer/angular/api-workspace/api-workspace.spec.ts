@@ -167,6 +167,14 @@ class FakeHttp {
   }
 
   /**
+   * Lists the cookies a jar keeps: none (#1672).
+   * @returns Returns none.
+   */
+  public cookies(): Promise<readonly unknown[]> {
+    return Promise.resolve([]);
+  }
+
+  /**
    * Reads the configured `.env` file, its values only when asked for, as the main process does.
    * @param _path The document's path.
    * @param withValues Whether the values are wanted.

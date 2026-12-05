@@ -10,6 +10,7 @@ import {
   ApiSavedMessage,
   ApiSoap,
   HttpAuth,
+  HttpBody,
   HttpField,
   HTTP_METHODS,
   HttpMethod,
@@ -28,6 +29,7 @@ import { AUTH_SECRET_FIELDS, fillAuthSecrets, isDocumentId } from './api-secrets
 import { ApiAssertion, sanitizeAssertions, sanitizeScript } from './api-scripts';
 import { sanitizeTags } from './api-runs';
 import { sanitizeCollectionTls } from './api-tls';
+import { ApiExample, HttpFilePart, sanitizeExamples, sanitizeFileParts } from './api-client-bytes';
 
 /**
  * Reads a collection or folder, keeping a collection's TLS and proxy only in the shape this build
@@ -387,6 +389,8 @@ function migrateRequest(request: ApiRequest): ApiRequest {
     preRequestScript,
     postResponseScript,
     auth,
+    examples,
+    body,
     tags,
     ...rest
   } = request;
@@ -397,11 +401,14 @@ function migrateRequest(request: ApiRequest): ApiRequest {
     maxRedirects <= MAX_REDIRECT_LIMIT;
   const operation: ApiGraphql | undefined = migrateGraphql(graphql);
   const saved: readonly ApiSavedMessage[] | undefined = migrateMessages(messages);
+  const keptExamples: readonly ApiExample[] | undefined = sanitizeExamples(examples);
   const call: ApiGrpc | undefined = migrateGrpc(grpc);
   const soapPart: ApiSoap | undefined = migrateSoap(soap);
   const kept: readonly string[] | undefined = sanitizeTags(tags);
   return {
     ...rest,
+    body: migrateBody(body),
+    ...(keptExamples === undefined ? {} : { examples: keptExamples }),
     method: migrateMethod(request),
     // A scheme this build knows is cleaned; one from a newer build is kept as it is, so saving here
     // doesn't lose it.
@@ -422,6 +429,26 @@ function migrateRequest(request: ApiRequest): ApiRequest {
     ...optionalTests({ assertions, preRequestScript, postResponseScript }),
     // A collection run picks requests by these (#1670).
     ...(kept === undefined || kept.length === 0 ? {} : { tags: kept }),
+  };
+}
+
+/**
+ * Reads a request's body, keeping its file parts and its file (#1672) only when they are what they
+ * claim to be. A path is only ever text here: whether the file is sent is the main process's to
+ * decide, and only for a file the user chose.
+ * @param body The body as read.
+ * @returns Returns the body.
+ */
+function migrateBody(body: HttpBody): HttpBody {
+  if (typeof body !== 'object' || body === null) {
+    return body;
+  }
+  const { files, file, ...rest } = body;
+  const parts: readonly HttpFilePart[] | undefined = sanitizeFileParts(files);
+  return {
+    ...rest,
+    ...(parts === undefined ? {} : { files: parts }),
+    ...(typeof file === 'string' && file !== '' ? { file } : {}),
   };
 }
 

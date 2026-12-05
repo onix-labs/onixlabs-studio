@@ -2,7 +2,7 @@ import { signal, WritableSignal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { TabListTab } from '@shared/angular/components/forms/tab-list/tab-list';
-import type { ApiRequest, HttpResponse } from '@shared/api/api-client-types';
+import type { ApiRequest } from '@shared/api/api-client-types';
 import { ApiFind } from '../../api-find/api-find';
 import { ApiGrpcCalls, EMPTY_GRPC, GrpcCallState } from '../../api-grpc/api-grpc-calls';
 import { ApiRequestOpener } from '../../api-request-opener/api-request-opener';
@@ -25,7 +25,6 @@ interface PanelHandlers {
   setSoapVersion(value: string): void;
   setSoapAction(value: string): void;
   setEnvelope(value: string): void;
-  prettyBody(response: HttpResponse): string;
 }
 
 /**
@@ -204,23 +203,5 @@ describe('ApiRequestPanel gRPC and SOAP (#1673)', () => {
     panel.setSoapAction('urn:a');
     panel.setEnvelope('<x/>');
     expect(panel.request()).toMatchObject({ soap: { action: 'urn:a' }, body: { text: '<x/>' } });
-  });
-
-  it('laysOutASoapAnswer_oneElementToALine', () => {
-    panel.setKind('soap');
-    const response: HttpResponse = {
-      kind: 'response',
-      id: 'r',
-      status: 200,
-      statusText: 'OK',
-      headers: { 'content-type': 'text/xml; charset=utf-8' },
-      body: '<a><b>1</b></a>',
-      sizeBytes: 15,
-      finalUrl: '',
-      redirected: false,
-      timings: { firstByteMs: 1, totalMs: 1 },
-    };
-    expect(panel.prettyBody(response)).toBe('<a>\n  <b>1</b>\n</a>');
-    expect(panel.prettyBody({ ...response, body: '<a>' })).toBe('<a>');
   });
 });

@@ -20,6 +20,7 @@ import type { Duplex, Readable } from 'node:stream';
 import type { ConnectionOptions, PeerCertificate, TLSSocket } from 'node:tls';
 import { checkServerIdentity, connect as tlsConnect } from 'node:tls';
 import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib';
+import type { ApiHeaderLine, ApiTimelineHop } from '@shared/api/api-client-bytes';
 import type { ApiProxy, ApiSelfSignedPolicy, ResolvedTls } from '@shared/api/api-client-types';
 import { formatProxyAddress, proxyCredentialKey } from '@shared/api/api-proxy';
 import {
@@ -45,6 +46,15 @@ import {
   TlsConnectionOptions,
   TlsMaterial,
 } from './api-client-tls';
+import {
+  bodyLength,
+  headerLines,
+  rawLines,
+  setCookiesOf,
+  shownRequestHeaders,
+  type TransportCookies,
+  withJarCookies,
+} from './api-client-hops';
 
 /**
  * The most redirects one send follows unless it says otherwise, the limit browsers and fetch use.
@@ -112,9 +122,14 @@ export interface TransportRequest {
   readonly headers: Readonly<Record<string, string>>;
 
   /**
-   * Gets the body, or null for none.
+   * Gets the body: text, bytes read from files the user chose (#1672), or null for none.
    */
-  readonly body: string | null;
+  readonly body: string | Uint8Array | null;
+
+  /**
+   * Gets the cookie jar each hop takes cookies from and keeps them in, or undefined for none.
+   */
+  readonly cookies?: TransportCookies;
 
   /**
    * Gets whether redirects are followed, rather than reported.
@@ -308,6 +323,16 @@ export interface TransportResponse {
    * undefined when the server didn't switch protocols (its answer and body are then the response's).
    */
   readonly upgraded?: UpgradedConnection;
+
+  /**
+   * Gets the response's headers a line each, as the server sent them.
+   */
+  readonly headerLines?: readonly ApiHeaderLine[];
+
+  /**
+   * Gets each hop of the send, redirects included, as it went and was answered.
+   */
+  readonly timeline?: readonly ApiTimelineHop[];
 }
 
 /**
@@ -443,7 +468,7 @@ interface Hop {
   /**
    * Gets the body, or null for none.
    */
-  readonly body: string | null;
+  readonly body: string | Uint8Array | null;
 
   /**
    * Gets whether HTTP/2 is offered, for an HTTPS hop.
@@ -480,6 +505,11 @@ interface HopResponse {
    * Gets the headers, without HTTP/2's pseudo-headers.
    */
   readonly headers: IncomingHttpHeaders;
+
+  /**
+   * Gets the headers a line each, as they came.
+   */
+  readonly lines: readonly ApiHeaderLine[];
 
   /**
    * Gets the body, as it arrives.
@@ -556,7 +586,7 @@ const UPGRADES: WeakMap<IncomingMessage, UpgradedConnection> = new WeakMap<
 function exchange(
   secure: boolean,
   options: RequestOptions & ConnectionOptions,
-  body: string | null,
+  body: string | Uint8Array | null,
   signal: AbortSignal,
   upgrade: boolean,
 ): Promise<IncomingMessage> {
@@ -599,6 +629,7 @@ function fromHttp1(response: IncomingMessage): HopResponse {
     status: response.statusCode ?? 0,
     statusText: response.statusMessage ?? '',
     headers: response.headers,
+    lines: rawLines(response.rawHeaders),
     body: response,
     cutShort: (): null => null,
     discard: (): void => {
@@ -626,7 +657,7 @@ export function http2Headers(
   url: URL,
   method: string,
   headers: OutgoingHttpHeaders,
-  body: string | null,
+  body: string | Uint8Array | null,
 ): OutgoingHttpHeaders {
   refuseRepeatedHost(headers);
   let authority: string = url.host;
@@ -841,6 +872,7 @@ function exchangeHttp2(
           status,
           statusText: STATUS_CODES[status] ?? '',
           headers: fields,
+          lines: headerLines(fields),
           body: stream,
           cutShort: (received: number): Error | null => {
             if (
@@ -1275,6 +1307,7 @@ export function createApiTransport(
     let hop: Pick<TransportRequest, 'method' | 'url' | 'headers' | 'body'> = request;
     let wasRedirected: boolean = false;
     let unverified: boolean = false;
+    const timeline: ApiTimelineHop[] = [];
     for (let hops: number = 0; ; hops += 1) {
       const url: URL = new URL(hop.url);
       if (!WEB_SCHEMES.has(url.protocol)) {
@@ -1284,12 +1317,17 @@ export function createApiTransport(
       const tls: TlsConnectionOptions | null =
         url.protocol === 'https:' ? await material.optionsFor(url, verify) : null;
       unverified ||= tls !== null && !verify;
+      // The jar's cookies are added to each hop as it goes, never to the hop itself: a redirect then
+      // carries only what the request set, and the jar adds what applies where it leads.
+      const outgoing: OutgoingHttpHeaders = withDefaults(
+        withJarCookies(hop.headers, request.cookies?.header(url)),
+      );
       const sent: { readonly response: HopResponse; readonly unverified: boolean } =
         await sendThrough(
           {
             url,
             method: hop.method,
-            headers: withDefaults(hop.headers),
+            headers: outgoing,
             body: hop.body,
             // An upgrade is HTTP/1.1's: HTTP/2 has no Upgrade.
             http2: request.upgrade !== true && (request.allowHttp2 ?? true),
@@ -1303,6 +1341,19 @@ export function createApiTransport(
         );
       const response: HopResponse = sent.response;
       unverified ||= sent.unverified;
+      // Every answer's cookies are kept, a redirect's included, as a browser keeps them.
+      request.cookies?.store(url, setCookiesOf(response.headers));
+      timeline.push({
+        method: hop.method,
+        url: hop.url,
+        requestHeaders: shownRequestHeaders(outgoing),
+        requestBytes: bodyLength(hop.body),
+        status: response.status,
+        statusText: response.statusText,
+        protocol: response.protocol,
+        responseHeaders: response.lines,
+        elapsedMs: performance.now() - started,
+      });
       const status: number = response.status;
       const location: string | undefined = response.headers.location;
       const next: string | undefined =
@@ -1346,6 +1397,8 @@ export function createApiTransport(
           unverified,
           protocol: response.protocol,
           upgraded: response.upgraded,
+          headerLines: response.lines,
+          timeline,
         };
       }
       const headers: Record<string, string> = flatHeaders(response);
@@ -1372,6 +1425,8 @@ export function createApiTransport(
         unverified,
         protocol: response.protocol,
         ...(held && REDIRECT_STATUSES.has(status) ? { heldRedirect: next } : {}),
+        headerLines: response.lines,
+        timeline,
       };
     }
   };

@@ -402,6 +402,8 @@ test.describe('the API Explorer gRPC and SOAP requests', () => {
 
     await panel.getByRole('button', { name: 'Send', exact: true }).click();
     await expect(panel.locator('.request__status')).toContainText('200');
+    // Raw, so the answer is as few lines as it came, whatever height the response pane opens at.
+    await panel.locator('[data-testid="response-pretty"]').click();
     await expect(panel.locator('.request__payload')).toContainText('Sunny in Leeds');
     expect(soapCalls.at(-1)?.action).toBe('"urn:weather/GetForecast"');
     expect(soapCalls.at(-1)?.body).toContain('<ns1:GetForecast>');
