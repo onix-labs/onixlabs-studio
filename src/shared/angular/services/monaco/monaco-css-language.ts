@@ -21,7 +21,7 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 import type * as MonacoApi from 'monaco-editor';
-import { CSS_IDENTIFIER, CSS_WHITESPACE } from './monaco-css-patterns';
+import { CSS_BODY_NAME, CSS_IDENTIFIER, CSS_WHITESPACE } from './monaco-css-patterns';
 import { inRealm } from './monaco-realm';
 
 /**
@@ -33,11 +33,13 @@ export const CSS_LANGUAGE_ID: string = 'css';
  * A Monarch grammar for CSS, replacing the one Monaco ships.
  *
  * Monaco's own grammar (`monaco-editor` 0.58.0, MIT), copied rule for rule but for its `identifier` and
- * `ws` patterns. Monaco's identifier backtracks exponentially on a line of escapes such as
- * `\aaaaaa\aaaaaa…`, freezing the editor: one rule took 40 s on a 72-character line, and the time
- * doubles every two or three characters after (#1657). {@link CSS_IDENTIFIER} and
- * {@link CSS_WHITESPACE} match exactly what Monaco's patterns do, so every token is as Monaco's grammar
- * makes it.
+ * `ws` patterns and one added rule. Monaco's identifier backtracks exponentially on a line of escapes
+ * such as `\aaaaaa\aaaaaa…`, freezing the editor: one rule took 40 s on a 72-character line, and the
+ * time doubles every two or three characters after (#1657). {@link CSS_IDENTIFIER} and
+ * {@link CSS_WHITESPACE} match exactly what Monaco's patterns do. The added rule reads a name in a rule
+ * body that is not a declaration in one go ({@link CSS_BODY_NAME}), where Monaco's grammar retried its
+ * declaration rule from each character, which took seconds on a 20,000-character line (#1727). Every
+ * token is coloured as Monaco's grammar colours it.
  */
 const CSS_GRAMMAR: MonacoApi.languages.IMonarchLanguage = {
   defaultToken: '',
@@ -84,6 +86,8 @@ const CSS_GRAMMAR: MonacoApi.languages.IMonarchLanguage = {
       // A declaration, told from a nested selector by the whitespace, number or semicolon after the colon.
       ['[*_]?@identifier@ws:(?=(\\s|\\d|[^{;}]*[;}]))', 'attribute.name', '@rulevalue'],
       ['}', { token: 'delimiter.bracket', next: '@pop' }],
+      // Any other name, read whole so the declaration rule is not tried from each of its characters (#1727).
+      [CSS_BODY_NAME, ''],
     ],
     // A selector: `.foo`, `div`, ….
     selectorname: [['(\\.|#(?=[^{])|%|(@identifier)|:)+', 'tag']],
