@@ -24,6 +24,7 @@ import {
 import { sanitizeCollectionProxy } from './api-proxy';
 import { AUTH_SECRET_FIELDS, fillAuthSecrets, isDocumentId } from './api-secrets';
 import { ApiAssertion, sanitizeAssertions, sanitizeScript } from './api-scripts';
+import { sanitizeTags } from './api-runs';
 import { sanitizeCollectionTls } from './api-tls';
 import { ApiExample, HttpFilePart, sanitizeExamples, sanitizeFileParts } from './api-client-bytes';
 
@@ -341,6 +342,7 @@ function migrateRequest(request: ApiRequest): ApiRequest {
     auth,
     examples,
     body,
+    tags,
     ...rest
   } = request;
   const limit: boolean =
@@ -350,11 +352,12 @@ function migrateRequest(request: ApiRequest): ApiRequest {
     maxRedirects <= MAX_REDIRECT_LIMIT;
   const operation: ApiGraphql | undefined = migrateGraphql(graphql);
   const saved: readonly ApiSavedMessage[] | undefined = migrateMessages(messages);
-  const kept: readonly ApiExample[] | undefined = sanitizeExamples(examples);
+  const keptExamples: readonly ApiExample[] | undefined = sanitizeExamples(examples);
+  const kept: readonly string[] | undefined = sanitizeTags(tags);
   return {
     ...rest,
     body: migrateBody(body),
-    ...(kept === undefined ? {} : { examples: kept }),
+    ...(keptExamples === undefined ? {} : { examples: keptExamples }),
     method: migrateMethod(request),
     // A scheme this build knows is cleaned; one from a newer build is kept as it is, so saving here
     // doesn't lose it.
@@ -371,6 +374,8 @@ function migrateRequest(request: ApiRequest): ApiRequest {
     ...(typeof allowHttp2 === 'boolean' ? { allowHttp2 } : {}),
     ...optionalFields('variables', variables),
     ...optionalTests({ assertions, preRequestScript, postResponseScript }),
+    // A collection run picks requests by these (#1670).
+    ...(kept === undefined || kept.length === 0 ? {} : { tags: kept }),
   };
 }
 

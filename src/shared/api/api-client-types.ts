@@ -493,6 +493,11 @@ export interface ApiRequest {
   readonly description: string;
 
   /**
+   * Gets the tags a collection run can pick requests by (#1670), or undefined for none.
+   */
+  readonly tags?: readonly string[];
+
+  /**
    * Gets this request's own timeout, in seconds (zero for none), or undefined for the setting's.
    */
   readonly timeoutSeconds?: number;

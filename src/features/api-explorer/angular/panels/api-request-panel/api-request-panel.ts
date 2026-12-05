@@ -71,6 +71,7 @@ import { ApiSecretField } from '../../api-secret-field/api-secret-field';
 import { withAuthSecret } from '@shared/api/api-secrets';
 import { addField, editField, removeField } from '../../api-field-edits/api-field-edits';
 import { ApiScopeEditor } from '../../api-scope-editor/api-scope-editor';
+import { parseTags, tagsText } from '../../api-runner/run-plan';
 import {
   authKindText,
   useText,
@@ -999,6 +1000,31 @@ export class ApiRequestPanel {
    */
   protected update(changes: Partial<ApiRequest>): void {
     this.workspace.updateRequest(this.panel().id, changes);
+  }
+
+  /**
+   * Gets the texts of the Tags row, marked here because a binding can't be.
+   */
+  protected readonly runText: Readonly<
+    Record<'tags' | 'tagsDescription' | 'tagsPlaceholder', string>
+  > = {
+    tags: $localize`:Label of the tags of an API request, which a collection run picks requests by:Tags`,
+    tagsDescription: $localize`:Explains the tags of an API request:A collection run can be limited to requests with a tag.`,
+    tagsPlaceholder: $localize`:Placeholder of the tags of an API request:smoke, orders`,
+  };
+
+  /**
+   * Gets the request's tags as they are typed: separated by commas (#1670).
+   */
+  protected readonly tagsText: (tags: readonly string[] | undefined) => string = tagsText;
+
+  /**
+   * Stores the tags typed, once the field is left, so a comma typed is not tidied away mid-word.
+   * @param text The tags, separated by commas.
+   */
+  protected setTags(text: string): void {
+    const tags: readonly string[] = parseTags(text);
+    this.update({ tags: tags.length === 0 ? undefined : tags });
   }
 
   /**

@@ -49,6 +49,8 @@ interface PanelHandlers {
   firstByteText(response: HttpResponse): string;
   wireSizeText(response: HttpResponse): string | null;
   setTimeoutChoice(value: string): void;
+  setTags(text: string): void;
+  tagsText(tags: readonly string[] | undefined): string;
   setRedirectChoice(value: string): void;
   setHttp2Choice(value: string): void;
   statusTone(status: number): string;
@@ -426,6 +428,15 @@ describe('ApiRequestPanel', () => {
 
       panel.setTimeoutChoice('');
       expect(panel.request()?.timeoutSeconds).toBeUndefined();
+    });
+
+    it('setTags_keepsTheTagsTyped_andNoneAsNone (#1670)', () => {
+      panel.setTags(' smoke, orders,, smoke');
+      expect(panel.request()?.tags).toEqual(['smoke', 'orders']);
+      expect(panel.tagsText(panel.request()?.tags)).toBe('smoke, orders');
+
+      panel.setTags(' , ');
+      expect(panel.request()?.tags).toBeUndefined();
     });
 
     it('redirectChoice_blankMeansTheSetting', () => {

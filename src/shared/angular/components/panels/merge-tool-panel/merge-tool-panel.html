@@ -35,6 +35,17 @@
       (click)="toggleBase()"
     />
   }
+  @if (canResolveWithAgent()) {
+    <app-button
+      variant="none"
+      [icon]="Icon.SPARKLE"
+      label="Resolve with Agent"
+      i18n-label="Hands a conflicted file to the agent, whose proposal arrives in the merge tool"
+      data-testid="merge-tool-resolve-with-agent"
+      [tooltip]="tooltips.agent"
+      (click)="resolveWithAgent()"
+    />
+  }
   @if (canMarkResolved()) {
     @if (refused() && conflictCount() > 0) {
       <app-button
@@ -59,6 +70,23 @@
     />
   }
 </app-panel-toolbar>
+
+@if (proposal() !== null) {
+  <app-alert class="merge-tool__proposal" tone="info" data-testid="merge-tool-proposal">
+    <span i18n="Shown in the merge tool while the agent's proposed resolution is in the file">
+      The agent's proposal is in the file below. Nothing is saved yet: check it, then Mark Resolved.
+    </span>
+    <app-button
+      class="merge-tool__discard"
+      size="small"
+      label="Discard Proposal"
+      i18n-label="Puts the file back as it was before the agent's proposal"
+      data-testid="merge-tool-discard-proposal"
+      [tooltip]="tooltips.discard"
+      (click)="discardProposal()"
+    />
+  </app-alert>
+}
 
 @if (document(); as file) {
   <div class="merge-tool__sides" [class.merge-tool__sides--three]="showingBase()">

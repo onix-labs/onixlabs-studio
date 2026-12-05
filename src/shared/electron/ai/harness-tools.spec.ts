@@ -12,6 +12,7 @@ import {
   READ_TERMINAL_OUTPUT,
   WRITE_TERMINAL_INPUT,
   OPEN_DIFF,
+  PROPOSE_MERGE_RESOLUTION,
   OPEN_FILE,
   READ_SOURCE_CONTROL_STATUS,
   READ_ACTIVE_DOCUMENT,
@@ -308,6 +309,22 @@ describe('describeOffer', () => {
     expect(names(chat)).not.toContain(DELETE_PATH);
     expect(names(await describeOffer(contextFor({ surface: 'editor' })))).not.toContain(
       CREATE_FILE,
+    );
+  });
+
+  it('offersTheMergeProposalOnTheWorkspaceSurfaceButNotToAChatTurn', async () => {
+    // #1531. Gated, and so withheld from a chat turn like every other tool that changes something.
+    const agent: { tools: readonly HarnessTool[] } = await describeOffer(
+      contextFor({ surface: 'workspace' }),
+    );
+    const chat: { tools: readonly HarnessTool[] } = await describeOffer(
+      contextFor({ surface: 'workspace', mode: 'chat' }),
+    );
+
+    expect(names(agent)).toContain(PROPOSE_MERGE_RESOLUTION);
+    expect(names(chat)).not.toContain(PROPOSE_MERGE_RESOLUTION);
+    expect(names(await describeOffer(contextFor({ surface: 'editor' })))).not.toContain(
+      PROPOSE_MERGE_RESOLUTION,
     );
   });
 

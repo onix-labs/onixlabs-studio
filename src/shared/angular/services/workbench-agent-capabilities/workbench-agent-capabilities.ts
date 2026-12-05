@@ -2,6 +2,7 @@ import { inject, Service } from '@angular/core';
 import { AiRuntime } from '@shared/angular/services/ai-runtime/ai-runtime';
 import { Documents } from '@shared/angular/services/documents/documents';
 import { Log } from '@shared/angular/services/log/log';
+import { countConflicts } from '@shared/angular/services/repository/conflict-resolution';
 import { resolveLanguageId } from '@shared/angular/services/monaco/monaco-languages';
 import { OpenOptions, Tab, TabType } from '@shared/angular/services/tabs/tab';
 import { Tabs } from '@shared/angular/services/tabs/tabs';
@@ -23,6 +24,8 @@ import {
   OPEN_DOCUMENT,
   OPEN_FILE,
   OPEN_TERMINAL,
+  PROPOSE_MERGE_RESOLUTION,
+  MAX_MERGE_PROPOSAL_LENGTH,
   READ_SOURCE_CONTROL_STATUS,
   RENAME_PATH,
   REVEAL_IN_EXPLORER,
@@ -222,6 +225,32 @@ interface TreeMutationResult {
 }
 
 /**
+ * The result of putting an agent's resolution of a conflicted file into its merge tool (#1531).
+ */
+interface MergeProposalResult {
+  /**
+   * Gets whether the proposal is in the merge tool.
+   */
+  readonly ok: boolean;
+
+  /**
+   * Gets the reason it is not, when it is not.
+   */
+  readonly error?: string;
+
+  /**
+   * Gets the absolute path of the file the proposal is for.
+   */
+  readonly path?: string;
+
+  /**
+   * Gets how many conflict blocks the proposal itself still holds, so the agent can be told that Mark
+   * Resolved will refuse it.
+   */
+  readonly conflictsLeft?: number;
+}
+
+/**
  * The result of listing a workspace's terminals.
  */
 interface ListTerminalsResult {
@@ -333,6 +362,11 @@ export class WorkbenchAgentCapabilities {
       READ_SOURCE_CONTROL_STATUS,
       (_input: unknown, scope: AiBridgeScope): SourceControlStatusResult =>
         this.readSourceControlStatus(scope),
+    );
+    this.runtime.registerCapability(
+      PROPOSE_MERGE_RESOLUTION,
+      (input: unknown, scope: AiBridgeScope): Promise<MergeProposalResult> =>
+        this.proposeMergeResolution(input, scope),
     );
     this.runtime.registerCapability(
       LIST_TERMINALS,
@@ -576,6 +610,42 @@ export class WorkbenchAgentCapabilities {
       return { ok: false, error: 'No workspace is open, so there is no repository to read.' };
     }
     return { ok: true, status: well.sourceControl() };
+  }
+
+  /**
+   * Puts an agent's resolution of a conflicted file into that file's merge tool for the user to review
+   * (#1531). The run's own workspace or none, as for a tree mutation: a proposal for another
+   * workspace's file would land in a merge tool its user is not looking at.
+   * @param input The tool input: the path and the resolved content.
+   * @param scope The run the request comes from.
+   * @returns Returns the {@link MergeProposalResult}.
+   */
+  private async proposeMergeResolution(
+    input: unknown,
+    scope: AiBridgeScope,
+  ): Promise<MergeProposalResult> {
+    const target: { well: WorkspaceWell; path: string } | { error: string } =
+      this.resolveTreeTarget(input, scope);
+    if ('error' in target) {
+      return { ok: false, error: target.error };
+    }
+    const args: { content?: unknown } = input ?? {};
+    if (typeof args.content !== 'string') {
+      return { ok: false, error: 'No content was given: pass the whole resolved file.' };
+    }
+    if (args.content.length > MAX_MERGE_PROPOSAL_LENGTH) {
+      return { ok: false, error: 'The resolution is too long for the merge tool.' };
+    }
+    const refusal: string | null = await target.well.proposeMergeResolution(
+      target.path,
+      args.content,
+    );
+    if (refusal !== null) {
+      this.log.debug('workbench.agent', `Agent merge proposal refused: ${refusal}`);
+      return { ok: false, error: refusal };
+    }
+    this.log.info('workbench.agent', 'Agent proposed a merge resolution', target.path);
+    return { ok: true, path: target.path, conflictsLeft: countConflicts(args.content) };
   }
 
   /**
