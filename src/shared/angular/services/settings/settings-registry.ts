@@ -1049,7 +1049,11 @@ const LANGUAGE_OPTIONS: readonly ChoiceOption[] = [
   { value: 'es', label: 'Español' },
   { value: 'de', label: 'Deutsch' },
   { value: 'zh-Hans', label: '简体中文' },
+  { value: 'zh-Hant', label: '繁體中文' },
   { value: 'ar', label: 'العربية' },
+  { value: 'ja', label: '日本語' },
+  { value: 'he', label: 'עברית' },
+  { value: 'pt-BR', label: 'Português do Brasil' },
   { value: 'ko', label: '한국어' },
   ...(typeof window !== 'undefined' && window.host?.packaged === true
     ? []

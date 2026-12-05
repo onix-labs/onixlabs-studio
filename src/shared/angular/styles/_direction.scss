@@ -28,13 +28,25 @@
 // Each script's own fonts, after the system interface font (which draws the Latin letters, digits and
 // product names) and before the generic fallbacks. Browsers fall back per character anyway, but naming
 // the fonts keeps every platform on its best one: without them Windows can reach for SimSun's bitmap
-// strokes, and Linux for whichever CJK font fontconfig ranks first. `lang` also picks Simplified rather
-// than Japanese forms of the characters the two share.
+// strokes, and Linux for whichever CJK font fontconfig ranks first. `lang` also picks Simplified or
+// Traditional rather than Japanese forms of the characters they share. Traditional Chinese's `lang` may
+// be its script (`zh-Hant`, `zh-Hant-TW`) or only a region that implies it (`zh-TW`, `zh-HK`, `zh-MO`),
+// so its stack names all of them, after Simplified's so it wins over the shared `zh`, and never
+// applies to Simplified Chinese with one of those regions (`zh-Hans-HK`).
 :root:lang(zh) {
   --font-sans:
     system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB',
     'Microsoft YaHei UI', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Noto Sans SC',
     'Source Han Sans SC', 'WenQuanYi Micro Hei', Roboto, Ubuntu, Cantarell, 'Noto Sans',
+    'Helvetica Neue', Arial, sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji', 'Segoe UI Symbol',
+    'Noto Color Emoji';
+}
+
+:root:is(:lang(zh-Hant), :lang(zh-TW), :lang(zh-HK), :lang(zh-MO)):not(:lang(zh-Hans)) {
+  --font-sans:
+    system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang TC', 'Heiti TC',
+    'Microsoft JhengHei UI', 'Microsoft JhengHei', 'Noto Sans CJK TC', 'Noto Sans TC',
+    'Source Han Sans TC', 'WenQuanYi Zen Hei', Roboto, Ubuntu, Cantarell, 'Noto Sans',
     'Helvetica Neue', Arial, sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji', 'Segoe UI Symbol',
     'Noto Color Emoji';
 }
@@ -45,6 +57,29 @@
     'Noto Sans Arabic', 'Noto Naskh Arabic', 'DejaVu Sans', Tahoma, Roboto, Ubuntu, Cantarell,
     'Noto Sans', 'Helvetica Neue', Arial, sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji',
     'Segoe UI Symbol', 'Noto Color Emoji';
+}
+
+// Japanese: Hiragino Sans on macOS, Yu Gothic UI (then Meiryo on older Windows) on Windows, and Noto
+// Sans CJK JP, which most Linux distributions ship, with IPAex and Takao for those that do not. Naming
+// them keeps Windows off MS UI Gothic's bitmap strokes, and `lang` picks Japanese rather than Chinese
+// forms of the characters the two share.
+:root:lang(ja) {
+  --font-sans:
+    system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Hiragino Sans',
+    'Hiragino Kaku Gothic ProN', 'Yu Gothic UI', 'Meiryo UI', Meiryo, 'Noto Sans CJK JP',
+    'Noto Sans JP', 'Source Han Sans JP', 'IPAexGothic', 'TakaoPGothic', Roboto, Ubuntu, Cantarell,
+    'Noto Sans', 'Helvetica Neue', Arial, sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji',
+    'Segoe UI Symbol', 'Noto Color Emoji';
+}
+
+// Hebrew: macOS and Windows draw it in their interface fonts (SF Hebrew; Segoe UI), so the fallbacks are
+// for Linux and older Windows.
+:root:lang(he) {
+  --font-sans:
+    system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'SF Hebrew', 'Arial Hebrew',
+    'Noto Sans Hebrew', 'DejaVu Sans', Tahoma, Roboto, Ubuntu, Cantarell, 'Noto Sans',
+    'Helvetica Neue', Arial, sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji', 'Segoe UI Symbol',
+    'Noto Color Emoji';
 }
 
 // Korean's Hangul has a font of its own on each platform: Apple SD Gothic Neo on macOS, Malgun Gothic

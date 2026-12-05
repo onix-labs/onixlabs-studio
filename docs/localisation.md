@@ -1,7 +1,7 @@
 # Localisation
 
-Studio's interface can be shown in English, French, Spanish, German, Simplified Chinese, Arabic and
-Korean.
+Studio's interface can be shown in English, French, Spanish, German, Simplified Chinese, Arabic,
+Traditional Chinese, Japanese, Hebrew, Brazilian Portuguese and Korean.
 This page says how the translation machinery works, how to mark text for translation, and what is
 still to do. It started as a spike, so most of the interface is not marked yet and reads in English in
 every language.
@@ -29,8 +29,11 @@ when Studio starts rather than baked into a separate build per language.
   The setting is mirrored to the main process with the other startup settings, so the next window
   knows it before any of Studio's code has loaded. Chinese is matched by script, not region
   (`spokenLanguageOf`): `zh-CN`, `zh-SG` and a bare `zh` are Simplified Chinese, while `zh-TW`,
-  `zh-HK` and `zh-MO` are Traditional, which Studio doesn't have yet, so the next preference is
-  tried.
+  `zh-HK`, `zh-MO` and any `zh-Hant-*` are Traditional Chinese (`zh-Hant`), with Taiwan's terms
+  for all three regions. Hebrew is matched by its legacy code `iw` too, which some systems still
+  report. Portuguese from any region (`pt`, `pt-PT`, `pt-AO`) is Brazilian Portuguese, the only
+  Portuguese Studio has: European and African Portuguese differ from it in words and spelling, not
+  script, so it reads more easily than the next preference would.
 - **Loading.** `src/shared/app/main.ts` loads the language (`locale/load-language.ts`) and only then
   imports the rest of Studio (`start-studio.ts`). The order matters: text in plain TypeScript, such as
   the settings registry and the menus, is translated as its module is first read.
@@ -88,11 +91,12 @@ The script reads every marked message out of the code into `src/shared/app/local
 test language, and reports how much of each language is translated. It runs a build, so on a Mac it
 has to run outside the agent sandbox.
 
-Translators edit `messages.<language>.json` (`fr`, `es`, `de`, `zh-Hans`, `ar`, `ko`), adding an entry for
-each message id in `messages.json`. `translations.spec.ts` fails if a translation loses a
-placeholder, misses or refers to a message that no longer exists, leaves a brace open, or uses a
-plural category its language doesn't have. Plurals follow each language's own categories: Chinese
-needs only `other`, Arabic has `zero`, `one`, `two`, `few`, `many` and `other`.
+Translators edit `messages.<language>.json` (`fr`, `es`, `de`, `zh-Hans`, `ar`, `zh-Hant`, `ja`,
+`he`, `pt-BR`, `ko`), adding an entry for each message id in `messages.json`.
+`translations.spec.ts` fails if a translation loses a placeholder, misses or refers to a message that
+no longer exists, leaves a brace open, or uses a plural category its language doesn't have. Plurals
+follow each language's own categories: Chinese, Japanese and Korean need only `other`, Arabic has
+`zero`, `one`, `two`, `few`, `many` and `other`, and Hebrew `one`, `two` and `other`.
 
 ## Adding a language
 
@@ -114,7 +118,7 @@ where a translation won't fit.
 
 ## Right-to-left languages
 
-**Studio's interface is not mirrored.** The layout stays left to right in Arabic, as it does in VS
+**Studio's interface is not mirrored.** The layout stays left to right in Arabic and Hebrew, as it does in VS
 Code and most IDEs: the document never takes `dir="rtl"`. Mirroring a whole interface that was built
 left to right means flipping every panel, splitter, tab strip, icon and drag calculation, and each
 one is a place a left-to-right language could break. Full mirroring could come later, as work of its
@@ -132,7 +136,8 @@ plaintext`, CSS's `dir="auto"`), so an Arabic sentence reads, punctuates and ali
   letter, in any interface language, so an Arabic note reads right to left in English too.
 - **Labels keep their words in order.** In a left-to-right line, an Arabic label with a Latin word in
   it (`ملف Markdown جديد`) would be laid out from the left and read backwards. The loader embeds each
-  Arabic message right to left (`embedRightToLeft`), which fixes the order without moving the label.
+  Arabic and Hebrew message right to left (`embedRightToLeft`, for the languages `isRightToLeft`
+  names), which fixes the order without moving the label.
 
 Text typed with an input method (Chinese, Japanese, Korean) uses Enter to pick a candidate: check
 `isComposing(event)` before treating Enter, Escape or a shortcut as the user's. Korean has no
@@ -145,7 +150,8 @@ Marked and translated: the application menu (and so the macOS menu bar), the Wel
 and its Get Started and Tools tabs, the first five settings in Settings › Application, Interface Zoom
 and Focus Ring in Settings › Application › Accessibility, and the time helpers (commit ages,
 durations, task timings). The French, Spanish, German,
-Chinese, Arabic and Korean were drafted by an AI and need review by native speakers.
+Simplified and Traditional Chinese, Arabic, Japanese, Hebrew, Brazilian Portuguese and Korean were
+drafted by an AI and need review by native speakers.
 
 ## What is still to do
 
@@ -168,7 +174,7 @@ Chinese, Arabic and Korean were drafted by an AI and need review by native speak
 - **Agents.** The instructions and tool descriptions Studio gives agents should stay in English, with
   the user's language passed along so agents reply in it.
 - **Right-to-left text.** Prose that doesn't follow the naming above reads left to right even when
-  it's Arabic, and lists in an Arabic Markdown document still indent from the left. Hebrew needs
-  only its translations and fonts. Mirroring the layout is a separate decision (see above).
+  it's Arabic or Hebrew, and lists in an Arabic or Hebrew Markdown document still indent from the
+  left. Mirroring the layout is a separate decision (see above).
 - **Search and sorting.** Lists should sort with `Intl.Collator` in the interface's locale, and
   filtering must match without word boundaries for Chinese.
