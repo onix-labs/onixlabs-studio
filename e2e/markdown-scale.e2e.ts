@@ -25,21 +25,22 @@ import { SOAK } from './soak';
  *
  * The budgets pin what the editor does today with room to spare, so a slow runner does not fail them
  * but a regression of several times does. The numbers measured are attached to each run's report and
- * printed to its log. Measured in Docker when written: ready in 15 s (23.6 s at worst over 50 opens);
- * keystrokes 240 ms at the median and 2.4 s at the 95th percentile; the heap 35.6 MB after the first
- * open and close and 85.3 MB after the fiftieth.
+ * printed to its log. Measured in Docker when written, across runs on a quiet and a busy machine: ready
+ * in 4.2–17 s (5.3–23.6 s at worst over 50 opens); keystrokes 56–240 ms at the median, with the
+ * slowest 0.5–2.4 s; the heap 35.7 MB after the first open and close and 85.6 MB after the fiftieth.
  */
 
 /**
- * The longest the large document may take to be ready, in milliseconds: four times what it takes.
+ * The longest the large document may take to be ready, in milliseconds: over three times the slowest
+ * seen.
  */
 const READY_BUDGET: number = 60_000;
 
 /**
- * The longest the slowest twentieth of keystrokes may take to show, in milliseconds: what a typist
- * still reads as keeping up. The editor is far over it today (see the pinned test).
+ * The longest any keystroke may take to show, in milliseconds: past a quarter of a second a typist sees
+ * the editor stall. The editor is well over it today (see the pinned test).
  */
-const KEYSTROKE_P95_BUDGET: number = 200;
+const KEYSTROKE_BUDGET: number = 250;
 
 /**
  * The most the heap may grow over 50 opens and closes of the large document, in megabytes, measured
@@ -86,7 +87,7 @@ async function openLarge(
 async function typeIntoTheMiddle(page: Page, editor: Locator): Promise<readonly number[]> {
   await selectText(editor, 'section250:', 'end');
   await startKeystrokeTiming(page);
-  const typed: string = ' typed while large';
+  const typed: string = ' typed into the middle of a large document';
   await page.keyboard.type(typed, { delay: 50 });
   await expect(editor).toContainText(`section250:${typed}`);
   await expect
@@ -113,8 +114,8 @@ test.describe('the markdown editor at scale', () => {
     await expect(editor.locator('.milkdown-monaco-code-block')).toHaveCount(200);
   });
 
-  // Pinned: bug to be filed, typing in a 1 MB document lags (about 240 ms a key at the median and
-  // 2.4 s at the 95th percentile, measured in Docker). The fix turns this red: make it `test`.
+  // Pinned: bug to be filed, typing in a 1 MB document stalls. Most keys show in 56–240 ms, but one in
+  // each run took 0.5–2.4 s (measured in Docker). The fix turns this red: make it `test`.
   test.fail(
     'typingInALargeDocument_keepsUpWithTheTypist (bug to be filed: typing in a 1 MB document lags)',
     async ({ app, page, scratch }) => {
@@ -123,7 +124,7 @@ test.describe('the markdown editor at scale', () => {
 
       const times: readonly number[] = await typeIntoTheMiddle(page, editor);
 
-      expect(percentile(times, 95)).toBeLessThan(KEYSTROKE_P95_BUDGET);
+      expect(percentile(times, 100)).toBeLessThan(KEYSTROKE_BUDGET);
     },
   );
 
