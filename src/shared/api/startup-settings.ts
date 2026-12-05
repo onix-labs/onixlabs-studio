@@ -48,6 +48,7 @@ export type InterfaceLanguage =
   | 'ja'
   | 'he'
   | 'pt-BR'
+  | 'ko'
   | 'pseudo';
 
 /**
@@ -308,7 +309,21 @@ export function parseStartupSettings(raw: unknown): StartupSettings {
     ),
     language: oneOf<InterfaceLanguage>(
       record['language'],
-      ['system', 'en', 'fr', 'es', 'de', 'zh-Hans', 'ar', 'zh-Hant', 'ja', 'he', 'pt-BR', 'pseudo'],
+      [
+        'system',
+        'en',
+        'fr',
+        'es',
+        'de',
+        'zh-Hans',
+        'ar',
+        'zh-Hant',
+        'ja',
+        'he',
+        'pt-BR',
+        'ko',
+        'pseudo',
+      ],
       defaults.language,
     ),
     interfaceZoom: parseInterfaceZoom(record['interfaceZoom']),

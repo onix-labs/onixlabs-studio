@@ -44,6 +44,11 @@ describe('spokenLanguageOf', () => {
     expect(spokenLanguageOf('pt-AO')).toBe('pt-BR');
   });
 
+  it('matches Korean in any region', () => {
+    expect(spokenLanguageOf('ko-KR')).toBe('ko');
+    expect(spokenLanguageOf('ko-KP')).toBe('ko');
+  });
+
   it('never matches the test language', () => {
     expect(spokenLanguageOf('pseudo')).toBeUndefined();
   });

@@ -3,4 +3,15 @@
  * resolved against the operating system's preferences.
  */
 export type SpokenLanguage =
-  'en' | 'fr' | 'es' | 'de' | 'zh-Hans' | 'ar' | 'zh-Hant' | 'ja' | 'he' | 'pt-BR' | 'pseudo';
+  | 'en'
+  | 'fr'
+  | 'es'
+  | 'de'
+  | 'zh-Hans'
+  | 'ar'
+  | 'zh-Hant'
+  | 'ja'
+  | 'he'
+  | 'pt-BR'
+  | 'ko'
+  | 'pseudo';

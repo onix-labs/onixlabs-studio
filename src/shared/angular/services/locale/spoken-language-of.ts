@@ -15,6 +15,7 @@ const TRANSLATED: readonly SpokenLanguage[] = [
   'ja',
   'he',
   'pt-BR',
+  'ko',
 ];
 
 /**

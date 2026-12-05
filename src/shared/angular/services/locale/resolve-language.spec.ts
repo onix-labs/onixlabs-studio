@@ -54,6 +54,10 @@ describe('resolveLanguage', () => {
     expect(resolveLanguage('pt-BR', ['en-GB'])).toBe('pt-BR');
   });
 
+  it('takes Korean whatever its region', () => {
+    expect(resolveLanguage('system', ['ko-KR', 'en-GB'])).toBe('ko');
+  });
+
   it('falls back to English when the system prefers none Studio speaks', () => {
     expect(resolveLanguage('system', ['sv-SE', 'tr-TR'])).toBe('en');
   });

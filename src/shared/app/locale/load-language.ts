@@ -42,6 +42,8 @@ async function translationsFor(language: Exclude<SpokenLanguage, 'en'>): Promise
       return import('./messages.he.json');
     case 'pt-BR':
       return import('./messages.pt-BR.json');
+    case 'ko':
+      return import('./messages.ko.json');
     case 'pseudo':
       return import('./messages.pseudo.json');
   }
@@ -79,6 +81,8 @@ async function localeDataFor(language: SpokenLanguage): Promise<unknown> {
       // Registered as `pt`, whose data is Brazilian Portuguese's, so a Portuguese formatting locale
       // from any region (`pt-BR`, `pt-PT`) finds it as its parent.
       return (await import('@angular/common/locales/pt')).default;
+    case 'ko':
+      return (await import('@angular/common/locales/ko')).default;
     case 'en':
     case 'pseudo':
       return (await import('@angular/common/locales/en-GB')).default;
