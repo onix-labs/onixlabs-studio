@@ -1,7 +1,7 @@
 import * as fs from 'node:fs';
 import { Locator, Page } from '@playwright/test';
 import { expect, test } from './fixtures';
-import { documentTab, MOD } from './helpers';
+import { answerMessageBoxWith, documentTab, messageBoxesAsked, MOD } from './helpers';
 import { openMarkdownFile, reopenFromDisk, saveDocument, selectText } from './markdown-editor';
 
 /**
@@ -187,11 +187,9 @@ test.describe('markdown atom blocks (#1609)', () => {
   });
 
   test('saveWithTheSourceBoxStillOpen_writesWhatIsInIt', async ({ app, page, scratch }) => {
-    // Found here: the source box keeps every key to itself, Ctrl+S included, so saving from the
-    // keyboard while it is open does nothing. Seen on Linux, where Studio draws its own menu and the
-    // page's shortcuts are all there is; pinned there and on Windows, which is the same. On macOS the
-    // native menu may answer ⌘S before the page sees it, so the test runs there as it stands.
-    test.fail(process.platform !== 'darwin', 'Ctrl+S in an open source box saves nothing');
+    // Found here (#1726): the source box kept every key to itself, Ctrl+S included, so saving from
+    // the keyboard while it was open did nothing on Linux and Windows, where the page's shortcuts are
+    // all there is. The box now lets Studio's shortcuts through, and the save takes what is in it.
     const { file, editor } = await openMarkdownFile(app, page, scratch, NAME, ATOMS, 'The end.');
     const source: Locator = await openSource(page, image(editor, 1), 'html-image-editor');
     await source.fill('<img src="two.png" width="75">');
@@ -199,11 +197,30 @@ test.describe('markdown atom blocks (#1609)', () => {
 
     await page.keyboard.press(`${MOD}+s`);
 
-    // A save is quick: a short wait keeps the pinned failure from waiting out the usual timeout.
     await expect
-      .poll((): string => fs.readFileSync(file, 'utf8'), { timeout: 2_000 })
+      .poll((): string => fs.readFileSync(file, 'utf8'))
       .toBe(ATOMS.replace(SECOND_IMAGE, '<img src="two.png" width="75">'));
     // The box is still open with what was typed in it.
     await expect(source).toHaveValue('<img src="two.png" width="75">');
+  });
+
+  test('closeWithTheSourceBoxStillOpen_asksBeforeDroppingWhatIsInIt', async ({
+    app,
+    page,
+    scratch,
+  }) => {
+    // The close chord leaves the box too (#1726), and the box's text is not in the document until
+    // something asks for it: closing must ask for it, or a clean file closes without a word.
+    const { file, editor } = await openMarkdownFile(app, page, scratch, NAME, ATOMS, 'The end.');
+    const source: Locator = await openSource(page, diagram(editor, 0), 'mermaid-editor');
+    await source.fill('graph TD\n  A --> C');
+    await answerMessageBoxWith(app, 'Cancel');
+
+    await page.keyboard.press(`${MOD}+w`);
+
+    await expect.poll((): Promise<readonly string[]> => messageBoxesAsked(app)).toHaveLength(1);
+    await expect(documentTab(page, NAME)).toBeVisible();
+    await expect(source).toHaveValue('graph TD\n  A --> C');
+    expect(fs.readFileSync(file, 'utf8')).toBe(ATOMS);
   });
 });
