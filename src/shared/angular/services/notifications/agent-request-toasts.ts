@@ -88,6 +88,7 @@ export class AgentRequestToasts {
           `Agent asks — ${entry.label}`,
           this.heading(entry),
           tabId === null ? undefined : (): void => this.tabs.activate(tabId),
+          'agent.ask',
         );
       }
     }

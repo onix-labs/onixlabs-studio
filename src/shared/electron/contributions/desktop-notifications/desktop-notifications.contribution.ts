@@ -1,4 +1,9 @@
-import { BrowserWindow, Notification, type IpcMainEvent } from 'electron';
+import {
+  BrowserWindow,
+  Notification,
+  type Event as ElectronEvent,
+  type IpcMainEvent,
+} from 'electron';
 import {
   DesktopNotificationChannel,
   type DesktopNotificationRequest,
@@ -10,6 +15,13 @@ import { ContributionContext, MainContribution } from '../main-contribution';
  * reporting its click, so the newest are held; the oldest of them has long left the screen.
  */
 const MAX_HELD: number = 20;
+
+/**
+ * The shape of a notification's kind — a short identifier such as `build.failed`. It is written to
+ * the log, so anything longer or freer, which could be text in disguise, is dropped. One character
+ * class under one bounded quantifier, so it cannot backtrack.
+ */
+const SOURCE: RegExp = /^[a-z0-9._-]{1,64}$/i;
 
 /**
  * Shows Studio's notifications in the operating system's notification centre while Studio is in the
@@ -63,11 +75,18 @@ export class DesktopNotificationsContribution implements MainContribution {
 
   /**
    * Shows one notification, unless Studio is in front or the system has no notification centre.
+   * Each skip, hand-off and refusal is logged (#927) by the notification's identifier and kind, never
+   * its text, which can carry what the user would not want in a log.
    * @param request The notification.
-   * @param context The contribution context, for the main window and the click report.
+   * @param context The contribution context, for the main window, the click report and the log.
    */
   private show(request: DesktopNotificationRequest, context: ContributionContext): void {
-    if (!Notification.isSupported() || BrowserWindow.getFocusedWindow() !== null) {
+    if (!Notification.isSupported()) {
+      context.log.info(`${describeRequest(request)} skipped: not supported on this system`);
+      return;
+    }
+    if (BrowserWindow.getFocusedWindow() !== null) {
+      context.log.info(`${describeRequest(request)} skipped: a Studio window has focus`);
       return;
     }
     const notification: Notification = new Notification({
@@ -86,11 +105,18 @@ export class DesktopNotificationsContribution implements MainContribution {
       context.send(DesktopNotificationChannel.Clicked, request.id);
     });
     notification.on('close', (): void => this.release(notification));
+    // macOS and Windows report here when they refuse a notification — macOS refuses every one from
+    // an unsigned build (#927) — which would otherwise vanish without a trace.
+    notification.on('failed', (_event: ElectronEvent, error: string): void => {
+      context.log.warn(`${describeRequest(request)} refused by the system: ${error}`);
+      this.release(notification);
+    });
     this.held.push(notification);
     if (this.held.length > MAX_HELD) {
       this.held.shift();
     }
     notification.show();
+    context.log.info(`${describeRequest(request)} handed to the system`);
   }
 
   /**
@@ -119,6 +145,7 @@ export function readRequest(value: unknown): DesktopNotificationRequest | null {
   const id: unknown = record['id'];
   const title: unknown = record['title'];
   const body: unknown = record['body'];
+  const source: unknown = record['source'];
   if (typeof id !== 'number' || typeof title !== 'string' || title.trim().length === 0) {
     return null;
   }
@@ -128,7 +155,18 @@ export function readRequest(value: unknown): DesktopNotificationRequest | null {
     ...(typeof body === 'string' && body.trim().length > 0
       ? { body: body.trim().slice(0, 300) }
       : {}),
+    // Only an identifier-like kind is kept: it goes into the log, so free text is dropped.
+    ...(typeof source === 'string' && SOURCE.test(source) ? { source } : {}),
   };
+}
+
+/**
+ * Names a notification for the log by its identifier and kind, leaving out its text.
+ * @param request The notification.
+ * @returns Returns the description, such as `Desktop notification 3 (build.failed)`.
+ */
+export function describeRequest(request: DesktopNotificationRequest): string {
+  return `Desktop notification ${request.id} (${request.source ?? 'untyped'})`;
 }
 
 /**
