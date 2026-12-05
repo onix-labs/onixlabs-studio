@@ -20,7 +20,12 @@ import {
   waitFor,
   type ApiRunIteration,
 } from '../../angular/api-runner/collection-run';
-import { dataFormatOf, parseRunData, RunDataError } from '../../angular/api-runner/run-data';
+import {
+  dataFormatOf,
+  MAX_RUN_DATA_CHARS,
+  parseRunData,
+  RunDataError,
+} from '../../angular/api-runner/run-data';
 import { planRun } from '../../angular/api-runner/run-plan';
 import { runSummary, writeRunReport } from '../../angular/api-runner/run-reports';
 import type { WireSettings } from '../../angular/api-runner/request-wire';
@@ -66,6 +71,13 @@ export interface CliHost {
    * @returns Returns a promise resolving its text; rejects when it can't be read.
    */
   readText(path: string): Promise<string>;
+
+  /**
+   * Measures a file.
+   * @param path The path.
+   * @returns Returns a promise resolving its size in bytes; rejects when it can't be measured.
+   */
+  sizeOf(path: string): Promise<number>;
 
   /**
    * Writes a text file.
@@ -168,9 +180,13 @@ async function run(options: CliOptions, host: CliHost): Promise<number> {
     transport: host.transport,
     runScript: host.runScript,
     env: host.env,
-    dotenv: await readDotenv(host, file),
+    dotenv: dotenvOf(await readDotenv(host, file), options.envVars, host.env),
     secrets: secretValues(document, host.env),
     settings: settingsOf(options, host.cwd),
+    insecure: options.insecure,
+    warn: (line: string): void => {
+      host.printError(line);
+    },
   });
   const report: ApiRunReport = await runCollection(
     {
@@ -367,6 +383,11 @@ export function choosePlan(document: ApiDocument, options: CliOptions): ApiRunPl
  * @throws {@link UnusableError} When it can't be read or used.
  */
 async function readData(host: CliHost, path: string): Promise<readonly ApiRunRow[]> {
+  // Measured before it is read, so a huge file is refused without being held in memory.
+  const size: number | undefined = await host.sizeOf(path).catch((): undefined => undefined);
+  if (size !== undefined && size > MAX_RUN_DATA_CHARS * 4) {
+    throw new UnusableError(`${path}: The data file is larger than 10 MB.`);
+  }
   const text: string = await readOrFail(host, path, 'data file');
   try {
     return parseRunData(text, dataFormatOf(path));
@@ -376,6 +397,29 @@ async function readData(host: CliHost, path: string): Promise<readonly ApiRunRow
     }
     throw error;
   }
+}
+
+/**
+ * Puts together what `{{process.env.…}}` references read: the `.env` file, and the environment
+ * variables the command line named, which win. Nothing else of the environment is reachable.
+ * @param file The `.env` file's values.
+ * @param names The environment variables named with `--env-var`.
+ * @param env The environment variables.
+ * @returns Returns the values.
+ */
+export function dotenvOf(
+  file: ReadonlyMap<string, string>,
+  names: readonly string[],
+  env: EnvironmentVariables,
+): ReadonlyMap<string, string> {
+  const values: Map<string, string> = new Map<string, string>(file);
+  for (const name of names) {
+    const value: string | undefined = env[name];
+    if (value !== undefined) {
+      values.set(name, value);
+    }
+  }
+  return values;
 }
 
 /**

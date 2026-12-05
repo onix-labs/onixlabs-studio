@@ -107,6 +107,7 @@ import {
   createApiRequest,
   importApiCurl,
   scriptApiRequest,
+  describeApiRun,
   runApiCollection,
   readApiRunResults,
   deleteRunConfigurations,
@@ -1180,6 +1181,7 @@ export async function createApiTools(context: AgentRunContext): Promise<ToolSet>
         context,
         RUN_API_COLLECTION,
         (args: Record<string, unknown>): Promise<string> => runApiCollection(context, args),
+        describeApiRun,
       ),
     }),
     [IMPORT_API_CURL]: tool({

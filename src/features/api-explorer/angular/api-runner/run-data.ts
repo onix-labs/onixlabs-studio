@@ -8,7 +8,7 @@ export const MAX_RUN_DATA_CHARS: number = 10 * 1024 * 1024;
 /**
  * The most columns a data file's row may have.
  */
-const MAX_DATA_COLUMNS: number = 500;
+export const MAX_DATA_COLUMNS: number = 500;
 
 /**
  * Represents a data file that can't be used, saying why in terms fit to show the user.
@@ -181,13 +181,13 @@ export function csvRecords(text: string): readonly (readonly string[])[] {
     } else if (char === '"' && field === '') {
       quoted = true;
     } else if (char === ',') {
-      record.push(field);
+      keepField(record, field);
       field = '';
     } else if (char === '\n' || char === '\r') {
       if (char === '\r' && text[index + 1] === '\n') {
         index += 1;
       }
-      record.push(field);
+      keepField(record, field);
       records.push(record);
       record = [];
       field = '';
@@ -196,8 +196,20 @@ export function csvRecords(text: string): readonly (readonly string[])[] {
     }
   }
   if (field !== '' || record.length > 0) {
-    record.push(field);
+    keepField(record, field);
     records.push(record);
   }
   return records;
+}
+
+/**
+ * Adds a field to a record unless it already has as many as a row may: a line of a million commas
+ * is not a million fields.
+ * @param record The record, changed in place.
+ * @param field The field.
+ */
+function keepField(record: string[], field: string): void {
+  if (record.length < MAX_DATA_COLUMNS) {
+    record.push(field);
+  }
 }

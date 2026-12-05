@@ -1983,6 +1983,27 @@ export async function runApiCollection(
 }
 
 /**
+ * Says what a collection run the agent asks for will do, for the question asked before it starts:
+ * which collection or folder, how many times, how long between requests, and which tags. How many
+ * requests that is is the renderer's to know; the run dialog counts them as they go.
+ * @param args The run's arguments.
+ * @returns Returns the line.
+ */
+export function describeApiRun(args: Record<string, unknown>): string {
+  const iterations: unknown = args['iterations'];
+  const delay: unknown = args['delay_ms'];
+  const tags: unknown = args['tags'];
+  const folder: unknown = args['folder'];
+  return [
+    `Run ${typeof folder === 'string' ? folder : ''}`,
+    `${typeof iterations === 'number' ? iterations : 1} iteration(s)`,
+    `${typeof delay === 'number' ? delay : 0} ms between requests`,
+    ...(args['stop_on_failure'] === true ? ['stopping at the first failure'] : []),
+    ...(Array.isArray(tags) && tags.length > 0 ? [`tags: ${tags.map(String).join(', ')}`] : []),
+  ].join(', ');
+}
+
+/**
  * Reads the results of the last API Explorer collection run through the renderer bridge.
  * @param context The agent run context (carries the bridge).
  * @returns Returns the run's summary, or that nothing has been run.

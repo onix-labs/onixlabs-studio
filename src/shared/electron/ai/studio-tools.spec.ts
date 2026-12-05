@@ -59,6 +59,7 @@ import {
   replaceDocument,
   runActiveDocument,
   saveRunConfigurations,
+  describeApiRun,
   readApiRunResults,
   runApiCollection,
   sendApiRequest,
@@ -890,6 +891,23 @@ describe('studio tools', () => {
         'A run is already under way.',
       );
       expect(await runApiCollection(contextOf().context, {})).toContain('could not be run');
+    });
+
+    it('describeApiRun_saysWhatTheRunWillDo_forTheQuestionBeforeIt (#1670)', () => {
+      expect(describeApiRun({ folder: 'shop' })).toBe(
+        'Run shop, 1 iteration(s), 0 ms between requests',
+      );
+      expect(
+        describeApiRun({
+          folder: 'shop',
+          iterations: 5,
+          delay_ms: 200,
+          stop_on_failure: true,
+          tags: ['smoke'],
+        }),
+      ).toBe(
+        'Run shop, 5 iteration(s), 200 ms between requests, stopping at the first failure, tags: smoke',
+      );
     });
 
     it('readApiRunResults_returnsTheSummary_orWhyThereIsNone (#1670)', async () => {

@@ -119,6 +119,12 @@ describe('run-reports', () => {
     expect(writeRunReport(report, 'junit')).toBe(toJUnit(report));
   });
 
+  it('escapeMarkup_dropsALoneSurrogate_butKeepsAPair', () => {
+    const lone: string = String.fromCharCode(0xd83d);
+
+    expect(escapeMarkup(`a${lone}b\u{1F600}`)).toBe('ab\u{1F600}');
+  });
+
   it('escapeMarkup_dropsWhatXmlCantHold', () => {
     expect(escapeMarkup(`a${String.fromCharCode(1)}b\tc'`)).toBe('ab\tc&#39;');
   });

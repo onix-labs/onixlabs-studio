@@ -8,7 +8,7 @@
 // language, and this runs outside Angular.
 
 import '@angular/localize/init';
-import { readFile, writeFile } from 'node:fs/promises';
+import { readFile, stat, writeFile } from 'node:fs/promises';
 import { argv, cwd, env, exit, stderr, stdout } from 'node:process';
 import type { ApiScriptOutcome, ApiScriptRun } from '@shared/api/api-scripts';
 import { createApiTransport } from '@shared/electron/contributions/api-client/api-client-transport';
@@ -33,6 +33,7 @@ function finish(code: number): void {
 
 main(argv.slice(2), {
   readText: (path: string): Promise<string> => readFile(path, 'utf8'),
+  sizeOf: async (path: string): Promise<number> => (await stat(path)).size,
   writeText: (path: string, text: string): Promise<void> => writeFile(path, text, 'utf8'),
   print: (line: string): void => {
     stdout.write(`${line}\n`);

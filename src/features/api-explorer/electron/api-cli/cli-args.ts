@@ -3,7 +3,7 @@
 //   studio-api run <file.api.json> [--env <name>] [--folder <name>] [--iterations <n>]
 //     [--data <file.csv|file.json>] [--delay <ms>] [--bail] [--tag <tag>]…
 //     [--junit <path>] [--json <path>] [--html <path>] [--insecure] [--cacert <path>]…
-//     [--timeout <seconds>]
+//     [--timeout <seconds>] [--env-var <NAME>]…
 //
 // Read by hand rather than by a library: it is small, and the bundle stays one file.
 
@@ -30,12 +30,24 @@ Options:
   --insecure           Accept any server certificate without verifying it.
   --cacert <path>      Also trust the certificate authority in this PEM file. Repeatable.
   --timeout <seconds>  How long a request may take when it says nothing. Default 30.
+  --env-var <NAME>     Let {{process.env.NAME}} read the environment variable NAME. Repeatable.
   --help               Show this.
 
 Secrets are not stored in the file. A secret variable is read from the environment variable
-STUDIO_SECRET_<NAME>, and a secret auth field from STUDIO_SECRET_<OWNER>_<FIELD>, both upper-cased
-with anything but letters and digits made an underscore. A {{process.env.NAME}} reference reads the
-environment variable NAME, or the .env file beside the document.
+STUDIO_SECRET_<NAME>, and a secret auth field from STUDIO_SECRET_<OWNER>_<FIELD>, where OWNER is the
+request, folder or collection the auth is set on. Each name is folded: upper-cased, with anything
+but a letter or a number made an underscore, so "api.token" is STUDIO_SECRET_API_TOKEN and the "My
+Shop" collection's bearer token is STUDIO_SECRET_MY_SHOP_TOKEN. Two names that fold alike share one
+variable.
+
+A {{process.env.NAME}} reference reads the .env file beside the document, and the environment
+variable NAME only when it is named with --env-var: a document can't read the CI system's other
+variables. A STUDIO_SECRET_ variable can't be named that way; it is a secret's alone.
+
+Every value from outside the document is masked in the reports and the output, and a redirect to
+another origin isn't followed by a request that carries one. A document's own switch that turns
+certificate checks off counts only with --insecure; the certificate files a collection trusts or
+presents are named on the error stream.
 
 Exit codes: 0 when every request passed, 1 when one failed, 2 when the run couldn't start.`;
 
@@ -99,6 +111,11 @@ export interface CliOptions {
   readonly caPaths: readonly string[];
 
   /**
+   * Gets the environment variables `{{process.env.…}}` references may read, by name.
+   */
+  readonly envVars: readonly string[];
+
+  /**
    * Gets how long a request may take when it says nothing, in seconds.
    */
   readonly timeoutSeconds: number;
@@ -126,6 +143,7 @@ const VALUED: ReadonlySet<string> = new Set<string>([
   '--json',
   '--html',
   '--cacert',
+  '--env-var',
   '--timeout',
 ]);
 
@@ -219,6 +237,16 @@ function optionsOf(
       return { kind: 'error', message: checked.error };
     }
   }
+  const envVars: readonly string[] = values.get('--env-var') ?? [];
+  const secretVar: string | undefined = envVars.find((name: string): boolean =>
+    name.toUpperCase().startsWith('STUDIO_SECRET_'),
+  );
+  if (secretVar !== undefined) {
+    return {
+      kind: 'error',
+      message: `--env-var can't name ${secretVar}: a STUDIO_SECRET_ variable is read only as a secret.`,
+    };
+  }
   const env: string | undefined = last('--env');
   const folder: string | undefined = last('--folder');
   const data: string | undefined = last('--data');
@@ -243,6 +271,7 @@ function optionsOf(
       insecure: flags.has('--insecure'),
       tags: values.get('--tag') ?? [],
       caPaths: values.get('--cacert') ?? [],
+      envVars,
       reports,
     },
   };

@@ -224,7 +224,7 @@ describe('ApiRunner', () => {
 
   it('start_withData_setsEachRowAsRuntimeVariables_thenPutsThemBack', async () => {
     vi.spyOn(fileSystem, 'pickPath').mockResolvedValue('/data/users.csv');
-    vi.spyOn(fileSystem, 'read').mockResolvedValue({
+    vi.spyOn(fileSystem, 'readWithinLimit').mockResolvedValue({
       name: 'users.csv',
       content: 'user,kept\nann,no\nbob,no\n',
     } as FileInfo);
@@ -245,7 +245,7 @@ describe('ApiRunner', () => {
 
   it('start_withData_keepsWhatAScriptSetSince', async () => {
     vi.spyOn(fileSystem, 'pickPath').mockResolvedValue('/data/users.json');
-    vi.spyOn(fileSystem, 'read').mockResolvedValue({
+    vi.spyOn(fileSystem, 'readWithinLimit').mockResolvedValue({
       name: 'users.json',
       content: '[{"token":"from-data"}]',
     } as FileInfo);
@@ -263,7 +263,7 @@ describe('ApiRunner', () => {
 
   it('chooseData_withAFileThatCantBeUsed_saysWhy', async () => {
     vi.spyOn(fileSystem, 'pickPath').mockResolvedValue('/data/users.json');
-    vi.spyOn(fileSystem, 'read').mockResolvedValue({
+    vi.spyOn(fileSystem, 'readWithinLimit').mockResolvedValue({
       name: 'users.json',
       content: '{}',
     } as FileInfo);
@@ -274,9 +274,30 @@ describe('ApiRunner', () => {
     expect(runner.dataError()).toContain('list of objects');
   });
 
+  it('chooseData_withAFilePastTheLimit_refusesItUnread', async () => {
+    vi.spyOn(fileSystem, 'pickPath').mockResolvedValue('/data/huge.csv');
+    vi.spyOn(fileSystem, 'readWithinLimit').mockResolvedValue({
+      path: '/data/huge.csv',
+      tooLarge: true,
+    } as never);
+
+    await runner.chooseData();
+
+    expect(runner.dataError()).toContain('10 MB');
+  });
+
+  it('start_recordsWhoseRunItWas', async () => {
+    runner.open('shop');
+    await runner.start();
+    expect(runner.ranByAgent()).toBe(false);
+
+    await runner.runForAgent('shop', { iterations: 1, delayMs: 0, bail: false, tags: [] });
+    expect(runner.ranByAgent()).toBe(true);
+  });
+
   it('chooseData_withAFileThatCantBeRead_saysSo', async () => {
     vi.spyOn(fileSystem, 'pickPath').mockResolvedValue('/data/gone.csv');
-    vi.spyOn(fileSystem, 'read').mockResolvedValue(null);
+    vi.spyOn(fileSystem, 'readWithinLimit').mockResolvedValue(null);
 
     await runner.chooseData();
 

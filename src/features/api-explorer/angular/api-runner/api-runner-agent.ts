@@ -6,7 +6,12 @@ import { ApiRunner } from './api-runner';
 import { clampWhole } from './collection-run';
 import { parseTags } from './run-plan';
 import { runSummary } from './run-reports';
-import { MAX_RUN_DELAY_MS, MAX_RUN_ITERATIONS, type ApiRunReport } from './run-types';
+import {
+  MAX_RUN_DELAY_MS,
+  MAX_RUN_ITERATIONS,
+  type ApiRunReport,
+  type ApiRunStep,
+} from './run-types';
 
 /**
  * Defines what the run capabilities hand back to the agent.
@@ -106,11 +111,30 @@ export class ApiRunnerAgent {
     if (report === null) {
       return { ok: false, error: 'No collection has been run in this tab yet.' };
     }
+    // A run of the user's wasn't masked for the agent as it went: why a send failed can quote what
+    // went out, so it is left to the run dialog.
+    const shown: ApiRunReport = this.runner.ranByAgent() ? report : withoutErrors(report);
     return {
       ok: true,
-      summary: `${this.runner.running() ? 'Still running. So far:\n' : ''}${runSummary(report)}`,
+      summary: `${this.runner.running() ? 'Still running. So far:\n' : ''}${runSummary(shown)}`,
     };
   }
+}
+
+/**
+ * Replaces why each step of a run failed with a note that the reason is in the run dialog.
+ * @param report The report.
+ * @returns Returns the report without the reasons.
+ */
+export function withoutErrors(report: ApiRunReport): ApiRunReport {
+  return {
+    ...report,
+    steps: report.steps.map((step: ApiRunStep): ApiRunStep =>
+      step.error === undefined
+        ? step
+        : { ...step, error: 'it failed; the reason is shown to the user in the run dialog' },
+    ),
+  };
 }
 
 /**

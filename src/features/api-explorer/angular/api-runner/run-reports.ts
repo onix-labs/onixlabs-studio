@@ -27,13 +27,15 @@ export const RUN_REPORT_EXTENSIONS: Readonly<Record<ApiRunReportFormat, string>>
 
 /**
  * Determines whether XML 1.0 can hold a character: not a control below space other than tab, line
- * feed and carriage return, nor one of the two non-characters at the top of the basic plane.
- * @param char The character.
+ * feed and carriage return, not half of a surrogate pair standing alone, nor one of the two
+ * non-characters at the top of the basic plane.
+ * @param char The character: one code point.
  * @returns Returns true when it can.
  */
 function isXmlChar(char: string): boolean {
-  const code: number = char.charCodeAt(0);
-  return (code >= 0x20 || code === 0x09 || code === 0x0a || code === 0x0d) && code < 0xfffe;
+  const code: number = char.codePointAt(0) ?? 0;
+  const allowed: boolean = code >= 0x20 || code === 0x09 || code === 0x0a || code === 0x0d;
+  return allowed && !(code >= 0xd800 && code <= 0xdfff) && code !== 0xfffe && code !== 0xffff;
 }
 
 /**

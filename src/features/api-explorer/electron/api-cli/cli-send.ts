@@ -4,6 +4,7 @@
 // The trust decision was the one to run this file on this machine.
 
 import type {
+  ApiClientCertificate,
   ApiCollectionProxy,
   ApiDocument,
   ApiEnvironment,
@@ -18,7 +19,7 @@ import type {
 } from '@shared/api/api-client-types';
 import type { ResolvedSigning } from '@shared/api/api-auth-types';
 import type { ApiScriptOutcome, ApiScriptRun } from '@shared/api/api-scripts';
-import { authSecretFields, fillAuthSecrets } from '@shared/api/api-secrets';
+import { authField, authSecretFields, fillAuthSecrets } from '@shared/api/api-secrets';
 import {
   DOTENV_PREFIX,
   environmentChain,
@@ -40,6 +41,7 @@ import { sendSigned } from '@shared/electron/contributions/api-client/auth/signe
 import type { ApiRunIteration } from '../../angular/api-runner/collection-run';
 import { liveFields, wireRequest, type WireSettings } from '../../angular/api-runner/request-wire';
 import type { ApiRunSent } from '../../angular/api-runner/run-types';
+import { maskSecretValues, secretForms } from '../../angular/api-secrets/secret-masking';
 import {
   applyEdits,
   documentSources,
@@ -81,14 +83,27 @@ export interface CliSendServices {
   readonly runScript: (run: ApiScriptRun) => Promise<ApiScriptOutcome>;
 
   /**
-   * Gets the environment variables secrets and `{{process.env.…}}` references are read from.
+   * Gets the environment variables secrets are read from, as `STUDIO_SECRET_…` names only.
    */
   readonly env: EnvironmentVariables;
 
   /**
-   * Gets the values of the `.env` file beside the document; the environment variables win.
+   * Gets what `{{process.env.…}}` references read: the `.env` file beside the document and the
+   * environment variables the command line named with `--env-var`, and nothing else, so a document
+   * can't read a CI system's other variables.
    */
   readonly dotenv: ReadonlyMap<string, string>;
+
+  /**
+   * Gets a value indicating whether `--insecure` was given: only then does a document's own
+   * certificate-check switch turn checking off.
+   */
+  readonly insecure: boolean;
+
+  /**
+   * Says something on the error stream: what the document chose that the command line didn't.
+   */
+  readonly warn: (line: string) => void;
 
   /**
    * Gets the secret variables' values, by key.
@@ -123,9 +138,9 @@ export class CliSender {
   private readonly environments: readonly ApiEnvironment[];
 
   /**
-   * Holds the `.env` values, the environment variables winning.
+   * Holds the collections whose own certificate files have been named on the error stream.
    */
-  private readonly dotenv: ReadonlyMap<string, string>;
+  private readonly announced: Set<string> = new Set<string>();
 
   /**
    * Holds the document whose requests are sent.
@@ -151,12 +166,6 @@ export class CliSender {
     this.document = document;
     this.services = services;
     this.environments = environmentChain(document.environments, environmentId);
-    this.dotenv = new Map<string, string>([
-      ...services.dotenv,
-      ...Object.entries(services.env).filter(
-        (entry: [string, string | undefined]): entry is [string, string] => entry[1] !== undefined,
-      ),
-    ]);
     this.tokens = new ApiOAuth2Tokens({
       transport: services.transport,
       openBrowser: (): Promise<void> =>
@@ -220,8 +229,10 @@ export class CliSender {
     request: ApiRequest,
     before: { readonly pre: ApiScriptOutcome | null; readonly shown: string },
   ): Promise<ApiRunSent> {
-    const { sent, kept } = this.resolve(request);
-    const outcome: HttpOutcome = await this.transmit(sent);
+    const { sent, kept, forms } = this.resolve(request);
+    // What came back is masked before a script or an assertion sees it, and before it reaches a
+    // report or the console: a server that echoes the request would otherwise put a secret there.
+    const outcome: HttpOutcome = maskSecretValues(await this.transmit(sent), forms);
     const sources: ApiVariableSources = documentSources(this.sources(request));
     let post: ApiScriptOutcome | null = null;
     const script: boolean = hasScript(request, 'post');
@@ -267,13 +278,16 @@ export class CliSender {
         )
         .map((variable: ApiResolvedVariable): string => secretEnvName(variable.name)),
       ...this.missingAuthSecrets(request),
-      ...undefinedReferences(texts, sources)
-        .filter((name: string): boolean => name.startsWith(DOTENV_PREFIX))
-        .map((name: string): string => name.slice(DOTENV_PREFIX.length)),
     ];
-    return missing.length === 0
+    const unset: readonly string[] = undefinedReferences(texts, sources)
+      .filter((name: string): boolean => name.startsWith(DOTENV_PREFIX))
+      .map((name: string): string => name.slice(DOTENV_PREFIX.length));
+    if (missing.length > 0) {
+      return `Not sent: set ${[...new Set<string>(missing)].join(', ')} in the environment.`;
+    }
+    return unset.length === 0
       ? undefined
-      : `Not sent: set ${[...new Set<string>(missing)].join(', ')} in the environment.`;
+      : `Not sent: ${unset.join(', ')} ${unset.length === 1 ? 'is' : 'are'} in neither the .env file nor an --env-var.`;
   }
 
   /**
@@ -298,9 +312,11 @@ export class CliSender {
   private resolve(request: ApiRequest): {
     readonly sent: ResolvedHttpRequest;
     readonly kept: ResolvedHttpRequest;
+    readonly forms: readonly string[];
   } {
     const sources: ApiVariableSources = this.sources(request);
     const path: readonly ApiFolder[] = this.pathOf(request);
+    request = this.checked(request);
     const { auth, from }: ApiEffectiveAuth = effectiveAuth(request, path);
     const owner: string = from?.name ?? request.name;
     const made: Map<string, string> = new Map<string, string>();
@@ -315,7 +331,7 @@ export class CliSender {
       (field: string): string | undefined => this.services.env[authSecretEnvName(owner, field)],
     );
     const settings: WireSettings = this.settingsFor(path[0]);
-    const sent: ResolvedHttpRequest = wireRequest(request, {
+    const wired: ResolvedHttpRequest = wireRequest(request, {
       path,
       sub,
       auth: filled,
@@ -334,7 +350,53 @@ export class CliSender {
       boundary,
       settings,
     });
-    return { sent, kept };
+    const carried: ReadonlyMap<string, string> = this.carriedValues(request, sources, filled);
+    // Values from this computer were meant for this host alone: a redirect elsewhere isn't followed.
+    const sent: ResolvedHttpRequest =
+      carried.size === 0 ? wired : { ...wired, sameOriginRedirects: true };
+    return { sent, kept, forms: secretForms(carried, sent, kept) };
+  }
+
+  /**
+   * Gathers the values a send carries from outside the document — secrets, `.env` values and the
+   * environment variables named on the command line, and the auth's secret fields — so every form
+   * they went out in can be masked in what comes back.
+   * @param request The request.
+   * @param sources What its references resolve against.
+   * @param auth Its auth, secret fields filled.
+   * @returns Returns the values, by a name for each.
+   */
+  private carriedValues(
+    request: ApiRequest,
+    sources: ApiVariableSources,
+    auth: HttpAuth,
+  ): ReadonlyMap<string, string> {
+    const carried: Map<string, string> = new Map<string, string>();
+    for (const variable of reachedVariables(this.requestTexts(request), sources)) {
+      if (variable.secret || variable.origin === 'dotenv') {
+        carried.set(variable.name, variable.value);
+      }
+    }
+    for (const field of authSecretFields(auth)) {
+      carried.set(`auth.${field}`, authField(auth, field));
+    }
+    return carried;
+  }
+
+  /**
+   * Holds a request to what the command line allows: its own switch that turns certificate checks
+   * off counts only with `--insecure`, as a file's word alone doesn't turn them off in Studio.
+   * @param request The request.
+   * @returns Returns the request as it is sent.
+   */
+  private checked(request: ApiRequest): ApiRequest {
+    if (request.verifyTls !== false || this.services.insecure) {
+      return request;
+    }
+    this.services.warn(
+      `${request.name}: the document turns certificate checks off; they stay on without --insecure.`,
+    );
+    return { ...request, verifyTls: undefined };
   }
 
   /**
@@ -345,6 +407,7 @@ export class CliSender {
    */
   private settingsFor(collection: ApiFolder | undefined): WireSettings {
     const base: WireSettings = this.services.settings;
+    this.announceFiles(collection);
     const proxy: ApiCollectionProxy | undefined = collection?.proxy;
     return {
       ...base,
@@ -370,6 +433,31 @@ export class CliSender {
                   : { username: proxy.username }),
               },
     };
+  }
+
+  /**
+   * Says on the error stream, once a collection, which certificate files on this machine the
+   * document has it trust or present, so a CI author sees what a document reached for.
+   * @param collection The collection, or undefined.
+   */
+  private announceFiles(collection: ApiFolder | undefined): void {
+    if (collection === undefined || this.announced.has(collection.id)) {
+      return;
+    }
+    this.announced.add(collection.id);
+    const authorities: readonly string[] = collection.tls?.caPaths ?? [];
+    const certificates: readonly string[] = (collection.tls?.clientCertificates ?? []).map(
+      (certificate: ApiClientCertificate): string =>
+        `${certificate.certPath} (${certificate.host})`,
+    );
+    if (authorities.length > 0) {
+      this.services.warn(`${collection.name} trusts the authorities in: ${authorities.join(', ')}`);
+    }
+    if (certificates.length > 0) {
+      this.services.warn(
+        `${collection.name} presents the client certificates: ${certificates.join(', ')}`,
+      );
+    }
   }
 
   /**
@@ -420,7 +508,7 @@ export class CliSender {
         globals: [],
         secrets: { keyOf: secretKey, values: this.services.secrets },
       }),
-      dotenv: this.dotenv,
+      dotenv: this.services.dotenv,
     };
   }
 
@@ -547,6 +635,7 @@ function transportRequest(request: ResolvedHttpRequest, signal: AbortSignal): Tr
     ...(request.tls === undefined ? {} : { tls: request.tls }),
     allowHttp2: request.allowHttp2 !== false,
     proxy: request.proxy ?? { mode: 'none', address: '', bypass: '' },
+    ...(request.sameOriginRedirects === true ? { sameOriginRedirects: true } : {}),
     signal,
   };
 }

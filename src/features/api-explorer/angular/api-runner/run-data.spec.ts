@@ -1,6 +1,7 @@
 import {
   csvRecords,
   dataFormatOf,
+  MAX_DATA_COLUMNS,
   MAX_RUN_DATA_CHARS,
   parseRunData,
   RunDataError,
@@ -74,6 +75,12 @@ describe('run-data', () => {
     csvRecords(`"${'""'.repeat(200_000)}${',\n'.repeat(100_000)}`);
 
     expect(performance.now() - started).toBeLessThan(2000);
+  });
+
+  it('csvRecords_keepsNoMoreFieldsOnALineThanARowMayHave', () => {
+    const records: readonly (readonly string[])[] = csvRecords(`a\n${','.repeat(100_000)}\n`);
+
+    expect(records[1]).toHaveLength(MAX_DATA_COLUMNS);
   });
 
   it('dataFormatOf_tellsJsonByItsEnding_andReadsAnythingElseAsCsv', () => {

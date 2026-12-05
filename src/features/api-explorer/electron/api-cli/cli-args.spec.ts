@@ -32,6 +32,10 @@ describe('cli-args', () => {
       'ca.pem',
       '--timeout',
       '5',
+      '--env-var',
+      'A',
+      '--env-var',
+      'B',
     ]);
 
     expect(command).toEqual({
@@ -48,6 +52,7 @@ describe('cli-args', () => {
         insecure: true,
         tags: ['smoke', 'orders'],
         caPaths: ['ca.pem'],
+        envVars: ['A', 'B'],
         reports: { junit: 'out.xml', json: 'out.json', html: 'out.html' },
       },
     });
@@ -65,6 +70,7 @@ describe('cli-args', () => {
         insecure: false,
         tags: [],
         caPaths: [],
+        envVars: [],
         reports: {},
       },
     });
@@ -83,6 +89,7 @@ describe('cli-args', () => {
     [['run', 'a', '--iterations', '0'], '--iterations takes a whole number from 1 to 1000'],
     [['run', 'a', '--delay', '1.5'], '--delay takes a whole number'],
     [['run', 'a', '--timeout', 'soon'], '--timeout takes a whole number'],
+    [['run', 'a', '--env-var', 'studio_secret_token'], "--env-var can't name studio_secret_token"],
   ])('parseCliArgs_%j_isAMistake', (argv: string[], message: string) => {
     const command: CliCommand = parseCliArgs(argv);
 

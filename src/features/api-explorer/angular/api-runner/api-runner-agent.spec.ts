@@ -30,6 +30,7 @@ describe('ApiRunnerAgent', () => {
   let answer: ApiRunReport | string;
   let report: WritableSignal<ApiRunReport | null>;
   let running: WritableSignal<boolean>;
+  let byAgent: WritableSignal<boolean>;
 
   beforeEach(() => {
     handlers = new Map<string, (input: unknown) => unknown>();
@@ -38,6 +39,7 @@ describe('ApiRunnerAgent', () => {
     answer = REPORT;
     report = signal<ApiRunReport | null>(null);
     running = signal<boolean>(false);
+    byAgent = signal<boolean>(true);
     TestBed.configureTestingModule({
       providers: [
         ApiRunnerAgent,
@@ -55,6 +57,7 @@ describe('ApiRunnerAgent', () => {
           useValue: {
             report,
             running,
+            ranByAgent: byAgent,
             runForAgent: (
               folder: string,
               options: ApiAgentRunOptions,
@@ -120,6 +123,28 @@ describe('ApiRunnerAgent', () => {
       ok: false,
       error: 'No collection has been run in this tab yet.',
     });
+  });
+
+  it('read_ofTheUsersRun_leavesOutWhyEachSendFailed', () => {
+    const failed: ApiRunReport = {
+      ...REPORT,
+      steps: [aStep({ passed: false, status: null, error: 'Bearer abc123 refused' })],
+    };
+    report.set(failed);
+    byAgent.set(false);
+
+    const result: RunResult = handlers.get(READ_API_RUN_RESULTS)?.({}) as RunResult;
+
+    expect(result.summary).not.toContain('abc123');
+    expect(result.summary).toContain('the reason is shown to the user in the run dialog');
+  });
+
+  it('read_ofTheAgentsRun_keepsWhyEachSendFailed', () => {
+    report.set({ ...REPORT, steps: [aStep({ passed: false, error: 'ECONNREFUSED' })] });
+
+    const result: RunResult = handlers.get(READ_API_RUN_RESULTS)?.({}) as RunResult;
+
+    expect(result.summary).toContain('ECONNREFUSED');
   });
 
   it('read_whileARunIsUnderWay_saysSo', () => {

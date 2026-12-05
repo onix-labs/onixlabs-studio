@@ -3,7 +3,7 @@ import { FileSystem } from '@shared/angular/services/file-system/file-system';
 import { Log } from '@shared/angular/services/log/log';
 import { Notifications } from '@shared/angular/services/notifications/notifications';
 import type { ApiFolder, ApiRequest, HttpOutcome } from '@shared/api/api-client-types';
-import type { FileInfo, FileWriteResult } from '@shared/api/file-channels';
+import type { FileInfo, FileTooLarge, FileWriteResult } from '@shared/api/file-channels';
 import type { SendOrigin } from '../api-workspace/api-workspace';
 import { ApiWorkspace } from '../api-workspace/api-workspace';
 import {
@@ -194,6 +194,17 @@ export class ApiRunner {
   public readonly running: Signal<boolean> = this.runningSignal.asReadonly();
 
   /**
+   * Holds whether the last run was the agent's.
+   */
+  private readonly byAgentSignal: WritableSignal<boolean> = signal<boolean>(false);
+
+  /**
+   * Gets a value indicating whether the last run was the agent's: its sends were masked for the
+   * agent as they went, and a run of the user's was not.
+   */
+  public readonly ranByAgent: Signal<boolean> = this.byAgentSignal.asReadonly();
+
+  /**
    * Gets how many sends the run under way makes in all.
    */
   public readonly planned: Signal<number> = this.plannedSignal.asReadonly();
@@ -243,13 +254,17 @@ export class ApiRunner {
     if (path === null) {
       return;
     }
-    const file: FileInfo | null = await this.fileSystem.read(path);
-    if (file === null) {
+    // Read only within Large File Size Limit, so a huge file is refused before it is held whole.
+    const read: FileInfo | FileTooLarge | null = await this.fileSystem.readWithinLimit(path);
+    if (read === null || 'tooLarge' in read) {
       this.dataErrorSignal.set(
-        $localize`:Shown when the data file chosen for an API collection run can't be read:The file couldn't be read.`,
+        read === null
+          ? $localize`:Shown when the data file chosen for an API collection run can't be read:The file couldn't be read.`
+          : $localize`:Shown when a data file for an API collection run is too large:The data file is larger than 10 MB.`,
       );
       return;
     }
+    const file: FileInfo = read;
     try {
       const rows: readonly ApiRunRow[] = parseRunData(file.content, dataFormatOf(file.name));
       this.dataSignal.set({ name: file.name, rows });
@@ -384,6 +399,7 @@ export class ApiRunner {
     const before: ReadonlyMap<string, string> = this.workspace.runtimeVariables();
     this.controller = controller;
     this.runningSignal.set(true);
+    this.byAgentSignal.set(origin === 'agent');
     this.reportSignal.set(null);
     this.lastRow = {};
     this.plannedSignal.set(plan.entries.length * iterationCount(options));
