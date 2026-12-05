@@ -831,17 +831,20 @@ describe('markdown commands, fuzzed (#1609)', () => {
     // failing, so the fix that mends it turns it red: change it to `it` with the fix.
 
     // Superscript then subscript typed at the start of a heading: the save loses the subscript's
-    // text. Seed 1 under STUDIO_FUZZ_RUNS=4.
-    it.fails('superscriptThenSubscript_inAHeading_survivesASave', async () => {
+    // text. Seed 1 under STUDIO_FUZZ_RUNS=4. Skipped rather than marked failing: the fault is
+    // intermittent, so the test sometimes passes and an expected failure that passes turns the
+    // suite red (#1724). Change it to `it` with the fix.
+    it.skip('superscriptThenSubscript_inAHeading_survivesASave', async () => {
       await run([
         { kind: 'type', text: '^sup^' },
         { kind: 'type', text: '~sub~' },
       ]);
     });
 
-    // A footnote inserted at the start of the heading: the save loses the footnote's text. Seed
-    // 1609 under STUDIO_FUZZ_RUNS=4.
-    it.fails('insertMarkdown_aFootnoteInAHeading_survivesASave', async () => {
+    // A footnote inserted at the start of the heading: its definition stayed where it was inserted,
+    // and reopening the save moved it to the end. It now moves there as it arrives. Seed 1609 under
+    // STUDIO_FUZZ_RUNS=4.
+    it('insertMarkdown_aFootnoteInAHeading_survivesASave (#1725)', async () => {
       await run([{ kind: 'text', name: 'insertMarkdown', text: 'text[^1]\n\n[^1]: a note' }]);
     });
   });

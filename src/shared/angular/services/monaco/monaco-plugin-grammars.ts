@@ -77,8 +77,8 @@ export function coreGrammar(language: string): MonacoApi.languages.IMonarchLangu
  * nothing.
  *
  * Every grammar is pure JSON, its patterns strings that each instance compiles with its own `RegExp`,
- * so nothing needs rebuilding for a child window's realm; a fresh copy is registered each time because
- * Monaco's compiler writes into the definition it is given.
+ * so nothing needs rebuilding for a child window's realm; a fresh definition is registered each time
+ * because Monaco's compiler writes into the one it is given (see {@link pluginGrammarDefinition}).
  * @param monaco The Monaco instance.
  * @param grammars The grammars installed now, one per language.
  * @param applied The instance's registered plugin grammars, by language; updated in place.
@@ -136,14 +136,14 @@ export function applyPluginGrammars(
     try {
       const provider: MonacoApi.IDisposable = monaco.languages.setMonarchTokensProvider(
         grammar.language,
-        copyOf(grammar),
+        pluginGrammarDefinition(grammar),
       );
       // Monaco's built-in grammar loads lazily, and one already loading when this registers would land
       // over it. Replacing the language's factory cancels that load, and stands this grammar in its
       // place should the provider ever be cleared.
       const factory: MonacoApi.IDisposable = monaco.languages.registerTokensProviderFactory(
         grammar.language,
-        { create: (): MonacoApi.languages.IMonarchLanguage => copyOf(grammar) },
+        { create: (): MonacoApi.languages.IMonarchLanguage => pluginGrammarDefinition(grammar) },
       );
       applied.set(grammar.language, {
         key: keyOf(grammar),
@@ -161,12 +161,58 @@ export function applyPluginGrammars(
 }
 
 /**
- * Copies a grammar for Monaco, whose compiler writes into the definition it is given.
- * @param grammar The grammar.
- * @returns Returns a fresh copy of its definition.
+ * The longest line a plugin grammar's patterns are run on, in characters (#765). A longer line is
+ * drawn as plain text.
+ *
+ * Monarch tokenizes on the interface's thread, and the validator's backtracking check is a lint, not
+ * a guarantee: a pattern it passes can still scan to the end of the line from every position, which
+ * is quadratic in the line's length. Measured in Node, such a pattern costs about 20 ms on a line of
+ * 5,000 characters and about 330 ms on one of Monaco's own limit, 20,000. Monaco reads that limit per
+ * language, but only through a configuration service its public API does not expose, so the cap is
+ * carried by the grammar itself instead (see {@link lineCapRule}). Core's grammars and Monaco's own are
+ * reviewed with Studio's code and keep Monaco's limit.
  */
-function copyOf(grammar: ContributedGrammar): MonacoApi.languages.IMonarchLanguage {
-  return JSON.parse(JSON.stringify(grammar.grammar)) as MonacoApi.languages.IMonarchLanguage;
+export const PLUGIN_GRAMMAR_MAX_LINE_LENGTH: number = 5000;
+
+/**
+ * Builds the rule that keeps a plugin grammar's patterns off an over-long line: at the start of a line
+ * only (Monarch tries a `^` rule at no other position), it takes the whole line as one plain token,
+ * so no other rule runs on it, and leaves the state as it was, as Monaco does past its own limit. It
+ * reads at most {@link PLUGIN_GRAMMAR_MAX_LINE_LENGTH} characters of a shorter line before it fails,
+ * and each character one way only, so it cannot backtrack.
+ * @returns Returns the rule, as a grammar written as JSON would hold it.
+ */
+function lineCapRule(): [string, string] {
+  return [`^.{${PLUGIN_GRAMMAR_MAX_LINE_LENGTH}}.*`, ''];
+}
+
+/**
+ * Builds the definition Monaco is given for a plugin grammar (#765): a fresh copy, since Monaco's
+ * compiler writes into the definition it is given, with two things Studio decides rather than the
+ * plugin.
+ *
+ * - **Its postfix is `.` and the language.** Each language's own syntax colours (#1003) reach a
+ *   grammar's tokens through their postfix, and languages whose grammars share one can only be
+ *   coloured together. A plugin grammar copied from another language's (indented Sass from SCSS's,
+ *   `.scss`), or one setting none at all (`''`), would otherwise take its colours from that language,
+ *   or have none of its own. The themes match token names by their start, so the postfix changes no
+ *   theme's colours.
+ * - **Every state starts with the line cap** ({@link lineCapRule}), so none of its patterns runs on
+ *   a line longer than {@link PLUGIN_GRAMMAR_MAX_LINE_LENGTH}.
+ * @param grammar The grammar a plugin contributes, as validated.
+ * @returns Returns the definition to register.
+ */
+export function pluginGrammarDefinition(
+  grammar: ContributedGrammar,
+): MonacoApi.languages.IMonarchLanguage {
+  const definition: MonacoApi.languages.IMonarchLanguage = JSON.parse(
+    JSON.stringify(grammar.grammar),
+  ) as MonacoApi.languages.IMonarchLanguage;
+  definition.tokenPostfix = `.${grammar.language}`;
+  for (const rules of Object.values(definition.tokenizer)) {
+    rules.unshift(lineCapRule());
+  }
+  return definition;
 }
 
 /**

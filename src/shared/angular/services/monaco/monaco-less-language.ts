@@ -32,10 +32,12 @@ export const LESS_LANGUAGE_ID: string = 'less';
 /**
  * A Monarch grammar for Less, replacing the one Monaco ships.
  *
- * Monaco's own grammar (`monaco-editor` 0.58.0, MIT), copied rule for rule, with one change: its
+ * Monaco's own grammar (`monaco-editor` 0.58.0, MIT), copied rule for rule, with two changes. Its
  * `identifier` and `identifierPlus` patterns backtrack exponentially on a line of escapes such as
- * `@\aaaaaa\aaaaaa…`, freezing the editor (#1657). They are built here with {@link cssIdentifier},
- * which reads the same names, so every token is as Monaco's grammar makes it.
+ * `@\aaaaaa\aaaaaa…`, freezing the editor (#1657); they are built here with {@link cssIdentifier},
+ * which reads the same names. And the lookahead of its rule for a declaration's name is lazy, so it no
+ * longer reads to the end of the line for each declaration on it (#1727). Every token is as Monaco's
+ * grammar makes it.
  */
 const LESS_GRAMMAR: MonacoApi.languages.IMonarchLanguage = {
   defaultToken: '',
@@ -57,7 +59,10 @@ const LESS_GRAMMAR: MonacoApi.languages.IMonarchLanguage = {
       { include: '@keyword' },
       { include: '@strings' },
       { include: '@numbers' },
-      ['[*_]?[a-zA-Z\\-\\s]+(?=:.*(;|(\\\\$)))', 'attribute.name', '@attribute'],
+      // A declaration's name, when a semicolon follows on the line (or the line ends in a backslash). The
+      // lookahead is lazy where Monaco's is greedy: it stops at the first semicolon rather than reading to
+      // the end of the line and back, which made a long line of declarations slow to colour (#1727).
+      ['[*_]?[a-zA-Z\\-\\s]+(?=:.*?(;|(\\\\$)))', 'attribute.name', '@attribute'],
       ['url(\\-prefix)?\\(', { token: 'tag', next: '@urldeclaration' }],
       ['[{}()\\[\\]]', '@brackets'],
       ['[,:;]', 'delimiter'],

@@ -37,6 +37,7 @@ import type {
   AiTurnStartedEvent,
 } from '@shared/api/ai-types';
 import { API_KEY_AUTH } from '@shared/api/ai-types';
+import { isAlwaysDeniedHost, readRequestedHost } from '@shared/api/network-locations';
 import { AiRuntime } from '../ai-runtime/ai-runtime';
 import { AgentEngine } from '../agent-engine/agent-engine';
 import { defaultEffort } from './default-effort';
@@ -342,9 +343,10 @@ export interface AgentItem {
 
   /**
    * Gets how a grant can be remembered (#979): for any use of the tool, for the exact command shown,
-   * or for the session only. Undefined means any use of the tool.
+   * for the session only, or for the one network host shown (#1161). Undefined means any use of the
+   * tool.
    */
-  readonly permissionRemembers?: 'tool' | 'command' | 'session' | 'session-command';
+  readonly permissionRemembers?: 'tool' | 'command' | 'session' | 'session-command' | 'host';
 
   /**
    * Gets how long the broker remembers the grant (granted permission items only; undefined for a
@@ -1628,6 +1630,7 @@ export class Agent {
       allowedWritePaths: this.settings.aiAllowedWritePaths(),
       deniedWritePaths: this.settings.aiDeniedWritePaths(),
       allowedNetworkLocations: this.settings.aiAllowedNetworkLocations(),
+      developmentHosts: this.settings.aiDevelopmentHosts(),
       deniedNetworkLocations: this.settings.aiDeniedNetworkLocations(),
       excludedCommands: this.settings.aiExcludedCommands(),
       tokenCap: this.settings.aiTokenCap(),
@@ -2062,12 +2065,33 @@ export class Agent {
       return;
     }
     const scope: AiPermissionRemember | undefined = granted ? remember : undefined;
+    if (scope === 'always' && item.permissionRemembers === 'host') {
+      this.allowHostEverywhere(item.permissionDetail ?? '');
+    }
     this.runtime.respondPermission(item.permissionId, granted, scope);
     this.update(item.id, (existing: AgentItem): AgentItem => ({
       ...existing,
       permissionState: granted ? 'allowed' : 'denied',
       ...(scope === undefined ? {} : { permissionRemember: scope }),
     }));
+  }
+
+  /**
+   * Adds a host the user allowed always, everywhere, to the trusted hosts (#1161), the list that only
+   * widens. Not to the allowed network locations: a host there narrows the API tools and turns Codex's
+   * network off, which a click on a card must never do. The user sees it in Settings and can take it
+   * off there. A host the list cannot hold is left off: main refused it before it was ever shown, so
+   * this is the backstop.
+   * @param detail The host the card named.
+   */
+  private allowHostEverywhere(detail: string): void {
+    const host: string | null = readRequestedHost(detail);
+    const current: readonly string[] = this.settings.aiDevelopmentHosts();
+    if (host === null || isAlwaysDeniedHost(host) || current.includes(host)) {
+      return;
+    }
+    this.logger.info('Agent', 'Host allowed always', host);
+    this.settings.setAiDevelopmentHosts([...current, host]);
   }
 
   /**

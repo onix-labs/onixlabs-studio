@@ -58,6 +58,13 @@ export interface AgentContextRef {
    * Gets the selected text of a selection reference (absent for files and folders).
    */
   readonly content?: string;
+
+  /**
+   * Gets where a selection's text came from, when it is not the user's own: `repository` for the sides
+   * of a conflicted file handed to the agent (#1531), written by whoever made each branch. Such text is
+   * presented to the model as content to work on, never as the user's words. Absent for the user's own.
+   */
+  readonly origin?: 'repository';
 }
 
 /**
@@ -159,6 +166,13 @@ export interface AiRunRequest {
    * Empty or absent allows any host, which is how Studio behaved before the setting existed.
    */
   readonly allowedNetworkLocations?: readonly string[];
+
+  /**
+   * Gets the development hosts the agent's shell reaches without asking (#1161), the `ai.developmentHosts`
+   * setting. Unlike {@link allowedNetworkLocations} they only widen: they never narrow the API tools or
+   * a harness whose network is one switch. Absent or empty for none.
+   */
+  readonly developmentHosts?: readonly string[];
 
   /**
    * Gets the hosts the agent may never reach, even when {@link allowedNetworkLocations} would permit

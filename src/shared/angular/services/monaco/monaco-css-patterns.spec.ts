@@ -1,9 +1,18 @@
 import type * as MonacoApi from 'monaco-editor';
 import { language as monacosCss } from 'monaco-editor/languages/definitions/css/css.js';
 import { language as monacosLess } from 'monaco-editor/languages/definitions/less/less.js';
-import { type MonarchToken, monarchTokenize } from '@shared/angular/testing/monarch-tokenize';
+import {
+  type MonarchToken,
+  monarchColouring,
+  monarchTokenize,
+} from '@shared/angular/testing/monarch-tokenize';
 import { cssGrammar } from './monaco-css-language';
-import { CSS_IDENTIFIER, CSS_WHITESPACE, cssIdentifier } from './monaco-css-patterns';
+import {
+  CSS_BODY_NAME,
+  CSS_IDENTIFIER,
+  CSS_WHITESPACE,
+  cssIdentifier,
+} from './monaco-css-patterns';
 import { lessGrammar } from './monaco-less-language';
 import { scssGrammar } from './monaco-scss-language';
 
@@ -55,6 +64,40 @@ const SAMPLES: readonly (readonly string[])[] = [
 ];
 
 /**
+ * Rule bodies holding names that are not declarations, among them escapes of the characters other rules
+ * of a rule body start on, that each grammar must colour exactly as Monaco's own grammar does (#1727).
+ */
+const BODY_SAMPLES: readonly (readonly string[])[] = [
+  ['a { foo bar }', 'a { foo\\} b { c: d; }', 'a { foo\\/* note */ e: f; }', 'a { g\\'],
+  ['a { h\\/i j\\//k', 'a { l\\/m\\/* n */ o\\/ }'],
+  ['a { 1abc: x; _y: z; *zoom: 1; -webkit-x : 1 ; --y: 2 }', 'a { b c d e: 1; f\\31 :g; }'],
+  ['a { .b:hover { c: d } }', 'a{color:red;b:hover{c:d}e f}', 'a { mix-blend-mode: multiply; h }'],
+  ['a { x:y z:w', 'a { k: l \\', '.a { m n: o; p: q }', 'r s: t; u: v w: x;'],
+];
+
+/**
+ * The longest line Monaco colours: it leaves a line of 20,000 characters or more as plain text
+ * (`editor.maxTokenizationLineLength`, which Studio leaves at its default).
+ */
+const LONGEST_COLOURED_LINE: number = 19_999;
+
+/**
+ * Rule bodies the length of the longest line Monaco colours, each of a shape that took seconds to
+ * colour (#1727): one long name, a run of escapes, a run of escaped slashes, a hyphenated name, and
+ * a minified style sheet's declarations.
+ */
+const LONG_BODIES: readonly (readonly [string, string])[] = [
+  ['a name', 'a'],
+  ['escapes', '\\aaaaaa'],
+  ['escaped slashes', 'a\\/'],
+  ['a hyphenated name', 'a-b-'],
+  ['declarations', 'color:red;'],
+].map(([shape, unit]: string[]): readonly [string, string] => [
+  shape,
+  unit.repeat(Math.ceil(LONGEST_COLOURED_LINE / unit.length)).slice(0, LONGEST_COLOURED_LINE),
+]);
+
+/**
  * Lines of escapes and nothing a rule can finish on, the shape that froze Monaco's grammars (#1657).
  */
 const ESCAPE_LINE: string = '\\aaaaaa'.repeat(715).slice(0, 5000);
@@ -73,6 +116,42 @@ function withMonacosPatterns(
     ...('ws' in grammar ? { ws: MONACO_WHITESPACE } : {}),
     ...('identifierPlus' in grammar ? { identifierPlus: MONACO_IDENTIFIER_PLUS } : {}),
   };
+}
+
+/**
+ * The rules Studio changed in Monaco's grammars on purpose (#1727), made to a copy of Monaco's grammar
+ * as {@link rulesOf} gives it.
+ */
+const CHANGES: Readonly<Record<string, (tokenizer: Record<string, unknown[][]>) => void>> = {
+  // A name in a rule body that is not a declaration is read whole.
+  css: (tokenizer: Record<string, unknown[][]>): void => {
+    tokenizer['selectorbody'].push([CSS_BODY_NAME, '']);
+  },
+  // The lookahead of a declaration's name stops at the first semicolon.
+  less: (tokenizer: Record<string, unknown[][]>): void => {
+    const rule: unknown[] | undefined = tokenizer['root'].find(
+      (candidate: unknown[]): boolean => candidate[0] === '[*_]?[a-zA-Z\\-\\s]+(?=:.*(;|(\\\\$)))',
+    );
+    if (rule !== undefined) {
+      rule[0] = '[*_]?[a-zA-Z\\-\\s]+(?=:.*?(;|(\\\\$)))';
+    }
+  },
+};
+
+/**
+ * Times a piece of work, taking the fastest of three runs so that a pause elsewhere on the machine
+ * does not count.
+ * @param work The work.
+ * @returns Returns the time it took, in milliseconds.
+ */
+function timeOf(work: () => void): number {
+  let fastest: number = Number.POSITIVE_INFINITY;
+  for (let run: number = 0; run < 3; run++) {
+    const started: number = performance.now();
+    work();
+    fastest = Math.min(fastest, performance.now() - started);
+  }
+  return fastest;
 }
 
 /**
@@ -139,16 +218,54 @@ describe.each([
     grammar: () => MonacoApi.languages.IMonarchLanguage,
     monacos: MonacoApi.languages.IMonarchLanguage | undefined,
   ): void => {
-    it("is Monaco's own but for its identifier and whitespace patterns", (): void => {
+    it("is Monaco's own but for its patterns and the rules changed on purpose", (): void => {
       // SCSS is Studio's own grammar, derived from Monaco's (#766); only CSS and Less are copies, and
       // this fails when a Monaco upgrade changes the original, to have the copy brought up to date.
       if (language === 'scss') {
         return;
       }
 
+      const expected: { tokenizer: Record<string, unknown[][]> } = rulesOf(
+        monacos ?? { tokenizer: {} },
+      ) as { tokenizer: Record<string, unknown[][]> };
+      CHANGES[language](expected.tokenizer);
+
       expect(monacos?.tokenizer).toBeDefined();
-      expect(rulesOf(grammar())).toEqual(rulesOf(monacos ?? { tokenizer: {} }));
+      expect(rulesOf(grammar())).toEqual(expected);
     });
+
+    it.each([...SAMPLES, ...BODY_SAMPLES])(
+      "colours style sheets exactly as Monaco's own grammar does (%#)",
+      (...lines: string[]): void => {
+        // SCSS has no copy of Monaco's to compare; it is held to its own earlier tokens above.
+        if (monacos === undefined) {
+          return;
+        }
+
+        expect(monarchColouring(grammar(), ...lines)).toEqual(monarchColouring(monacos, ...lines));
+      },
+    );
+
+    it.each(LONG_BODIES)(
+      'colours a rule body of %s on the longest line Monaco colours in time growing with its length',
+      (_shape: string, body: string): void => {
+        // A rule used to be tried again from every character of a name, reading on to the end of the
+        // line each time, so the line took seconds (#1727). The same text cut into lines of two hundred
+        // characters costs no more than its length, so it is the yardstick: the long line must come
+        // within ten times of it, where a cost growing with the length squared would be a hundred times
+        // over. The 100 ms allowance on top keeps a pause on a busy runner from failing it.
+        const long: number = timeOf((): void => {
+          monarchTokenize(grammar(), 'a {', body);
+        });
+        const lines: string[] = body.match(/[^]{1,200}/g) ?? [];
+        const short: number = timeOf((): void => {
+          monarchTokenize(grammar(), 'a {', ...lines);
+        });
+
+        expect(long).toBeLessThan(short * 10 + 100);
+        expect(long).toBeLessThan(1_000);
+      },
+    );
 
     it.each(SAMPLES)(
       'tokenizes ordinary style sheets as it did with Monaco patterns (%#)',
