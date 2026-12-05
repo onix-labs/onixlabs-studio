@@ -7,6 +7,7 @@ import spanish from './messages.es.json';
 import german from './messages.de.json';
 import chinese from './messages.zh-Hans.json';
 import arabic from './messages.ar.json';
+import korean from './messages.ko.json';
 import pseudo from './messages.pseudo.json';
 
 /**
@@ -92,6 +93,7 @@ describe.each([
   ['German', german],
   ['Simplified Chinese', chinese],
   ['Arabic', arabic],
+  ['Korean', korean],
   ['Pseudo', pseudo],
 ])('%s translations', (_name: string, content: unknown) => {
   const translations: TranslationFile = file(content);
@@ -129,6 +131,7 @@ describe.each([
   ['German', german],
   ['Simplified Chinese', chinese],
   ['Arabic', arabic],
+  ['Korean', korean],
 ])('%s plurals', (_name: string, content: unknown) => {
   const translations: TranslationFile = file(content);
   const categories: readonly string[] = new Intl.PluralRules(translations.locale).resolvedOptions()

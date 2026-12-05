@@ -30,6 +30,10 @@ describe('resolveLanguage', () => {
     expect(resolveLanguage('system', ['ar-EG'])).toBe('ar');
   });
 
+  it('takes Korean whatever its region', () => {
+    expect(resolveLanguage('system', ['ko-KR', 'en-GB'])).toBe('ko');
+  });
+
   it('falls back to English when the system prefers none Studio speaks', () => {
     expect(resolveLanguage('system', ['ja-JP', 'zh-Hant-TW'])).toBe('en');
   });

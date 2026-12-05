@@ -34,6 +34,8 @@ async function translationsFor(language: Exclude<SpokenLanguage, 'en'>): Promise
       return import('./messages.zh-Hans.json');
     case 'ar':
       return import('./messages.ar.json');
+    case 'ko':
+      return import('./messages.ko.json');
     case 'pseudo':
       return import('./messages.pseudo.json');
   }
@@ -59,6 +61,8 @@ async function localeDataFor(language: SpokenLanguage): Promise<unknown> {
       return (await import('@angular/common/locales/zh')).default;
     case 'ar':
       return (await import('@angular/common/locales/ar')).default;
+    case 'ko':
+      return (await import('@angular/common/locales/ko')).default;
     case 'en':
     case 'pseudo':
       return (await import('@angular/common/locales/en-GB')).default;
