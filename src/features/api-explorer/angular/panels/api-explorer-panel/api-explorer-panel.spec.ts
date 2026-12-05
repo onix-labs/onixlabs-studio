@@ -19,6 +19,7 @@ import { ApiWorkspace } from '../../api-workspace/api-workspace';
 import { ApiTreeState } from '../../api-tree-state/api-tree-state';
 import { Notifications } from '@shared/angular/services/notifications/notifications';
 import { ApiImports } from '../../api-imports/api-imports';
+import { ApiRunner } from '../../api-runner/api-runner';
 import { ApiExplorerPanel } from './api-explorer-panel';
 import type { ApiDotenv } from '@shared/api/api-dotenv';
 
@@ -318,7 +319,7 @@ describe('ApiExplorerPanel', () => {
       expect(component.contextMenuFor(rowFor('Environments'))).toEqual([]);
     });
 
-    it('contextMenuFor_aCollection_offersNewRequestNewFolderImportRenameScopeTlsProxyExportsAndDelete', () => {
+    it('contextMenuFor_aCollection_offersNewRequestNewFolderImportRunRenameScopeTlsProxyExportsAndDelete', () => {
       const collection: ApiFolder = workspace.addCollection('Orders');
       fixture.detectChanges();
 
@@ -326,6 +327,7 @@ describe('ApiExplorerPanel', () => {
         'new-request',
         'new-folder',
         'api-code.import-curl',
+        'api-run.run',
         'rename',
         'scope',
         'tls',
@@ -350,6 +352,17 @@ describe('ApiExplorerPanel', () => {
       component.onContextAction({ itemId, row: rowFor(collection.name) });
 
       expect(exported).toHaveBeenCalledWith(collection.id, format);
+    });
+
+    it('onContextAction_run_opensTheRunDialogForTheCollection', () => {
+      const collection: ApiFolder = workspace.addCollection('Orders');
+      fixture.detectChanges();
+      const runner: ApiRunner = TestBed.inject(ApiRunner);
+
+      component.onContextAction({ itemId: 'api-run.run', row: rowFor(collection.name) });
+
+      expect(runner.target()).toEqual({ folderId: collection.id, name: 'Orders' });
+      expect(runner.stage()).toBe('setup');
     });
 
     it('contextMenuFor_delete_hasItsChord_onlyWhileDeletingAsksFirst', () => {
@@ -668,7 +681,7 @@ describe('ApiExplorerPanel', () => {
       expect(labels()).toContain('Ping');
     });
 
-    it('contextMenuFor_aFolder_offersNewRequestNewFolderImportRenameScopeAndDelete_butNoTlsOrProxy', () => {
+    it('contextMenuFor_aFolder_offersNewRequestNewFolderImportRunRenameScopeAndDelete_butNoTlsOrProxy', () => {
       nest();
 
       expect(
@@ -676,7 +689,15 @@ describe('ApiExplorerPanel', () => {
           .contextMenuFor(rowFor('Orders'))
           .filter((item: MenuItem): boolean => item.separator !== true)
           .map((item: MenuItem): string => item.id),
-      ).toEqual(['new-request', 'new-folder', 'api-code.import-curl', 'rename', 'scope', 'delete']);
+      ).toEqual([
+        'new-request',
+        'new-folder',
+        'api-code.import-curl',
+        'api-run.run',
+        'rename',
+        'scope',
+        'delete',
+      ]);
     });
 
     it('onContextAction_newFolder_opensTheDialogForThatFolder', () => {

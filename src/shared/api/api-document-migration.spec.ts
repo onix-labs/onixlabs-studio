@@ -614,4 +614,25 @@ describe('migrateApiDocument', () => {
       expect('postResponseScript' in after.requests[0]).toBe(false);
     });
   });
+
+  describe('tags (#1670)', () => {
+    it('migrateApiDocument_keepsARequestsTags_cleaned', () => {
+      const after: ApiDocument = migrateApiDocument(
+        versionOne({ requests: [request({ tags: [' smoke ', 'smoke', 3 as never, 'orders'] })] }),
+      );
+
+      expect(after.requests[0].tags).toEqual(['smoke', 'orders']);
+    });
+
+    it('migrateApiDocument_dropsTagsThatAreNotAList_orAreEmpty', () => {
+      const after: ApiDocument = migrateApiDocument(
+        versionOne({
+          requests: [request({ tags: 'smoke' as never }), request({ tags: ['', ' '] })],
+        }),
+      );
+
+      expect('tags' in after.requests[0]).toBe(false);
+      expect('tags' in after.requests[1]).toBe(false);
+    });
+  });
 });

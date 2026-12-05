@@ -15,6 +15,8 @@ import {
   UPDATE_API_REQUEST,
   IMPORT_API_CURL,
   SCRIPT_API_REQUEST,
+  RUN_API_COLLECTION,
+  READ_API_RUN_RESULTS,
   EDIT_ACTIVE_DOCUMENT,
   INSERT_ACTIVE_DOCUMENT,
   INSERT_BINARY_BYTES,
@@ -1239,6 +1241,10 @@ export const API_PROMPT_APPENDIX: string = [
   `- "${SCRIPT_API_REQUEST}" writes a saved request as code (cURL, JavaScript, Node.js, Python, Go,`,
   '  C#, Java or PowerShell) without sending it, its {{variables}} kept as written; hand that code to',
   '  the user when they ask for it.',
+  `- "${RUN_API_COLLECTION}" runs a collection or folder by id: its http and graphql requests in order,`,
+  '  with their assertions and tests, and returns how many passed and what failed. Optional: iterations,',
+  '  delay_ms between requests, stop_on_failure, and tags (only requests with one of them run).',
+  `- "${READ_API_RUN_RESULTS}" reads the results of the last run in this tab, whoever started it.`,
   'Listing shows variable names and where they are defined, never their values: any of them may be',
   'a secret. Reference them as {{name}}; the send fills them in. A request inherits the auth and',
   'headers of its collection and folders unless it sets its own. {{$guid}}, {{$timestamp}},',
@@ -2051,4 +2057,59 @@ export async function scriptApiRequest(
     return read.error ?? 'The request could not be written as code.';
   }
   return read.code ?? '';
+}
+
+/**
+ * Runs an API Explorer collection or folder through the renderer bridge (#1670) and renders how it
+ * went: the counts, and each request that failed and why. Response bodies are not included: a run
+ * can be hundreds of sends, and its checks are what it is for.
+ * @param context The agent run context (carries the bridge).
+ * @param args The collection or folder's id, and how the run goes.
+ * @returns Returns the run's summary, or why it couldn't run.
+ */
+export async function runApiCollection(
+  context: AgentRunContext,
+  args: Record<string, unknown>,
+): Promise<string> {
+  logger.trace('StudioTools', `Tool invoked: run_api_collection (${String(args['folder'])})`);
+  const result: unknown = await context.bridge.request(RUN_API_COLLECTION, args);
+  const run: { ok?: boolean; error?: string; summary?: string } = result ?? {};
+  if (run.ok !== true) {
+    logger.debug('StudioTools', `run_api_collection refused: ${run.error ?? 'unknown reason'}`);
+    return run.error ?? 'The collection could not be run.';
+  }
+  return run.summary ?? '';
+}
+
+/**
+ * Says what a collection run the agent asks for will do, for the question asked before it starts:
+ * which collection or folder, how many times, how long between requests, and which tags. How many
+ * requests that is is the renderer's to know; the run dialog counts them as they go.
+ * @param args The run's arguments.
+ * @returns Returns the line.
+ */
+export function describeApiRun(args: Record<string, unknown>): string {
+  const iterations: unknown = args['iterations'];
+  const delay: unknown = args['delay_ms'];
+  const tags: unknown = args['tags'];
+  const folder: unknown = args['folder'];
+  return [
+    `Run ${typeof folder === 'string' ? folder : ''}`,
+    `${typeof iterations === 'number' ? iterations : 1} iteration(s)`,
+    `${typeof delay === 'number' ? delay : 0} ms between requests`,
+    ...(args['stop_on_failure'] === true ? ['stopping at the first failure'] : []),
+    ...(Array.isArray(tags) && tags.length > 0 ? [`tags: ${tags.map(String).join(', ')}`] : []),
+  ].join(', ');
+}
+
+/**
+ * Reads the results of the last API Explorer collection run through the renderer bridge.
+ * @param context The agent run context (carries the bridge).
+ * @returns Returns the run's summary, or that nothing has been run.
+ */
+export async function readApiRunResults(context: AgentRunContext): Promise<string> {
+  logger.trace('StudioTools', 'Tool invoked: read_api_run_results');
+  const result: unknown = await context.bridge.request(READ_API_RUN_RESULTS, {});
+  const read: { ok?: boolean; error?: string; summary?: string } = result ?? {};
+  return read.ok === true ? (read.summary ?? '') : (read.error ?? 'There are no run results.');
 }

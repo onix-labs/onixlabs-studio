@@ -12,6 +12,7 @@ import {
   LIST_API_REQUESTS,
   PATCH_BINARY_BYTES,
   PREVIEW_ACTIVE_DOCUMENT_EDIT,
+  READ_API_RUN_RESULTS,
   READ_BINARY_BYTES,
   READ_BINARY_DISASSEMBLY,
   READ_BINARY_OVERVIEW,
@@ -19,6 +20,7 @@ import {
   REPLACE_ACTIVE_DOCUMENT,
   REPLACE_DOCUMENT,
   RUN_ACTIVE_DOCUMENT,
+  RUN_API_COLLECTION,
   SAVE_RUN_CONFIGURATIONS,
   SET_ACTIVE_DOCUMENT_LANGUAGE,
   SET_API_VARIABLE,
@@ -57,6 +59,9 @@ import {
   replaceDocument,
   runActiveDocument,
   saveRunConfigurations,
+  describeApiRun,
+  readApiRunResults,
+  runApiCollection,
   sendApiRequest,
   setActiveDocumentLanguage,
   setApiVariable,
@@ -889,6 +894,59 @@ describe('studio tools', () => {
 
       expect(await sendApiRequest(failed.context, 'r1')).toBe('ECONNREFUSED');
       expect(await sendApiRequest(contextOf().context, 'r1')).toContain('could not be sent');
+    });
+
+    it('runApiCollection_handsTheArgumentsOn_andReturnsTheSummary (#1670)', async () => {
+      const done: { context: AgentRunContext; calls: BridgeCall[] } = contextOf({
+        [RUN_API_COLLECTION]: { ok: true, summary: 'Passed: Shop' },
+      });
+      const args: Record<string, unknown> = { folder: 'shop', iterations: 2 };
+
+      expect(await runApiCollection(done.context, args)).toBe('Passed: Shop');
+      expect(done.calls).toEqual([{ capability: RUN_API_COLLECTION, input: args }]);
+    });
+
+    it('runApiCollection_thatCantRun_saysWhy (#1670)', async () => {
+      const refused: { context: AgentRunContext } = contextOf(
+        {},
+        {},
+        { ok: false, error: 'A run is already under way.' },
+      );
+
+      expect(await runApiCollection(refused.context, { folder: 'x' })).toBe(
+        'A run is already under way.',
+      );
+      expect(await runApiCollection(contextOf().context, {})).toContain('could not be run');
+    });
+
+    it('describeApiRun_saysWhatTheRunWillDo_forTheQuestionBeforeIt (#1670)', () => {
+      expect(describeApiRun({ folder: 'shop' })).toBe(
+        'Run shop, 1 iteration(s), 0 ms between requests',
+      );
+      expect(
+        describeApiRun({
+          folder: 'shop',
+          iterations: 5,
+          delay_ms: 200,
+          stop_on_failure: true,
+          tags: ['smoke'],
+        }),
+      ).toBe(
+        'Run shop, 5 iteration(s), 200 ms between requests, stopping at the first failure, tags: smoke',
+      );
+    });
+
+    it('readApiRunResults_returnsTheSummary_orWhyThereIsNone (#1670)', async () => {
+      const read: { context: AgentRunContext } = contextOf({
+        [READ_API_RUN_RESULTS]: { ok: true, summary: 'Failed: Shop' },
+      });
+      const none: { context: AgentRunContext } = contextOf({
+        [READ_API_RUN_RESULTS]: { ok: false, error: 'Nothing has run.' },
+      });
+
+      expect(await readApiRunResults(read.context)).toBe('Failed: Shop');
+      expect(await readApiRunResults(none.context)).toBe('Nothing has run.');
+      expect(await readApiRunResults(contextOf().context)).toBe('There are no run results.');
     });
 
     it('setApiVariable_namesTheEnvironment', async () => {

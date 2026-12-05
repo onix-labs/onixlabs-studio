@@ -386,6 +386,19 @@
                   The agent writes here when it adds an endpoint, so the explanation stays with the
                   request.
                 </p>
+                <!-- What a collection run can pick this request by (#1670): kept when the field is
+                     left, so a comma typed isn't tidied away mid-word. -->
+                <app-setting-row [label]="runText.tags" [description]="runText.tagsDescription">
+                  <app-text-field
+                    #tagsField
+                    data-testid="request-tags"
+                    [ariaLabel]="runText.tags"
+                    [placeholder]="runText.tagsPlaceholder"
+                    [value]="tagsText(request.tags)"
+                    (blurred)="setTags(tagsField.value())"
+                    (enter)="setTags(tagsField.value())"
+                  />
+                </app-setting-row>
                 <app-setting-row label="Timeout" description="How long this request may take.">
                   <app-dropdown
                     ariaLabel="Timeout"

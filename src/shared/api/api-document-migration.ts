@@ -26,6 +26,7 @@ import { sanitizeProtoFiles } from './api-grpc-types';
 import { sanitizeCollectionProxy } from './api-proxy';
 import { AUTH_SECRET_FIELDS, fillAuthSecrets, isDocumentId } from './api-secrets';
 import { ApiAssertion, sanitizeAssertions, sanitizeScript } from './api-scripts';
+import { sanitizeTags } from './api-runs';
 import { sanitizeCollectionTls } from './api-tls';
 
 /**
@@ -386,6 +387,7 @@ function migrateRequest(request: ApiRequest): ApiRequest {
     preRequestScript,
     postResponseScript,
     auth,
+    tags,
     ...rest
   } = request;
   const limit: boolean =
@@ -397,6 +399,7 @@ function migrateRequest(request: ApiRequest): ApiRequest {
   const saved: readonly ApiSavedMessage[] | undefined = migrateMessages(messages);
   const call: ApiGrpc | undefined = migrateGrpc(grpc);
   const soapPart: ApiSoap | undefined = migrateSoap(soap);
+  const kept: readonly string[] | undefined = sanitizeTags(tags);
   return {
     ...rest,
     method: migrateMethod(request),
@@ -417,6 +420,8 @@ function migrateRequest(request: ApiRequest): ApiRequest {
     ...(typeof allowHttp2 === 'boolean' ? { allowHttp2 } : {}),
     ...optionalFields('variables', variables),
     ...optionalTests({ assertions, preRequestScript, postResponseScript }),
+    // A collection run picks requests by these (#1670).
+    ...(kept === undefined || kept.length === 0 ? {} : { tags: kept }),
   };
 }
 
