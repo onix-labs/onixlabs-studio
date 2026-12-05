@@ -76,23 +76,48 @@ describe('markdown escapes kept by a save (#1660)', () => {
   });
 });
 
-// Found by longer runs of the property once #1660's faults were mended, and not mended yet. Each is
-// marked as failing, so the fix that mends it turns it red: change it to `it` with the fix.
-describe('markdown round-trip faults still open', () => {
+// Found by longer runs of the property once #1660's faults were mended, pinned as failing until each
+// was mended, and kept with their neighbours.
+describe('markdown kept by a save (#1722, #1723)', () => {
   beforeAll(stubCrepeEnvironment);
 
   afterAll(drainMilkdownTimers);
 
-  // Inline maths that starts with a line break is saved as "$ ***$", which reopens as text, not
-  // maths: the second save escapes it. Found by the raw-text fuzz with seeds 1 and 3 under
-  // STUDIO_FUZZ_RUNS=4.
-  it.fails('save_inlineMathsStartingWithALineBreak_staysMaths', async () => {
+  // Inline maths that starts with a line break was saved as "$ ***$", which reopens as text, not
+  // maths: the second save escaped it. Maths a single dollar cannot hold is now written with two.
+  // Found by the raw-text fuzz with seeds 1 and 3 under STUDIO_FUZZ_RUNS=4.
+  it('save_inlineMathsStartingWithALineBreak_staysMaths (#1722)', async () => {
     await expectTextToSurviveASave('a $$\n***$$\n');
   });
 
-  // A link whose text is only spaces is saved as "[](x.png)", an empty link, which reopens as
-  // nothing at all. Found by the raw-text fuzz with seed 1609 under STUDIO_FUZZ_RUNS=4.
-  it.fails('save_aLinkOfOnlySpaces_isStable', async () => {
+  it('save_inlineMathsEndingInASpace_staysMaths (#1722)', async () => {
+    await expectTextToSurviveASave('a $$x $$ b\n');
+  });
+
+  it('save_inlineMathsPaddedWithSpaces_staysMaths (#1722)', async () => {
+    await expectTextToSurviveASave('a $$  x  $$ b\n');
+  });
+
+  it('save_inlineMathsBeforeADigit_staysMaths (#1722)', async () => {
+    await expectTextToSurviveASave('a $$x$$1\n');
+  });
+
+  it('save_inlineMathsHoldingDollars_staysMaths (#1722)', async () => {
+    await expectTextToSurviveASave('a $$$ x$$ $$$ b\n');
+  });
+
+  // A link whose text is only spaces was saved as "[](x.png)", an empty link, which reopens as
+  // nothing at all. Its spaces now stay inside it. Found by the raw-text fuzz with seed 1609 under
+  // STUDIO_FUZZ_RUNS=4.
+  it('save_aLinkOfOnlySpaces_isStable (#1723)', async () => {
     await expectTextToSurviveASave('[    ](x.png)\n');
+  });
+
+  it('save_aLinkOfOneSpaceBetweenWords_isStable (#1723)', async () => {
+    await expectTextToSurviveASave('a[ ](x)b\n');
+  });
+
+  it('save_aLinkOfSpacesBeforeText_isStable (#1723)', async () => {
+    await expectTextToSurviveASave('[  ](x) and more\n');
   });
 });

@@ -29,6 +29,7 @@ import { imageTitlePlugin } from './image-title-plugin';
 import { createLinkOpenPlugin } from './link-open-plugin';
 import { detectMarkdownConventions, markdownConventionsPlugin } from './markdown-conventions';
 import { markdownEscapesPlugin } from './markdown-escapes';
+import { markdownSaveShapesPlugin } from './markdown-save-shapes';
 import { basicRichPastePlugin, imageFilesOf, pasteClipboardText } from './markdown-paste';
 import { fileToDataUrl } from './media-source';
 import { mermaidPlugin } from './mermaid-plugin';
@@ -324,6 +325,8 @@ export function createStudioCrepe(options: StudioCrepeOptions): Crepe {
   // The escapes a save needs to read back as itself (#1660). Ahead of the conventions, which wrap the
   // handlers it sets.
   crepe.editor.use(markdownEscapesPlugin);
+  // Inline maths and links of only spaces written so they read back as themselves (#1722, #1723).
+  crepe.editor.use(markdownSaveShapesPlugin);
   // Written back in the file's own conventions, read from the text it opens with (#1608). After
   // Crepe's features, so its schema for code blocks gives way to the one that keeps a latex fence.
   crepe.editor.use(markdownConventionsPlugin(detectMarkdownConventions(options.defaultValue)));
