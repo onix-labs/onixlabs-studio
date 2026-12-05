@@ -1,6 +1,7 @@
 # Localisation
 
-Studio's interface can be shown in English, French, Spanish, German, Simplified Chinese and Arabic.
+Studio's interface can be shown in English, French, Spanish, German, Simplified Chinese, Arabic and
+Brazilian Portuguese.
 This page says how the translation machinery works, how to mark text for translation, and what is
 still to do. It started as a spike, so most of the interface is not marked yet and reads in English in
 every language.
@@ -144,7 +145,7 @@ Marked and translated: the application menu (and so the macOS menu bar), the Wel
 and its Get Started and Tools tabs, the first five settings in Settings › Application, Interface Zoom
 and Focus Ring in Settings › Application › Accessibility, and the time helpers (commit ages,
 durations, task timings). The French, Spanish, German,
-Chinese and Arabic were drafted by an AI and need review by native speakers.
+Chinese, Arabic and Brazilian Portuguese were drafted by an AI and need review by native speakers.
 
 ## What is still to do
 
