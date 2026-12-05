@@ -176,7 +176,8 @@ export const footnotesSectionNode: $Node = $node('footnotes_section', (): NodeSc
  * as markdown or pasted lands where the cursor is, and a save writes it there — so reopening moved
  * it, and what the reader saw changed order (#1725). Here footnotes arriving anywhere else join the
  * section at the end as they arrive. Only a change that brings footnotes in moves them: text typed
- * after the section stays where it is typed.
+ * after the section stays where it is typed. Dragging the section itself away from the end brings
+ * footnotes in too, so it goes back: by design, as reopening the save would put it back anyway.
  */
 export const footnotePlacement: $Prose = $prose(
   (): Plugin =>

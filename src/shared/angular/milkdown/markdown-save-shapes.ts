@@ -14,15 +14,20 @@
 
 import type { Ctx, MilkdownPlugin } from '@milkdown/ctx';
 import { remarkStringifyOptionsCtx } from '@milkdown/kit/core';
-import type { Link, Nodes, Parents, Root, RootContent } from 'mdast';
+import type { Link, Nodes, Parents, Root, RootContent, Text } from 'mdast';
 import { type InlineMath, mathToMarkdown } from 'mdast-util-math';
 import { defaultHandlers, type Handle, type Info, type State } from 'mdast-util-to-markdown';
 import type { Options as StringifyOptions } from 'remark-stringify';
 
 /**
+ * Describes a handler with the peek the serialiser asks for the first character it writes.
+ */
+type PeekableHandle = Handle & { readonly peek?: Handle };
+
+/**
  * Holds the math extension's own handler for inline maths, which this wraps.
  */
-const MATH_INLINE: Handle = mathInlineHandle();
+const MATH_INLINE: PeekableHandle = mathInlineHandle();
 
 /**
  * Matches the whitespace Crepe's guard refuses straight inside a single dollar.
@@ -40,6 +45,38 @@ const DIGIT: RegExp = /^\d/u;
 const LINE_ENDINGS: RegExp = /\r\n|[\r\n]/gu;
 
 /**
+ * Matches a line ending whose next line opens with two dollars or more, which would start a maths
+ * block: up to three spaces of indent, as markdown allows a block.
+ */
+const LINE_ENDING_BEFORE_FENCE: RegExp = /(?:\r\n|[\r\n])(?=[ \t]{0,3}\$\$)/gu;
+
+/**
+ * Matches the end of text that ends a line, where what follows starts a new one.
+ */
+const ENDS_A_LINE: RegExp = /[\r\n]$/u;
+
+/**
+ * Holds the kinds of run Milkdown moves a mark's edge spaces out of. Spaces moved out of a link inside
+ * one of these are moved again as the run closes, to after it.
+ */
+const MARK_RUNS: ReadonlySet<string> = new Set<string>(['strong', 'emphasis', 'delete']);
+
+/**
+ * Describes a node's place: its parent, and where among the parent's children it is.
+ */
+interface Place {
+  /**
+   * Gets the parent.
+   */
+  readonly parent: Parents;
+
+  /**
+   * Gets the node's index among the parent's children.
+   */
+  readonly index: number;
+}
+
+/**
  * Matches text of whitespace alone.
  */
 const ONLY_WHITESPACE: RegExp = /^\s+$/u;
@@ -53,7 +90,8 @@ export const markdownSaveShapesPlugin: MilkdownPlugin = (ctx: Ctx): (() => void)
     ...previous,
     handlers: {
       ...previous.handlers,
-      inlineMath: inlineMathHandler,
+      // The peek tells the text before the maths what character it starts with.
+      inlineMath: Object.assign(inlineMathHandler, { peek: MATH_INLINE.peek }),
       root: rootHandler,
     },
   }));
@@ -64,8 +102,8 @@ export const markdownSaveShapesPlugin: MilkdownPlugin = (ctx: Ctx): (() => void)
  * Gets the math extension's own handler for inline maths.
  * @returns Returns the handler.
  */
-function mathInlineHandle(): Handle {
-  const handle: Handle | undefined = mathToMarkdown().handlers?.inlineMath;
+function mathInlineHandle(): PeekableHandle {
+  const handle: PeekableHandle | undefined = mathToMarkdown().handlers?.inlineMath;
   if (handle === undefined) {
     throw new Error('The math extension no longer writes inline maths.');
   }
@@ -94,9 +132,12 @@ function inlineMathHandler(
   if (fence !== 1 || (!EDGE_WHITESPACE.test(inside) && !DIGIT.test(info.after))) {
     return written;
   }
-  // A line ending would let a line that opens with the two dollars start a maths block; it reads as a
-  // space in maths anyway, as the extension itself treats it.
-  const value: string = inside.replace(LINE_ENDINGS, ' ');
+  // A line that opens with two dollars or more can start a maths block. Maths that starts a line and
+  // runs on to the next would open one itself, so its line endings are written as spaces; elsewhere
+  // only a line ending before such a line is. Maths reads a line ending as a space, except straight
+  // after a `%` comment, so the rest are kept.
+  const startsALine: boolean = info.before.length === 0 || ENDS_A_LINE.test(info.before);
+  const value: string = inside.replace(startsALine ? LINE_ENDINGS : LINE_ENDING_BEFORE_FENCE, ' ');
   const sequence: string = '$'.repeat(fenceFor(value));
   return sequence + value + sequence;
 }
@@ -160,33 +201,68 @@ function markersAtStart(text: string, character: string): number {
  * @returns Returns the markdown.
  */
 function rootHandler(node: Root, parent: Parents | undefined, state: State, info: Info): string {
-  mendSpaceLinks(node);
+  mendSpaceLinks(node, []);
   return defaultHandlers.root(node, parent, state, info);
 }
 
 /**
  * Puts back the spaces Milkdown moved out of a link that held nothing else. A link always holds text
  * in the editor, so one with none here lost it all to the move, which left it in the text node
- * straight after.
+ * straight after — or, where the link ended bold, italic or struck-through text, after that run.
  * @param parent The node whose descendants to mend.
+ * @param ancestors The places of the parent and the nodes above it, outermost first.
  */
-function mendSpaceLinks(parent: Parents): void {
+function mendSpaceLinks(parent: Parents, ancestors: readonly Place[]): void {
   const children: RootContent[] = parent.children;
   for (let index: number = 0; index < children.length; index++) {
     const child: RootContent = children[index];
     if (!('children' in child)) {
       continue;
     }
-    const next: RootContent | undefined = children[index + 1];
-    if (child.type === 'link' && isEmpty(child) && next?.type === 'text') {
-      if (ONLY_WHITESPACE.test(next.value ?? '')) {
-        child.children = [next];
-        children.splice(index + 1, 1);
+    const path: readonly Place[] = [...ancestors, { parent, index }];
+    if (child.type === 'link' && isEmpty(child)) {
+      const spaces: Place | undefined = movedSpaces(path);
+      if (spaces !== undefined) {
+        const [text] = spaces.parent.children.splice(spaces.index, 1) as Text[];
+        child.children = [text];
         continue;
       }
     }
-    mendSpaceLinks(child);
+    mendSpaceLinks(child, path);
   }
+}
+
+/**
+ * Finds the spaces moved out of an empty link: the text straight after it, or — where the link ended
+ * a run of marks, which moved them again and left an empty text behind — the text after that run.
+ * @param path The places of the link and the nodes above it, outermost first.
+ * @returns Returns the place of the spaces, or undefined when what follows is not them.
+ */
+function movedSpaces(path: readonly Place[]): Place | undefined {
+  for (let level: number = path.length - 1; level >= 0; level--) {
+    const { parent, index } = path[level];
+    const next: RootContent | undefined = parent.children[index + 1];
+    const value: string = next?.type === 'text' ? textOf(next) : '';
+    if (value.length > 0) {
+      return ONLY_WHITESPACE.test(value) ? { parent, index: index + 1 } : undefined;
+    }
+    const emptiedAtTheEnd: boolean =
+      next === undefined || (next.type === 'text' && index + 2 === parent.children.length);
+    if (!emptiedAtTheEnd || !MARK_RUNS.has(parent.type)) {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Gets a text node's text.
+ * @param text The text node.
+ * @returns Returns its text, or the empty string where Milkdown left its value out.
+ */
+function textOf(text: Text): string {
+  // Milkdown leaves an empty text's value out altogether, whatever its type says.
+  return text.value ?? '';
 }
 
 /**
@@ -196,8 +272,6 @@ function mendSpaceLinks(parent: Parents): void {
  */
 function isEmpty(link: Link): boolean {
   return link.children.every(
-    // Milkdown leaves an empty text's value out altogether, whatever its type says.
-    (child: Nodes): boolean =>
-      child.type === 'text' && ((child.value as string | undefined) ?? '').length === 0,
+    (child: Nodes): boolean => child.type === 'text' && textOf(child).length === 0,
   );
 }

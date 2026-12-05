@@ -1,3 +1,4 @@
+import type { Node as ProseMirrorNode, Schema } from '@milkdown/kit/prose/model';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { bootStudioCrepe } from '../../testing/boot-studio-crepe';
 import type { BootedCrepe } from '../../testing/booted-crepe';
@@ -106,6 +107,41 @@ describe('markdown kept by a save (#1722, #1723)', () => {
     await expectTextToSurviveASave('a $$$ x$$ $$$ b\n');
   });
 
+  // A TeX comment runs to the end of its line, so the line ending after it is kept: as a space, it
+  // would comment out the rest of the maths.
+  it('save_inlineMathsWithACommentBeforeALineEnding_keepsTheLineEnding (#1722)', async () => {
+    const source: string = 'a $$x % c\ny$$1\n';
+    const booted: BootedCrepe = await bootStudioCrepe(source);
+    const saved: string = booted.crepe.getMarkdown();
+    await booted.dispose();
+
+    expect(saved).toBe(source);
+    await expectTextToSurviveASave(source);
+  });
+
+  // Maths that starts a line and runs on to the next, written with two dollars, would open a maths
+  // block; its line endings are written as spaces instead.
+  it('save_inlineMathsStartingALineAcrossLines_staysInline (#1722)', async () => {
+    const booted: BootedCrepe = await bootStudioCrepe('');
+    const schema: Schema = booted.view.state.schema;
+    const paragraph: ProseMirrorNode = schema.nodes['paragraph'].create(null, [
+      schema.nodes['math_inline'].create({ value: 'x\ny' }),
+      schema.text('1'),
+    ]);
+    booted.view.dispatch(
+      booted.view.state.tr.replaceWith(0, booted.view.state.doc.content.size, paragraph),
+    );
+    const saved: string = booted.crepe.getMarkdown();
+    await booted.dispose();
+
+    expect(saved).toBe('$$x y$$1\n');
+    const reopened: BootedCrepe = await bootStudioCrepe(saved);
+    const first: ProseMirrorNode | null = reopened.view.state.doc.firstChild;
+    await reopened.dispose();
+    expect(first?.type.name).toBe('paragraph');
+    expect(first?.firstChild?.type.name).toBe('math_inline');
+  });
+
   // A link whose text is only spaces was saved as "[](x.png)", an empty link, which reopens as
   // nothing at all. Its spaces now stay inside it. Found by the raw-text fuzz with seed 1609 under
   // STUDIO_FUZZ_RUNS=4.
@@ -119,5 +155,19 @@ describe('markdown kept by a save (#1722, #1723)', () => {
 
   it('save_aLinkOfSpacesBeforeText_isStable (#1723)', async () => {
     await expectTextToSurviveASave('[  ](x) and more\n');
+  });
+
+  // Inside bold or italic that it ends, the link's spaces are moved twice: out of the link, then out
+  // of the run.
+  it('save_aLinkOfOnlySpacesInBold_isStable (#1723)', async () => {
+    await expectTextToSurviveASave('**[  ](x)**\n');
+  });
+
+  it('save_aLinkOfOnlySpacesEndingItalic_isStable (#1723)', async () => {
+    await expectTextToSurviveASave('a *b[ ](x)* c\n');
+  });
+
+  it('save_aLinkOfOnlySpacesMidBold_isStable (#1723)', async () => {
+    await expectTextToSurviveASave('**[  ](x)b**\n');
   });
 });
