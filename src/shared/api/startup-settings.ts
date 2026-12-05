@@ -37,7 +37,7 @@ export type CornerStyle = 'automatic' | 'squircle' | 'rounded' | 'square';
  * Hong Kong and Macau.
  */
 export type InterfaceLanguage =
-  'system' | 'en' | 'fr' | 'es' | 'de' | 'zh-Hans' | 'ar' | 'zh-Hant' | 'ja' | 'pseudo';
+  'system' | 'en' | 'fr' | 'es' | 'de' | 'zh-Hans' | 'ar' | 'zh-Hant' | 'ja' | 'he' | 'pseudo';
 
 /**
  * When opening a link in the browser asks first: never, only for links from content Studio did not
@@ -297,7 +297,7 @@ export function parseStartupSettings(raw: unknown): StartupSettings {
     ),
     language: oneOf<InterfaceLanguage>(
       record['language'],
-      ['system', 'en', 'fr', 'es', 'de', 'zh-Hans', 'ar', 'zh-Hant', 'ja', 'pseudo'],
+      ['system', 'en', 'fr', 'es', 'de', 'zh-Hans', 'ar', 'zh-Hant', 'ja', 'he', 'pseudo'],
       defaults.language,
     ),
     interfaceZoom: parseInterfaceZoom(record['interfaceZoom']),

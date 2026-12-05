@@ -13,6 +13,7 @@ const TRANSLATED: readonly SpokenLanguage[] = [
   'ar',
   'zh-Hant',
   'ja',
+  'he',
 ];
 
 /**
@@ -24,6 +25,9 @@ const TRANSLATED: readonly SpokenLanguage[] = [
  * `zh-MO` are written in Traditional characters, so they are Traditional Chinese. The script is
  * inferred from the region with the locale's likely subtags, so an explicit `zh-Hant-CN` or
  * `zh-Hans-HK` is read as it says.
+ *
+ * A legacy code is read as its current one: `Intl.Locale` canonicalises Hebrew's `iw`, which some
+ * systems still report, to `he`.
  * @param tag A preferred language, as a BCP 47 tag.
  * @returns Returns the language, or undefined when Studio speaks none that matches.
  */

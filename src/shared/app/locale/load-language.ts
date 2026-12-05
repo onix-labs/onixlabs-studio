@@ -4,7 +4,7 @@ import type { InterfaceLanguage } from '@shared/api/startup-settings';
 import { formattingLocale } from '@shared/angular/services/locale/formatting-locale';
 import { resolveLanguage } from '@shared/angular/services/locale/resolve-language';
 import type { SpokenLanguage } from '@shared/angular/services/locale/spoken-language';
-import { embedRightToLeft } from './embed-right-to-left';
+import { embedRightToLeft, isRightToLeft } from './embed-right-to-left';
 import { isTranslationFile } from './is-translation-file';
 import type { JsonModule } from './json-module';
 
@@ -38,6 +38,8 @@ async function translationsFor(language: Exclude<SpokenLanguage, 'en'>): Promise
       return import('./messages.zh-Hant.json');
     case 'ja':
       return import('./messages.ja.json');
+    case 'he':
+      return import('./messages.he.json');
     case 'pseudo':
       return import('./messages.pseudo.json');
   }
@@ -69,6 +71,8 @@ async function localeDataFor(language: SpokenLanguage): Promise<unknown> {
       return (await import('@angular/common/locales/zh-Hant')).default;
     case 'ja':
       return (await import('@angular/common/locales/ja')).default;
+    case 'he':
+      return (await import('@angular/common/locales/he')).default;
     case 'en':
     case 'pseudo':
       return (await import('@angular/common/locales/en-GB')).default;
@@ -115,10 +119,11 @@ export async function loadLanguage(
     import('./messages.json'),
     translationsFor(language),
   ]);
-  // Arabic's messages are embedded right to left, so a label keeps its words in order in Studio's
-  // left-to-right layout (see `embedRightToLeft`). Untranslated English is left as it is.
-  const translated: Readonly<Record<string, string>> =
-    language === 'ar' ? embedRightToLeft(messagesOf(target)) : messagesOf(target);
+  // Arabic's and Hebrew's messages are embedded right to left, so a label keeps its words in order in
+  // Studio's left-to-right layout (see `embedRightToLeft`). Untranslated English is left as it is.
+  const translated: Readonly<Record<string, string>> = isRightToLeft(language)
+    ? embedRightToLeft(messagesOf(target))
+    : messagesOf(target);
   loadTranslations({ ...messagesOf(source), ...translated });
   return language;
 }

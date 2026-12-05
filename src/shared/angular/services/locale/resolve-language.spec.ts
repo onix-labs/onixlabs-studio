@@ -37,6 +37,12 @@ describe('resolveLanguage', () => {
     expect(resolveLanguage('system', ['ja-JP', 'en-GB'])).toBe('ja');
   });
 
+  it('takes Hebrew by its current code or its legacy one', () => {
+    expect(resolveLanguage('system', ['he-IL'])).toBe('he');
+    expect(resolveLanguage('system', ['iw-IL', 'en-GB'])).toBe('he');
+    expect(resolveLanguage('system', ['iw'])).toBe('he');
+  });
+
   it('falls back to English when the system prefers none Studio speaks', () => {
     expect(resolveLanguage('system', ['sv-SE', 'tr-TR'])).toBe('en');
   });
