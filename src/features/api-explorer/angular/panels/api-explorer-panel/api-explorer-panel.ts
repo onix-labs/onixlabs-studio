@@ -116,6 +116,8 @@ const KIND_BADGES: Readonly<Record<string, string>> = {
   graphql: 'GQL',
   sse: 'SSE',
   websocket: 'WS',
+  grpc: 'gRPC',
+  soap: 'SOAP',
 };
 
 /**

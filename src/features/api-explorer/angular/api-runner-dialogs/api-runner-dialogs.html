@@ -111,9 +111,12 @@
             @if (finished.skipped.length > 0) {
               <p
                 class="api-runner__hint"
-                i18n="Lists the event-stream and WebSocket requests an API collection run left out"
+                i18n="
+                  Lists the event-stream, WebSocket and gRPC requests an API collection run left out
+                "
               >
-                Not run, as they stay open: {{ finished.skipped.join(', ') }}
+                Not supported by the runner (event streams, WebSockets and gRPC calls):
+                {{ finished.skipped.join(', ') }}
               </p>
             }
           }

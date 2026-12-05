@@ -56,14 +56,15 @@ export function hasAnyTag(request: ApiRequest, tags: readonly string[]): boolean
 }
 
 /**
- * Determines whether a run sends a request: it does an HTTP call or a GraphQL operation, and not an
- * event stream or a WebSocket, which stay open, nor a kind from a newer Studio.
+ * Determines whether a run sends a request: it does an HTTP call, a GraphQL operation or a SOAP
+ * operation (a POST of its envelope), and not an event stream or a WebSocket, which stay open, nor a
+ * gRPC call, which the runner doesn't make, nor a kind from a newer Studio.
  * @param request The request.
  * @returns Returns true when it does.
  */
 function isSent(request: ApiRequest): boolean {
   const kind: string = requestKindOf(request);
-  return kind === 'http' || kind === 'graphql';
+  return kind === 'http' || kind === 'graphql' || kind === 'soap';
 }
 
 /**
