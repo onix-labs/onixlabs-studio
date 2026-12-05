@@ -1,0 +1,158 @@
+// The response view fills what the summary leaves of the pane: its tab bar, then the tab.
+:host {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-block-size: 0;
+}
+
+.response-view {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 0.5rem;
+  min-block-size: 0;
+}
+
+.response-view__bar {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.response-view__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  margin-inline-start: auto;
+}
+
+// The body's editor, the hex view, the page and the image all take the rest of the pane.
+.request__payload,
+.response-view__page,
+.response-view__media,
+.response-view__scroll {
+  flex: 1 1 auto;
+  min-block-size: 0;
+}
+
+.response-view__scroll {
+  overflow: auto;
+}
+
+// A page is drawn on white, as a browser draws one, whatever the theme.
+.response-view__page {
+  inline-size: 100%;
+  background: #fff;
+  border: 0.0625rem solid var(--form-border-color, var(--accent-surface-border-color));
+  border-radius: calc(0.35rem * var(--border-radius-multiplier));
+}
+
+// An image is shown whole, on a checked ground so a transparent one can be told from the pane.
+.response-view__media {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: auto;
+  background-image: repeating-conic-gradient(
+    var(--form-muted-background-color, #8882) 0% 25%,
+    transparent 0% 50%
+  );
+  background-size: 1rem 1rem;
+
+  img {
+    max-inline-size: 100%;
+    max-block-size: 100%;
+    object-fit: contain;
+  }
+}
+
+.response-view__note {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.5rem;
+  font-size: 0.75rem;
+
+  p {
+    margin: 0;
+  }
+}
+
+.response-view__hint {
+  margin: 0;
+  font-size: 0.6875rem;
+  color: var(--form-muted-foreground-color);
+}
+
+.response-view__error {
+  margin: 0;
+  font-size: 0.75rem;
+  color: var(--error-color);
+}
+
+.response-view__heading {
+  margin: 0.5rem 0 0.25rem;
+  font-size: 0.6875rem;
+  font-weight: 600;
+}
+
+// Headers a line each: a repeated header is a line per value, as the server sent it.
+.response-view__headers {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-content: start;
+  gap: 0.15rem 0.75rem;
+  margin: 0;
+  overflow: auto;
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 0.6875rem;
+
+  dt {
+    color: var(--form-muted-foreground-color);
+  }
+
+  dd {
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+}
+
+.response-view__cookies {
+  inline-size: 100%;
+  margin-block-end: 0.5rem;
+  border-collapse: collapse;
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 0.6875rem;
+
+  th {
+    font-weight: 600;
+    text-align: start;
+    color: var(--form-muted-foreground-color);
+  }
+
+  th,
+  td {
+    padding: 0.15rem 0.5rem 0.15rem 0;
+    vertical-align: top;
+  }
+}
+
+.response-view__value {
+  overflow-wrap: anywhere;
+}
+
+.response-view__console {
+  margin: 0;
+  padding-inline-start: 1.25rem;
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 0.6875rem;
+
+  [data-level='warn'] {
+    color: var(--warning-color);
+  }
+
+  [data-level='error'] {
+    color: var(--error-color);
+  }
+}

@@ -930,6 +930,17 @@ export class ApiWorkspace {
   }
 
   /**
+   * Names the cookie jar of a request's collection: each collection has one of its own, kept by the
+   * main process, never in the file (#1672).
+   * @param request The request.
+   * @returns Returns the jar's name, or null for a request outside a collection.
+   */
+  public cookieJarOf(request: ApiRequest): string | null {
+    const collection: ApiFolder | undefined = this.collectionOf(request.parentId);
+    return collection === undefined ? null : `${this.documentId()}:${collection.id}`;
+  }
+
+  /**
    * Gets the document's own identifier, which its secrets are kept under.
    * @returns Returns the identifier.
    */
@@ -2543,7 +2554,7 @@ export class ApiWorkspace {
     const upload: ResolvedUpload | undefined = graphql
       ? undefined
       : uploadOf(request.body, { headers, boundary }, sub);
-    const collectionId: string | undefined = this.collectionOf(request.parentId)?.id;
+    const cookieJar: string | null = this.cookieJarOf(request);
 
     return {
       id: request.id,
@@ -2564,8 +2575,7 @@ export class ApiWorkspace {
       tls: this.resolveTls(request),
       proxy: this.resolveProxy(request),
       ...(upload === undefined ? {} : { upload }),
-      // Each collection has a cookie jar of its own, kept by the main process.
-      ...(collectionId === undefined ? {} : { cookieJar: `${this.documentId()}:${collectionId}` }),
+      ...(cookieJar === null ? {} : { cookieJar }),
     };
   }
 

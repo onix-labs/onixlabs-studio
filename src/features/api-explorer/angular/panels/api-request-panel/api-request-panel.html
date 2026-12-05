@@ -195,6 +195,16 @@
                   }
                   @case ('form') {
                     <ng-container *ngTemplateOutlet="bodyFields"></ng-container>
+                    <app-api-body-files
+                      [body]="request.body"
+                      (bodyChange)="update({ body: $event })"
+                    />
+                  }
+                  @case ('binary') {
+                    <app-api-body-files
+                      [body]="request.body"
+                      (bodyChange)="update({ body: $event })"
+                    />
                   }
                   @case ('urlencoded') {
                     <ng-container *ngTemplateOutlet="bodyFields"></ng-container>
@@ -306,6 +316,14 @@
                 <p class="request__hint">{{ scriptText.api }}</p>
                 <p class="request__hint">{{ scriptText.sandbox }}</p>
               </div>
+            }
+
+            @case ('examples') {
+              <app-api-examples
+                [examples]="request.examples ?? []"
+                [requestName]="request.name"
+                (examplesChange)="update({ examples: $event })"
+              />
             }
 
             @case ('settings') {
@@ -492,36 +510,19 @@
                   (click)="showTests.set(!showTests())"
                 />
               }
-              <button
-                type="button"
-                class="request__toggle"
-                (click)="showTests.set(false); showResponseHeaders.set(!showResponseHeaders())"
-              >
-                {{ showResponseHeaders() ? 'Body' : 'Headers' }}
-              </button>
             </div>
 
             @if (showTests() && report(); as report) {
               <app-api-test-results [report]="report" />
-            } @else if (showResponseHeaders()) {
-              <dl class="request__headers">
-                @for (entry of headerEntries(response); track entry[0]) {
-                  <dt>{{ entry[0] }}</dt>
-                  <dd>{{ entry[1] }}</dd>
-                }
-              </dl>
             } @else {
-              <!-- The body, coloured as the content type the server declared, read-only, filling the
-                   rest of the pane. -->
-              <app-code-field
+              <!-- The body, headers, cookies and timeline (#1672), filling the rest of the pane. -->
+              <app-api-response-view
+                [response]="response"
+                [jar]="cookieJar(request)"
+                [requestName]="request.name"
+                [console]="report()?.console ?? []"
                 (editorCreated)="onBodyEditor($event)"
-                class="request__payload"
-                [value]="prettyBody(response)"
-                [language]="responseLanguage(response)"
-                [readOnly]="true"
-                [fill]="true"
-                [wordWrap]="wrapResponse()"
-                ariaLabel="Response body"
+                (keep)="keepExample(response)"
               />
             }
           }

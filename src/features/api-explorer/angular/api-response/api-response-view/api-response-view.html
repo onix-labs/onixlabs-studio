@@ -1,0 +1,247 @@
+<div class="response-view">
+  <div class="response-view__bar">
+    <app-tab-list
+      [ariaLabel]="text['sections']"
+      [tabs]="tabs"
+      [value]="tab()"
+      (valueChange)="showTab($event)"
+    />
+    <span class="response-view__actions">
+      @if (tab() === 'body') {
+        @switch (preview()) {
+          @case ('text') {
+            <app-button
+              variant="none"
+              size="small"
+              data-testid="response-pretty"
+              [label]="mode() === 'pretty' ? text['raw'] : text['pretty']"
+              (click)="mode.set(mode() === 'pretty' ? 'raw' : 'pretty')"
+            />
+          }
+          @case ('html') {
+            <app-button
+              variant="none"
+              size="small"
+              data-testid="response-pretty"
+              [label]="mode() === 'pretty' ? text['source'] : text['preview']"
+              (click)="mode.set(mode() === 'pretty' ? 'raw' : 'pretty')"
+            />
+          }
+        }
+        <app-button
+          variant="none"
+          size="small"
+          data-testid="response-save"
+          [icon]="Icon.SAVE"
+          [ariaLabel]="text['save']"
+          [tooltip]="text['save']"
+          (click)="save()"
+        />
+      }
+      @if (canKeep()) {
+        <app-button
+          variant="none"
+          size="small"
+          data-testid="response-keep"
+          [icon]="Icon.STAR"
+          [label]="text['keep']"
+          [tooltip]="text['keepHint']"
+          (click)="keep.emit()"
+        />
+      }
+    </span>
+  </div>
+
+  @switch (tab()) {
+    @case ('body') {
+      @switch (preview()) {
+        @case ('image') {
+          <div class="response-view__media" data-testid="response-image">
+            @if (imageUrl(); as url) {
+              <img [src]="url" [alt]="text['image']" />
+            }
+          </div>
+        }
+        @case ('pdf') {
+          <div class="response-view__note" data-testid="response-pdf">
+            <p>{{ text['pdfHint'] }}</p>
+            <app-button
+              variant="solid"
+              [icon]="Icon.OPEN_EXTERNAL"
+              [label]="text['openPdf']"
+              (click)="openPdf()"
+            />
+          </div>
+        }
+        @case ('binary') {
+          <p class="response-view__hint">
+            {{ text['binaryHint'] }}
+            @if (response().sizeBytes > 65536) {
+              {{ text['hexCut'] }}
+            }
+          </p>
+          <app-code-field
+            class="request__payload"
+            data-testid="response-hex"
+            [value]="hex()"
+            language="plaintext"
+            [readOnly]="true"
+            [fill]="true"
+            [wordWrap]="false"
+            ariaLabel="Response body"
+            (editorCreated)="editorCreated.emit($event)"
+          />
+        }
+        @default {
+          @if (preview() === 'html' && mode() === 'pretty') {
+            <p class="response-view__hint">{{ text['pageHint'] }}</p>
+            <!-- Sandboxed with nothing allowed: no scripts, forms, pop-ups, navigation or same-origin
+                 access; and the page's own policy, written first, lets nothing load. -->
+            <iframe
+              class="response-view__page"
+              data-testid="response-page"
+              sandbox=""
+              referrerpolicy="no-referrer"
+              [title]="text['page']"
+              [srcdoc]="page()"
+            ></iframe>
+          } @else {
+            @if (filterable(); as kind) {
+              <app-text-field
+                class="response-view__filter"
+                data-testid="response-filter"
+                [value]="filter()"
+                [placeholder]="kind === 'json' ? text['filterJson'] : text['filterXml']"
+                [ariaLabel]="text['filter']"
+                (valueChange)="filter.set($event)"
+              />
+            }
+            @if (shown(); as shown) {
+              @if (shown.ok) {
+                <app-code-field
+                  class="request__payload"
+                  [value]="shown.text"
+                  [language]="shown.language"
+                  [readOnly]="true"
+                  [fill]="true"
+                  [wordWrap]="wrap()"
+                  ariaLabel="Response body"
+                  (editorCreated)="editorCreated.emit($event)"
+                />
+              } @else {
+                <p class="response-view__error" data-testid="response-filter-error">
+                  {{ shown.message }}
+                </p>
+              }
+            }
+          }
+        }
+      }
+    }
+
+    @case ('headers') {
+      <dl class="response-view__headers" data-testid="response-headers">
+        @for (line of headerLines(); track $index) {
+          <dt>{{ line[0] }}</dt>
+          <dd>{{ line[1] }}</dd>
+        }
+      </dl>
+    }
+
+    @case ('cookies') {
+      <div class="response-view__scroll" data-testid="response-cookies">
+        <h3 class="response-view__heading">{{ text['received'] }}</h3>
+        @if ((response().cookies ?? []).length === 0) {
+          <p class="response-view__hint">{{ text['noReceived'] }}</p>
+        } @else {
+          <ng-container
+            *ngTemplateOutlet="cookieTable; context: { $implicit: response().cookies }"
+          />
+        }
+        @if (jar() !== null) {
+          <h3 class="response-view__heading">{{ text['jarHeading'] }}</h3>
+          @if (jarCookies().length === 0) {
+            <p class="response-view__hint">{{ text['noJar'] }}</p>
+          } @else {
+            <ng-container *ngTemplateOutlet="cookieTable; context: { $implicit: jarCookies() }" />
+            <app-button
+              size="small"
+              data-testid="response-clear-cookies"
+              [icon]="Icon.CLEAR"
+              [label]="text['clear']"
+              (click)="clearJar()"
+            />
+          }
+          <p class="response-view__hint">{{ text['jarHint'] }}</p>
+        }
+      </div>
+    }
+
+    @case ('timeline') {
+      <div class="response-view__scroll" data-testid="response-timeline">
+        @if (timeline().length === 0) {
+          <p class="response-view__hint">{{ text['noTimeline'] }}</p>
+        }
+        @for (hop of timeline(); track $index) {
+          <section class="response-view__hop">
+            <h3 class="response-view__heading">
+              {{ text['sent'] }} · {{ hop.method }} {{ hop.url }}
+            </h3>
+            <dl class="response-view__headers">
+              @for (line of hop.requestHeaders; track $index) {
+                <dt>{{ line[0] }}</dt>
+                <dd>{{ line[1] }}</dd>
+              }
+            </dl>
+            <h3 class="response-view__heading">
+              {{ text['answered'] }} · {{ hop.protocol }} {{ hop.status }} {{ hop.statusText }} ·
+              {{ hop.elapsedMs | number: '1.0-0' }} ms
+            </h3>
+            <dl class="response-view__headers">
+              @for (line of hop.responseHeaders; track $index) {
+                <dt>{{ line[0] }}</dt>
+                <dd>{{ line[1] }}</dd>
+              }
+            </dl>
+          </section>
+        }
+        @if (console().length > 0) {
+          <h3 class="response-view__heading">{{ text['scripts'] }}</h3>
+          <ol class="response-view__console">
+            @for (line of console(); track $index) {
+              <li [attr.data-level]="line.level">{{ line.text }}</li>
+            }
+          </ol>
+        }
+        @if (timeline().length > 0) {
+          <p class="response-view__hint">{{ text['masked'] }}</p>
+        }
+      </div>
+    }
+  }
+</div>
+
+<ng-template #cookieTable let-cookies>
+  <table class="response-view__cookies">
+    <thead>
+      <tr>
+        <th>{{ text['name'] }}</th>
+        <th>{{ text['value'] }}</th>
+        <th>{{ text['domain'] }}</th>
+        <th>{{ text['path'] }}</th>
+        <th>{{ text['expires'] }}</th>
+      </tr>
+    </thead>
+    <tbody>
+      @for (cookie of cookies; track $index) {
+        <tr>
+          <td>{{ cookie.name }}</td>
+          <td class="response-view__value">{{ cookie.value }}</td>
+          <td>{{ cookie.domain }}</td>
+          <td>{{ cookie.path }}</td>
+          <td>{{ expiry(cookie) }}</td>
+        </tr>
+      }
+    </tbody>
+  </table>
+</ng-template>
