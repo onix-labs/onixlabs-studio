@@ -386,10 +386,10 @@ describe('migrateApiDocument', () => {
 
   it('migrateApiDocument_keepsAKindFromANewerBuild_asItWasWritten', () => {
     const after: ApiDocument = migrateApiDocument(
-      versionOne({ requests: [request({ kind: 'grpc' as never })] }),
+      versionOne({ requests: [request({ kind: 'mqtt' as never })] }),
     );
 
-    expect(after.requests[0].kind as string).toBe('grpc');
+    expect(after.requests[0].kind as string).toBe('mqtt');
   });
 
   it('migrateApiDocument_dropsAMalformedOperation_andMessagesThatArentOnes', () => {
@@ -419,6 +419,47 @@ describe('migrateApiDocument', () => {
       variables: '',
       operationName: '',
     });
+  });
+
+  it('migrateApiDocument_keepsAGrpcCallAndASoapPart_cleaningWhatIsntOne', () => {
+    const after: ApiDocument = migrateApiDocument(
+      versionOne({
+        requests: [
+          request({
+            kind: 'grpc',
+            grpc: {
+              source: 'proto',
+              protoFiles: ['/protos/a.proto', '/etc/passwd', 'relative.proto'],
+              service: 'demo.Greeter',
+              method: 7,
+              message: '{}',
+            } as never,
+          }),
+          request({
+            kind: 'soap',
+            soap: { version: '1.2', action: 'urn:a', wsdl: 'http://svc/?wsdl' },
+          }),
+          request({ kind: 'grpc', grpc: { source: 'ftp' } as never }),
+          request({ kind: 'soap', soap: { version: '2.0', action: 'x' } as never }),
+        ],
+      }),
+    );
+
+    expect(after.version).toBe(2);
+    expect(after.requests[0].grpc).toEqual({
+      source: 'proto',
+      protoFiles: ['/protos/a.proto'],
+      service: 'demo.Greeter',
+      method: '',
+      message: '{}',
+    });
+    expect(after.requests[1].soap).toEqual({
+      version: '1.2',
+      action: 'urn:a',
+      wsdl: 'http://svc/?wsdl',
+    });
+    expect('grpc' in after.requests[2]).toBe(false);
+    expect('soap' in after.requests[3]).toBe(false);
   });
 
   describe('variable scopes (#1667)', () => {

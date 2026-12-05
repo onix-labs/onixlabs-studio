@@ -78,6 +78,9 @@ import { ApiPrompts } from '../api-prompts/api-prompts';
 import { ApiTreeState } from '../api-tree-state/api-tree-state';
 import { ApiEventStreams } from '../api-connections/api-event-streams';
 import { ApiSockets } from '../api-connections/api-sockets';
+import { ApiGrpcCalls } from '../api-grpc/api-grpc-calls';
+import { ApiGrpcClient } from '../api-grpc/api-grpc-client';
+import { ApiWsdl } from '../api-soap/api-wsdl';
 import { ApiGraphqlSchemas } from '../api-graphql/api-graphql-schemas';
 import { ApiHttp } from '../api-http/api-http';
 import { ApiSecrets } from '../api-secrets/api-secrets';
@@ -106,6 +109,10 @@ export const API_EXPLORER_TAB_SCOPE: TabScopedProviders = tabScopedProviders(():
   ApiGraphqlSchemas,
   ApiEventStreams,
   ApiSockets,
+  // gRPC calls and the WSDLs SOAP requests read (#1673).
+  ApiGrpcClient,
+  ApiGrpcCalls,
+  ApiWsdl,
   ApiPrompts,
   // Which environment the Environment panel edits, which needn't be the active one (#1664).
   ApiEnvironmentEditor,

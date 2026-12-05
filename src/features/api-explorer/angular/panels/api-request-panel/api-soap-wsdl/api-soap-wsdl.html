@@ -1,0 +1,71 @@
+<div class="grpc__row">
+  <app-text-field
+    class="grpc__grow"
+    data-testid="wsdl-address"
+    [value]="address()"
+    [completer]="completer()"
+    [placeholder]="text.address"
+    [ariaLabel]="text.address"
+    (valueChange)="type($event)"
+    (enter)="load()"
+  />
+  <app-button
+    variant="solid"
+    data-testid="wsdl-load"
+    [icon]="Icon.DOWNLOAD"
+    [label]="text.load"
+    [loading]="state()?.kind === 'loading'"
+    [disabled]="address().trim() === ''"
+    (click)="load()"
+  />
+  <app-button [icon]="Icon.FOLDER_OPEN" [label]="text.open" (click)="open()" />
+</div>
+<p class="grpc__hint">{{ text.hint }}</p>
+
+@if (state(); as state) {
+  @if (state.kind === 'failed') {
+    <p class="grpc__problem" data-testid="wsdl-problem">
+      <app-icon [icon]="Icon.WARNING" />
+      {{ state.message }}
+    </p>
+  } @else if (state.kind === 'ready') {
+    @for (note of state.description.notes; track note) {
+      <p class="grpc__hint">
+        <app-icon [icon]="Icon.INFO" />
+        {{ note }}
+      </p>
+    }
+    <div class="grpc__row">
+      <h4 class="grpc__heading">{{ text.operations }}</h4>
+      @if (operations().length > 0) {
+        <app-button
+          size="small"
+          data-testid="wsdl-add-all"
+          [icon]="Icon.PLUS"
+          [label]="text.addAll"
+          [tooltip]="text.addAllHint"
+          (click)="addAll()"
+        />
+      }
+      @if (added(); as folder) {
+        <span class="grpc__hint">{{ addedText(folder) }}</span>
+      }
+    </div>
+    <ul class="grpc__files" data-testid="wsdl-operations">
+      @for (operation of operations(); track $index) {
+        <li class="grpc__file">
+          <app-button
+            size="small"
+            [label]="text.use"
+            [tooltip]="text.useHint"
+            (click)="use(operation)"
+          />
+          <strong>{{ operation.name }}</strong>
+          <span class="grpc__hint">{{ whereText(operation) }}</span>
+        </li>
+      } @empty {
+        <li class="grpc__hint">{{ text.none }}</li>
+      }
+    </ul>
+  }
+}

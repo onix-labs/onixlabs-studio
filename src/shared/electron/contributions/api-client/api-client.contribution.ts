@@ -61,6 +61,8 @@ import {
   UpgradedConnection,
 } from './api-client-transport';
 import { UpdateBatcher } from './api-client-batcher';
+import { ApiFileDialogs } from './api-client-file-dialogs';
+import { ApiGrpcCalls } from './grpc/grpc-calls';
 import { acceptFor, WebSocketSession, webSocketKey } from './api-client-websocket';
 import { ApiOAuth2Tokens, isAllowedEndpoint } from './auth/oauth2-tokens';
 import { connectionOf, sendSigned, SigningServices } from './auth/signed-send';
@@ -572,6 +574,16 @@ export class ApiClientContribution implements MainContribution {
   private readonly signingServices: ApiAuthServices;
 
   /**
+   * Holds the gRPC calls (#1673), made with the same certificates and OAuth 2.0 tokens as a send.
+   */
+  private readonly grpc: ApiGrpcCalls;
+
+  /**
+   * Holds the open dialogs of the gRPC and SOAP request kinds.
+   */
+  private readonly fileDialogs: ApiFileDialogs = new ApiFileDialogs();
+
+  /**
    * Initializes a new instance of the {@link ApiClientContribution} class.
    * @param transport Sends a request and reads its response; by default Node's client, reading
    * certificate files from disk and their passphrases from {@link passphrases}, and proxy passwords
@@ -624,6 +636,18 @@ export class ApiClientContribution implements MainContribution {
       transport: this.transport,
       openBrowser: auth.openBrowser ?? openInSystemBrowser,
       ...(auth.now === undefined ? {} : { now: auth.now }),
+    });
+    this.grpc = new ApiGrpcCalls({
+      certificates: {
+        read: readCertificateFile,
+        passphrase: (path: string): Promise<string | undefined> => this.passphrases.get(path),
+      },
+      accessToken: async (
+        request: ResolvedHttpRequest,
+        signal: AbortSignal,
+      ): Promise<string | undefined> =>
+        (await this.prepareSigning(request, this.transportRequest(request, signal))).token,
+      watchWindow: whenWindowGoes,
     });
   }
 
@@ -773,6 +797,8 @@ export class ApiClientContribution implements MainContribution {
     );
 
     this.secretChannels.activate(context);
+    this.grpc.activate(context);
+    this.fileDialogs.activate(context);
 
     context.handle(
       ApiClientChannel.Dotenv,
@@ -878,6 +904,7 @@ export class ApiClientContribution implements MainContribution {
       open.session.destroy();
     }
     this.sockets.clear();
+    this.grpc.dispose();
   }
 
   /**

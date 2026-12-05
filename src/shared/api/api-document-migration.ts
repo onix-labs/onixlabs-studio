@@ -5,8 +5,10 @@ import {
   ApiEnvironment,
   ApiFolder,
   ApiGraphql,
+  ApiGrpc,
   ApiRequest,
   ApiSavedMessage,
+  ApiSoap,
   HttpAuth,
   HttpField,
   HTTP_METHODS,
@@ -20,6 +22,7 @@ import {
   type OAuth1SignatureMethod,
   type OAuth2Grant,
 } from './api-auth-types';
+import { sanitizeProtoFiles } from './api-grpc-types';
 import { sanitizeCollectionProxy } from './api-proxy';
 import { AUTH_SECRET_FIELDS, fillAuthSecrets, isDocumentId } from './api-secrets';
 import { ApiAssertion, sanitizeAssertions, sanitizeScript } from './api-scripts';
@@ -65,6 +68,50 @@ function migrateGraphql(value: unknown): ApiGraphql | undefined {
     query,
     variables: typeof variables === 'string' ? variables : '',
     operationName: typeof operationName === 'string' ? operationName : '',
+  };
+}
+
+/**
+ * Reads a gRPC request's call, keeping it only when it says where its services are described. Its
+ * `.proto` files are kept only as absolute paths to `.proto` files: a collection file can come from
+ * anyone, and the engine reads what it names.
+ * @param value The call as read.
+ * @returns Returns the call, or undefined when it isn't one.
+ */
+function migrateGrpc(value: unknown): ApiGrpc | undefined {
+  if (typeof value !== 'object' || value === null) {
+    return undefined;
+  }
+  const { source, protoFiles, service, method, message } = value as Record<string, unknown>;
+  if (source !== 'proto' && source !== 'reflection') {
+    return undefined;
+  }
+  return {
+    source,
+    protoFiles: sanitizeProtoFiles(protoFiles),
+    service: typeof service === 'string' ? service : '',
+    method: typeof method === 'string' ? method : '',
+    message: typeof message === 'string' ? message : '',
+  };
+}
+
+/**
+ * Reads a SOAP request's version and action, keeping them only when the version is one.
+ * @param value The SOAP part as read.
+ * @returns Returns it, or undefined when it isn't one.
+ */
+function migrateSoap(value: unknown): ApiSoap | undefined {
+  if (typeof value !== 'object' || value === null) {
+    return undefined;
+  }
+  const { version, action, wsdl } = value as Record<string, unknown>;
+  if (version !== '1.1' && version !== '1.2') {
+    return undefined;
+  }
+  return {
+    version,
+    action: typeof action === 'string' ? action : '',
+    ...(typeof wsdl === 'string' && wsdl !== '' ? { wsdl } : {}),
   };
 }
 
@@ -317,7 +364,7 @@ function migrateMethod(request: ApiRequest): HttpMethod {
 
 /**
  * Reads a request, dropping a certificate check, redirect limit, HTTP/2 switch, variable list,
- * assertion list or script that is not one, a method that is not one, and a GraphQL operation or
+ * assertion list or script that is not one, a method that is not one, and a GraphQL operation, gRPC call, SOAP part or
  * saved messages that are malformed, and cleaning its auth. A kind is kept whenever it is text, even
  * one this build doesn't
  * know, so a request from a newer build survives being opened and saved here.
@@ -333,6 +380,8 @@ function migrateRequest(request: ApiRequest): ApiRequest {
     kind,
     graphql,
     messages,
+    grpc,
+    soap,
     assertions,
     preRequestScript,
     postResponseScript,
@@ -346,6 +395,8 @@ function migrateRequest(request: ApiRequest): ApiRequest {
     maxRedirects <= MAX_REDIRECT_LIMIT;
   const operation: ApiGraphql | undefined = migrateGraphql(graphql);
   const saved: readonly ApiSavedMessage[] | undefined = migrateMessages(messages);
+  const call: ApiGrpc | undefined = migrateGrpc(grpc);
+  const soapPart: ApiSoap | undefined = migrateSoap(soap);
   return {
     ...rest,
     method: migrateMethod(request),
@@ -359,6 +410,8 @@ function migrateRequest(request: ApiRequest): ApiRequest {
     ...(typeof kind === 'string' && (kind as string) !== '' ? { kind } : {}),
     ...(operation === undefined ? {} : { graphql: operation }),
     ...(saved === undefined ? {} : { messages: saved }),
+    ...(call === undefined ? {} : { grpc: call }),
+    ...(soapPart === undefined ? {} : { soap: soapPart }),
     ...(typeof verifyTls === 'boolean' ? { verifyTls } : {}),
     ...(limit ? { maxRedirects } : {}),
     ...(typeof allowHttp2 === 'boolean' ? { allowHttp2 } : {}),
