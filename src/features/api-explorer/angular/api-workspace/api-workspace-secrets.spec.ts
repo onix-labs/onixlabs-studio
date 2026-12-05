@@ -80,6 +80,14 @@ class FakeHttp {
   }
 
   /**
+   * Lists the cookies a jar keeps: none (#1672).
+   * @returns Returns none.
+   */
+  public cookies(): Promise<readonly unknown[]> {
+    return Promise.resolve([]);
+  }
+
+  /**
    * Reports no `.env` file.
    * @returns Returns that there is none.
    */

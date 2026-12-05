@@ -1,3 +1,4 @@
+import { contentTypeForFile } from '@shared/api/api-client-bytes';
 import { ApiRequest, HttpAuth, HttpField } from '@shared/api/api-client-types';
 
 /**
@@ -329,6 +330,14 @@ class CodeResolver {
         headers.splice(typed, 1);
       }
       return { kind: 'multipart', fields: this.pairs(request.body.fields) };
+    }
+    if (kind === 'binary') {
+      // A file's bytes aren't the renderer's to read: the code names the type and leaves the body to
+      // whoever runs it.
+      if (typed < 0) {
+        headers.push({ name: 'Content-Type', value: contentTypeForFile(request.body.file ?? '') });
+      }
+      return { kind: 'none' };
     }
     if (typed < 0) {
       headers.push({ name: 'Content-Type', value: CONTENT_TYPES[kind] });

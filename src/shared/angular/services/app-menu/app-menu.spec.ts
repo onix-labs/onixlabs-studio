@@ -377,6 +377,45 @@ describe('AppMenu', () => {
     expect(printed).toBe(0);
   });
 
+  it('runsChord_answersAsDispatchChordWould_withoutRunningAnything (#1726)', () => {
+    let ran: number = 0;
+    menu.contribute(
+      'core',
+      [
+        {
+          id: 'file',
+          label: 'File',
+          items: [
+            {
+              id: 'core.file.closeTab',
+              label: 'Close Tab',
+              binding: 'app.closeTab',
+              run: (): void => void (ran += 1),
+            },
+            {
+              id: 'code.print',
+              label: 'Print',
+              binding: 'code.print',
+              servedInEditor: true,
+              run: (): void => void (ran += 1),
+            },
+          ],
+        },
+      ],
+      CORE_PRIORITY,
+    );
+    TestBed.tick();
+
+    expect(menu.runsChord(modEvent('w'))).toBe(true);
+    // An entry the editor serves, and a chord nothing holds, are not the window's to run.
+    expect(menu.runsChord(modEvent('p'))).toBe(false);
+    expect(menu.runsChord(modEvent('q'))).toBe(false);
+    const release: () => void = menu.suspendShortcuts();
+    expect(menu.runsChord(modEvent('w'))).toBe(false);
+    release();
+    expect(ran).toBe(0);
+  });
+
   it('dispatchChord_anEntryTheEditorServes_isShownButNeverRunFromTheKeyboard (#1036)', () => {
     // Format Document is Ctrl+Shift+I on Linux; typed in a terminal docked in the code tab it must
     // reach the terminal, not format the document.

@@ -12,6 +12,8 @@
 //
 //   npm run e2e:docker                      the whole suite
 //   npm run e2e:docker -- trust -g clone    any arguments go to Playwright
+//   STUDIO_SOAK=1 npm run e2e:docker -- markdown-scale markdown-soak
+//                                           the markdown editor's nightly soak (see e2e/soak.ts)
 
 import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
@@ -23,6 +25,10 @@ import { fileURLToPath } from 'node:url';
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..');
 const IMAGE = 'onixlabs-studio-e2e';
 const MODULES = 'onixlabs-studio-e2e-node-modules';
+/**
+ * The environment variables that switch on and shape the markdown editor's soak (see e2e/soak.ts).
+ */
+const SOAK_SWITCHES = ['STUDIO_SOAK', 'STUDIO_SOAK_MINUTES', 'STUDIO_SOAK_SEED'];
 const NODE_VERSION = readFileSync(join(REPO, '.nvmrc'), 'utf8').trim();
 
 /**
@@ -89,6 +95,12 @@ run('docker', [
   // sandbox in a container, and retries a failed test once.
   '--env',
   'CI=true',
+  // The soak's switches (e2e/soak.ts), passed through only when set, so a soak runs the same in the
+  // container as on the scheduled runner.
+  ...SOAK_SWITCHES.filter((name) => process.env[name] !== undefined).flatMap((name) => [
+    '--env',
+    name,
+  ]),
   IMAGE,
   'bash',
   '-c',

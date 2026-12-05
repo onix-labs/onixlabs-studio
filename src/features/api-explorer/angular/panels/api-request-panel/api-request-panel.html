@@ -37,7 +37,9 @@
       [placeholder]="
         kind() === 'websocket'
           ? 'wss://echo.example.com/socket'
-          : 'https://api.example.com/resource'
+          : kind() === 'grpc'
+            ? 'grpcs://api.example.com:443'
+            : 'https://api.example.com/resource'
       "
       ariaLabel="Request URL"
       (valueChange)="update({ url: $event })"
@@ -98,6 +100,10 @@
           <p class="request__hint">{{ kindText.socketHint }}</p>
         } @else if (kind() === 'sse') {
           <p class="request__hint">{{ kindText.streamHint }}</p>
+        } @else if (kind() === 'grpc') {
+          <p class="request__hint">{{ rpcText.grpcHint }}</p>
+        } @else if (kind() === 'soap') {
+          <p class="request__hint">{{ rpcText.soapHint }}</p>
         }
 
         @if (kind() === null) {
@@ -137,6 +143,65 @@
 
             @case ('messages') {
               <app-api-socket-composer [request]="request" />
+            }
+
+            @case ('message') {
+              <app-api-grpc-message [request]="request" (editorCreated)="onBodyEditor($event)" />
+            }
+
+            @case ('service') {
+              <app-api-grpc-service [request]="request" />
+            }
+
+            @case ('metadata') {
+              <app-property-grid
+                [rows]="request.headers"
+                [valueCompleter]="completer"
+                [nameHeader]="rpcText.metadataKey"
+                [valueHeader]="variableText.value"
+                [ariaLabel]="rpcText.metadata"
+                (rowChange)="updateField('headers', $event)"
+                (add)="addField('headers', $event)"
+                (remove)="removeField('headers', $event)"
+              />
+            }
+
+            @case ('envelope') {
+              <div class="request__form request__form--fill">
+                <div class="request__soap">
+                  <app-dropdown
+                    class="request__soap-version"
+                    data-testid="soap-version"
+                    [options]="soapVersionOptions"
+                    [value]="request.soap?.version ?? '1.1'"
+                    [ariaLabel]="rpcText.version"
+                    (valueChange)="setSoapVersion($event)"
+                  />
+                  <app-text-field
+                    class="request__soap-action"
+                    data-testid="soap-action"
+                    [value]="request.soap?.action ?? ''"
+                    [completer]="completer"
+                    [placeholder]="rpcText.action"
+                    [ariaLabel]="rpcText.action"
+                    (valueChange)="setSoapAction($event)"
+                  />
+                </div>
+                <app-code-field
+                  data-testid="soap-envelope"
+                  (editorCreated)="onBodyEditor($event)"
+                  [value]="request.body.text"
+                  language="xml"
+                  [fill]="true"
+                  [ariaLabel]="rpcText.envelope"
+                  (valueChange)="setEnvelope($event)"
+                  (markersChange)="onBodyMarkers($event)"
+                />
+              </div>
+            }
+
+            @case ('wsdl') {
+              <app-api-soap-wsdl [request]="request" [completer]="completer" />
             }
 
             @case ('params') {
@@ -195,6 +260,16 @@
                   }
                   @case ('form') {
                     <ng-container *ngTemplateOutlet="bodyFields"></ng-container>
+                    <app-api-body-files
+                      [body]="request.body"
+                      (bodyChange)="update({ body: $event })"
+                    />
+                  }
+                  @case ('binary') {
+                    <app-api-body-files
+                      [body]="request.body"
+                      (bodyChange)="update({ body: $event })"
+                    />
                   }
                   @case ('urlencoded') {
                     <ng-container *ngTemplateOutlet="bodyFields"></ng-container>
@@ -308,6 +383,14 @@
               </div>
             }
 
+            @case ('examples') {
+              <app-api-examples
+                [examples]="request.examples ?? []"
+                [requestName]="request.name"
+                (examplesChange)="update({ examples: $event })"
+              />
+            }
+
             @case ('settings') {
               <div class="request__form">
                 <app-textarea
@@ -321,6 +404,19 @@
                   The agent writes here when it adds an endpoint, so the explanation stays with the
                   request.
                 </p>
+                <!-- What a collection run can pick this request by (#1670): kept when the field is
+                     left, so a comma typed isn't tidied away mid-word. -->
+                <app-setting-row [label]="runText.tags" [description]="runText.tagsDescription">
+                  <app-text-field
+                    #tagsField
+                    data-testid="request-tags"
+                    [ariaLabel]="runText.tags"
+                    [placeholder]="runText.tagsPlaceholder"
+                    [value]="tagsText(request.tags)"
+                    (blurred)="setTags(tagsField.value())"
+                    (enter)="setTags(tagsField.value())"
+                  />
+                </app-setting-row>
                 <app-setting-row label="Timeout" description="How long this request may take.">
                   <app-dropdown
                     ariaLabel="Timeout"
@@ -398,6 +494,8 @@
           <app-api-event-log [requestId]="request.id" />
         } @else if (kind() === 'websocket') {
           <app-api-socket-log [requestId]="request.id" />
+        } @else if (kind() === 'grpc') {
+          <app-api-grpc-log [requestId]="request.id" />
         } @else if (sending()) {
           <p class="request__hint">
             <app-icon [icon]="Icon.SPINNER" />
@@ -413,117 +511,102 @@
               <app-api-test-results [report]="report" />
             }
           } @else if (response(); as response) {
-            <div class="request__summary">
-              <span class="request__status" [attr.data-tone]="statusTone(response.status)">
-                {{ response.status }} {{ response.statusText }}
-              </span>
-              <span
-                class="request__metric"
-                data-testid="response-total"
-                [title]="metricText.totalTitle"
-              >
-                {{ response.timings.totalMs | number: '1.0-0' }} ms
-              </span>
-              <span
-                class="request__metric"
-                data-testid="response-first-byte"
-                [title]="metricText.firstByteTitle"
-                >{{ firstByteText(response) }}</span
-              >
-              <span
-                class="request__metric"
-                data-testid="response-size"
-                [title]="metricText.sizeTitle"
-                >{{ formatSize(response.sizeBytes) }}</span
-              >
-              @if (wireSizeText(response); as wire) {
-                <span
-                  class="request__metric"
-                  data-testid="response-wire-size"
-                  [title]="metricText.wireTitle"
-                  >{{ wire }}</span
-                >
-              }
-              @if (response.protocol) {
-                <span
-                  class="request__metric"
-                  data-testid="response-protocol"
-                  [title]="tlsText.protocolTitle"
-                  >{{ response.protocol }}</span
-                >
-              }
-              @if (response.redirected) {
-                <span class="request__metric" [title]="response.finalUrl">redirected</span>
-              }
-              @if (response.heldRedirect; as held) {
-                <span
-                  class="request__metric request__unverified"
-                  data-testid="response-held-redirect"
-                  [title]="variableText.heldTitle + ' ' + held"
-                  >{{ variableText.held }}</span
-                >
-              }
-              @if (response.unverified) {
-                <span
-                  class="request__metric request__unverified"
-                  data-testid="response-unverified"
-                  [title]="tlsText.unverifiedTitle"
-                >
-                  <app-icon [icon]="Icon.WARNING" />
-                  {{ tlsText.unverified }}
+            <!-- The body, headers, cookies and timeline (#1672), filling the rest of the pane; the
+                 summary shares a row with their tabs, and the test results cover them when shown. -->
+            <app-api-response-view
+              [response]="response"
+              [jar]="cookieJar(request)"
+              [requestName]="request.name"
+              [console]="report()?.console ?? []"
+              [soap]="kind() === 'soap'"
+              [covered]="showTests() && report() !== null"
+              (editorCreated)="onBodyEditor($event)"
+              (keep)="keepExample(response)"
+            >
+              <div class="request__summary" responseSummary>
+                <span class="request__status" [attr.data-tone]="statusTone(response.status)">
+                  {{ response.status }} {{ response.statusText }}
                 </span>
-              }
-              @if (response.truncated) {
                 <span
                   class="request__metric"
-                  title="The body is over the Maximum Response Size in Settings"
-                  >cut at the size limit</span
+                  data-testid="response-total"
+                  [title]="metricText.totalTitle"
                 >
-              }
-              @if (report(); as report) {
-                <app-button
-                  class="request__tests-toggle"
-                  variant="none"
-                  size="small"
-                  data-testid="show-test-results"
-                  [icon]="reportPassed() ? Icon.TEST_PASSED : Icon.TEST_FAILED"
-                  [label]="reportLabel()"
-                  [pressed]="showTests()"
-                  (click)="showTests.set(!showTests())"
-                />
-              }
-              <button
-                type="button"
-                class="request__toggle"
-                (click)="showTests.set(false); showResponseHeaders.set(!showResponseHeaders())"
-              >
-                {{ showResponseHeaders() ? 'Body' : 'Headers' }}
-              </button>
-            </div>
-
-            @if (showTests() && report(); as report) {
-              <app-api-test-results [report]="report" />
-            } @else if (showResponseHeaders()) {
-              <dl class="request__headers">
-                @for (entry of headerEntries(response); track entry[0]) {
-                  <dt>{{ entry[0] }}</dt>
-                  <dd>{{ entry[1] }}</dd>
+                  {{ response.timings.totalMs | number: '1.0-0' }} ms
+                </span>
+                <span
+                  class="request__metric"
+                  data-testid="response-first-byte"
+                  [title]="metricText.firstByteTitle"
+                  >{{ firstByteText(response) }}</span
+                >
+                <span
+                  class="request__metric"
+                  data-testid="response-size"
+                  [title]="metricText.sizeTitle"
+                  >{{ formatSize(response.sizeBytes) }}</span
+                >
+                @if (wireSizeText(response); as wire) {
+                  <span
+                    class="request__metric"
+                    data-testid="response-wire-size"
+                    [title]="metricText.wireTitle"
+                    >{{ wire }}</span
+                  >
                 }
-              </dl>
-            } @else {
-              <!-- The body, coloured as the content type the server declared, read-only, filling the
-                   rest of the pane. -->
-              <app-code-field
-                (editorCreated)="onBodyEditor($event)"
-                class="request__payload"
-                [value]="prettyBody(response)"
-                [language]="responseLanguage(response)"
-                [readOnly]="true"
-                [fill]="true"
-                [wordWrap]="wrapResponse()"
-                ariaLabel="Response body"
-              />
-            }
+                @if (response.protocol) {
+                  <span
+                    class="request__metric"
+                    data-testid="response-protocol"
+                    [title]="tlsText.protocolTitle"
+                    >{{ response.protocol }}</span
+                  >
+                }
+                @if (response.redirected) {
+                  <span class="request__metric" [title]="response.finalUrl">redirected</span>
+                }
+                @if (response.heldRedirect; as held) {
+                  <span
+                    class="request__metric request__unverified"
+                    data-testid="response-held-redirect"
+                    [title]="variableText.heldTitle + ' ' + held"
+                    >{{ variableText.held }}</span
+                  >
+                }
+                @if (response.unverified) {
+                  <span
+                    class="request__metric request__unverified"
+                    data-testid="response-unverified"
+                    [title]="tlsText.unverifiedTitle"
+                  >
+                    <app-icon [icon]="Icon.WARNING" />
+                    {{ tlsText.unverified }}
+                  </span>
+                }
+                @if (response.truncated) {
+                  <span
+                    class="request__metric"
+                    title="The body is over the Maximum Response Size in Settings"
+                    >cut at the size limit</span
+                  >
+                }
+                @if (report(); as report) {
+                  <app-button
+                    class="request__tests-toggle"
+                    variant="none"
+                    size="small"
+                    data-testid="show-test-results"
+                    [icon]="reportPassed() ? Icon.TEST_PASSED : Icon.TEST_FAILED"
+                    [label]="reportLabel()"
+                    [pressed]="showTests()"
+                    (click)="showTests.set(!showTests())"
+                  />
+                }
+              </div>
+              @if (showTests() && report(); as report) {
+                <app-api-test-results responseCover [report]="report" />
+              }
+            </app-api-response-view>
           }
         } @else {
           <p class="request__hint">Send the request to see its response.</p>

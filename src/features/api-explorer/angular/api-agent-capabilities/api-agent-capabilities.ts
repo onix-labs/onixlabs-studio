@@ -33,6 +33,7 @@ import {
   sanitizeScript,
 } from '@shared/api/api-scripts';
 import { ApiConversions, ImportedRequest } from '../api-conversions/api-conversions';
+import { withCookieValuesMasked } from './agent-cookies';
 import { reportCounts } from '../api-scripts/api-script-runs';
 import { ApiRequestOpener } from '../api-request-opener/api-request-opener';
 import { ApiWorkspace, newField } from '../api-workspace/api-workspace';
@@ -192,6 +193,12 @@ interface SendResult {
    * Gets whether the body was truncated.
    */
   readonly truncated?: boolean;
+
+  /**
+   * Gets what a body that isn't text was — its type and size — in place of the bytes, which the agent
+   * isn't given; absent for a text body.
+   */
+  readonly binaryBody?: string;
 
   /**
    * Gets true when the server's certificate was not verified on the way, so the agent knows the
@@ -458,11 +465,12 @@ export class ApiAgentCapabilities {
       return { ok: false, error: `No saved request has the id ${id}.` };
     }
     const kind: string = requestKindOf(request);
-    if (kind !== 'http' && kind !== 'graphql') {
-      // An event stream or a socket stays open and keeps talking; that isn't a call the agent makes.
+    if (kind !== 'http' && kind !== 'graphql' && kind !== 'soap') {
+      // An event stream or a socket stays open and keeps talking, and a gRPC call may stream; that
+      // isn't a call the agent makes.
       return {
         ok: false,
-        error: `This is a ${kind} request. Event streams and WebSockets are opened by the user from the request's tab; the agent can create and change them but not open them.`,
+        error: `This is a ${kind} request. Event streams, WebSockets and gRPC calls are opened by the user from the request's tab; the agent can create and change them but not open them.`,
       };
     }
     // A request that asks the user something, or reads the .env file, is the user's to send: an agent
@@ -495,9 +503,15 @@ export class ApiAgentCapabilities {
       status: outcome.status,
       statusText: outcome.statusText,
       durationMs: outcome.timings.totalMs,
-      headers: outcome.headers,
+      // A cookie the server set is the user's session: the agent is told its name, never its value.
+      headers: withCookieValuesMasked(outcome),
       body,
       truncated: body.length < outcome.body.length,
+      ...(outcome.bodyBase64 === undefined
+        ? {}
+        : {
+            binaryBody: `${outcome.headers['content-type'] ?? 'unknown type'}, ${outcome.sizeBytes} bytes, not shown`,
+          }),
       ...(outcome.unverified === true ? { unverified: true } : {}),
       ...(outcome.protocol === undefined ? {} : { protocol: outcome.protocol }),
       ...this.testsFor(id),

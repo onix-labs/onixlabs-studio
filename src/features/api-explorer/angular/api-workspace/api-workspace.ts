@@ -63,6 +63,7 @@ import {
 } from '@shared/api/network-locations';
 import { FileWriteResult } from '@shared/api/file-channels';
 import { EMPTY_OPERATION, graphqlBody } from '../api-graphql/graphql-schema';
+import { addSoapHeaders } from '../api-soap/soap-request';
 import {
   type ApiDynamicVariable,
   type ApiResolvedVariable,
@@ -93,6 +94,14 @@ import {
   withoutSecretValues,
 } from '@shared/api/api-secrets';
 import { ApiHttp } from '../api-http/api-http';
+import {
+  isUploadBody,
+  uploadOf,
+  withBytesOnlyRecent,
+  withoutSessionParts,
+} from '../api-uploads/api-request-bytes';
+import { type ResolvedUpload, uploadPaths, uploadScopeOf } from '@shared/api/api-client-bytes';
+import { type ApiCookie, cookieApplies } from '@shared/api/api-cookies';
 import { ApiSecrets } from '../api-secrets/api-secrets';
 import { ApiCredentialOffer } from '../api-secrets/api-credential-offer';
 import {
@@ -106,6 +115,7 @@ import {
   type ApiCarriedValues,
   type ApiSendScope,
   carriedDetail,
+  carriedNames,
   carriedValues,
 } from '../api-secrets/carried-values';
 import { ApiTls } from '../api-tls/api-tls';
@@ -288,6 +298,16 @@ interface SecretsTarget {
    * Gets whether a script someone other than the user wrote changed it, which asks whoever sends.
    */
   readonly steered?: boolean;
+
+  /**
+   * Gets the files on this computer it uploads, by path (#1672).
+   */
+  readonly files?: readonly string[];
+
+  /**
+   * Lists the cookies the collection's jar adds to it, by name (#1672), asked only when needed.
+   */
+  readonly cookies?: () => Promise<readonly string[]>;
 }
 
 /**
@@ -379,9 +399,10 @@ function withoutBody(entry: ApiHistoryEntry): ApiHistoryEntry {
     outcome: entry.outcome,
     ...(entry.tests === undefined ? {} : { tests: keptReport(entry.tests) }),
   };
-  return kept.outcome.kind === 'response'
-    ? { ...kept, outcome: { ...kept.outcome, body: '' } }
-    : kept;
+  if (kept.outcome.kind !== 'response') {
+    return kept;
+  }
+  return { ...kept, outcome: { ...withoutSessionParts(kept.outcome), body: '' } };
 }
 
 /**
@@ -927,6 +948,26 @@ export class ApiWorkspace {
   }
 
   /**
+   * Names the document files are chosen for: a file the user chose for one document is never sent by
+   * another (#1672).
+   * @returns Returns the scope.
+   */
+  public uploadScope(): string {
+    return uploadScopeOf(this.filePathSignal(), this.documentId());
+  }
+
+  /**
+   * Names the cookie jar of a request's collection: each collection has one of its own, kept by the
+   * main process, never in the file (#1672).
+   * @param request The request.
+   * @returns Returns the jar's name, or null for a request outside a collection.
+   */
+  public cookieJarOf(request: ApiRequest): string | null {
+    const collection: ApiFolder | undefined = this.collectionOf(request.parentId);
+    return collection === undefined ? null : `${this.documentId()}:${collection.id}`;
+  }
+
+  /**
    * Gets the document's own identifier, which its secrets are kept under.
    * @returns Returns the identifier.
    */
@@ -1417,6 +1458,8 @@ export class ApiWorkspace {
       ...(values.kind === undefined || values.kind === 'http' ? {} : { kind: values.kind }),
       ...(values.graphql === undefined ? {} : { graphql: values.graphql }),
       ...(values.messages === undefined ? {} : { messages: values.messages }),
+      ...(values.grpc === undefined ? {} : { grpc: values.grpc }),
+      ...(values.soap === undefined ? {} : { soap: values.soap }),
       ...(values.variables === undefined || values.variables.length === 0
         ? {}
         : { variables: values.variables }),
@@ -2292,11 +2335,15 @@ export class ApiWorkspace {
           ]
         : kind === 'websocket'
           ? (request.messages ?? []).map((message: ApiSavedMessage): string => message.text)
-          : request.body.kind === 'none'
-            ? []
-            : request.body.kind === 'form' || request.body.kind === 'urlencoded'
-              ? fields(request.body.fields)
-              : [request.body.text];
+          : kind === 'grpc'
+            ? [request.grpc?.message ?? '']
+            : kind === 'soap'
+              ? [request.body.text, request.soap?.action ?? '']
+              : request.body.kind === 'none'
+                ? []
+                : request.body.kind === 'form' || request.body.kind === 'urlencoded'
+                  ? fields(request.body.fields)
+                  : [request.body.text];
     return [
       request.url,
       ...fields(request.params),
@@ -2531,15 +2578,32 @@ export class ApiWorkspace {
       sub,
       this.tokenOwner(this.effectiveAuth(request).from?.id ?? request.id),
     );
-    // A GraphQL operation goes as a POST of the JSON GraphQL over HTTP expects (#1673).
+    // A GraphQL operation goes as a POST of the JSON GraphQL over HTTP expects (#1673), and a SOAP
+    // operation as a POST of its envelope, its action in a header. A gRPC call's message is carried as
+    // the body to the engine, which makes the call.
     const graphql: boolean = request.kind === 'graphql';
+    const soap: boolean = request.kind === 'soap';
+    if (soap) {
+      addSoapHeaders(headers, request.soap ?? { version: '1.1', action: '' }, sub);
+    }
     const body: string | null = graphql
       ? this.buildGraphqlBody(request, headers, sub)
-      : this.buildBody(request.body, { headers, boundary }, sub);
+      : soap
+        ? sub(request.body.text)
+        : request.kind === 'grpc'
+          ? sub(request.grpc?.message ?? '')
+          : this.buildBody(request.body, { headers, boundary }, sub);
+    // A body of files goes as their paths, for the main process to read (#1672): a request of
+    // another kind carries its own body.
+    const upload: ResolvedUpload | undefined =
+      graphql || soap || request.kind === 'grpc'
+        ? undefined
+        : uploadOf(request.body, { headers, boundary, scope: this.uploadScope() }, sub);
+    const cookieJar: string | null = this.cookieJarOf(request);
 
     return {
       id: request.id,
-      method: graphql ? 'POST' : request.method,
+      method: graphql || soap ? 'POST' : request.method,
       url: this.buildUrl(sub(request.url).trim(), query),
       headers,
       body,
@@ -2555,6 +2619,8 @@ export class ApiWorkspace {
       allowHttp2: request.allowHttp2 ?? this.settings.get('apiExplorer.allowHttp2'),
       tls: this.resolveTls(request),
       proxy: this.resolveProxy(request),
+      ...(upload === undefined ? {} : { upload }),
+      ...(cookieJar === null ? {} : { cookieJar }),
     };
   }
 
@@ -2633,9 +2699,9 @@ export class ApiWorkspace {
       return null;
     }
     const kind: string = requestKindOf(request);
-    if (kind !== 'http' && kind !== 'graphql') {
-      // An event stream or a WebSocket is opened from its tab, and a kind from a newer build isn't
-      // sent as something it isn't.
+    if (kind !== 'http' && kind !== 'graphql' && kind !== 'soap') {
+      // An event stream, a WebSocket or a gRPC call is opened from its tab, and a kind from a newer
+      // build isn't sent as something it isn't.
       const refused: HttpOutcome = {
         kind: 'failure',
         id: request.id,
@@ -2869,13 +2935,18 @@ export class ApiWorkspace {
     }
     const values: ApiSendValues = { ...asked, secrets: secretValues };
     const { sent, kept, scripted } = this.resolveForSend(request, values);
-    const secrets: { readonly allowed: boolean; readonly carried: readonly string[] } =
-      await this.allowSecrets(request, values, {
-        url: sent.url,
-        origin,
-        token: sent.signing?.kind === 'oauth2',
-        steered: scripts.steered && !this.scripts.isOwn(request, 'pre'),
-      });
+    const secrets: {
+      readonly allowed: boolean;
+      readonly carried: readonly string[];
+      readonly steered: boolean;
+    } = await this.allowSecrets(request, values, {
+      url: sent.url,
+      origin,
+      token: sent.signing?.kind === 'oauth2',
+      steered: scripts.steered && !this.scripts.isOwn(request, 'pre'),
+      files: sent.upload === undefined ? [] : uploadPaths(sent.upload),
+      cookies: (): Promise<readonly string[]> => this.jarCookieNames(sent),
+    });
     if (!secrets.allowed || !(await this.allowTokenEndpoint(request, values, sent, origin))) {
       return this.settle(id, {
         kind: 'failure',
@@ -2889,9 +2960,13 @@ export class ApiWorkspace {
       return this.settle(id, this.cancelledOutcome(id));
     }
     this.preparing.delete(id);
-    // Values allowed for this host alone don't follow a redirect to another.
+    // Values allowed for this host alone don't follow a redirect to another. Nor does a steered send
+    // whose jar holds cookies (#1672): the question was asked of the first host's cookies, and a
+    // redirect to another would have the jar add that host's, unasked.
+    const holdRedirects: boolean =
+      secrets.carried.length > 0 || (secrets.steered && (await this.jarHoldsCookies(sent)));
     const going: ResolvedHttpRequest = withTokenAcquisition(
-      secrets.carried.length === 0 ? sent : { ...sent, sameOriginRedirects: true },
+      holdRedirects ? { ...sent, sameOriginRedirects: true } : sent,
       origin,
     );
     // Every form the secrets went out in — read from what was sent, not from the document, so an
@@ -2956,37 +3031,42 @@ export class ApiWorkspace {
     values: ApiSendValues,
     target: SecretsTarget,
     scope: ApiSendScope = { texts: this.requestTexts(request), auth: true },
-  ): Promise<{ readonly allowed: boolean; readonly carried: readonly string[] }> {
+  ): Promise<{
+    readonly allowed: boolean;
+    readonly carried: readonly string[];
+    readonly steered: boolean;
+  }> {
     const reached: readonly ApiResolvedVariable[] = reachedVariables(
       scope.texts,
       this.variableSources(request, values),
     );
+    const steered: boolean =
+      target.steered === true || this.mayHaveBeenSteered(request, reached, target.origin);
+    // Asked of main only when the answer matters: a send nobody could have steered isn't asked about.
+    const cookies: readonly string[] =
+      steered && target.cookies !== undefined ? await target.cookies() : [];
     const groups: ApiCarriedValues = carriedValues(
       reached,
       // A secret auth field is a value from this computer's keychain like any other: a file that
       // shares a document's id would otherwise send its token wherever the file says.
       scope.auth ? authSecretFields(this.effectiveAuth(request).auth) : [],
-      // A token got through the user's own sign-in is theirs, as a keychain secret is (#1668).
-      target.token === true ? [OAUTH2_TOKEN_NAME] : [],
+      {
+        // A token got through the user's own sign-in is theirs, as a keychain secret is (#1668).
+        tokens: target.token === true ? [OAUTH2_TOKEN_NAME] : [],
+        // So is a file on this computer, and a cookie from the user's own session (#1672): a document
+        // or the agent could otherwise point a send that carries them anywhere.
+        files: target.files ?? [],
+        cookies,
+      },
     );
-    const carried: readonly string[] = [
-      ...new Set<string>([
-        ...groups.dotenv,
-        ...groups.globals,
-        ...groups.keychain,
-        ...(groups.tokens ?? []),
-      ]),
-    ].sort();
-    if (
-      carried.length === 0 ||
-      (target.steered !== true && !this.mayHaveBeenSteered(request, reached, target.origin))
-    ) {
-      return { allowed: true, carried };
+    const carried: readonly string[] = carriedNames(groups);
+    if (carried.length === 0 || !steered) {
+      return { allowed: true, carried, steered };
     }
     const where: string = originOf(target.url);
     const remembered: WritableSignal<readonly string[]> = this.allowedSecretHosts();
     if (this.secretsAllowed(remembered(), where, carried)) {
-      return { allowed: true, carried };
+      return { allowed: true, carried, steered };
     }
     const allowed: boolean = await this.fileSystem.confirmDestructive({
       title: $localize`:Title of the question before a request sends .env values or global variables:Send Values from This Computer`,
@@ -3004,7 +3084,39 @@ export class ApiWorkspace {
         [...remembered(), this.secretKey(where, carried)].slice(-MAX_ALLOWED_SECRET_HOSTS),
       );
     }
-    return { allowed, carried };
+    return { allowed, carried, steered };
+  }
+
+  /**
+   * Determines whether a send's cookie jar holds any cookie at all, for any host: one a redirect could
+   * have the jar add.
+   * @param sent The request as it goes.
+   * @returns Returns a promise resolving true when it does; false without a jar.
+   */
+  private async jarHoldsCookies(sent: ResolvedHttpRequest): Promise<boolean> {
+    return sent.cookieJar !== undefined && (await this.http.cookies(sent.cookieJar)).length > 0;
+  }
+
+  /**
+   * Lists the cookies the collection's jar would add to a send, by name, for the question asked before
+   * a steered send carries them: a session cookie is the user's sign-in, as a token is.
+   * @param sent The request as it goes.
+   * @returns Returns a promise resolving the names; none without a jar or outside Electron.
+   */
+  private async jarCookieNames(sent: ResolvedHttpRequest): Promise<readonly string[]> {
+    if (sent.cookieJar === undefined) {
+      return [];
+    }
+    let url: URL;
+    try {
+      url = new URL(sent.url);
+    } catch {
+      return [];
+    }
+    const now: number = Date.now();
+    return (await this.http.cookies(sent.cookieJar))
+      .filter((cookie: ApiCookie): boolean => cookieApplies(cookie, url, now))
+      .map((cookie: ApiCookie): string => cookie.name);
   }
 
   /**
@@ -4040,6 +4152,8 @@ export class ApiWorkspace {
 
     switch (body.kind) {
       case 'none':
+      case 'binary':
+        // A file body is read by the main process (see `uploadOf`).
         return null;
       case 'json':
         setType('application/json');
@@ -4059,8 +4173,11 @@ export class ApiWorkspace {
           )
           .join('&');
       case 'form': {
-        // Multipart is assembled here rather than with FormData because the body crosses IPC as text.
-        // Text fields only: file parts need a byte channel, which the spike does not have.
+        if (isUploadBody(body)) {
+          // A form with files is built by the main process, which reads them (see `uploadOf`).
+          return null;
+        }
+        // A form of text fields alone is assembled here, as text.
         const boundary: string = `----StudioFormBoundary${into.boundary.replace(/-/g, '')}`;
         setType(`multipart/form-data; boundary=${boundary}`);
         const parts: string = this.live(body.fields)
@@ -4153,7 +4270,9 @@ export class ApiWorkspace {
    */
   private record(entry: ApiHistoryEntry): void {
     this.historySignal.update((history: readonly ApiHistoryEntry[]): readonly ApiHistoryEntry[] =>
-      [entry, ...history].slice(0, this.settings.get('apiExplorer.historySize')),
+      withBytesOnlyRecent(
+        [entry, ...history].slice(0, this.settings.get('apiExplorer.historySize')),
+      ),
     );
     const path: string | null = this.filePathSignal();
     if (path !== null && this.settings.get('apiExplorer.keepHistory')) {

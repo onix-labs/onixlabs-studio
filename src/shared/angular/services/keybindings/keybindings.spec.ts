@@ -100,6 +100,22 @@ describe('Keybindings', () => {
     expect(calls).toEqual(['saveAs']);
   });
 
+  it('isBound_answersAsDispatchWould_withoutInvokingTheCommand (#1726)', (): void => {
+    const calls: string[] = [];
+    keybindings.register('tab-1', [
+      { id: 'code.save', command: (): void => void calls.push('save') },
+    ]);
+
+    expect(keybindings.isBound(modEvent('s'))).toBe(true);
+    expect(keybindings.isBound(modEvent('p'))).toBe(false);
+    expect(keybindings.isBound(new KeyboardEvent('keydown', { key: 'Control' }))).toBe(false);
+    keybindings.deactivate('tab-1');
+    expect(keybindings.isBound(modEvent('s'))).toBe(false);
+    // A preferred scope is honoured, as dispatch honours it for a pop-out window.
+    expect(keybindings.isBound(modEvent('s'), 'tab-1')).toBe(true);
+    expect(calls).toEqual([]);
+  });
+
   it('dispatch_whenChordDoesNotMatch_returnsFalse', (): void => {
     keybindings.register('tab-1', [{ id: 'code.save', command: (): void => void 0 }]);
 

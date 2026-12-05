@@ -1,0 +1,40 @@
+:host {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-block-size: 0;
+}
+
+.examples {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 0.5rem;
+  min-block-size: 0;
+}
+
+.examples__list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.examples__item {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  border-radius: calc(0.35rem * var(--border-radius-multiplier));
+}
+
+.examples__item--chosen {
+  background: var(--form-muted-background-color, transparent);
+}
+
+.examples__hint {
+  margin: 0;
+  font-size: 0.75rem;
+  color: var(--form-muted-foreground-color);
+}

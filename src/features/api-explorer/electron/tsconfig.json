@@ -1,0 +1,24 @@
+/* TypeScript configuration for the API Explorer's command-line runner (#1670), a Node program that
+   runs a collection without Studio: the run, the reports and the request model are the feature's own
+   platform-neutral modules, and the transport and the script sandbox are the main process's. Like the
+   main process's own config this is `tsc --noEmit` only; esbuild bundles it (`npm run build:api-cli`).
+   The feature's renderer code is excluded from the app build's config by its `electron` folder. */
+{
+  "extends": "../../../../tsconfig.json",
+  "compilerOptions": {
+    "module": "nodenext",
+    "moduleResolution": "nodenext",
+    "target": "ES2022",
+    "lib": ["ES2022"],
+    "types": ["node", "@angular/localize"],
+    "outDir": "../../../../dist-electron",
+    "rootDir": "../../..",
+    "esModuleInterop": true,
+    "resolveJsonModule": true,
+    "importHelpers": false,
+    "sourceMap": true,
+    "declaration": false
+  },
+  "include": ["./**/*.ts"],
+  "exclude": ["./**/*.spec.ts"]
+}

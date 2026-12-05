@@ -1,6 +1,7 @@
 import type * as MonacoApi from 'monaco-editor';
 import {
   type MonarchToken,
+  monarchColouring,
   monarchTokenize,
   monarchTokenOf,
 } from '@shared/angular/testing/monarch-tokenize';
@@ -22,6 +23,23 @@ describe('CSS grammar', (): void => {
     expect(monarchTokenOf(tokens, 'px')).toBe('attribute.value.unit');
     expect(monarchTokenOf(tokens, 'url')).toBe('attribute.value');
     expect(monarchTokenOf(tokens, 'a.png')).toBe('string');
+  });
+
+  it('should colour a name in a rule body that is not a declaration as plain text', (): void => {
+    expect(monarchColouring(cssGrammar(), 'a { b c: d; }')).toEqual([
+      [
+        { text: 'a', token: 'tag' },
+        { text: ' ', token: '' },
+        { text: '{', token: 'delimiter.bracket' },
+        { text: ' b ', token: '' },
+        { text: 'c:', token: 'attribute.name' },
+        { text: ' ', token: '' },
+        { text: 'd', token: 'attribute.value' },
+        { text: ';', token: 'delimiter' },
+        { text: ' ', token: '' },
+        { text: '}', token: 'delimiter.bracket' },
+      ],
+    ]);
   });
 });
 

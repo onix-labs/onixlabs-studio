@@ -78,6 +78,9 @@ import { ApiPrompts } from '../api-prompts/api-prompts';
 import { ApiTreeState } from '../api-tree-state/api-tree-state';
 import { ApiEventStreams } from '../api-connections/api-event-streams';
 import { ApiSockets } from '../api-connections/api-sockets';
+import { ApiGrpcCalls } from '../api-grpc/api-grpc-calls';
+import { ApiGrpcClient } from '../api-grpc/api-grpc-client';
+import { ApiWsdl } from '../api-soap/api-wsdl';
 import { ApiGraphqlSchemas } from '../api-graphql/api-graphql-schemas';
 import { ApiHttp } from '../api-http/api-http';
 import { ApiSecrets } from '../api-secrets/api-secrets';
@@ -90,6 +93,9 @@ import { ApiImports } from '../api-imports/api-imports';
 import { ApiImportDialogs } from '../api-import-dialogs/api-import-dialogs';
 import { ApiConversions } from '../api-conversions/api-conversions';
 import { ApiConversionDialogs } from '../api-conversion-dialogs/api-conversion-dialogs';
+import { ApiRunner } from '../api-runner/api-runner';
+import { ApiRunnerAgent } from '../api-runner/api-runner-agent';
+import { ApiRunnerDialogs } from '../api-runner-dialogs/api-runner-dialogs';
 
 /**
  * An API Explorer tab's services, its agent and its dock, which a move to another window keeps. (#1587)
@@ -106,6 +112,10 @@ export const API_EXPLORER_TAB_SCOPE: TabScopedProviders = tabScopedProviders(():
   ApiGraphqlSchemas,
   ApiEventStreams,
   ApiSockets,
+  // gRPC calls and the WSDLs SOAP requests read (#1673).
+  ApiGrpcClient,
+  ApiGrpcCalls,
+  ApiWsdl,
   ApiPrompts,
   // Which environment the Environment panel edits, which needn't be the active one (#1664).
   ApiEnvironmentEditor,
@@ -124,6 +134,9 @@ export const API_EXPLORER_TAB_SCOPE: TabScopedProviders = tabScopedProviders(():
   ApiImports,
   // cURL import and export, and code generation (#1666).
   ApiConversions,
+  // Collection runs, and the agent's way to start one and read its results (#1670).
+  ApiRunner,
+  ApiRunnerAgent,
   // The explorer's one Find & Replace, which answers ⌘F in any request's bodies.
   ApiFind,
   { provide: FIND_HOST, useExisting: ApiFind },
@@ -179,6 +192,7 @@ export const API_EXPLORER_TAB_SCOPE: TabScopedProviders = tabScopedProviders(():
     ApiScopeDialogs,
     ApiImportDialogs,
     ApiConversionDialogs,
+    ApiRunnerDialogs,
   ],
   templateUrl: './api-explorer-view.html',
   styleUrl: './api-explorer-view.scss',
@@ -341,6 +355,12 @@ export class ApiExplorerView implements OnInit, OnDestroy, ApiExplorerCommandHan
    * themselves with the runtime on construction and release on destroy.
    */
   private readonly capabilities: ApiAgentCapabilities = inject(ApiAgentCapabilities);
+
+  /**
+   * Holds the agent's collection-run tools, made with the view so they are registered while it is
+   * open (#1670).
+   */
+  private readonly runnerAgent: ApiRunnerAgent = inject(ApiRunnerAgent);
 
   /**
    * Holds the registry an API document opened from disk is handed over by.

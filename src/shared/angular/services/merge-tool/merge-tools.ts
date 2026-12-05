@@ -1,4 +1,4 @@
-import { Service, Signal, signal, WritableSignal } from '@angular/core';
+import { InjectionToken, Service, Signal, signal, WritableSignal } from '@angular/core';
 
 /**
  * Asks an open merge tool to bring one of its conflicts into view: the Compare on a conflict's row in
@@ -23,6 +23,55 @@ export interface MergeToolReveal {
 }
 
 /**
+ * Hands a conflicted file to the workspace's agent (#1531). A seam, so the merge tool and the Commit
+ * panel can offer Resolve with Agent without importing the service behind it, which itself opens the
+ * merge tool.
+ */
+export interface MergeAgentHandoff {
+  /**
+   * Hands a conflicted file to the agent, opening its merge tool where the proposal will arrive.
+   * @param path The file's absolute path.
+   * @returns Returns true once the agent has been asked.
+   */
+  resolve(path: string): Promise<boolean>;
+}
+
+/**
+ * Provides the view's {@link MergeAgentHandoff}. Optional: a view without an agent offers no hand-off.
+ */
+export const MERGE_AGENT: InjectionToken<MergeAgentHandoff> = new InjectionToken<MergeAgentHandoff>(
+  'MERGE_AGENT',
+);
+
+/**
+ * An agent's resolution of a conflicted file, waiting in the file's merge tool for the user (#1531).
+ */
+export interface MergeProposal {
+  /**
+   * Gets the identifier of the document the proposal was put into. A proposal belongs to that
+   * document: once it is closed, the file reopened is a different document and the proposal is gone.
+   */
+  readonly documentId: string;
+
+  /**
+   * Gets the file's text as it stood before the agent's first proposal into this document — the user's
+   * own text, which Discard puts back.
+   */
+  readonly previous: string;
+
+  /**
+   * Gets the text the agent proposed most recently.
+   */
+  readonly proposed: string;
+
+  /**
+   * Gets the file's text on disk when the proposal arrived. Once that changes — the user saved, or the
+   * file was reloaded from disk — the proposal is no longer what the note says it is.
+   */
+  readonly saved: string;
+}
+
+/**
  * Holds what each open merge tool shows (#1321): which file, by its panel, and the latest request to
  * bring a conflict into view.
  *
@@ -43,6 +92,13 @@ export class MergeTools {
    */
   private readonly revealSignal: WritableSignal<MergeToolReveal | null> =
     signal<MergeToolReveal | null>(null);
+
+  /**
+   * Holds the agent's proposals waiting for the user, by the file's absolute path (#1531).
+   */
+  private readonly proposals: WritableSignal<ReadonlyMap<string, MergeProposal>> = signal<
+    ReadonlyMap<string, MergeProposal>
+  >(new Map<string, MergeProposal>());
 
   /**
    * Holds the number the next reveal request is given.
@@ -92,5 +148,45 @@ export class MergeTools {
   public requestReveal(panelId: string, index: number): void {
     this.nextSequence += 1;
     this.revealSignal.set({ panelId, index, sequence: this.nextSequence });
+  }
+
+  /**
+   * Records an agent's proposal for a file (#1531), replacing any earlier one. The caller carries the
+   * first proposal's {@link MergeProposal.previous} forward, so Discard puts back the user's own text.
+   * @param path The file's absolute path.
+   * @param proposal The proposal.
+   */
+  public recordProposal(path: string, proposal: MergeProposal): void {
+    this.proposals.set(new Map<string, MergeProposal>(this.proposals()).set(path, proposal));
+  }
+
+  /**
+   * Gets every proposal waiting, by the file's absolute path. Reads a signal.
+   * @returns Returns the proposals.
+   */
+  public allProposals(): ReadonlyMap<string, MergeProposal> {
+    return this.proposals();
+  }
+
+  /**
+   * Gets the proposal waiting for a file. Reads a signal, so a computed that calls it follows it.
+   * @param path The file's absolute path.
+   * @returns Returns the proposal, or null when none is waiting.
+   */
+  public proposalFor(path: string): MergeProposal | null {
+    return this.proposals().get(path) ?? null;
+  }
+
+  /**
+   * Forgets the proposal for a file: once the user has accepted it with Mark Resolved, or discarded it.
+   * @param path The file's absolute path.
+   */
+  public clearProposal(path: string): void {
+    if (!this.proposals().has(path)) {
+      return;
+    }
+    const next: Map<string, MergeProposal> = new Map<string, MergeProposal>(this.proposals());
+    next.delete(path);
+    this.proposals.set(next);
   }
 }

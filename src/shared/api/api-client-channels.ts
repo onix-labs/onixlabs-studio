@@ -179,6 +179,85 @@ export enum ApiClientChannel {
    * memory limit.
    */
   RunScript = 'api-client:run-script',
+
+  /**
+   * Asks the user for a file to send, in main's own dialog (invoke), and resolves an `ApiUploadFile`,
+   * or null when they cancelled. Takes the document it is chosen for (`uploadScopeOf`). Only a file
+   * chosen here, for that document, is ever read for a send: a path the renderer names that the user
+   * didn't choose is refused (#1672).
+   */
+  PickUploadFile = 'api-client:pick-upload-file',
+
+  /**
+   * Saves a response body to a file the user chooses in main's save dialog (invoke). Takes the body
+   * (text, or base64 when the second argument is true) and a suggested file name; resolves whether it
+   * was saved.
+   */
+  SaveResponse = 'api-client:save-response',
+
+  /**
+   * Opens a PDF response in the system's PDF viewer (invoke). Takes the body as base64; main checks it
+   * is a PDF, writes it to a file of its own in the temporary folder, and opens that.
+   */
+  OpenPdf = 'api-client:open-pdf',
+
+  /**
+   * Lists the cookies a jar keeps (invoke). Takes the jar's name; resolves the cookies.
+   */
+  Cookies = 'api-client:cookies',
+
+  /**
+   * Forgets every cookie a jar keeps (invoke). Takes the jar's name.
+   */
+  ClearCookies = 'api-client:clear-cookies',
+
+  /**
+   * Describes a gRPC server's services (invoke), from `.proto` files or by asking the server's
+   * reflection service. Takes a `ResolvedGrpcDescribe` and resolves an `ApiGrpcDescription`; never
+   * rejects.
+   */
+  GrpcDescribe = 'api-client:grpc-describe',
+
+  /**
+   * Makes a gRPC call (invoke). Takes a `ResolvedGrpcCall` and resolves an `ApiGrpcOutcome` when the
+   * call ends; meanwhile the server's metadata and messages are pushed on {@link GrpcUpdate}. Never
+   * rejects.
+   */
+  GrpcCall = 'api-client:grpc-call',
+
+  /**
+   * Sends one more message, as JSON, on a client-streaming or bidirectional call (invoke), by the
+   * call's id. Rejects when the call isn't open or the message isn't one.
+   */
+  GrpcSend = 'api-client:grpc-send',
+
+  /**
+   * Ends what the client sends on a streaming call (send), by the call's id, so the server can answer.
+   */
+  GrpcEnd = 'api-client:grpc-end',
+
+  /**
+   * Cancels a gRPC call, or abandons one still starting (send), by its id.
+   */
+  GrpcCancel = 'api-client:grpc-cancel',
+
+  /**
+   * Pushes a gRPC call's metadata and messages to the window that started it (main → renderer), with
+   * the call's id and an array of `ApiGrpcUpdate`.
+   */
+  GrpcUpdate = 'api-client:grpc-update',
+
+  /**
+   * Asks the user for `.proto` files in main's own dialog (invoke, no arguments). Resolves their
+   * absolute paths, or an empty list when the user cancelled.
+   */
+  PickProtoFiles = 'api-client:pick-proto-files',
+
+  /**
+   * Asks the user for a WSDL file in main's own dialog and reads it (invoke, no arguments). Resolves
+   * `{ name, text }`, or null when the user cancelled. The renderer names no path.
+   */
+  OpenWsdlFile = 'api-client:open-wsdl-file',
 }
 
 /**

@@ -71,9 +71,20 @@ export class DesktopNotifications {
    * @param title The headline.
    * @param body The line under it, if any.
    * @param reveal What clicking it brings into view, if anything beyond Studio itself.
+   * @param source What raised it — its kind, such as `build.failed` — logged in place of its text.
    */
-  public show(title: string, body?: string, reveal?: () => void): void {
-    if (this.bridge === undefined || !this.settings.get('notifications.desktop')) {
+  public show(title: string, body?: string, reveal?: () => void, source?: string): void {
+    if (this.bridge === undefined) {
+      return;
+    }
+    if (!this.settings.get('notifications.desktop')) {
+      // #927: logged so a notification that never reached the desktop can be traced; its kind only,
+      // since the text can carry what the user would not want in a log.
+      this.log.info(
+        'DesktopNotifications',
+        'Desktop notification skipped: turned off in settings',
+        source ?? 'untyped',
+      );
       return;
     }
     const id: number = this.nextId++;
@@ -87,6 +98,7 @@ export class DesktopNotifications {
       id,
       title,
       ...(body === undefined ? {} : { body }),
+      ...(source === undefined ? {} : { source }),
     };
     this.bridge.send(DesktopNotificationChannel.Show, request);
   }

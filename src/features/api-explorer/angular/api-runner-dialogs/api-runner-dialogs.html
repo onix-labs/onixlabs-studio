@@ -1,0 +1,177 @@
+<!-- A run of a collection or folder: its options first, then its results, one line a send, as they
+     come. Closing the dialog while a run is under way cancels it. -->
+<app-modal
+  [open]="runner.stage() !== 'closed'"
+  [width]="48"
+  [frameless]="true"
+  [ariaLabel]="text.label"
+  (dismiss)="runner.close()"
+>
+  <ng-template appModalContent>
+    @if (runner.target(); as target) {
+      @if (runner.stage() === 'setup') {
+        <div data-testid="run-setup">
+          <h2
+            class="api-explorer__dialog-title"
+            i18n="Title of the dialog that runs an API collection or folder, naming it"
+          >
+            Run {{ target.name }}
+          </h2>
+          <p class="api-explorer__dialog-message">
+            @if (environment(); as name) {
+              <span i18n="Says which environment an API collection run uses">
+                Every request is sent in order, against the {{ name }} environment.
+              </span>
+            } @else {
+              <span i18n="Says an API collection run uses no environment">
+                Every request is sent in order. No environment is active.
+              </span>
+            }
+          </p>
+          <div class="api-runner__options">
+            <app-number-field
+              variant="floating"
+              [label]="text.iterations"
+              [min]="1"
+              [max]="maxIterations"
+              [fullWidth]="true"
+              [disabled]="runner.data() !== null"
+              [value]="runner.iterations()"
+              (valueChange)="setIterations($event)"
+            />
+            <app-number-field
+              variant="floating"
+              [label]="text.delay"
+              [min]="0"
+              [max]="maxDelay"
+              [step]="100"
+              [fullWidth]="true"
+              [value]="runner.delayMs()"
+              (valueChange)="setDelay($event)"
+            />
+          </div>
+          <app-text-field
+            class="api-explorer__dialog-field"
+            variant="floating"
+            [label]="text.tags"
+            [placeholder]="text.tagsPlaceholder"
+            [value]="runner.tags()"
+            (valueChange)="runner.tags.set($event)"
+          />
+          <app-setting-row [label]="text.bail" [description]="text.bailDescription">
+            <app-toggle
+              [ariaLabel]="text.bail"
+              [checked]="runner.bail()"
+              (checkedChange)="runner.bail.set($event)"
+            />
+          </app-setting-row>
+          <div class="api-runner__data">
+            @if (runner.data(); as data) {
+              <span class="api-runner__data-name" data-testid="run-data">{{ dataText(data) }}</span>
+              <app-button
+                variant="none"
+                size="small"
+                [label]="text.clearData"
+                (click)="runner.clearData()"
+              />
+            } @else {
+              <app-button
+                variant="ghost"
+                size="small"
+                [label]="text.chooseData"
+                (click)="chooseData()"
+              />
+              <span class="api-runner__hint" i18n="Explains a data file for an API collection run">
+                A CSV or JSON file: each row is an iteration, its columns variables.
+              </span>
+            }
+          </div>
+          @if (runner.dataError(); as error) {
+            <p class="api-runner__error" role="alert">{{ error }}</p>
+          }
+          <app-button-row class="api-explorer__dialog-actions">
+            <app-button variant="solid" [label]="text.run" [icon]="Icon.PLAY" (click)="start()" />
+            <app-button variant="none" [label]="text.close" (click)="runner.close()" />
+          </app-button-row>
+        </div>
+      } @else {
+        <div data-testid="run-results">
+          <h2
+            class="api-explorer__dialog-title"
+            i18n="Title of the results of an API collection run, naming what was run"
+          >
+            Results of {{ target.name }}
+          </h2>
+          @if (runner.running()) {
+            <p class="api-explorer__dialog-message" data-testid="run-progress">{{ progress() }}</p>
+          } @else if (report(); as finished) {
+            <p class="api-explorer__dialog-message" data-testid="run-summary">
+              <strong>{{ endText(finished) }}.</strong> {{ countsText(finished) }}.
+            </p>
+            @if (finished.skipped.length > 0) {
+              <p
+                class="api-runner__hint"
+                i18n="
+                  Lists the event-stream, WebSocket and gRPC requests an API collection run left out
+                "
+              >
+                Not supported by the runner (event streams, WebSockets and gRPC calls):
+                {{ finished.skipped.join(', ') }}
+              </p>
+            }
+          }
+          @if (report(); as current) {
+            <ul class="api-runner__steps">
+              @for (step of current.steps; track $index) {
+                <li
+                  class="api-runner__step"
+                  data-testid="run-step"
+                  [attr.data-passed]="step.passed"
+                >
+                  <div class="api-runner__step-head">
+                    <app-icon [icon]="step.passed ? Icon.TEST_PASSED : Icon.TEST_FAILED" />
+                    <span class="api-runner__method">{{ step.method }}</span>
+                    <span class="api-runner__name">
+                      {{ step.folder === '' ? step.name : step.folder + ' / ' + step.name }}
+                      @if (current.iterations > 1) {
+                        <span class="api-runner__iteration">#{{ step.iteration }}</span>
+                      }
+                    </span>
+                    <span class="api-runner__status">
+                      {{ step.status === null ? text.noResponse : step.status }}
+                    </span>
+                    <span class="api-runner__time">{{ step.durationMs }} ms</span>
+                  </div>
+                  @if (step.error; as error) {
+                    <p class="api-runner__error">{{ error }}</p>
+                  }
+                  @if (!step.passed) {
+                    @if (stepReport(step); as checks) {
+                      <app-api-test-results [report]="checks" />
+                    }
+                  }
+                </li>
+              }
+            </ul>
+          }
+          <app-button-row class="api-explorer__dialog-actions">
+            @if (runner.running()) {
+              <app-button
+                variant="solid"
+                [label]="text.cancel"
+                [icon]="Icon.STOP"
+                (click)="runner.cancel()"
+              />
+            } @else {
+              <app-button variant="ghost" [label]="text.junit" (click)="save('junit')" />
+              <app-button variant="ghost" [label]="text.json" (click)="save('json')" />
+              <app-button variant="ghost" [label]="text.html" (click)="save('html')" />
+              <app-button variant="none" [label]="text.again" (click)="runner.again()" />
+            }
+            <app-button variant="none" [label]="text.close" (click)="runner.close()" />
+          </app-button-row>
+        </div>
+      }
+    }
+  </ng-template>
+</app-modal>

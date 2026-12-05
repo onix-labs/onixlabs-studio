@@ -24,6 +24,7 @@ function handlersFor(root: string, terminalIds: readonly string[] = []): Workspa
     openDiff: (): Promise<string | null> => Promise.resolve(null),
     documents: () => [],
     sourceControl: () => null,
+    proposeMergeResolution: (): Promise<string | null> => Promise.resolve(null),
     openTerminal: (): WellTerminal => ({ id: 'new', name: 'new', active: true }),
     terminals: (): readonly WellTerminal[] =>
       terminalIds.map((id: string): WellTerminal => ({ id, name: id, active: false })),
