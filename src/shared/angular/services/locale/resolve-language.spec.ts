@@ -35,7 +35,7 @@ describe('resolveLanguage', () => {
   });
 
   it('falls back to English when the system prefers none Studio speaks', () => {
-    expect(resolveLanguage('system', ['sv-SE', 'zh-Hant-TW'])).toBe('en');
+    expect(resolveLanguage('system', ['sv-SE', 'tr-TR'])).toBe('en');
   });
 
   it('falls back to English when the system states no preference', () => {
