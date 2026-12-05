@@ -33,6 +33,7 @@ import {
   sanitizeScript,
 } from '@shared/api/api-scripts';
 import { ApiConversions, ImportedRequest } from '../api-conversions/api-conversions';
+import { withCookieValuesMasked } from './agent-cookies';
 import { reportCounts } from '../api-scripts/api-script-runs';
 import { ApiRequestOpener } from '../api-request-opener/api-request-opener';
 import { ApiWorkspace, newField } from '../api-workspace/api-workspace';
@@ -192,6 +193,12 @@ interface SendResult {
    * Gets whether the body was truncated.
    */
   readonly truncated?: boolean;
+
+  /**
+   * Gets what a body that isn't text was — its type and size — in place of the bytes, which the agent
+   * isn't given; absent for a text body.
+   */
+  readonly binaryBody?: string;
 
   /**
    * Gets true when the server's certificate was not verified on the way, so the agent knows the
@@ -495,9 +502,15 @@ export class ApiAgentCapabilities {
       status: outcome.status,
       statusText: outcome.statusText,
       durationMs: outcome.timings.totalMs,
-      headers: outcome.headers,
+      // A cookie the server set is the user's session: the agent is told its name, never its value.
+      headers: withCookieValuesMasked(outcome),
       body,
       truncated: body.length < outcome.body.length,
+      ...(outcome.bodyBase64 === undefined
+        ? {}
+        : {
+            binaryBody: `${outcome.headers['content-type'] ?? 'unknown type'}, ${outcome.sizeBytes} bytes, not shown`,
+          }),
       ...(outcome.unverified === true ? { unverified: true } : {}),
       ...(outcome.protocol === undefined ? {} : { protocol: outcome.protocol }),
       ...this.testsFor(id),

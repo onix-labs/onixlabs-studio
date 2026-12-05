@@ -93,6 +93,8 @@ import {
   withoutSecretValues,
 } from '@shared/api/api-secrets';
 import { ApiHttp } from '../api-http/api-http';
+import { isUploadBody, uploadOf, withoutSessionParts } from '../api-uploads/api-request-bytes';
+import type { ResolvedUpload } from '@shared/api/api-client-bytes';
 import { ApiSecrets } from '../api-secrets/api-secrets';
 import { ApiCredentialOffer } from '../api-secrets/api-credential-offer';
 import {
@@ -379,9 +381,10 @@ function withoutBody(entry: ApiHistoryEntry): ApiHistoryEntry {
     outcome: entry.outcome,
     ...(entry.tests === undefined ? {} : { tests: keptReport(entry.tests) }),
   };
-  return kept.outcome.kind === 'response'
-    ? { ...kept, outcome: { ...kept.outcome, body: '' } }
-    : kept;
+  if (kept.outcome.kind !== 'response') {
+    return kept;
+  }
+  return { ...kept, outcome: { ...withoutSessionParts(kept.outcome), body: '' } };
 }
 
 /**
@@ -2536,6 +2539,11 @@ export class ApiWorkspace {
     const body: string | null = graphql
       ? this.buildGraphqlBody(request, headers, sub)
       : this.buildBody(request.body, { headers, boundary }, sub);
+    // A body of files goes as their paths, for the main process to read (#1672).
+    const upload: ResolvedUpload | undefined = graphql
+      ? undefined
+      : uploadOf(request.body, { headers, boundary }, sub);
+    const collectionId: string | undefined = this.collectionOf(request.parentId)?.id;
 
     return {
       id: request.id,
@@ -2555,6 +2563,9 @@ export class ApiWorkspace {
       allowHttp2: request.allowHttp2 ?? this.settings.get('apiExplorer.allowHttp2'),
       tls: this.resolveTls(request),
       proxy: this.resolveProxy(request),
+      ...(upload === undefined ? {} : { upload }),
+      // Each collection has a cookie jar of its own, kept by the main process.
+      ...(collectionId === undefined ? {} : { cookieJar: `${this.documentId()}:${collectionId}` }),
     };
   }
 
@@ -4040,6 +4051,8 @@ export class ApiWorkspace {
 
     switch (body.kind) {
       case 'none':
+      case 'binary':
+        // A file body is read by the main process (see `uploadOf`).
         return null;
       case 'json':
         setType('application/json');
@@ -4059,8 +4072,11 @@ export class ApiWorkspace {
           )
           .join('&');
       case 'form': {
-        // Multipart is assembled here rather than with FormData because the body crosses IPC as text.
-        // Text fields only: file parts need a byte channel, which the spike does not have.
+        if (isUploadBody(body)) {
+          // A form with files is built by the main process, which reads them (see `uploadOf`).
+          return null;
+        }
+        // A form of text fields alone is assembled here, as text.
         const boundary: string = `----StudioFormBoundary${into.boundary.replace(/-/g, '')}`;
         setType(`multipart/form-data; boundary=${boundary}`);
         const parts: string = this.live(body.fields)

@@ -128,7 +128,7 @@ class FakeEndpoint {
    * @returns Returns the form.
    */
   public form(index: number): URLSearchParams {
-    return new URLSearchParams(this.asked[index].body ?? '');
+    return new URLSearchParams((this.asked[index].body as string | null) ?? '');
   }
 }
 

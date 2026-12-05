@@ -61,6 +61,9 @@ import {
   UpgradedConnection,
 } from './api-client-transport';
 import { UpdateBatcher } from './api-client-batcher';
+import { ApiByteChannels } from './api-client-byte-channels';
+import { ApiCookieJars } from './api-client-cookie-jars';
+import { ApiUploadGrants } from './api-client-uploads';
 import { acceptFor, WebSocketSession, webSocketKey } from './api-client-websocket';
 import { ApiOAuth2Tokens, isAllowedEndpoint } from './auth/oauth2-tokens';
 import { connectionOf, sendSigned, SigningServices } from './auth/signed-send';
@@ -87,6 +90,16 @@ const SECRET_FILE: string = 'api-client-secrets.bin';
  * The file in the profile where each API document's id was opened and saved is kept (#1665).
  */
 const DOCUMENT_PATHS_FILE: string = 'api-client-document-paths.json';
+
+/**
+ * The file in the profile the files the user chose to send are remembered in (#1672): paths only.
+ */
+const UPLOAD_GRANTS_FILE: string = 'api-client-upload-files.json';
+
+/**
+ * The file in the profile the encrypted cookies that outlast a session are kept in (#1672), by jar.
+ */
+const COOKIE_FILE: string = 'api-client-cookies.bin';
 
 /**
  * The longest passphrase accepted, bounding what the renderer can hand over.
@@ -572,6 +585,11 @@ export class ApiClientContribution implements MainContribution {
   private readonly signingServices: ApiAuthServices;
 
   /**
+   * Holds the byte path: the files a send reads, the cookie jars, and saving a response (#1672).
+   */
+  private readonly byteChannels: ApiByteChannels;
+
+  /**
    * Initializes a new instance of the {@link ApiClientContribution} class.
    * @param transport Sends a request and reads its response; by default Node's client, reading
    * certificate files from disk and their passphrases from {@link passphrases}, and proxy passwords
@@ -584,6 +602,8 @@ export class ApiClientContribution implements MainContribution {
    * @param documentPaths Remembers where each document's id lives; by default in the profile.
    * @param auth Opens the browser for OAuth 2.0 and gives signatures their time and nonces; by
    * default the system browser, the clock and random bytes.
+   * @param byteChannels The byte path; by default with the files chosen remembered in the profile
+   * and the cookies kept in the system's secure storage.
    */
   public constructor(
     transport?: ApiTransport,
@@ -594,8 +614,15 @@ export class ApiClientContribution implements MainContribution {
     secrets?: ApiPassphrases,
     documentPaths?: ApiDocumentPaths,
     auth: ApiAuthServices = {},
+    byteChannels?: ApiByteChannels,
   ) {
     this.signingServices = auth;
+    this.byteChannels =
+      byteChannels ??
+      new ApiByteChannels(
+        new ApiUploadGrants(profileFile(UPLOAD_GRANTS_FILE)),
+        new ApiCookieJars(electronSecrets(COOKIE_FILE)),
+      );
     this.passphrases = passphrases ?? electronSecrets(PASSPHRASE_FILE);
     this.proxyPasswords = proxyPasswords ?? electronSecrets(PROXY_PASSWORD_FILE);
     this.secretChannels = new ApiSecretChannels(
@@ -773,6 +800,7 @@ export class ApiClientContribution implements MainContribution {
     );
 
     this.secretChannels.activate(context);
+    this.byteChannels.activate(context);
 
     context.handle(
       ApiClientChannel.Dotenv,
@@ -1261,7 +1289,7 @@ export class ApiClientContribution implements MainContribution {
       status: response.status,
       statusText: response.statusText,
       headers: response.headers,
-      body: new TextDecoder().decode(response.body),
+      ...this.byteChannels.describe(response),
       sizeBytes: response.sizeBytes + streamed,
       ...(response.wireBytes === undefined ? {} : { wireBytes: response.wireBytes }),
       truncated: response.truncated,
@@ -1296,7 +1324,11 @@ export class ApiClientContribution implements MainContribution {
 
     try {
       context.log.info('Sending request', { method: request.method, url: loggedUrl(request) });
-      const going: TransportRequest = this.transportRequest(request, controller.signal);
+      // The files the user chose are read, and the collection's cookie jar opened, before it goes.
+      const going: TransportRequest = await this.byteChannels.prepare(
+        request,
+        this.transportRequest(request, controller.signal),
+      );
       // Before the timeout starts: signing in through the browser takes longer than a request is
       // given, and has a limit of its own. Got once, and handed to the send.
       const signed: PreparedSigning = await this.prepareSigning(request, going);
@@ -1314,6 +1346,7 @@ export class ApiClientContribution implements MainContribution {
         this.signingFor(request, signed),
       );
       const outcome: HttpResponse = this.toResponse(request, response, performance.now() - started);
+      await this.keepCookies(request, context);
       // A send that may not get a token is the agent's: a server that echoes the request would
       // otherwise hand it the token, which the renderer never had and so can't mask.
       return signed.signing?.kind === 'oauth2' &&
@@ -1326,6 +1359,24 @@ export class ApiClientContribution implements MainContribution {
     } finally {
       clearTimeout(timeout);
       this.inFlight.delete(request.id);
+    }
+  }
+
+  /**
+   * Keeps a send's cookie jar across launches. A jar that can't be kept is still used this session,
+   * so a failure is logged rather than failing the send.
+   * @param request The resolved request.
+   * @param context The contribution context, for logging.
+   * @returns Returns a promise resolving once kept, or once the failure is logged.
+   */
+  private async keepCookies(
+    request: ResolvedHttpRequest,
+    context: ContributionContext,
+  ): Promise<void> {
+    try {
+      await this.byteChannels.settle(request);
+    } catch (error: unknown) {
+      context.log.warn('Could not keep the cookie jar', { message: this.describe(error) });
     }
   }
 

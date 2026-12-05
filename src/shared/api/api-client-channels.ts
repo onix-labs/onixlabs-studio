@@ -179,6 +179,36 @@ export enum ApiClientChannel {
    * memory limit.
    */
   RunScript = 'api-client:run-script',
+
+  /**
+   * Asks the user for a file to send, in main's own dialog (invoke, no arguments), and resolves an
+   * `ApiUploadFile`, or null when they cancelled. Only a file chosen here is ever read for a send: a
+   * path the renderer names that the user didn't choose is refused (#1672).
+   */
+  PickUploadFile = 'api-client:pick-upload-file',
+
+  /**
+   * Saves a response body to a file the user chooses in main's save dialog (invoke). Takes the body
+   * (text, or base64 when the second argument is true) and a suggested file name; resolves whether it
+   * was saved.
+   */
+  SaveResponse = 'api-client:save-response',
+
+  /**
+   * Opens a PDF response in the system's PDF viewer (invoke). Takes the body as base64; main checks it
+   * is a PDF, writes it to a file of its own in the temporary folder, and opens that.
+   */
+  OpenPdf = 'api-client:open-pdf',
+
+  /**
+   * Lists the cookies a jar keeps (invoke). Takes the jar's name; resolves the cookies.
+   */
+  Cookies = 'api-client:cookies',
+
+  /**
+   * Forgets every cookie a jar keeps (invoke). Takes the jar's name.
+   */
+  ClearCookies = 'api-client:clear-cookies',
 }
 
 /**
