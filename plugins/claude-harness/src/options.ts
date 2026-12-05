@@ -48,6 +48,7 @@ import {
   hostsWithoutAsking,
   NETWORK_PERMISSION,
   reviewRequestedHosts,
+  SANDBOX_DENIED_NAMES,
   SANDBOX_NETWORK_TOOL,
 } from './network-hosts';
 import type { RemoteControlBridge } from './remote-control';
@@ -246,7 +247,8 @@ export function parseQuestions(input: Record<string, unknown>): readonly ParsedQ
  * (#1162), and the certificate trust service when its permission does.
  *
  * Every list is omitted when empty, so a user who configured nothing gets precisely the sandbox Studio
- * has always applied, plus the session's temporary folder when it has one.
+ * has always applied, plus the session's temporary folder when it has one, and the cloud metadata
+ * names on the denied list, which is never empty (#1161).
  * @param turn The opening turn.
  * @param temporary The session's temporary folder, or null when it has none.
  * @param reach What the sandbox may reach beyond its usual limits.
@@ -283,26 +285,25 @@ export function sandboxFor(
   const allowUnixSockets: readonly string[] = reach.dockerSocket === 'allow' ? dockerSockets : [];
   // The user's list and the hosts that only widen it (#1161), which the sandbox takes as one list.
   const allowedHosts: readonly string[] = hostsWithoutAsking(turn);
-  if (
-    allowedHosts.length > 0 ||
-    turn.deniedNetworkLocations.length > 0 ||
-    allowLocalBinding ||
-    allowUnixSockets.length > 0
-  ) {
-    // Expanded on the way out: the sandbox matches label-for-label, so `*.example.com` reaches it as
-    // both itself and the apex it is taken to include. Without that, one list would allow a request
-    // through Studio's API tools and block the same request in the shell.
-    sandbox.network = {
-      ...(allowedHosts.length > 0
-        ? { allowedDomains: [...expandNetworkLocations(allowedHosts)] }
-        : {}),
-      ...(turn.deniedNetworkLocations.length > 0
-        ? { deniedDomains: [...expandNetworkLocations(turn.deniedNetworkLocations)] }
-        : {}),
-      ...(allowLocalBinding ? { allowLocalBinding } : {}),
-      ...(allowUnixSockets.length > 0 ? { allowUnixSockets: [...allowUnixSockets] } : {}),
-    };
-  }
+  // The metadata names are always on the denied list (#1161), so no allowed wildcard can open one
+  // without the gate being asked; the sandbox's denied list wins over its allowed one.
+  const deniedHosts: readonly string[] = [
+    ...new Set<string>([
+      ...expandNetworkLocations(turn.deniedNetworkLocations),
+      ...SANDBOX_DENIED_NAMES,
+    ]),
+  ];
+  // Expanded on the way out: the sandbox matches label-for-label, so `*.example.com` reaches it as
+  // both itself and the apex it is taken to include. Without that, one list would allow a request
+  // through Studio's API tools and block the same request in the shell.
+  sandbox.network = {
+    ...(allowedHosts.length > 0
+      ? { allowedDomains: [...expandNetworkLocations(allowedHosts)] }
+      : {}),
+    deniedDomains: [...deniedHosts],
+    ...(allowLocalBinding ? { allowLocalBinding } : {}),
+    ...(allowUnixSockets.length > 0 ? { allowUnixSockets: [...allowUnixSockets] } : {}),
+  };
   // macOS's certificate trust service, which Go tools verify TLS through. The SDK keeps it closed
   // because it is a path out that the network rules cannot see, so it opens only when its permission
   // does.

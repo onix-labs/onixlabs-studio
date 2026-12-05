@@ -23,6 +23,14 @@ import {
 } from './sandbox-rules';
 
 /**
+ * The network rules a sandbox opens with when nothing is configured: the cloud metadata names, always
+ * denied (#1161).
+ */
+const METADATA_DENIED: { readonly deniedDomains: readonly string[] } = {
+  deniedDomains: ['metadata.google.internal', 'metadata.goog'],
+};
+
+/**
  * The part of the SDK's permission callback the gate reads.
  */
 type Gate = (toolName: string, input: Record<string, unknown>) => Promise<PermissionResult>;
@@ -914,7 +922,8 @@ describe('the permission gate', () => {
       const sandbox: ReturnType<typeof sandboxFor> = sandboxFor(turn());
 
       expect(sandbox.filesystem).toBeUndefined();
-      expect(sandbox.network).toBeUndefined();
+      // Only the cloud metadata names, which are always denied (#1161).
+      expect(sandbox.network).toEqual(METADATA_DENIED);
     });
 
     it('opensLocalPortsAndTheDockerSocket_onlyWhenTheirPermissionsDo', () => {
@@ -927,7 +936,11 @@ describe('the permission gate', () => {
           { localPorts: 'allow', dockerSocket: 'allow', certificateChecks: 'ask' },
           sockets,
         ).network,
-      ).toEqual({ allowLocalBinding: true, allowUnixSockets: ['/real/docker.sock'] });
+      ).toEqual({
+        ...METADATA_DENIED,
+        allowLocalBinding: true,
+        allowUnixSockets: ['/real/docker.sock'],
+      });
       expect(
         sandboxFor(
           turn(),
@@ -935,7 +948,7 @@ describe('the permission gate', () => {
           { localPorts: 'allow', dockerSocket: 'ask', certificateChecks: 'ask' },
           sockets,
         ).network,
-      ).toEqual({ allowLocalBinding: true });
+      ).toEqual({ ...METADATA_DENIED, allowLocalBinding: true });
       expect(
         sandboxFor(
           turn(),
@@ -943,7 +956,7 @@ describe('the permission gate', () => {
           { localPorts: 'ask', dockerSocket: 'allow', certificateChecks: 'ask' },
           sockets,
         ).network,
-      ).toEqual({ allowUnixSockets: ['/real/docker.sock'] });
+      ).toEqual({ ...METADATA_DENIED, allowUnixSockets: ['/real/docker.sock'] });
     });
 
     it.each<'ask' | 'deny'>(['ask', 'deny'])('opensNothing_at_%s', (level: 'ask' | 'deny') => {
@@ -954,7 +967,7 @@ describe('the permission gate', () => {
           { localPorts: level, dockerSocket: level, certificateChecks: level },
           ['/real/docker.sock'],
         ).network,
-      ).toBeUndefined();
+      ).toEqual(METADATA_DENIED);
     });
 
     it('opensTheCertificateTrustService_onlyWhenItsPermissionDoes', () => {
@@ -981,7 +994,7 @@ describe('the permission gate', () => {
           { localPorts: 'ask', dockerSocket: 'allow', certificateChecks: 'ask' },
           [],
         ).network,
-      ).toBeUndefined();
+      ).toEqual(METADATA_DENIED);
     });
 
     it('keepsTheHostListsBesideTheOpenings', () => {
@@ -992,7 +1005,10 @@ describe('the permission gate', () => {
           { localPorts: 'allow', dockerSocket: 'ask', certificateChecks: 'ask' },
           [],
         ).network,
-      ).toEqual({ deniedDomains: ['bad.com'], allowLocalBinding: true });
+      ).toEqual({
+        deniedDomains: ['bad.com', 'metadata.google.internal', 'metadata.goog'],
+        allowLocalBinding: true,
+      });
     });
   });
 

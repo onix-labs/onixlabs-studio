@@ -58,7 +58,6 @@ import { FileSystem } from '@shared/angular/services/file-system/file-system';
 import { Settings } from '@shared/angular/services/settings/settings';
 import {
   isNetworkLocationAllowed,
-  ownNetworkLocations,
   networkLocationRefusal,
   sanitizeNetworkLocations,
 } from '@shared/api/network-locations';
@@ -3919,11 +3918,9 @@ export class ApiWorkspace {
    * @returns Returns true when the send may proceed.
    */
   private mayAgentReach(url: string): boolean {
-    // Only the hosts the user added narrow a send (#1161): the development hosts Studio lists by
-    // default are for the shell, and would otherwise turn "any host" into "package registries only".
     return isNetworkLocationAllowed(
       url,
-      ownNetworkLocations(sanitizeNetworkLocations(this.settings.aiAllowedNetworkLocations())),
+      sanitizeNetworkLocations(this.settings.aiAllowedNetworkLocations()),
       sanitizeNetworkLocations(this.settings.aiDeniedNetworkLocations()),
     );
   }

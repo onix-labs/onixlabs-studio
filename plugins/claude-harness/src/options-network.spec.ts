@@ -268,6 +268,14 @@ describe('the permission gate, for network hosts (#1161)', () => {
 });
 
 describe('sandboxFor, with trusted hosts (#1161)', () => {
+  it('sandboxFor_aWildcardCoveringMetadata_isOutvotedByTheDeniedNames', () => {
+    const settings: ReturnType<typeof sandboxFor> = sandboxFor(
+      turn({ allowedNetworkLocations: ['*.google.internal'] }),
+    );
+
+    expect(settings.network?.deniedDomains).toContain('metadata.google.internal');
+  });
+
   it('sandboxFor_trustedHosts_joinTheAllowedDomains', () => {
     const settings: ReturnType<typeof sandboxFor> = sandboxFor(
       turn({

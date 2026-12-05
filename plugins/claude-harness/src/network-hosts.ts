@@ -1,5 +1,5 @@
 // The network card's half of the permission gate (#1161): which hosts a sandboxed command may reach,
-// which are refused without asking, and which are put to the user as Allow once, Allow always or Deny.
+// which are refused without asking, and which are put to the user as the network card.
 //
 // Two roads lead here. The CLI's sandbox asks, through `canUseTool`, under its own tool name with the
 // one host a command tried to reach: that is the "after the fact" road, and it is the one the CLI
@@ -38,22 +38,45 @@ export const HOST_REFUSED: string =
   'refused.';
 
 /**
- * Hosts refused whatever the user configured: the cloud metadata services, which hand out an
- * instance's credentials to anything that asks from inside it.
+ * Host names refused whatever the user configured: the cloud metadata services, which hand out an
+ * instance's credentials to anything that asks from inside them. The addresses are refused by
+ * {@link isAlwaysDeniedHost}, however they are spelled.
+ *
+ * ⚠️ A name is refused only as written: another DNS name that resolves into the link-local range
+ * cannot be caught here, because nothing here resolves it first.
  */
-const ALWAYS_DENIED_HOSTS: ReadonlySet<string> = new Set<string>([
-  '169.254.169.254',
+const ALWAYS_DENIED_NAMES: readonly string[] = [
   'metadata.google.internal',
   'metadata.goog',
   'metadata',
-  'fd00:ec2::254',
-  '100.100.100.200',
-]);
+];
 
 /**
- * Matches an IPv4 address in the link-local range, where every cloud's metadata service lives.
+ * The always-denied names the sandbox is told to refuse on its own (#1161), so that an allowed
+ * wildcard such as `*.google.internal` cannot let one through without the gate ever being asked. Only
+ * the names with a dot: the sandbox's list holds domains, and an address off the allowed list already
+ * reaches the gate, which refuses it in any spelling.
  */
-const LINK_LOCAL_IPV4: RegExp = /^169\.254\.\d{1,3}\.\d{1,3}$/;
+export const SANDBOX_DENIED_NAMES: readonly string[] = [
+  'metadata.google.internal',
+  'metadata.goog',
+];
+
+/**
+ * Matches one label of an address some resolver would read as IPv4. No nesting, so it cannot
+ * backtrack.
+ */
+const NUMERIC_LABEL: RegExp = /^(?:0x[0-9a-f]*|[0-9]+)$/;
+
+/**
+ * Matches one octet written plainly, with no leading zero.
+ */
+const PLAIN_OCTET: RegExp = /^(?:0|[1-9][0-9]{0,2})$/;
+
+/**
+ * Matches one IPv6 group.
+ */
+const HEXTET: RegExp = /^[0-9a-f]{1,4}$/;
 
 /**
  * The most characters a host name may have.
@@ -71,12 +94,134 @@ const HOST_LABEL: RegExp = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const IPV6_LITERAL: RegExp = /^[0-9a-f:.]+$/;
 
 /**
- * Determines whether a host is refused whatever the user configured.
- * @param host The host, lower-cased.
- * @returns Returns true for a cloud metadata service or a link-local address.
+ * Determines whether a host is refused whatever the user configured: a cloud metadata name, an address
+ * in the IPv4 or IPv6 link-local ranges, or another metadata address, in any spelling. An IPv4 address
+ * not written as four plain decimal octets is refused rather than decoded, because resolvers disagree
+ * on how to read one; an IPv6 address is read in full, so a mapped, translated or expanded spelling is
+ * judged by the address it carries, and one that cannot be read is refused.
+ * @param value The host; brackets and a trailing dot are allowed.
+ * @returns Returns true when it may never be reached.
  */
-export function isAlwaysDeniedHost(host: string): boolean {
-  return ALWAYS_DENIED_HOSTS.has(host) || LINK_LOCAL_IPV4.test(host);
+export function isAlwaysDeniedHost(value: string): boolean {
+  let host: string = value.toLowerCase();
+  if (host.startsWith('[') && host.endsWith(']')) {
+    host = host.slice(1, -1);
+  }
+  if (host.endsWith('.')) {
+    host = host.slice(0, -1);
+  }
+  if (ALWAYS_DENIED_NAMES.includes(host)) {
+    return true;
+  }
+  if (host.includes(':')) {
+    const groups: readonly number[] | null = ipv6Groups(host);
+    return groups === null || isDeniedIpv6(groups);
+  }
+  if (host.split('.').every((label: string): boolean => NUMERIC_LABEL.test(label))) {
+    const octets: readonly number[] | null = plainIpv4(host);
+    return octets === null || isDeniedIpv4(octets);
+  }
+  return false;
+}
+
+/**
+ * Reads an IPv4 address written as four plain decimal octets.
+ * @param text The text.
+ * @returns Returns the octets, or null for any other spelling.
+ */
+function plainIpv4(text: string): readonly number[] | null {
+  const labels: readonly string[] = text.split('.');
+  if (labels.length !== 4 || !labels.every((label: string): boolean => PLAIN_OCTET.test(label))) {
+    return null;
+  }
+  const octets: readonly number[] = labels.map((label: string): number => Number(label));
+  return octets.every((octet: number): boolean => octet <= 255) ? octets : null;
+}
+
+/**
+ * Determines whether an IPv4 address is the link-local range or Alibaba Cloud's metadata address.
+ * @param octets The address.
+ * @returns Returns true when it is refused.
+ */
+function isDeniedIpv4(octets: readonly number[]): boolean {
+  return (
+    (octets[0] === 169 && octets[1] === 254) ||
+    (octets[0] === 100 && octets[1] === 100 && octets[2] === 100 && octets[3] === 200)
+  );
+}
+
+/**
+ * Reads an IPv6 address into its eight groups, expanding `::` and an IPv4 tail.
+ * @param text The address, without brackets.
+ * @returns Returns the groups, or null when it is not an IPv6 address.
+ */
+function ipv6Groups(text: string): readonly number[] | null {
+  let body: string = text;
+  let tail: readonly number[] = [];
+  const last: number = text.lastIndexOf(':');
+  if (text.slice(last + 1).includes('.')) {
+    const octets: readonly number[] | null = plainIpv4(text.slice(last + 1));
+    if (octets === null) {
+      return null;
+    }
+    tail = [octets[0] * 256 + octets[1], octets[2] * 256 + octets[3]];
+    body = text.slice(0, last + 1);
+    body = body.endsWith('::') ? body : body.slice(0, -1);
+  }
+  const halves: readonly string[] = body.split('::');
+  if (halves.length > 2) {
+    return null;
+  }
+  const head: readonly number[] | null = hextets(halves[0]);
+  const rest: readonly number[] | null = halves.length === 2 ? hextets(halves[1]) : [];
+  if (head === null || rest === null) {
+    return null;
+  }
+  const missing: number = 8 - tail.length - head.length - rest.length;
+  if (halves.length === 1 ? missing !== 0 : missing < 1) {
+    return null;
+  }
+  return [...head, ...new Array<number>(missing).fill(0), ...rest, ...tail];
+}
+
+/**
+ * Reads colon-separated IPv6 groups.
+ * @param text The groups, or an empty string for none.
+ * @returns Returns the values, or null when one is not a group.
+ */
+function hextets(text: string): readonly number[] | null {
+  if (text === '') {
+    return [];
+  }
+  const groups: readonly string[] = text.split(':');
+  return groups.every((group: string): boolean => HEXTET.test(group))
+    ? groups.map((group: string): number => parseInt(group, 16))
+    : null;
+}
+
+/**
+ * Determines whether an IPv6 address is refused: AWS's metadata address, the link-local range, or a
+ * refused IPv4 address carried inside one (mapped, compatible, or translated by NAT64).
+ * @param groups The address's eight groups.
+ * @returns Returns true when it is refused.
+ */
+function isDeniedIpv6(groups: readonly number[]): boolean {
+  const zeroes: (from: number, to: number) => boolean = (from: number, to: number): boolean =>
+    groups.slice(from, to).every((group: number): boolean => group === 0);
+  const carried: readonly number[] = [
+    groups[6] >> 8,
+    groups[6] & 0xff,
+    groups[7] >> 8,
+    groups[7] & 0xff,
+  ];
+  const awsMetadata: boolean =
+    groups[0] === 0xfd00 && groups[1] === 0xec2 && zeroes(2, 7) && groups[7] === 0x254;
+  const linkLocal: boolean = (groups[0] & 0xffc0) === 0xfe80;
+  const carriesIpv4: boolean =
+    (zeroes(0, 5) && (groups[5] === 0xffff || groups[5] === 0)) ||
+    (groups[0] === 0x64 && groups[1] === 0xff9b && zeroes(2, 6)) ||
+    (groups[0] === 0x64 && groups[1] === 0xff9b && groups[2] === 1);
+  return awsMetadata || linkLocal || (carriesIpv4 && isDeniedIpv4(carried));
 }
 
 /**

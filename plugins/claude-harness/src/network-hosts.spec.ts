@@ -71,6 +71,36 @@ describe('isAlwaysDeniedHost', () => {
   });
 });
 
+describe('isAlwaysDeniedHost, in other spellings', () => {
+  it.each([
+    ['2852039166'],
+    ['0xa9fea9fe'],
+    ['0251.0376.0251.0376'],
+    ['::ffff:169.254.169.254'],
+    ['::ffff:a9fe:a9fe'],
+    ['fd00:ec2:0:0:0:0:0:254'],
+    ['64:ff9b::a9fe:a9fe'],
+    ['metadata.google.internal.'],
+    ['fe80::1'],
+    ['1:2:3'],
+  ])('isAlwaysDeniedHost_%s_isDenied', (host: string) => {
+    expect(isAlwaysDeniedHost(host)).toBe(true);
+  });
+
+  it.each([['10.0.0.1'], ['::1'], ['2001:db8::1'], ['github.com']])(
+    'isAlwaysDeniedHost_%s_isNot',
+    (host: string) => {
+      expect(isAlwaysDeniedHost(host)).toBe(false);
+    },
+  );
+
+  it('hostVerdict_aDecimalMetadataAddress_isRefused_evenWhenListed', () => {
+    expect(
+      hostVerdict('2852039166', { ...NO_LISTS, allowedNetworkLocations: ['2852039166'] }),
+    ).toBe('refuse');
+  });
+});
+
 describe('hostVerdict', () => {
   it('hostVerdict_followsTheLists_deniedFirst', () => {
     expect(hostVerdict('example.org', NO_LISTS)).toBe('ask');
