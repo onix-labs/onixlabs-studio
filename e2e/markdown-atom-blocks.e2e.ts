@@ -1,7 +1,7 @@
 import * as fs from 'node:fs';
 import { Locator, Page } from '@playwright/test';
 import { expect, test } from './fixtures';
-import { documentTab, MOD } from './helpers';
+import { answerMessageBoxWith, documentTab, messageBoxesAsked, MOD } from './helpers';
 import { openMarkdownFile, reopenFromDisk, saveDocument, selectText } from './markdown-editor';
 
 /**
@@ -202,5 +202,25 @@ test.describe('markdown atom blocks (#1609)', () => {
       .toBe(ATOMS.replace(SECOND_IMAGE, '<img src="two.png" width="75">'));
     // The box is still open with what was typed in it.
     await expect(source).toHaveValue('<img src="two.png" width="75">');
+  });
+
+  test('closeWithTheSourceBoxStillOpen_asksBeforeDroppingWhatIsInIt', async ({
+    app,
+    page,
+    scratch,
+  }) => {
+    // The close chord leaves the box too (#1726), and the box's text is not in the document until
+    // something asks for it: closing must ask for it, or a clean file closes without a word.
+    const { file, editor } = await openMarkdownFile(app, page, scratch, NAME, ATOMS, 'The end.');
+    const source: Locator = await openSource(page, diagram(editor, 0), 'mermaid-editor');
+    await source.fill('graph TD\n  A --> C');
+    await answerMessageBoxWith(app, 'Cancel');
+
+    await page.keyboard.press(`${MOD}+w`);
+
+    await expect.poll((): Promise<readonly string[]> => messageBoxesAsked(app)).toHaveLength(1);
+    await expect(documentTab(page, NAME)).toBeVisible();
+    await expect(source).toHaveValue('graph TD\n  A --> C');
+    expect(fs.readFileSync(file, 'utf8')).toBe(ATOMS);
   });
 });

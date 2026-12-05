@@ -107,7 +107,29 @@ const UNHOSTED_SAVE_CHORD: string = 'Mod+S';
 /**
  * Matches a function key's name (`F1` to `F24`), which can be a shortcut on its own without a modifier.
  */
-const FUNCTION_KEY: RegExp = /^F\d{1,2}$/;
+const FUNCTION_KEY: RegExp = /^F(?:[1-9]|1\d|2[0-4])$/;
+
+/**
+ * Names the chords a source box keeps for itself however they are bound: undo and redo, the clipboard,
+ * select all, and moving or deleting by word or to the ends of the text.
+ */
+const BOX_EDITING_CHORDS: ReadonlySet<string> = new Set<string>(
+  [
+    'Z',
+    'Shift+Z',
+    'Y',
+    'X',
+    'C',
+    'V',
+    'Shift+V',
+    'A',
+    'Backspace',
+    'Delete',
+    ...['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].flatMap(
+      (key: string): string[] => [key, `Shift+${key}`],
+    ),
+  ].map((chord: string): string => `Mod+${chord}`),
+);
 
 /**
  * Represents the shared markdown-editor pane: a single Milkdown Crepe (ProseMirror) WYSIWYG editor
@@ -1317,23 +1339,29 @@ export class MarkdownEditor implements AfterViewInit, OnChanges, OnDestroy {
    * Gets whether a key pressed in a block's source box is one of Studio's shortcuts, which the box
    * lets through rather than keeping: the editor's save chord, which {@link handleKeydown} answers
    * (saving the box's text with the document, as {@link flushPendingEdit} reads it), and any chord the
-   * window's key listener runs — the active view's accelerators and the menu's shortcuts. A key
-   * pressed without Ctrl, ⌘ or Alt (bar a function key) is always the box's own: it is typing, moving
-   * the caret, or Escape cancelling the edit. The editing chords (⌘Z, ⌘X, ⌘C, ⌘V, ⌘A) stay too, as
-   * neither the registry nor the menu's window shortcuts hold them.
+   * window's key listener runs — the active view's accelerators and the menu's shortcuts.
+   *
+   * What the box needs is always its own, whatever is bound to it: typing (Option and AltGr type
+   * characters too), moving the caret, Escape cancelling the edit, and the editing chords.
    * @param event The keydown event raised in the box.
    * @returns Returns true when the press should reach the editor and the window.
    */
   private isStudioShortcut(event: KeyboardEvent): boolean {
-    const modified: boolean = event.ctrlKey || event.metaKey || event.altKey;
-    if (!modified && !FUNCTION_KEY.test(event.key)) {
+    const command: boolean = event.ctrlKey || event.metaKey;
+    // AltGr arrives as Ctrl+Alt on Windows, and Option without ⌘ types a character on a Mac.
+    const typesACharacter: boolean =
+      event.getModifierState('AltGraph') || (!command && event.key.length === 1);
+    const bare: boolean = !command && !event.altKey && !FUNCTION_KEY.test(event.key);
+    if (typesACharacter || bare) {
       return false;
     }
-    const command: string | undefined = this.saveCommand();
+    const chord: string | null = this.keybindings.chordFromEvent(event);
+    if (chord === null || BOX_EDITING_CHORDS.has(chord)) {
+      return false;
+    }
+    const save: string | undefined = this.saveCommand();
     const isSave: boolean =
-      command === undefined
-        ? this.keybindings.chordFromEvent(event) === UNHOSTED_SAVE_CHORD
-        : this.keybindings.matches(event, command);
+      save === undefined ? chord === UNHOSTED_SAVE_CHORD : this.keybindings.matches(event, save);
     return isSave || this.keybindings.isBound(event) || this.menu.runsChord(event);
   }
 
@@ -1376,7 +1404,9 @@ export class MarkdownEditor implements AfterViewInit, OnChanges, OnDestroy {
     block.classList.add('editing');
 
     // The box keeps its keys from ProseMirror, which would otherwise act on them as well — except
-    // Studio's own shortcuts, so Save and the rest still work while it is open (#1726).
+    // Studio's own shortcuts, so Save and the rest still work while it is open (#1726). A shortcut let
+    // through passes ProseMirror's keymap on its way out, as it does with the caret in the document:
+    // one the user rebinds onto a chord ProseMirror handles (Mod+B) is answered there first.
     textarea.addEventListener('keydown', (event: KeyboardEvent): void => {
       if (!this.isStudioShortcut(event)) {
         event.stopPropagation();

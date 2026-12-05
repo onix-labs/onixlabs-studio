@@ -9,6 +9,7 @@ import { TextSelection, type Transaction } from '@milkdown/kit/prose/state';
 import type { DirectEditorProps, EditorView } from '@milkdown/kit/prose/view';
 import type { FileWriteResult } from '@shared/api/file-channels';
 
+import { AppMenu } from '../../services/app-menu/app-menu';
 import { FileSystem } from '../../services/file-system/file-system';
 import { KeybindingCatalogueEntry } from '../../services/keybindings/keybinding-catalogue';
 import { Keybindings } from '../../services/keybindings/keybindings';
@@ -903,6 +904,34 @@ describe('MarkdownEditor', () => {
     };
 
     /**
+     * Catalogues a menu command, as the core's Close Tab is.
+     */
+    const CLOSE_ENTRY: KeybindingCatalogueEntry = {
+      view: 'Application',
+      bindings: [{ id: 'test.close', description: 'Close Tab', chord: 'Mod+W' }],
+    };
+
+    /**
+     * Catalogues commands on every key the box needs for itself, which no real catalogue does, to show
+     * the box keeps them however they are bound.
+     */
+    const BOUND_ENTRY: KeybindingCatalogueEntry = {
+      view: 'Markdown Editor',
+      bindings: [
+        'X',
+        'Enter',
+        'Backspace',
+        'Mod+Z',
+        'Mod+C',
+        'Mod+V',
+        'Mod+A',
+        'Mod+ArrowLeft',
+        'Mod+Alt+S',
+        'Alt+3',
+      ].map((chord: string) => ({ id: `test.bound.${chord}`, description: chord, chord })),
+    };
+
+    /**
      * Opens a diagram's source box, as a click on the rendered diagram does.
      * @param fixture The booted editor.
      * @returns Returns the open source box.
@@ -979,8 +1008,67 @@ describe('MarkdownEditor', () => {
       fixture.destroy();
     });
 
-    it('typingAndEditingChords_stayInTheBox', async () => {
-      catalogueSave();
+    it('menuShortcut_reachesTheWindow', async () => {
+      const keybindings: Keybindings = catalogueSave();
+      keybindings.contribute(CLOSE_ENTRY);
+      const menu: AppMenu = TestBed.inject(AppMenu);
+      const withdraw: () => void = menu.contribute(
+        'test',
+        [
+          {
+            id: 'file',
+            label: 'File',
+            items: [
+              {
+                id: 'test.close',
+                label: 'Close Tab',
+                binding: 'test.close',
+                run: (): void => undefined,
+              },
+            ],
+          },
+        ],
+        0,
+      );
+      TestBed.tick();
+      const { fixture } = await bootEditor(diagram);
+      fixture.componentRef.setInput('saveCommand', 'test.save');
+      const box: HTMLTextAreaElement = openSourceBox(fixture);
+
+      expect(pressInBox(box, { key: 'w', ctrlKey: true }).reachedWindow).toBe(true);
+      withdraw();
+      fixture.destroy();
+    });
+
+    it('typingAndEditingChords_stayInTheBox_evenWhenSomethingIsBoundToThem', async () => {
+      // Everything pressed below is bound, as a view's accelerator and as a menu shortcut, so only
+      // the box's own rules keep the presses in it.
+      const keybindings: Keybindings = catalogueSave();
+      keybindings.contribute(BOUND_ENTRY);
+      keybindings.register(
+        'test-tab',
+        BOUND_ENTRY.bindings.map((binding: { id: string }) => ({
+          id: binding.id,
+          command: (): void => undefined,
+        })),
+      );
+      const withdraw: () => void = TestBed.inject(AppMenu).contribute(
+        'test',
+        [
+          {
+            id: 'edit',
+            label: 'Edit',
+            items: BOUND_ENTRY.bindings.map((binding: { id: string }) => ({
+              id: binding.id,
+              label: binding.id,
+              binding: binding.id,
+              run: (): void => undefined,
+            })),
+          },
+        ],
+        0,
+      );
+      TestBed.tick();
       const { fixture, saveRequests } = await bootEditor(diagram);
       fixture.componentRef.setInput('saveCommand', 'test.save');
       const box: HTMLTextAreaElement = openSourceBox(fixture);
@@ -993,12 +1081,18 @@ describe('MarkdownEditor', () => {
         { key: 'c', ctrlKey: true },
         { key: 'v', ctrlKey: true },
         { key: 'a', ctrlKey: true },
-        { key: 'b', ctrlKey: true },
+        { key: 'ArrowLeft', ctrlKey: true },
+        // AltGr+S, which Windows reports as Ctrl+Alt.
+        { key: 's', ctrlKey: true, altKey: true, modifierAltGraph: true },
+        // Alt+3, which on a Mac is Option+3 and types a character.
+        { key: '3', altKey: true },
       ] as KeyboardEventInit[]) {
-        expect(pressInBox(box, init).reachedWindow).toBe(false);
+        expect(pressInBox(box, init).reachedWindow, JSON.stringify(init)).toBe(false);
       }
       expect(saveRequests()).toBe(0);
       expect(box.isConnected).toBe(true);
+      keybindings.forget('test-tab');
+      withdraw();
       fixture.destroy();
     });
 

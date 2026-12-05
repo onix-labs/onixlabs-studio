@@ -663,10 +663,13 @@ export class Documents implements UnsavedWorkSource {
   });
 
   /**
-   * Lists the documents with unsaved changes, in insertion order.
+   * Lists the documents with unsaved changes, in insertion order. Edits an editor has not reported yet
+   * (typing inside its debounce, text in a markdown diagram's open source box) are asked for first, so
+   * closing a tab or quitting straight after them still asks before throwing them away (#1726).
    * @returns Returns each dirty document's id and display name.
    */
   public dirtyDocuments(): readonly UnsavedDocument[] {
+    this.flushPendingEdits();
     const dirty: UnsavedDocument[] = [];
     for (const entry of this.entries.values()) {
       if (entry.document.dirty()) {
@@ -674,6 +677,15 @@ export class Documents implements UnsavedWorkSource {
       }
     }
     return dirty;
+  }
+
+  /**
+   * Asks every editor holding edits it has not reported yet to report them now.
+   */
+  private flushPendingEdits(): void {
+    for (const flush of [...this.pendingEdits.values()]) {
+      flush();
+    }
   }
 
   /**
@@ -956,9 +968,7 @@ export class Documents implements UnsavedWorkSource {
    */
   public async saveAll(): Promise<boolean> {
     // First, so a document whose only edit is typing not yet reported counts as edited.
-    for (const flush of [...this.pendingEdits.values()]) {
-      flush();
-    }
+    this.flushPendingEdits();
     let saved: boolean = true;
     for (const document of this.dirtyDocuments()) {
       if (!(await this.save(document.id))) {
