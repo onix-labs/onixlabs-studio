@@ -1122,6 +1122,7 @@ export function toTurnRequest(
       path: reference.path,
       kind: reference.kind,
       ...(reference.content === undefined ? {} : { content: reference.content }),
+      ...(reference.origin === undefined ? {} : { origin: reference.origin }),
     })),
     remoteControl: context.remoteControl,
     agentShell: context.agentShell,

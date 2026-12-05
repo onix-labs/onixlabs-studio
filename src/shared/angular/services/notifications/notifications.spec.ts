@@ -1,4 +1,5 @@
 import { TestBed } from '@angular/core/testing';
+import { Log } from '@shared/angular/services/log/log';
 import { Settings } from '@shared/angular/services/settings/settings';
 
 import { DesktopNotifications } from './desktop-notifications';
@@ -327,14 +328,21 @@ describe('Notifications', () => {
 describe('Notifications on the desktop', () => {
   let service: Notifications;
   let shown: string[];
+  let sources: (string | undefined)[];
 
   beforeEach(() => {
     shown = [];
+    sources = [];
     TestBed.configureTestingModule({
       providers: [
         {
           provide: DesktopNotifications,
-          useValue: { show: (title: string): void => void shown.push(title) },
+          useValue: {
+            show: (title: string, _body?: string, _reveal?: () => void, source?: string): void => {
+              shown.push(title);
+              sources.push(source);
+            },
+          },
         },
       ],
     });
@@ -382,6 +390,39 @@ describe('Notifications on the desktop', () => {
     TestBed.inject(Settings).set('notifications.whenMuted', 'errors');
     service.notify({ severity: 'error', title: 'Build failed' });
     expect(shown).toEqual(['Build failed']);
+  });
+
+  it('passesTheKind_soTheMainProcessCanLogItInPlaceOfTheText', () => {
+    service.notify({
+      severity: 'error',
+      title: 'Agent failed',
+      desktop: true,
+      type: 'agent.failed',
+    });
+    service.notify({ severity: 'error', title: 'Build failed' });
+
+    expect(sources).toEqual(['agent.failed', 'error']);
+  });
+
+  it('logsADesktopNotificationSkippedWhileMuted_byKindNotText', () => {
+    // #927: a desktop notification that never appears must be traceable in the log.
+    const info: ReturnType<typeof vi.spyOn> = vi
+      .spyOn(TestBed.inject(Log), 'info')
+      .mockImplementation((): void => undefined);
+    service.setMuted(true);
+    service.notify({
+      severity: 'success',
+      title: 'Secret plan finished',
+      desktop: true,
+      type: 'agent.finished',
+    });
+
+    // The exact arguments pin that the skip names the kind and leaves the title out.
+    expect(info).toHaveBeenCalledWith(
+      'Notifications',
+      'Desktop notification skipped: muted',
+      'agent.finished',
+    );
   });
 
   describe('onDismiss (#1154)', () => {

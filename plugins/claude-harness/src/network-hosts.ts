@@ -291,7 +291,7 @@ function onList(host: string, patterns: readonly string[]): boolean {
 
 /**
  * Gets every host a turn's sandbox reaches without asking: the user's allowed list and the hosts
- * that only widen it (protocol 1.21.0), the development hosts and the workspace's remembered ones.
+ * that only widen it (protocol 1.22.0), the development hosts and the workspace's remembered ones.
  * @param turn The turn.
  * @returns Returns the hosts.
  */
@@ -376,7 +376,7 @@ export class HostDecisions {
  */
 export interface HostAsker {
   /**
-   * Gets whether Studio draws the network card (protocol 1.21.0). An older Studio would offer to
+   * Gets whether Studio draws the network card (protocol 1.22.0). An older Studio would offer to
    * remember a grant for the network as a whole, so it is not asked under the network's name.
    */
   readonly drawsCard: boolean;

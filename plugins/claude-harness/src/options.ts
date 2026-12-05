@@ -131,7 +131,7 @@ export interface GateContext {
   readonly getBridge: () => RemoteControlBridge | null;
 
   /**
-   * Gets whether Studio draws the network card (protocol 1.21.0, #1161); absent means it does not.
+   * Gets whether Studio draws the network card (protocol 1.22.0, #1161); absent means it does not.
    */
   readonly drawsNetworkCard?: () => boolean;
 

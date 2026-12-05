@@ -160,6 +160,17 @@ export interface WorkspaceWellHandlers {
   sourceControl(): WellSourceControl | null;
 
   /**
+   * Puts an agent's resolution of a conflicted file into that file's merge tool for the user to review
+   * (#1531): into the file's open document, and no further — nothing is saved, staged or marked
+   * resolved.
+   * @param path The absolute path of the conflicted file.
+   * @param content The whole file as the agent would have it.
+   * @returns Returns null when the proposal is in the merge tool, or the reason it could not be put
+   * there.
+   */
+  proposeMergeResolution(path: string, content: string): Promise<string | null>;
+
+  /**
    * Opens a new terminal in the workspace's dock, rooted at the workspace, and reveals it.
    * @returns Returns the terminal.
    */

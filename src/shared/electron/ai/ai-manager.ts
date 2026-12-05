@@ -2689,7 +2689,14 @@ export class AiManager {
       })
       .map((ref: AgentContextRef): AgentContextRef =>
         // Content rides only on selections; strip any stray payload from path references.
-        ref.kind === 'selection' ? ref : { path: ref.path, kind: ref.kind },
+        ref.kind === 'selection'
+          ? {
+              path: ref.path,
+              kind: ref.kind,
+              content: ref.content,
+              ...(ref.origin === 'repository' ? { origin: ref.origin } : {}),
+            }
+          : { path: ref.path, kind: ref.kind },
       );
   }
 }

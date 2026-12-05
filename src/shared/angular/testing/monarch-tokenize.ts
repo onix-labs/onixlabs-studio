@@ -95,22 +95,28 @@ export function compileMonarchState(
 }
 
 /**
- * Tokenizes lines against a grammar with a minimal Monarch interpreter: at each position the first
- * rule of the current state that matches wins, and a character nothing matches takes the default
- * token. Enough of Monarch for the CSS family's grammars: tokens, a token per group, `next` (including
- * `@pop` and `@popall`), `switchTo` and `include`; an embedded language is not entered.
+ * Receives what the interpreter read: a token's text and name, or a single character no rule matched,
+ * whose name is then undefined.
+ */
+type MonarchEmit = (line: number, text: string, token: string | undefined) => void;
+
+/**
+ * Runs a minimal Monarch interpreter over lines: at each position the first rule of the current state
+ * that matches wins, and a character nothing matches is passed on alone. Enough of Monarch for the CSS
+ * family's grammars: tokens, a token per group, `next` (including `@pop` and `@popall`), `switchTo`
+ * and `include`; an embedded language is not entered.
  * @param grammar The grammar.
  * @param lines The source lines.
- * @returns Returns the tokens, across every line.
+ * @param emit Receives each token, and each character no rule matched, in order.
  */
-export function monarchTokenize(
+function interpret(
   grammar: MonacoApi.languages.IMonarchLanguage,
-  ...lines: string[]
-): MonarchToken[] {
-  const tokens: MonarchToken[] = [];
+  lines: readonly string[],
+  emit: MonarchEmit,
+): void {
   const stack: string[] = ['root'];
   const compiled: Map<string, CompiledMonarchRule[]> = new Map<string, CompiledMonarchRule[]>();
-  for (const line of lines) {
+  lines.forEach((line: string, index: number): void => {
     let position: number = 0;
     while (position < line.length) {
       const rest: string = line.slice(position);
@@ -128,6 +134,7 @@ export function monarchTokenize(
         }
       }
       if (rule === undefined || found === null) {
+        emit(index, line[position], undefined);
         position++;
         continue;
       }
@@ -138,13 +145,13 @@ export function monarchTokenize(
       }
       if (rule.tokens.length === 1) {
         if (text !== '') {
-          tokens.push({ text, token: rule.tokens[0] });
+          emit(index, text, rule.tokens[0]);
         }
       } else {
-        rule.tokens.forEach((token: string, index: number): void => {
-          const group: string = groups[index + 1] ?? '';
-          if (group !== '') {
-            tokens.push({ text: group, token });
+        rule.tokens.forEach((token: string, group: number): void => {
+          const groupText: string = groups[group + 1] ?? '';
+          if (groupText !== '') {
+            emit(index, groupText, token);
           }
         });
       }
@@ -161,8 +168,54 @@ export function monarchTokenize(
       }
       position += text.length;
     }
-  }
+  });
+}
+
+/**
+ * Tokenizes lines against a grammar with a minimal Monarch interpreter (see {@link interpret}). A
+ * character no rule matches is left out.
+ * @param grammar The grammar.
+ * @param lines The source lines.
+ * @returns Returns the tokens, across every line.
+ */
+export function monarchTokenize(
+  grammar: MonacoApi.languages.IMonarchLanguage,
+  ...lines: string[]
+): MonarchToken[] {
+  const tokens: MonarchToken[] = [];
+  interpret(grammar, lines, (_line: number, text: string, token: string | undefined): void => {
+    if (token !== undefined) {
+      tokens.push({ text, token });
+    }
+  });
   return tokens;
+}
+
+/**
+ * Tokenizes lines against a grammar as Monaco colours them: every character is in a token, one no rule
+ * matches taking the grammar's default token, and neighbouring tokens of one name on a line are joined.
+ * Two grammars that give the same result here colour the lines the same, however they split the text
+ * into tokens.
+ * @param grammar The grammar.
+ * @param lines The source lines.
+ * @returns Returns each line's tokens.
+ */
+export function monarchColouring(
+  grammar: MonacoApi.languages.IMonarchLanguage,
+  ...lines: string[]
+): MonarchToken[][] {
+  const coloured: MonarchToken[][] = lines.map((): MonarchToken[] => []);
+  interpret(grammar, lines, (line: number, text: string, token: string | undefined): void => {
+    const name: string = token ?? grammar.defaultToken ?? 'source';
+    const tokens: MonarchToken[] = coloured[line];
+    const last: MonarchToken | undefined = tokens[tokens.length - 1];
+    if (last?.token === name) {
+      tokens[tokens.length - 1] = { text: last.text + text, token: name };
+    } else {
+      tokens.push({ text, token: name });
+    }
+  });
+  return coloured;
 }
 
 /**

@@ -261,14 +261,19 @@ import { AiEvent } from './ai/ai-event-types';
  * the request it always did; Studio therefore runs an agent in an untrusted folder only on a harness
  * that declares 1.20.0 or later, and refuses otherwise.
  *
- * `1.21.0` adds a turn's optional `trustedNetworkLocations` (#1161): hosts a sandboxed command reaches
+ * `1.21.0` adds a context reference's optional `origin` (#1531): `repository` marks a selection whose
+ * text is the repository's — a conflicted file's sides — rather than the user's, for the harness to
+ * present as content and not as the user's words. Optional, so a harness written before it reads the
+ * selection as it always did; the text carries its own warning for that case.
+ *
+ * `1.22.0` adds a turn's optional `trustedNetworkLocations` (#1161): hosts a sandboxed command reaches
  * without asking on top of the allowed list, which, unlike it, never narrow anything. It also adds the
  * `Network` permission a harness asks under for one host at a time, which Studio draws as the network
- * card (Allow for this conversation, Allow always, Deny) and remembers for that host alone. A harness asks under it only
- * of a Studio whose `initialize` declared 1.21.0 or later: an older one would offer to remember the
- * grant for the network as a whole. Optional, so every published harness is unaffected.
+ * card (Allow for this conversation, Allow always, Deny) and remembers for that host alone. A harness
+ * asks under it only of a Studio whose `initialize` declared 1.22.0 or later: an older one would offer
+ * to remember the grant for the network as a whole. Optional, so every published harness is unaffected.
  */
-export const AGENT_PROTOCOL_VERSION: string = '1.21.0';
+export const AGENT_PROTOCOL_VERSION: string = '1.22.0';
 
 /**
  * The first protocol version whose harnesses honour a turn's `projectSettings` (#1504).
@@ -432,7 +437,7 @@ export interface TurnRequest {
 
   /**
    * Gets the hosts a sandboxed command reaches without asking on top of {@link allowedNetworkLocations}
-   * (1.21.0, #1161): the development hosts the user keeps on their list, and the hosts they allowed
+   * (1.22.0, #1161): the development hosts the user keeps on their list, and the hosts they allowed
    * always for the workspace. They never narrow anything, so a harness whose network is a single
    * switch ignores them. Absent or empty means none.
    */
@@ -611,6 +616,13 @@ export interface TurnContextRef {
    * Gets the attached content, when Studio resolved it rather than leaving the harness to read it.
    */
   readonly content?: string;
+
+  /**
+   * Gets where a selection's text came from when it is not the user's own (1.21.0, #1531):
+   * `repository` for a conflicted file's sides. A harness presents such text as content to work on,
+   * never as the user's words.
+   */
+  readonly origin?: 'repository';
 }
 
 /**
