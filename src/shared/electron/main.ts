@@ -2,6 +2,7 @@ import {
   app,
   BrowserWindow,
   Event as ElectronEvent,
+  type WebContentsWillFrameNavigateEventParams,
   HandlerDetails,
   ipcMain,
   IpcMainEvent,
@@ -1582,6 +1583,21 @@ class Program {
       event.preventDefault();
       void this.openExternalUrl(url, contents, false);
     });
+
+    // A frame inside a window — the API Explorer's preview of an HTML response (#1672) — never
+    // navigates: its page is written in, not loaded, so a link in it mustn't fetch a page from
+    // anywhere. The window's own policy forbids frames from elsewhere too; this holds even so.
+    contents.on(
+      'will-frame-navigate',
+      (details: ElectronEvent<WebContentsWillFrameNavigateEventParams>): void => {
+        // Only a navigation that would fetch a page or read a file is stopped — the app's own
+        // included, since no frame of it loads either: the frame's own page, written in as
+        // `srcdoc`, still loads.
+        if (!details.isMainFrame && /^(?:https?|ftp|file):/i.test(details.url)) {
+          details.preventDefault();
+        }
+      },
+    );
 
     contents.setWindowOpenHandler((details: HandlerDetails): WindowOpenHandlerResponse => {
       // The two allowed window.open targets, both same-renderer children the opener scripts

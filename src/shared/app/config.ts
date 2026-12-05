@@ -8,6 +8,7 @@ import {
 } from '@angular/core';
 import { AgentRequestToasts } from '@shared/angular/services/notifications/agent-request-toasts';
 import { NarrowedGrantNotice } from '@shared/angular/services/notifications/narrowed-grant-notice';
+import { NetworkDefaultsOffer } from '@shared/angular/services/notifications/network-defaults-offer';
 import { PersonaConversionNotice } from '@shared/angular/services/persona/persona-conversion-notice';
 import { PersonaLearning } from '@shared/angular/services/persona/persona-learning';
 import { PersonaReviewNotice } from '@shared/angular/services/persona/persona-review-notice';
@@ -120,6 +121,11 @@ export const config: ApplicationConfig = {
     // waiting for the first agent run would leave a user believing it still applies.
     provideAppInitializer((): void => {
       inject(NarrowedGrantNotice);
+    }),
+    // Bring the agent's allowed network locations up to the development hosts at start-up (#1161),
+    // before the first run reads them: an empty list asked about every host.
+    provideAppInitializer((): void => {
+      inject(NetworkDefaultsOffer);
     }),
     // Instantiate the persona's conversion notice at start-up: the first launch with personas turns
     // prompt profiles into the persona's core (#1514), and the user is told where they went.

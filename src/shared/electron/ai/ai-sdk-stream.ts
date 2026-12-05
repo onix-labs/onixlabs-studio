@@ -63,6 +63,8 @@ import {
   UPDATE_API_REQUEST,
   IMPORT_API_CURL,
   SCRIPT_API_REQUEST,
+  RUN_API_COLLECTION,
+  READ_API_RUN_RESULTS,
   OPEN_DOCUMENT,
   READ_DOCUMENT,
   EDIT_DOCUMENT,
@@ -71,6 +73,8 @@ import {
   LIST_OPEN_DOCUMENTS,
   OPEN_DIFF,
   READ_SOURCE_CONTROL_STATUS,
+  PROPOSE_MERGE_RESOLUTION,
+  MAX_MERGE_PROPOSAL_LENGTH,
   LIST_TERMINALS,
   CREATE_FILE,
   CREATE_FOLDER,
@@ -105,6 +109,9 @@ import {
   createApiRequest,
   importApiCurl,
   scriptApiRequest,
+  describeApiRun,
+  runApiCollection,
+  readApiRunResults,
   deleteRunConfigurations,
   listApiRequests,
   listRunConfigurations,
@@ -132,6 +139,8 @@ import {
   deletePath,
   revealInExplorer,
   readSourceControlStatus,
+  proposeMergeResolution,
+  describeMergeProposal,
   openTerminal,
   saveDocument,
   askUser,
@@ -416,7 +425,8 @@ export async function createReadActiveDocumentTool(context: AgentRunContext): Pr
  * tool lets the model see what the user is looking at; the listing, the diff and the source-control
  * status let it see the workspace as the user does; none of the edit tools, which would act on
  * whatever happened to be focused. All read-only in effect — opening a diff shows something, it
- * changes nothing — so none is gated.
+ * changes nothing — so none is gated. The one that is, the merge proposal (#1531), comes from
+ * {@link createMergeProposalTool}.
  * @param context The run context the tools act through.
  * @returns Returns the tool set.
  */
@@ -448,8 +458,48 @@ export async function createWorkspaceTools(context: AgentRunContext): Promise<To
       inputSchema: z.object({}),
       execute: (): Promise<string> => readSourceControlStatus(context),
     }),
+    ...(await createMergeProposalTool(context)),
     ...(await createWorkspaceTerminalTools(context)),
     ...(await createWorkspaceTreeTools(context)),
+  };
+}
+
+/**
+ * Builds the workspace surface's merge proposal tool (#1531): the way an agent hands back its
+ * resolution of a conflicted file, into the file's merge tool for the user to review. Gated, because it
+ * replaces the text of a document the user has open, and withheld from a chat turn, which changes
+ * nothing — the hand-off that asks for a resolution says so to a conversation in chat mode instead.
+ * @param context The run context the tool acts through.
+ * @returns Returns the tool set: the proposal tool, or nothing in chat mode.
+ */
+export async function createMergeProposalTool(context: AgentRunContext): Promise<ToolSet> {
+  if (context.mode === 'chat') {
+    return {};
+  }
+  const { tool } = await import('ai');
+  const { z } = await import('zod');
+  return {
+    [PROPOSE_MERGE_RESOLUTION]: tool({
+      description:
+        'Put your resolution of a conflicted file into its merge tool for the user to review. Give the whole file as you would have it, with every conflict settled and no conflict markers left. Nothing is saved, staged or marked resolved: the user reviews your proposal and accepts it with Mark Resolved. Only a file the repository reports as conflicted can be proposed for. Use this instead of editing a conflicted file on disk.',
+      inputSchema: z.object({
+        path: z
+          .string()
+          .min(1)
+          .describe('The conflicted file, as an absolute path or relative to the workspace root.'),
+        content: z
+          .string()
+          .max(MAX_MERGE_PROPOSAL_LENGTH)
+          .describe('The whole resolved file, exactly as it should read once resolved.'),
+      }),
+      execute: gated(
+        context,
+        PROPOSE_MERGE_RESOLUTION,
+        (args: { path: string; content: string }): Promise<string> =>
+          proposeMergeResolution(context, args.path, args.content),
+        describeMergeProposal,
+      ),
+    }),
   };
 }
 
@@ -1042,6 +1092,12 @@ export async function createApiTools(context: AgentRunContext): Promise<ToolSet>
       execute: (args: { id: string; language: string }): Promise<string> =>
         scriptApiRequest(context, args.id, args.language),
     }),
+    [READ_API_RUN_RESULTS]: tool({
+      description:
+        'Read the results of the last collection run in this API Explorer tab: how many requests and checks passed, and what failed and why.',
+      inputSchema: z.object({}),
+      execute: (): Promise<string> => readApiRunResults(context),
+    }),
   };
   // Chat mode is read-only: the agent may look at the collections but not add to them or send.
   if (context.mode === 'chat') {
@@ -1138,6 +1194,39 @@ export async function createApiTools(context: AgentRunContext): Promise<ToolSet>
       // whether the user is asked first. Until then only the prompt held the agent back.
       execute: gated(context, SEND_API_REQUEST, (args: { id: string }): Promise<string> =>
         sendApiRequest(context, args.id),
+      ),
+    }),
+    [RUN_API_COLLECTION]: tool({
+      description:
+        'Run a collection or folder: send its http and graphql requests in order and check their assertions and tests. Returns how many passed and what failed. Every request is a real call to a real service.',
+      inputSchema: z.object({
+        folder: z.string().min(1).describe('The id of the collection or folder to run.'),
+        iterations: z
+          .number()
+          .int()
+          .min(1)
+          .max(1000)
+          .optional()
+          .describe('How many times to send the requests; once by default.'),
+        delay_ms: z
+          .number()
+          .int()
+          .min(0)
+          .max(60000)
+          .optional()
+          .describe('How long to wait between requests, in milliseconds.'),
+        stop_on_failure: z.boolean().optional().describe('Stop at the first request that fails.'),
+        tags: z
+          .array(z.string())
+          .optional()
+          .describe('Run only the requests that have one of these tags.'),
+      }),
+      // Gated as a send is (#965): a run is many real calls to a real service.
+      execute: gated(
+        context,
+        RUN_API_COLLECTION,
+        (args: Record<string, unknown>): Promise<string> => runApiCollection(context, args),
+        describeApiRun,
       ),
     }),
     [IMPORT_API_CURL]: tool({

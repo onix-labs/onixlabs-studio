@@ -72,6 +72,6 @@ describe('ApiConversions request kinds (#1673)', () => {
 
     expect(writeText).not.toHaveBeenCalled();
     expect(notify).toHaveBeenCalledWith(expect.objectContaining({ severity: 'warning' }));
-    expect(asCodeRequest({ ...request, kind: 'grpc' as never })).toBeNull();
+    expect(asCodeRequest({ ...request, kind: 'mqtt' as never })).toBeNull();
   });
 });

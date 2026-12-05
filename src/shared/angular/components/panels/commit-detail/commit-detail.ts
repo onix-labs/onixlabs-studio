@@ -18,6 +18,7 @@ import { DockPanel } from '@shared/angular/services/dock-layout/dock-panel';
 import { FileSystem } from '@shared/angular/services/file-system/file-system';
 import { DiffOpener } from '@shared/angular/services/diffs/diff-opener';
 import { MergeToolOpener } from '@shared/angular/services/merge-tool/merge-tool-opener';
+import { MERGE_AGENT, MergeAgentHandoff } from '@shared/angular/services/merge-tool/merge-tools';
 import { CommitMessageGenerator } from '@shared/angular/services/repository/commit-message-generator';
 import { Repository } from '@shared/angular/services/repository/repository';
 import {
@@ -80,6 +81,7 @@ const ROW_KEEP_FILE: string = 'conflict.keepFile';
 const ROW_DELETE_FILE: string = 'conflict.deleteFile';
 const ROW_OPEN_MERGE_TOOL: string = 'conflict.openMergeTool';
 const ROW_SHOW_DIFF: string = 'conflict.showDiff';
+const ROW_RESOLVE_WITH_AGENT: string = 'conflict.resolveWithAgent';
 
 /**
  * The payload a working-tree row carries: a group header, or one changed file.
@@ -194,6 +196,17 @@ export class CommitDetail {
    */
   private readonly mergeToolOpener: MergeToolOpener | null =
     this.workspaceGit === null ? null : inject(MergeToolOpener);
+
+  /**
+   * Holds the workspace's hand-off to its agent (#1531), or null where there is no agent to hand a
+   * conflicted file to.
+   */
+  private readonly mergeAgent: MergeAgentHandoff | null = inject(MERGE_AGENT, { optional: true });
+
+  /**
+   * Gets the tooltip of a conflicted file's Resolve with Agent row button.
+   */
+  protected readonly resolveWithAgentTooltip: string = $localize`:Tooltip of a conflicted file's row button handing it to the agent:Resolve with Agent — you review its proposal in the merge tool before anything is saved`;
 
   /**
    * Holds the file-system service showing the destructive-discard confirmation dialog.
@@ -322,6 +335,13 @@ export class CommitDetail {
           icon: Icon.GIT_DIFF,
         },
       );
+    }
+    if (this.resolvesWithAgent(entry.file)) {
+      items.push({
+        id: ROW_RESOLVE_WITH_AGENT,
+        label: $localize`:A conflicted file's row command handing it to the agent:Resolve with Agent`,
+        icon: Icon.SPARKLE,
+      });
     }
     // A separator is a row of its own: flagged on a command, it would draw the rule and no command.
     if (items.length > 0) {
@@ -709,6 +729,9 @@ export class CommitDetail {
         this.repository.selectFile(file.path);
         this.diffOpener.open(file);
         break;
+      case ROW_RESOLVE_WITH_AGENT:
+        void this.resolveWithAgent(file);
+        break;
       default:
         break;
     }
@@ -780,6 +803,30 @@ export class CommitDetail {
       file.conflict !== 'deleted' &&
       this.repository.info() !== null
     );
+  }
+
+  /**
+   * Gets whether a conflicted file can be handed to the agent (#1531): one the merge tool can show,
+   * since that is where the agent's proposal arrives, in a workspace with an agent to hand it to.
+   * @param file The file.
+   * @returns Returns true when Resolve with Agent is on offer for it.
+   */
+  protected resolvesWithAgent(file: GitFileChange): boolean {
+    return this.mergeAgent !== null && this.opensInMergeTool(file);
+  }
+
+  /**
+   * Hands a conflicted file to the agent, which opens it in the merge tool where the proposal will
+   * arrive (#1531).
+   * @param file The conflicted file.
+   */
+  protected async resolveWithAgent(file: GitFileChange): Promise<void> {
+    const root: string | undefined = this.repository.info()?.root;
+    if (root === undefined || this.mergeAgent === null) {
+      return;
+    }
+    this.repository.selectFile(file.path);
+    await this.mergeAgent.resolve(`${root.replace(/[\\/]+$/, '')}/${file.path}`);
   }
 
   /**

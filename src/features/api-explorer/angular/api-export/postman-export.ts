@@ -6,6 +6,7 @@ import type {
   HttpField,
 } from '@shared/api/api-client-types';
 import type { OAuth2Grant } from '@shared/api/api-auth-types';
+import type { HttpFilePart } from '@shared/api/api-client-bytes';
 import { isOnlyVariables } from '../api-variables/only-variables';
 import { withSecretPlaceholders } from '@shared/api/api-secrets';
 import { asHttpTree, CollectionTree, foldersIn, named, requestsIn } from './collection-tree';
@@ -97,13 +98,24 @@ function bodyOf(body: HttpBody): Json | undefined {
     case 'form':
       return {
         mode: 'formdata',
-        formdata: named(body.fields).map((row: HttpField): Json => ({
-          key: row.name,
-          value: row.value,
-          type: 'text',
-          ...(row.enabled ? {} : { disabled: true }),
-        })),
+        formdata: [
+          ...named(body.fields).map((row: HttpField): Json => ({
+            key: row.name,
+            value: row.value,
+            type: 'text',
+            ...(row.enabled ? {} : { disabled: true }),
+          })),
+          // A file part goes as Postman writes one: the file's path, which only this computer has.
+          ...(body.files ?? []).map((part: HttpFilePart): Json => ({
+            key: part.name,
+            type: 'file',
+            src: part.path,
+            ...(part.enabled ? {} : { disabled: true }),
+          })),
+        ],
       };
+    case 'binary':
+      return { mode: 'file', file: { src: body.file ?? '' } };
   }
 }
 

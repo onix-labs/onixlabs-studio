@@ -1,0 +1,45 @@
+<div class="grpc__row">
+  <app-button
+    [icon]="Icon.REFRESH"
+    [label]="text.example"
+    [tooltip]="text.exampleHint"
+    [disabled]="method() === undefined"
+    (click)="useExample()"
+  />
+  @if (call()?.clientStreaming && call()?.status === 'open') {
+    <app-button
+      variant="solid"
+      data-testid="grpc-send-message"
+      [icon]="Icon.SEND"
+      [label]="text.send"
+      [disabled]="!streaming()"
+      (click)="send()"
+    />
+    <app-button
+      data-testid="grpc-end-stream"
+      [icon]="Icon.STOP"
+      [label]="text.end"
+      [disabled]="!streaming()"
+      (click)="end()"
+    />
+  }
+  @if (methodText(); as described) {
+    <span class="grpc__hint">{{ described }}</span>
+  }
+  @if (problem(); as problem) {
+    <span class="grpc__problem" data-testid="grpc-message-problem">{{ problem }}</span>
+  }
+</div>
+@if (method()?.clientStreaming) {
+  <p class="grpc__hint">{{ text.streamHint }}</p>
+}
+<app-code-field
+  class="grpc__editor"
+  data-testid="grpc-message"
+  language="json"
+  [value]="grpc().message"
+  [fill]="true"
+  [ariaLabel]="text.message"
+  (valueChange)="setMessage($event)"
+  (editorCreated)="editorCreated.emit($event)"
+/>

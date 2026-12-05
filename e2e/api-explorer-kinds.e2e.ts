@@ -283,6 +283,8 @@ test.describe('the API Explorer request kinds', () => {
 
     await panel.getByRole('button', { name: 'Send', exact: true }).click();
     await expect(panel.locator('.request__status')).toContainText('200');
+    // Raw, so the answer is one line, whatever height the response pane opens at.
+    await panel.locator('[data-testid="response-pretty"]').click();
     await expect(panel.locator('.request__payload')).toContainText('Hello, Ann');
   });
 
