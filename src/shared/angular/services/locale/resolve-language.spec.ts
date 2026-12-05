@@ -11,7 +11,7 @@ describe('resolveLanguage', () => {
   });
 
   it('takes the first preferred language Studio speaks, whatever its region', () => {
-    expect(resolveLanguage('system', ['ja-JP', 'fr-CA', 'de-DE'])).toBe('fr');
+    expect(resolveLanguage('system', ['sv-SE', 'fr-CA', 'de-DE'])).toBe('fr');
   });
 
   it('reads tags in any case', () => {
@@ -30,8 +30,12 @@ describe('resolveLanguage', () => {
     expect(resolveLanguage('system', ['ar-EG'])).toBe('ar');
   });
 
+  it('takes Japanese', () => {
+    expect(resolveLanguage('system', ['ja-JP', 'en-GB'])).toBe('ja');
+  });
+
   it('falls back to English when the system prefers none Studio speaks', () => {
-    expect(resolveLanguage('system', ['ja-JP', 'zh-Hant-TW'])).toBe('en');
+    expect(resolveLanguage('system', ['sv-SE', 'zh-Hant-TW'])).toBe('en');
   });
 
   it('falls back to English when the system states no preference', () => {

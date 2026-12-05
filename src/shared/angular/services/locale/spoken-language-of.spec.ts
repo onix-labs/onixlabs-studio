@@ -25,6 +25,11 @@ describe('spokenLanguageOf', () => {
     expect(spokenLanguageOf('ar-MA')).toBe('ar');
   });
 
+  it('matches Japanese', () => {
+    expect(spokenLanguageOf('ja-JP')).toBe('ja');
+    expect(spokenLanguageOf('ja')).toBe('ja');
+  });
+
   it('never matches the test language', () => {
     expect(spokenLanguageOf('pseudo')).toBeUndefined();
   });
