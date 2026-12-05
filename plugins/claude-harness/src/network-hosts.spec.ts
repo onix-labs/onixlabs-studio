@@ -82,6 +82,8 @@ describe('isAlwaysDeniedHost, in other spellings', () => {
     ['64:ff9b::a9fe:a9fe'],
     ['metadata.google.internal.'],
     ['fe80::1'],
+    ['2002:a9fe:a9fe::1'],
+    ['2001:db8:64::a9fe:a9fe'],
     ['1:2:3'],
   ])('isAlwaysDeniedHost_%s_isDenied', (host: string) => {
     expect(isAlwaysDeniedHost(host)).toBe(true);

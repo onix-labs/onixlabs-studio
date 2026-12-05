@@ -2077,20 +2077,21 @@ export class Agent {
   }
 
   /**
-   * Adds a host the user allowed always to the allowed network locations (#1161). That list is where an
-   * always-allowed host lives, rather than a remembered grant, so the user sees it in Settings beside
-   * the hosts they typed and can take it off again there. A host the list cannot hold is left off:
-   * main refused it before it was ever shown, so this is the backstop.
+   * Adds a host the user allowed always, everywhere, to the trusted hosts (#1161), the list that only
+   * widens. Not to the allowed network locations: a host there narrows the API tools and turns Codex's
+   * network off, which a click on a card must never do. The user sees it in Settings and can take it
+   * off there. A host the list cannot hold is left off: main refused it before it was ever shown, so
+   * this is the backstop.
    * @param detail The host the card named.
    */
   private allowHostEverywhere(detail: string): void {
     const host: string | null = readRequestedHost(detail);
-    const current: readonly string[] = this.settings.aiAllowedNetworkLocations();
+    const current: readonly string[] = this.settings.aiDevelopmentHosts();
     if (host === null || isAlwaysDeniedHost(host) || current.includes(host)) {
       return;
     }
     this.logger.info('Agent', 'Host allowed always', host);
-    this.settings.setAiAllowedNetworkLocations([...current, host]);
+    this.settings.setAiDevelopmentHosts([...current, host]);
   }
 
   /**

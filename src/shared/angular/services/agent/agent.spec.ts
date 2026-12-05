@@ -1713,10 +1713,12 @@ describe('Agent', () => {
     expect(lastItem()?.permissionRemember).toBe('workspace');
   });
 
-  it('permission_networkHostAllowedAlways_isAddedToTheAllowedList_once', () => {
-    // #1161: an always-allowed host lives on the allowed network locations, where the user sees it.
+  it('permission_networkHostAllowedAlways_isAddedToTheTrustedHosts_once_andNeverNarrowsAnything', () => {
+    // #1161: an always-allowed host goes on the list that only widens. On the user's own allowed list
+    // an empty list would become non-empty, turning Codex's network off and narrowing the API tools.
     const settings: Settings = TestBed.inject(Settings);
-    settings.setAiAllowedNetworkLocations(['github.com']);
+    settings.setAiAllowedNetworkLocations([]);
+    settings.setAiDevelopmentHosts(['github.com']);
     agent.send('hi');
     for (const permissionId of ['p1', 'p2']) {
       fireEvent({
@@ -1734,12 +1736,14 @@ describe('Agent', () => {
       }
     }
 
-    expect(settings.aiAllowedNetworkLocations()).toEqual(['github.com', 'example.org']);
+    expect(settings.aiDevelopmentHosts()).toEqual(['github.com', 'example.org']);
+    expect(settings.aiAllowedNetworkLocations()).toEqual([]);
   });
 
-  it('permission_networkHostAllowedForTheWorkspace_leavesTheAllowedListAlone', () => {
+  it('permission_networkHostAllowedForTheWorkspace_leavesBothListsAlone', () => {
     const settings: Settings = TestBed.inject(Settings);
     settings.setAiAllowedNetworkLocations(['github.com']);
+    settings.setAiDevelopmentHosts([]);
     agent.send('hi');
     fireEvent({
       requestId: 'run-1',
@@ -1756,6 +1760,7 @@ describe('Agent', () => {
     }
 
     expect(settings.aiAllowedNetworkLocations()).toEqual(['github.com']);
+    expect(settings.aiDevelopmentHosts()).toEqual([]);
   });
 
   it('permission_whenDeniedWithARememberScope_dropsTheScope', () => {

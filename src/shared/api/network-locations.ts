@@ -174,36 +174,41 @@ function hextets(text: string): readonly number[] | null {
 }
 
 /**
- * Determines whether an IPv6 address is refused: AWS's metadata address, the link-local range, or an
- * IPv4 address carried inside one (mapped, compatible, or translated by NAT64) that is refused.
+ * Determines whether an IPv6 address is refused: AWS's metadata address, the link-local range, or a
+ * refused IPv4 address carried inside one. Any address whose last 32 bits are a refused IPv4 address
+ * is refused, which covers the mapped and compatible forms and every NAT64 prefix (RFC 6052 lets an
+ * operator choose their own), and 6to4 (2002::/16) is read for the address it carries in its second
+ * and third groups. A real address that happens to end that way is refused too; that costs nothing.
  * @param groups The address's eight groups.
  * @returns Returns true when it is refused.
  */
 function isDeniedIpv6(groups: readonly number[]): boolean {
   const zeroes: (from: number, to: number) => boolean = (from: number, to: number): boolean =>
     groups.slice(from, to).every((group: number): boolean => group === 0);
-  const carried: readonly number[] = [
-    groups[6] >> 8,
-    groups[6] & 0xff,
-    groups[7] >> 8,
-    groups[7] & 0xff,
-  ];
+  const ipv4In: (high: number, low: number) => readonly number[] = (
+    high: number,
+    low: number,
+  ): readonly number[] => [high >> 8, high & 0xff, low >> 8, low & 0xff];
   const awsMetadata: boolean =
     groups[0] === 0xfd00 && groups[1] === 0xec2 && zeroes(2, 7) && groups[7] === 0x254;
   const linkLocal: boolean = (groups[0] & 0xffc0) === 0xfe80;
-  const carriesIpv4: boolean =
-    (zeroes(0, 5) && (groups[5] === 0xffff || groups[5] === 0)) ||
-    (groups[0] === 0x64 && groups[1] === 0xff9b && zeroes(2, 6)) ||
-    (groups[0] === 0x64 && groups[1] === 0xff9b && groups[2] === 1);
-  return awsMetadata || linkLocal || (carriesIpv4 && isDeniedIpv4(carried));
+  const sixToFour: boolean = groups[0] === 0x2002 && isDeniedIpv4(ipv4In(groups[1], groups[2]));
+  return awsMetadata || linkLocal || sixToFour || isDeniedIpv4(ipv4In(groups[6], groups[7]));
 }
 
 /**
- * Determines whether a wildcard pattern would cover an always-denied name, such as
- * `*.google.internal`. Judged by the loosest reading any matcher gives a wildcard (a prefix and a
- * suffix of the whole name), so no matcher can read it as covering one.
+ * Matches a label that is part of an IPv4 address rather than a name: decimal, octal or hex digits.
+ */
+const ADDRESS_LABEL: RegExp = /^(?:[0-9]+|0x[0-9a-f]*)$/;
+
+/**
+ * Determines whether a wildcard pattern could cover a host that is always refused. It does when it
+ * covers an always-denied name, such as `*.google.internal`, judged by the loosest reading any matcher
+ * gives a wildcard (a prefix and a suffix of the whole name), or when what it fixes looks like part of
+ * an address (`*.169.254`, `16*.254.169.254`, `*.100.100.200`): a matcher that takes a wildcard as a
+ * suffix would read it as covering a metadata address, and no host anyone means is spelt that way.
  * @param pattern The pattern, lower-cased.
- * @returns Returns true when it covers one.
+ * @returns Returns true when it could cover one.
  */
 function coversAlwaysDenied(pattern: string): boolean {
   const star: number = pattern.indexOf('*');
@@ -212,6 +217,15 @@ function coversAlwaysDenied(pattern: string): boolean {
   }
   const prefix: string = pattern.slice(0, star);
   const suffix: string = pattern.slice(star + 1);
+  const fixed: readonly string[] = suffix
+    .split('.')
+    .filter((label: string): boolean => label !== '');
+  if (
+    pattern.includes(':') ||
+    (fixed.length > 0 && fixed.every((label: string): boolean => ADDRESS_LABEL.test(label)))
+  ) {
+    return true;
+  }
   return ALWAYS_DENIED_NAMES.some(
     (name: string): boolean =>
       name.length >= prefix.length + suffix.length &&

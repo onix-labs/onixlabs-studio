@@ -75,13 +75,11 @@ export class AiNetworkLocations {
   protected readonly development: Signal<readonly string[]> = this.settings.aiDevelopmentHosts;
 
   /**
-   * Gets whether the development hosts differ from the defaults, so restoring them would change
+   * Gets whether any default development host is missing from the trusted hosts, so restoring would change
    * something.
    */
-  protected readonly developmentChanged: Signal<boolean> = computed(
-    (): boolean =>
-      this.development().length !== DEVELOPMENT_HOSTS.length ||
-      DEVELOPMENT_HOSTS.some((host: string): boolean => !this.development().includes(host)),
+  protected readonly developmentChanged: Signal<boolean> = computed((): boolean =>
+    DEVELOPMENT_HOSTS.some((host: string): boolean => !this.development().includes(host)),
   );
 
   /**
@@ -164,11 +162,15 @@ export class AiNetworkLocations {
   }
 
   /**
-   * Puts the development hosts back to the ones Studio lists by default.
+   * Adds back any default development host that was removed, keeping the hosts the user added.
    */
   protected restoreDevelopmentHosts(): void {
     this.log.info('settings.ai', 'Development hosts restored');
-    this.settings.setAiDevelopmentHosts(DEVELOPMENT_HOSTS);
+    const current: readonly string[] = this.development();
+    this.settings.setAiDevelopmentHosts([
+      ...current,
+      ...DEVELOPMENT_HOSTS.filter((host: string): boolean => !current.includes(host)),
+    ]);
   }
 
   /**

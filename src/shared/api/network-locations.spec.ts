@@ -221,6 +221,8 @@ describe('network-locations', () => {
       ['64:ff9b::169.254.169.254'],
       ['64:ff9b:1::a9fe:a9fe'],
       ['fe80::1'],
+      ['2002:a9fe:a9fe::1'],
+      ['2001:db8:64::a9fe:a9fe'],
       ['1:2:3'],
       [':::'],
     ])('isAlwaysDeniedHost_anotherSpellingOrAnUnreadableAddress_isDenied %s', (host: string) => {
@@ -231,6 +233,13 @@ describe('network-locations', () => {
       'isAlwaysDeniedHost_anOrdinaryHost_isNot %s',
       (host: string) => {
         expect(isAlwaysDeniedHost(host)).toBe(false);
+      },
+    );
+
+    it.each([['*.254.169.254'], ['16*.254.169.254'], ['*.169.254'], ['*.100.100.200'], ['*.0x10']])(
+      'isValidNetworkLocation_aWildcardFixingAnAddress_isRefused %s',
+      (pattern: string) => {
+        expect(isValidNetworkLocation(pattern)).toBe(false);
       },
     );
 

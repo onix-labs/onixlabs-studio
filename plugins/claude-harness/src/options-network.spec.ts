@@ -274,6 +274,9 @@ describe('sandboxFor, with trusted hosts (#1161)', () => {
     );
 
     expect(settings.network?.deniedDomains).toContain('metadata.google.internal');
+    expect(settings.network?.deniedDomains).toEqual(
+      expect.arrayContaining(['169.254.169.254', '100.100.100.200', '[fd00:ec2::254]']),
+    );
   });
 
   it('sandboxFor_trustedHosts_joinTheAllowedDomains', () => {

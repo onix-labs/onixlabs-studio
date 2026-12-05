@@ -2304,7 +2304,7 @@ export class AiManager {
       );
       if (
         reply.remember === 'session' ||
-        // A host allowed always goes on the allowed network locations, which the renderer writes and
+        // A host allowed always, everywhere, goes on the trusted hosts, which the renderer writes and
         // every later run carries (#1161); here it only needs to hold until that run starts.
         (reply.remember === 'always' && pending.name === NETWORK_PERMISSION)
       ) {

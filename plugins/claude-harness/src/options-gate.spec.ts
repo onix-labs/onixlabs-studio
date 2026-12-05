@@ -27,7 +27,14 @@ import {
  * denied (#1161).
  */
 const METADATA_DENIED: { readonly deniedDomains: readonly string[] } = {
-  deniedDomains: ['metadata.google.internal', 'metadata.goog'],
+  deniedDomains: [
+    'metadata.google.internal',
+    'metadata.goog',
+    '169.254.169.254',
+    '169.254.170.2',
+    '100.100.100.200',
+    '[fd00:ec2::254]',
+  ],
 };
 
 /**
@@ -1006,7 +1013,7 @@ describe('the permission gate', () => {
           [],
         ).network,
       ).toEqual({
-        deniedDomains: ['bad.com', 'metadata.google.internal', 'metadata.goog'],
+        deniedDomains: ['bad.com', ...METADATA_DENIED.deniedDomains],
         allowLocalBinding: true,
       });
     });

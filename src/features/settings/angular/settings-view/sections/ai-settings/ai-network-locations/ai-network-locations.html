@@ -40,8 +40,8 @@
 
   <div class="network-locations__group">
     <app-setting-row
-      label="Development Hosts"
-      description="The code host and package registries the agent's shell reaches without asking, so gh, git push and npm install run inside the sandbox. They only widen: they never limit the API tools or Codex. github.com and api.github.com let a command use your gh or git credentials, for example to push or to create a gist."
+      label="Trusted Hosts"
+      description="Hosts the agent's shell reaches without asking that only widen: they never limit the API tools or Codex. It starts with the code host and package registries, so gh, git push and npm install run inside the sandbox, and a host you allow always, everywhere, is added here. github.com and api.github.com let a command use your gh or git credentials, for example to push or to create a gist."
     >
       @if (developmentChanged()) {
         <app-button label="Restore the Defaults" (click)="restoreDevelopmentHosts()" />

@@ -5190,7 +5190,8 @@ export const SETTINGS_REGISTRY: readonly SectionDef[] = [
         description:
           'Hosts the agent\u2019s shell commands reach without asking (e.g. api.example.com, ' +
           '*.corp.example). Any other host asks first: Allow for this conversation, Allow always ' +
-          '(which adds it here, or to the workspace), or Deny. A non-empty list also limits the ' +
+          '(which adds it to Trusted Hosts, or to the workspace), or Deny. A non-empty list also ' +
+          'limits the ' +
           'requests the agent sends with the API tools, which may otherwise reach any host. Cloud ' +
           'metadata addresses are always blocked. Codex has no per-host control, so a non-empty ' +
           'list turns its network access off entirely.',
@@ -5199,11 +5200,12 @@ export const SETTINGS_REGISTRY: readonly SectionDef[] = [
       },
       {
         key: 'ai.developmentHosts',
-        title: 'Development Hosts',
+        title: 'Trusted Hosts',
         description:
-          'The code host and package registries the agent\u2019s shell commands reach without ' +
-          'asking, so gh, git push and npm install run inside the sandbox. They only widen: they ' +
-          'never limit the API tools or Codex. Remove any you do not want. Note that github.com ' +
+          'Hosts the agent\u2019s shell commands reach without asking that only widen: they never ' +
+          'limit the API tools or Codex. It starts with the code host and package registries, so ' +
+          'gh, git push and npm install run inside the sandbox, and a host you allow always, ' +
+          'everywhere, is added here. Remove any you do not want. Note that github.com ' +
           'and api.github.com let a command use your gh or git credentials, for example to push ' +
           'or to create a gist.',
         control: { kind: 'custom', component: 'ai-network-locations' },

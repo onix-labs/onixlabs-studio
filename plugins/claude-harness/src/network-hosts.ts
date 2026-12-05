@@ -52,14 +52,19 @@ const ALWAYS_DENIED_NAMES: readonly string[] = [
 ];
 
 /**
- * The always-denied names the sandbox is told to refuse on its own (#1161), so that an allowed
- * wildcard such as `*.google.internal` cannot let one through without the gate ever being asked. Only
- * the names with a dot: the sandbox's list holds domains, and an address off the allowed list already
- * reaches the gate, which refuses it in any spelling.
+ * The always-denied hosts the sandbox is told to refuse on its own (#1161), so that an allowed
+ * wildcard such as `*.google.internal` cannot let one through without the gate ever being asked. The
+ * names with a dot and the metadata addresses as written: the CLI's list takes a domain, a dotted
+ * address in that form, or a bracketed IPv6 literal (its own validation message says so), while a
+ * bare single label and the other spellings of an address are left to the gate, which refuses them.
  */
 export const SANDBOX_DENIED_NAMES: readonly string[] = [
   'metadata.google.internal',
   'metadata.goog',
+  '169.254.169.254',
+  '169.254.170.2',
+  '100.100.100.200',
+  '[fd00:ec2::254]',
 ];
 
 /**
@@ -201,27 +206,25 @@ function hextets(text: string): readonly number[] | null {
 
 /**
  * Determines whether an IPv6 address is refused: AWS's metadata address, the link-local range, or a
- * refused IPv4 address carried inside one (mapped, compatible, or translated by NAT64).
+ * refused IPv4 address carried inside one. Any address whose last 32 bits are a refused IPv4 address
+ * is refused, which covers the mapped and compatible forms and every NAT64 prefix (RFC 6052 lets an
+ * operator choose their own), and 6to4 (2002::/16) is read for the address it carries in its second
+ * and third groups. A real address that happens to end that way is refused too; that costs nothing.
  * @param groups The address's eight groups.
  * @returns Returns true when it is refused.
  */
 function isDeniedIpv6(groups: readonly number[]): boolean {
   const zeroes: (from: number, to: number) => boolean = (from: number, to: number): boolean =>
     groups.slice(from, to).every((group: number): boolean => group === 0);
-  const carried: readonly number[] = [
-    groups[6] >> 8,
-    groups[6] & 0xff,
-    groups[7] >> 8,
-    groups[7] & 0xff,
-  ];
+  const ipv4In: (high: number, low: number) => readonly number[] = (
+    high: number,
+    low: number,
+  ): readonly number[] => [high >> 8, high & 0xff, low >> 8, low & 0xff];
   const awsMetadata: boolean =
     groups[0] === 0xfd00 && groups[1] === 0xec2 && zeroes(2, 7) && groups[7] === 0x254;
   const linkLocal: boolean = (groups[0] & 0xffc0) === 0xfe80;
-  const carriesIpv4: boolean =
-    (zeroes(0, 5) && (groups[5] === 0xffff || groups[5] === 0)) ||
-    (groups[0] === 0x64 && groups[1] === 0xff9b && zeroes(2, 6)) ||
-    (groups[0] === 0x64 && groups[1] === 0xff9b && groups[2] === 1);
-  return awsMetadata || linkLocal || (carriesIpv4 && isDeniedIpv4(carried));
+  const sixToFour: boolean = groups[0] === 0x2002 && isDeniedIpv4(ipv4In(groups[1], groups[2]));
+  return awsMetadata || linkLocal || sixToFour || isDeniedIpv4(ipv4In(groups[6], groups[7]));
 }
 
 /**
