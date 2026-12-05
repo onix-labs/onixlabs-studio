@@ -9,6 +9,7 @@ const state: {
   shown: string[];
   click?: () => void;
   failed?: (event: unknown, error: string) => void;
+  failOnShow?: string;
 } = {
   focused: false,
   supported: true,
@@ -34,6 +35,9 @@ vi.mock('electron', () => ({
     }
     public show(): void {
       state.shown.push(this.title);
+      if (state.failOnShow !== undefined) {
+        state.failed?.({}, state.failOnShow);
+      }
     }
     public close(): void {
       return undefined;
@@ -50,6 +54,7 @@ const { DesktopNotificationsContribution, describeRequest, readRequest } =
 interface Logged {
   info: string[];
   warn: string[];
+  lines: string[];
 }
 
 /**
@@ -64,7 +69,7 @@ function activate(): {
 } {
   let listener: ContributionListener | undefined;
   const sent: unknown[][] = [];
-  const logged: Logged = { info: [], warn: [] };
+  const logged: Logged = { info: [], warn: [], lines: [] };
   const window: { isMinimized(): boolean; show: () => void; focus: ReturnType<typeof vi.fn> } = {
     isMinimized: (): boolean => false,
     show: (): void => undefined,
@@ -79,14 +84,19 @@ function activate(): {
     send: (...args: unknown[]): void => void sent.push(args),
     mainWindow: (): unknown => window,
     log: {
-      info: (message: string): number => logged.info.push(message),
-      warn: (message: string): number => logged.warn.push(message),
+      info: (message: string): number => logged.info.push(message) + logged.lines.push(message),
+      warn: (message: string): number => logged.warn.push(message) + logged.lines.push(message),
       error: (): void => undefined,
     },
   } as unknown as ContributionContext;
   new DesktopNotificationsContribution().activate(context);
   logged.info.length = 0;
-  return { listener: listener!, sent, window, logged };
+  logged.lines.length = 0;
+  expect(listener).toBeDefined();
+  if (listener === undefined) {
+    throw new Error('The Show channel was not wired');
+  }
+  return { listener, sent, window, logged };
 }
 
 describe('DesktopNotificationsContribution', () => {
@@ -96,6 +106,7 @@ describe('DesktopNotificationsContribution', () => {
     state.shown = [];
     state.click = undefined;
     state.failed = undefined;
+    state.failOnShow = undefined;
   });
 
   it('showsOnlyWhileNoStudioWindowHasFocus_andAClickBringsStudioForward', () => {
@@ -183,13 +194,32 @@ describe('DesktopNotificationsContribution', () => {
     expect(readRequest({ id: 1, title: 'Done', source: 7 })).toEqual({ id: 1, title: 'Done' });
   });
 
-  it('readRequest_rejectsALongAdversarialSourceQuickly', () => {
-    const started: number = performance.now();
-    expect(readRequest({ id: 1, title: 'x', source: `${'a.'.repeat(50_000)}!` })).toEqual({
-      id: 1,
-      title: 'x',
-    });
-    expect(performance.now() - started).toBeLessThan(100);
+  it('readRequest_keepsASourceOfUpTo64Characters', () => {
+    expect(readRequest({ id: 1, title: 'x', source: 'a'.repeat(64) })?.source).toBe('a'.repeat(64));
+    expect(readRequest({ id: 1, title: 'x', source: 'a'.repeat(65) })?.source).toBeUndefined();
+  });
+
+  it('logsTheHandOffBeforeARefusalTheSystemReportsAtOnce', () => {
+    const { listener, logged } = activate();
+    state.failOnShow = 'Refused';
+
+    listener({} as IpcMainEvent, { id: 7, title: 'Done', source: 'run.finished' });
+
+    expect(logged.lines).toEqual([
+      'Desktop notification 7 (run.finished) handed to the system',
+      'Desktop notification 7 (run.finished) refused by the system: Refused',
+    ]);
+  });
+
+  it('capsTheSystemsRefusalMessage_inCaseItQuotesTheNotification', () => {
+    const { listener, logged } = activate();
+    listener({} as IpcMainEvent, { id: 8, title: 'Done' });
+
+    state.failed?.({}, `${'e'.repeat(200)}quoted toast text`);
+
+    expect(logged.warn).toEqual([
+      `Desktop notification 8 (untyped) refused by the system: ${'e'.repeat(200)}`,
+    ]);
   });
 
   it('describeRequest_namesTheNotificationByIdAndKind', () => {

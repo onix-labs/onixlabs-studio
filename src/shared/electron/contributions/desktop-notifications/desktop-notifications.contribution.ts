@@ -24,6 +24,11 @@ const MAX_HELD: number = 20;
 const SOURCE: RegExp = /^[a-z0-9._-]{1,64}$/i;
 
 /**
+ * How much of the system's refusal message is logged.
+ */
+const MAX_ERROR: number = 200;
+
+/**
  * Shows Studio's notifications in the operating system's notification centre while Studio is in the
  * background (#927), and brings Studio forward when one is clicked.
  *
@@ -108,19 +113,24 @@ export class DesktopNotificationsContribution implements MainContribution {
     // macOS and Windows report here when they refuse a notification — macOS refuses every one from
     // an unsigned build (#927) — which would otherwise vanish without a trace.
     notification.on('failed', (_event: ElectronEvent, error: string): void => {
-      context.log.warn(`${describeRequest(request)} refused by the system: ${error}`);
+      // The error's wording is the platform's and undocumented — a Windows toast error could quote
+      // the toast — so only its start is kept: enough to name the cause, too little to carry text.
+      context.log.warn(
+        `${describeRequest(request)} refused by the system: ${error.slice(0, MAX_ERROR)}`,
+      );
       this.release(notification);
     });
     this.held.push(notification);
     if (this.held.length > MAX_HELD) {
       this.held.shift();
     }
-    notification.show();
+    // Logged before showing, since a platform may report a refusal synchronously from show().
     context.log.info(`${describeRequest(request)} handed to the system`);
+    notification.show();
   }
 
   /**
-   * Stops holding a notification once it has closed.
+   * Stops holding a notification once it has closed or the system has refused it.
    * @param notification The notification.
    */
   private release(notification: Notification): void {

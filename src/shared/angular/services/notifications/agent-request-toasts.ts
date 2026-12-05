@@ -1,4 +1,4 @@
-import { effect, inject, Service } from '@angular/core';
+import { effect, inject, Service, untracked } from '@angular/core';
 import {
   AgentRequestEntry,
   AgentRequests,
@@ -65,7 +65,8 @@ export class AgentRequestToasts {
 
   /**
    * Announces each pending ask on the desktop while Studio is in the background (#927) — whatever the
-   * toast setting, since an agent waiting on the user is the moment worth leaving another app for.
+   * toast setting, since an agent waiting on the user is the moment worth leaving another app for —
+   * unless notifications are muted, when the ask is logged as skipped and not announced later.
    */
   private readonly announce: ReturnType<typeof effect> = effect((): void => {
     const pending: readonly AgentRequestEntry[] = this.requests.entries();
@@ -80,9 +81,17 @@ export class AgentRequestToasts {
     if (this.desktop.focused()) {
       return;
     }
+    // Muted means quiet everywhere, as for every other notification. Untracked, so unmuting does not
+    // re-run the effect and announce a burst of asks the user chose not to hear about.
+    const muted: boolean = untracked((): boolean => this.notifications.muted());
     for (const entry of pending) {
       if (!this.announced.has(entry.key)) {
         this.announced.add(entry.key);
+        if (muted) {
+          // #927: logged by kind only, as the ask's label and heading can carry the user's work.
+          this.log.info('AgentRequestToasts', 'Desktop notification skipped: muted', 'agent.ask');
+          continue;
+        }
         const tabId: string | null = entry.tabId;
         this.desktop.show(
           `Agent asks — ${entry.label}`,
