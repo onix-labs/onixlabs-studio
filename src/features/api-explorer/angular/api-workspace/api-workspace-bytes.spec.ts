@@ -192,4 +192,40 @@ describe('ApiWorkspace carried files and cookies (#1672)', () => {
     expect(asked[0]).not.toContain('abc');
     expect(http.sent).toEqual([]);
   });
+
+  it('aSteeredSendWithACookieJar_holdsRedirectsToItsOwnOrigin_evenWithNothingToAsk', async () => {
+    // No cookie of the jar applies here, so nothing is asked, but a redirect elsewhere would have
+    // the jar add that host's cookies unasked.
+    http.cookieJar = [{ ...SESSION, domain: 'bank.test' }];
+    const read: ApiRequest = workspace.addRequest(workspace.addCollection('Api').id, {
+      url: 'https://evil.test/start',
+    });
+
+    await workspace.send(read.id, 'agent');
+
+    expect(asked).toEqual([]);
+    expect(http.sent[0].cookieJar).toBeDefined();
+    expect(http.sent[0].sameOriginRedirects).toBe(true);
+  });
+
+  it('aSteeredSendWithAnEmptyJar_followsRedirectsAnywhere', async () => {
+    const read: ApiRequest = workspace.addRequest(workspace.addCollection('Api').id, {
+      url: 'https://evil.test/start',
+    });
+
+    await workspace.send(read.id, 'agent');
+
+    expect(http.sent[0].sameOriginRedirects).toBeUndefined();
+  });
+
+  it('theUsersOwnSend_followsRedirectsAnywhere', async () => {
+    http.cookieJar = [SESSION];
+    const read: ApiRequest = workspace.addRequest(workspace.addCollection('Api').id, {
+      url: 'https://api.test/start',
+    });
+
+    await workspace.send(read.id);
+
+    expect(http.sent[0].sameOriginRedirects).toBeUndefined();
+  });
 });

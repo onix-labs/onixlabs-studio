@@ -114,7 +114,7 @@ const SCOPE: string = '/work/shop.api.json';
  * @returns Returns the grant.
  */
 function grantOf(path: string, scope: string = SCOPE): UploadGrant {
-  return { scope, path, real: path, dev: 1, ino: path.length };
+  return { scope, path, real: path, dev: '1', ino: String(path.length) };
 }
 
 /**

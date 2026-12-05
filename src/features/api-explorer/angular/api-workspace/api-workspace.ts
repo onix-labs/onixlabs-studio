@@ -2916,15 +2916,18 @@ export class ApiWorkspace {
     }
     const values: ApiSendValues = { ...asked, secrets: secretValues };
     const { sent, kept, scripted } = this.resolveForSend(request, values);
-    const secrets: { readonly allowed: boolean; readonly carried: readonly string[] } =
-      await this.allowSecrets(request, values, {
-        url: sent.url,
-        origin,
-        token: sent.signing?.kind === 'oauth2',
-        steered: scripts.steered && !this.scripts.isOwn(request, 'pre'),
-        files: sent.upload === undefined ? [] : uploadPaths(sent.upload),
-        cookies: (): Promise<readonly string[]> => this.jarCookieNames(sent),
-      });
+    const secrets: {
+      readonly allowed: boolean;
+      readonly carried: readonly string[];
+      readonly steered: boolean;
+    } = await this.allowSecrets(request, values, {
+      url: sent.url,
+      origin,
+      token: sent.signing?.kind === 'oauth2',
+      steered: scripts.steered && !this.scripts.isOwn(request, 'pre'),
+      files: sent.upload === undefined ? [] : uploadPaths(sent.upload),
+      cookies: (): Promise<readonly string[]> => this.jarCookieNames(sent),
+    });
     if (!secrets.allowed || !(await this.allowTokenEndpoint(request, values, sent, origin))) {
       return this.settle(id, {
         kind: 'failure',
@@ -2938,9 +2941,13 @@ export class ApiWorkspace {
       return this.settle(id, this.cancelledOutcome(id));
     }
     this.preparing.delete(id);
-    // Values allowed for this host alone don't follow a redirect to another.
+    // Values allowed for this host alone don't follow a redirect to another. Nor does a steered send
+    // whose jar holds cookies (#1672): the question was asked of the first host's cookies, and a
+    // redirect to another would have the jar add that host's, unasked.
+    const holdRedirects: boolean =
+      secrets.carried.length > 0 || (secrets.steered && (await this.jarHoldsCookies(sent)));
     const going: ResolvedHttpRequest = withTokenAcquisition(
-      secrets.carried.length === 0 ? sent : { ...sent, sameOriginRedirects: true },
+      holdRedirects ? { ...sent, sameOriginRedirects: true } : sent,
       origin,
     );
     // Every form the secrets went out in — read from what was sent, not from the document, so an
@@ -3005,7 +3012,11 @@ export class ApiWorkspace {
     values: ApiSendValues,
     target: SecretsTarget,
     scope: ApiSendScope = { texts: this.requestTexts(request), auth: true },
-  ): Promise<{ readonly allowed: boolean; readonly carried: readonly string[] }> {
+  ): Promise<{
+    readonly allowed: boolean;
+    readonly carried: readonly string[];
+    readonly steered: boolean;
+  }> {
     const reached: readonly ApiResolvedVariable[] = reachedVariables(
       scope.texts,
       this.variableSources(request, values),
@@ -3031,12 +3042,12 @@ export class ApiWorkspace {
     );
     const carried: readonly string[] = carriedNames(groups);
     if (carried.length === 0 || !steered) {
-      return { allowed: true, carried };
+      return { allowed: true, carried, steered };
     }
     const where: string = originOf(target.url);
     const remembered: WritableSignal<readonly string[]> = this.allowedSecretHosts();
     if (this.secretsAllowed(remembered(), where, carried)) {
-      return { allowed: true, carried };
+      return { allowed: true, carried, steered };
     }
     const allowed: boolean = await this.fileSystem.confirmDestructive({
       title: $localize`:Title of the question before a request sends .env values or global variables:Send Values from This Computer`,
@@ -3054,7 +3065,17 @@ export class ApiWorkspace {
         [...remembered(), this.secretKey(where, carried)].slice(-MAX_ALLOWED_SECRET_HOSTS),
       );
     }
-    return { allowed, carried };
+    return { allowed, carried, steered };
+  }
+
+  /**
+   * Determines whether a send's cookie jar holds any cookie at all, for any host: one a redirect could
+   * have the jar add.
+   * @param sent The request as it goes.
+   * @returns Returns a promise resolving true when it does; false without a jar.
+   */
+  private async jarHoldsCookies(sent: ResolvedHttpRequest): Promise<boolean> {
+    return sent.cookieJar !== undefined && (await this.http.cookies(sent.cookieJar)).length > 0;
   }
 
   /**

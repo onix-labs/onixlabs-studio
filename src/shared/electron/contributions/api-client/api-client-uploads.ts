@@ -86,14 +86,14 @@ export interface UploadGrant {
   readonly real: string;
 
   /**
-   * Gets the device it is on.
+   * Gets the device it is on, written out whole: a 64-bit number doesn't fit a JavaScript number.
    */
-  readonly dev: number;
+  readonly dev: string;
 
   /**
-   * Gets its inode.
+   * Gets its inode, written out whole, as {@link dev} is.
    */
-  readonly ino: number;
+  readonly ino: string;
 }
 
 /**
@@ -103,8 +103,8 @@ export interface UploadGrant {
  */
 export async function identify(path: string): Promise<Pick<UploadGrant, 'real' | 'dev' | 'ino'>> {
   const real: string = await realpath(path);
-  const stats: { dev: number; ino: number } = await stat(real);
-  return { real, dev: stats.dev, ino: stats.ino };
+  const stats: { dev: bigint; ino: bigint } = await stat(real, { bigint: true });
+  return { real, dev: stats.dev.toString(), ino: stats.ino.toString() };
 }
 
 /**
@@ -120,8 +120,8 @@ function sanitizeGrant(value: unknown): UploadGrant | undefined {
   return typeof grant['scope'] === 'string' &&
     typeof grant['path'] === 'string' &&
     typeof grant['real'] === 'string' &&
-    typeof grant['dev'] === 'number' &&
-    typeof grant['ino'] === 'number'
+    typeof grant['dev'] === 'string' &&
+    typeof grant['ino'] === 'string'
     ? {
         scope: grant['scope'],
         path: grant['path'],
@@ -222,21 +222,23 @@ export async function readUploadFile(grant: UploadGrant, budget: number): Promis
       // Gone, or now a link: either way not what was chosen.
       throw new UploadChangedError(grant.path);
     }
-    const stats: { isFile(): boolean; size: number; dev: number; ino: number } =
-      await handle.stat();
-    if (stats.dev !== grant.dev || stats.ino !== grant.ino) {
+    const stats: { isFile(): boolean; size: bigint; dev: bigint; ino: bigint } = await handle.stat({
+      bigint: true,
+    });
+    if (stats.dev.toString() !== grant.dev || stats.ino.toString() !== grant.ino) {
       throw new UploadChangedError(grant.path);
     }
     if (!stats.isFile()) {
       throw new Error(`${fileNameOf(grant.path)} isn't a file that can be sent`);
     }
-    if (stats.size > budget) {
+    if (stats.size > BigInt(budget)) {
       throw new Error(
         `Not sent: the files add up to more than ${MAX_UPLOAD_BYTES / (1024 * 1024)} MB, the most a request sends`,
       );
     }
-    const buffer: Buffer = Buffer.alloc(stats.size);
-    const { bytesRead } = await handle.read(buffer, 0, stats.size, 0);
+    const size: number = Number(stats.size);
+    const buffer: Buffer = Buffer.alloc(size);
+    const { bytesRead } = await handle.read(buffer, 0, size, 0);
     return buffer.subarray(0, bytesRead);
   } finally {
     await handle?.close();
