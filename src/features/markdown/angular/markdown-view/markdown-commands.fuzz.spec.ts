@@ -839,9 +839,10 @@ describe('markdown commands, fuzzed (#1609)', () => {
       ]);
     });
 
-    // A footnote inserted at the start of the heading: the save loses the footnote's text. Seed
-    // 1609 under STUDIO_FUZZ_RUNS=4.
-    it.fails('insertMarkdown_aFootnoteInAHeading_survivesASave', async () => {
+    // A footnote inserted at the start of the heading: its definition stayed where it was inserted,
+    // and reopening the save moved it to the end. It now moves there as it arrives. Seed 1609 under
+    // STUDIO_FUZZ_RUNS=4.
+    it('insertMarkdown_aFootnoteInAHeading_survivesASave (#1725)', async () => {
       await run([{ kind: 'text', name: 'insertMarkdown', text: 'text[^1]\n\n[^1]: a note' }]);
     });
   });
