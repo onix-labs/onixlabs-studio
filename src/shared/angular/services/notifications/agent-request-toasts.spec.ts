@@ -6,6 +6,7 @@ import {
   AgentRequests,
 } from '@shared/angular/services/agent-requests/agent-requests';
 import { AgentItem } from '@shared/angular/services/agent/agent';
+import { Log } from '@shared/angular/services/log/log';
 import { Settings } from '@shared/angular/services/settings/settings';
 import { Tab } from '@shared/angular/services/tabs/tab';
 import { MAIN_WINDOW_ID, Tabs } from '@shared/angular/services/tabs/tabs';
@@ -188,5 +189,28 @@ describe('AgentRequestToasts on the desktop', () => {
     const activate: ReturnType<typeof vi.spyOn> = vi.spyOn(TestBed.inject(Tabs), 'activate');
     shown[0].reveal?.();
     expect(activate).toHaveBeenCalledWith('tab-1');
+  });
+
+  it('staysOffTheDesktopWhileMuted_logsTheSkipByKind_andDoesNotAnnounceItOnUnmuting', () => {
+    // #927: muted means quiet everywhere; the skip is traceable without the ask's text.
+    const info: ReturnType<typeof vi.spyOn> = vi
+      .spyOn(TestBed.inject(Log), 'info')
+      .mockImplementation((): void => undefined);
+    const notifications: Notifications = TestBed.inject(Notifications);
+    notifications.setMuted(true);
+    focused.set(false);
+    entries.set([ask('a1', 'tab-1', 'Workspace')]);
+    tick();
+
+    expect(shown).toEqual([]);
+    expect(info).toHaveBeenCalledWith(
+      'AgentRequestToasts',
+      'Desktop notification skipped: muted',
+      'agent.ask',
+    );
+
+    notifications.setMuted(false);
+    tick();
+    expect(shown).toEqual([]);
   });
 });
