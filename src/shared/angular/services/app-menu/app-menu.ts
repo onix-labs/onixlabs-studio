@@ -240,17 +240,46 @@ export class AppMenu {
     // control serves those chords, and a control may prevent a key's default without acting on it
     // (a text field guarding its caret) — skipping there would leave a view's shortcut dead whenever
     // the caret sits in such a control. The menu's chords, by contrast, include ones an editor serves.
-    if (this.suspensions() > 0 || event.defaultPrevented) {
+    if (event.defaultPrevented) {
       return false;
+    }
+    const entry: MenuEntry | null = this.entryForChord(event);
+    if (entry?.run === undefined) {
+      return false;
+    }
+    this.log.info(
+      'AppMenu',
+      `Menu shortcut '${entry.binding ?? entry.id ?? ''}'`,
+      this.keybindings.chordFromEvent(event),
+    );
+    entry.run();
+    return true;
+  }
+
+  /**
+   * Determines whether a key press spells a shortcut {@link dispatchChord} would run, without running
+   * it. For a control that keeps keys to itself (a text box inside another editor) but must still let
+   * the menu's shortcuts through to the window's key listener.
+   * @param event The keyboard event to match.
+   * @returns Returns true when an enabled menu command the window's key listener runs holds the chord.
+   */
+  public runsChord(event: KeyboardEvent): boolean {
+    return this.entryForChord(event) !== null;
+  }
+
+  /**
+   * Finds the enabled, runnable entry a key press's chord belongs to while the shortcuts stand.
+   * @param event The keyboard event to match.
+   * @returns Returns the entry, or null when the shortcuts are suspended or no runnable entry holds the
+   * chord.
+   */
+  private entryForChord(event: KeyboardEvent): MenuEntry | null {
+    if (this.suspensions() > 0) {
+      return null;
     }
     const chord: string | null = this.keybindings.chordFromEvent(event);
     const entry: MenuEntry | undefined = chord === null ? undefined : this.chords.get(chord);
-    if (entry?.run === undefined || entry.enabled === false) {
-      return false;
-    }
-    this.log.info('AppMenu', `Menu shortcut '${entry.binding ?? entry.id ?? ''}'`, chord);
-    entry.run();
-    return true;
+    return entry?.run === undefined || entry.enabled === false ? null : entry;
   }
 
   /**

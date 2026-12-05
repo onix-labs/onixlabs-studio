@@ -53,6 +53,7 @@ import {
 import { fileToDataUrl } from '@shared/angular/milkdown/media-source';
 import { sanitizeHtmlBlock } from '@shared/angular/milkdown/html-block-sanitizer';
 import { FileSystem } from '@shared/angular/services/file-system/file-system';
+import { AppMenu } from '@shared/angular/services/app-menu/app-menu';
 import { Keybindings } from '@shared/angular/services/keybindings/keybindings';
 import { Log } from '@shared/angular/services/log/log';
 import { Shell } from '@shared/angular/services/shell/shell';
@@ -102,6 +103,11 @@ const NEXT_TICK_DELAY: number = 0;
  * runs on it.
  */
 const UNHOSTED_SAVE_CHORD: string = 'Mod+S';
+
+/**
+ * Matches a function key's name (`F1` to `F24`), which can be a shortcut on its own without a modifier.
+ */
+const FUNCTION_KEY: RegExp = /^F\d{1,2}$/;
 
 /**
  * Represents the shared markdown-editor pane: a single Milkdown Crepe (ProseMirror) WYSIWYG editor
@@ -178,6 +184,12 @@ export class MarkdownEditor implements AfterViewInit, OnChanges, OnDestroy {
    * Holds the keybinding registry, which decides whether a key press is the save chord.
    */
   private readonly keybindings: Keybindings = inject(Keybindings);
+
+  /**
+   * Holds the application menu, asked whether a key pressed in a diagram's or image's source box is
+   * one of its shortcuts, which the box then lets through to the window.
+   */
+  private readonly menu: AppMenu = inject(AppMenu);
 
   /**
    * Holds a reference to the editor container element Crepe mounts into.
@@ -1302,6 +1314,30 @@ export class MarkdownEditor implements AfterViewInit, OnChanges, OnDestroy {
   }
 
   /**
+   * Gets whether a key pressed in a block's source box is one of Studio's shortcuts, which the box
+   * lets through rather than keeping: the editor's save chord, which {@link handleKeydown} answers
+   * (saving the box's text with the document, as {@link flushPendingEdit} reads it), and any chord the
+   * window's key listener runs — the active view's accelerators and the menu's shortcuts. A key
+   * pressed without Ctrl, ⌘ or Alt (bar a function key) is always the box's own: it is typing, moving
+   * the caret, or Escape cancelling the edit. The editing chords (⌘Z, ⌘X, ⌘C, ⌘V, ⌘A) stay too, as
+   * neither the registry nor the menu's window shortcuts hold them.
+   * @param event The keydown event raised in the box.
+   * @returns Returns true when the press should reach the editor and the window.
+   */
+  private isStudioShortcut(event: KeyboardEvent): boolean {
+    const modified: boolean = event.ctrlKey || event.metaKey || event.altKey;
+    if (!modified && !FUNCTION_KEY.test(event.key)) {
+      return false;
+    }
+    const command: string | undefined = this.saveCommand();
+    const isSave: boolean =
+      command === undefined
+        ? this.keybindings.chordFromEvent(event) === UNHOSTED_SAVE_CHORD
+        : this.keybindings.matches(event, command);
+    return isSave || this.keybindings.isBound(event) || this.menu.runsChord(event);
+  }
+
+  /**
    * Closes the mermaid editor, restoring the rendered diagram.
    */
   private closeMermaidEditor(): void {
@@ -1339,9 +1375,15 @@ export class MarkdownEditor implements AfterViewInit, OnChanges, OnDestroy {
     block.classList.remove('rendered');
     block.classList.add('editing');
 
+    // The box keeps its keys from ProseMirror, which would otherwise act on them as well — except
+    // Studio's own shortcuts, so Save and the rest still work while it is open (#1726).
+    textarea.addEventListener('keydown', (event: KeyboardEvent): void => {
+      if (!this.isStudioShortcut(event)) {
+        event.stopPropagation();
+      }
+    });
     const stopPropagation: (event: Event) => void = (event: Event): void => event.stopPropagation();
     for (const type of [
-      'keydown',
       'keypress',
       'keyup',
       'input',
