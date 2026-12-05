@@ -14,6 +14,7 @@ const TRANSLATED: readonly SpokenLanguage[] = [
   'zh-Hant',
   'ja',
   'he',
+  'pt-BR',
 ];
 
 /**
@@ -28,6 +29,10 @@ const TRANSLATED: readonly SpokenLanguage[] = [
  *
  * A legacy code is read as its current one: `Intl.Locale` canonicalises Hebrew's `iw`, which some
  * systems still report, to `he`.
+ *
+ * Portuguese from any region is Brazilian Portuguese, the only Portuguese Studio speaks. European and
+ * African Portuguese differ from it in vocabulary and spelling, not script, so they read it far more
+ * easily than their next preference, which is often English.
  * @param tag A preferred language, as a BCP 47 tag.
  * @returns Returns the language, or undefined when Studio speaks none that matches.
  */
@@ -43,6 +48,9 @@ export function spokenLanguageOf(tag: string): SpokenLanguage | undefined {
   if (language === 'zh') {
     const script: string | undefined = locale.maximize().script;
     return script === 'Hans' ? 'zh-Hans' : script === 'Hant' ? 'zh-Hant' : undefined;
+  }
+  if (language === 'pt') {
+    return 'pt-BR';
   }
   return TRANSLATED.find((spoken: SpokenLanguage): boolean => spoken === language);
 }

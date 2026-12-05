@@ -50,4 +50,9 @@ describe('formattingLocale', () => {
   it('keeps a numbering system the system names for Arabic', () => {
     expect(formattingLocale('ar', ['ar-EG-u-nu-arab'])).toBe('ar-EG-u-nu-arab');
   });
+
+  it('formats Brazilian Portuguese as the system’s Portuguese when it prefers one', () => {
+    expect(formattingLocale('pt-BR', ['en-GB', 'pt-PT'])).toBe('pt-PT');
+    expect(formattingLocale('pt-BR', ['en-GB'])).toBe('pt-BR');
+  });
 });

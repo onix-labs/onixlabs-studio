@@ -10,6 +10,7 @@ import arabic from './messages.ar.json';
 import traditionalChinese from './messages.zh-Hant.json';
 import japanese from './messages.ja.json';
 import hebrew from './messages.he.json';
+import portuguese from './messages.pt-BR.json';
 import pseudo from './messages.pseudo.json';
 
 /**
@@ -98,6 +99,7 @@ describe.each([
   ['Traditional Chinese', traditionalChinese],
   ['Japanese', japanese],
   ['Hebrew', hebrew],
+  ['Brazilian Portuguese', portuguese],
   ['Pseudo', pseudo],
 ])('%s translations', (_name: string, content: unknown) => {
   const translations: TranslationFile = file(content);
@@ -138,6 +140,7 @@ describe.each([
   ['Traditional Chinese', traditionalChinese],
   ['Japanese', japanese],
   ['Hebrew', hebrew],
+  ['Brazilian Portuguese', portuguese],
 ])('%s plurals', (_name: string, content: unknown) => {
   const translations: TranslationFile = file(content);
   const categories: readonly string[] = new Intl.PluralRules(translations.locale).resolvedOptions()
