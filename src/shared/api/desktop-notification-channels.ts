@@ -37,4 +37,11 @@ export interface DesktopNotificationRequest {
    * Gets the line under the headline, or undefined when the headline stands alone.
    */
   readonly body?: string;
+
+  /**
+   * Gets what raised the notification — its kind, such as `build.failed` or `agent.ask` — or
+   * undefined when it has none. The main process logs this, never the title or body, when it skips a
+   * notification or the operating system refuses one.
+   */
+  readonly source?: string;
 }
