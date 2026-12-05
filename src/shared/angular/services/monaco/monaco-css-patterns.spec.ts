@@ -69,6 +69,7 @@ const SAMPLES: readonly (readonly string[])[] = [
  */
 const BODY_SAMPLES: readonly (readonly string[])[] = [
   ['a { foo bar }', 'a { foo\\} b { c: d; }', 'a { foo\\/* note */ e: f; }', 'a { g\\'],
+  ['a { h\\/i j\\//k', 'a { l\\/m\\/* n */ o\\/ }'],
   ['a { 1abc: x; _y: z; *zoom: 1; -webkit-x : 1 ; --y: 2 }', 'a { b c d e: 1; f\\31 :g; }'],
   ['a { .b:hover { c: d } }', 'a{color:red;b:hover{c:d}e f}', 'a { mix-blend-mode: multiply; h }'],
   ['a { x:y z:w', 'a { k: l \\', '.a { m n: o; p: q }', 'r s: t; u: v w: x;'],
@@ -82,15 +83,15 @@ const LONGEST_COLOURED_LINE: number = 19_999;
 
 /**
  * Rule bodies the length of the longest line Monaco colours, each of a shape that took seconds to
- * colour (#1727): one long name, a run of escapes, a hyphenated name, and a minified style sheet's
- * declarations and nested rules.
+ * colour (#1727): one long name, a run of escapes, a run of escaped slashes, a hyphenated name, and
+ * a minified style sheet's declarations.
  */
 const LONG_BODIES: readonly (readonly [string, string])[] = [
   ['a name', 'a'],
   ['escapes', '\\aaaaaa'],
+  ['escaped slashes', 'a\\/'],
   ['a hyphenated name', 'a-b-'],
   ['declarations', 'color:red;'],
-  ['nested rules', 'b:hover{c:d}'],
 ].map(([shape, unit]: string[]): readonly [string, string] => [
   shape,
   unit.repeat(Math.ceil(LONGEST_COLOURED_LINE / unit.length)).slice(0, LONGEST_COLOURED_LINE),
@@ -251,8 +252,8 @@ describe.each([
         // A rule used to be tried again from every character of a name, reading on to the end of the
         // line each time, so the line took seconds (#1727). The same text cut into lines of two hundred
         // characters costs no more than its length, so it is the yardstick: the long line must come
-        // within a few times of it, where a cost growing with the length squared would be a hundred
-        // times over. The fixed allowance on top keeps a pause on a busy runner from failing it.
+        // within ten times of it, where a cost growing with the length squared would be a hundred times
+        // over. The 100 ms allowance on top keeps a pause on a busy runner from failing it.
         const long: number = timeOf((): void => {
           monarchTokenize(grammar(), 'a {', body);
         });

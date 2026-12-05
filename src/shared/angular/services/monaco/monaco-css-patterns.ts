@@ -1,6 +1,6 @@
 /**
  * Builds one CSS escape, as a Monarch pattern: a backslash and the character after it (anything but
- * `[`, as in Monaco's grammars, or the other characters given), then — only when that character was a
+ * `[`, as in Monaco's grammars, nor what the guard given refuses), then — only when that character was a
  * hex digit — up to five more hex digits and the one whitespace character that ends the escape, when
  * there is one, as in `\31 0`.
  *
@@ -15,12 +15,11 @@
  * identifier never competes for it; and the two lookbehinds, which look only at the backslash and the
  * character just read, pick exactly one of the two endings. What matches is unchanged: the same text,
  * of the same length.
- * @param unescapable The characters an escape may not take, as the body of a character class; `[`
- * always among them.
+ * @param guard A negative lookahead that the text after the backslash must pass, or empty for none.
  * @returns Returns the pattern.
  */
-function escape(unescapable: string): string {
-  return `\\\\[^${unescapable}](?:(?<!\\\\[0-9a-fA-F])|(?<=\\\\[0-9a-fA-F])(?:[0-9a-fA-F]{5}|[0-9a-fA-F]{0,4}(?![0-9a-fA-F]))(?:\\s|(?!\\s)))`;
+function escape(guard: string): string {
+  return `\\\\${guard}[^[](?:(?<!\\\\[0-9a-fA-F])|(?<=\\\\[0-9a-fA-F])(?:[0-9a-fA-F]{5}|[0-9a-fA-F]{0,4}(?![0-9a-fA-F]))(?:\\s|(?!\\s)))`;
 }
 
 /**
@@ -41,12 +40,12 @@ export const CSS_WHITESPACE: string = '(?:[ \t\n\r\f]+)?';
  * @param first The character class a name may start with, without its brackets, such as `a-zA-Z`.
  * @param rest The character class the rest of a name may hold, without its brackets; it must not hold
  * a backslash, which only an escape may take.
- * @param unescapable The characters an escape may not take, as the body of a character class: `[` (as
- * in Monaco's grammars) unless a caller needs more.
+ * @param guard A negative lookahead that the text after an escape's backslash must pass, such as
+ * `(?!})`, or empty (as in Monaco's grammars) for none.
  * @returns Returns the pattern.
  */
-export function cssIdentifier(first: string, rest: string, unescapable: string = '['): string {
-  const escaped: string = escape(unescapable);
+export function cssIdentifier(first: string, rest: string, guard: string = ''): string {
+  const escaped: string = escape(guard);
   return `-?-?(?:[${first}]|${escaped})(?:[${rest}]|${escaped})*`;
 }
 
@@ -58,7 +57,8 @@ export const CSS_IDENTIFIER: string = cssIdentifier('a-zA-Z', '\\w\\-');
 
 /**
  * A name in a rule body that is not a declaration, as in the `foo` of `a { foo }`: what
- * {@link CSS_IDENTIFIER} reads, except that an escape here never takes `}` or `/`.
+ * {@link CSS_IDENTIFIER} reads, except that an escape here never takes a `}`, nor a `/` that a `*` or
+ * another `/` follows.
  *
  * A grammar reads it, as the default token, after its declaration rule has failed, so that the rule is
  * not tried again from every later character of the name. On a 20,000-character name each of those
@@ -66,8 +66,9 @@ export const CSS_IDENTIFIER: string = cssIdentifier('a-zA-Z', '\\w\\-');
  * is what those characters were given one by one anyway, and Monaco joins neighbouring tokens of one
  * name, so the colours are unchanged. Nor can skipping the tries change a match: had the declaration
  * matched from a later character of the name, it would have matched from the first, since a name read
- * from there reaches every point one read from further in does. The two characters an escape here
- * leaves alone are the only ones another rule of a rule body starts on (`}` closes it and `/` begins a
- * comment), so those still end the name where they did.
+ * from there reaches every point one read from further in does. What an escape here leaves alone is
+ * all another rule of a rule body starts on (`}` closes it, and `/*` and `//` begin comments), so those
+ * still end the name where they did; any other `/`, as in `a\/b`, is read with the name, so that a run
+ * of them is read in one pass too.
  */
-export const CSS_BODY_NAME: string = cssIdentifier('a-zA-Z', '\\w\\-', '[}/');
+export const CSS_BODY_NAME: string = cssIdentifier('a-zA-Z', '\\w\\-', '(?!}|/[*/])');
