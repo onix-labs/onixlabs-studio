@@ -53,7 +53,6 @@ The JSON form of a Monarch language definition, at most 512 KiB:
 ```json
 {
   "defaultToken": "",
-  "tokenPostfix": ".ini",
   "keywords": ["true", "false"],
   "tokenizer": {
     "root": [
@@ -117,9 +116,15 @@ What Studio checks, refusing the grammar and logging every reason at once when a
   guarantee**: a pattern it passes can still be slow on some line. Real isolation, tokenizing in a
   worker, is later work. The lint refuses the identifier pattern Monaco's CSS, SCSS and Less grammars
   share, which backtracks exponentially on a line of `\aaaaaa` escapes; Studio replaces those three
-  grammars with copies whose identifier can't, and which pass the lint. Studio can't lower Monaco's
-  tokenization line limit for plugin languages alone (Monaco only offers it for every language at
-  once), so that limit stays at Monaco's 20,000 characters.
+  grammars with copies whose identifier can't, and which pass the lint.
+
+- **A line limit.** A plugin grammar's patterns run on lines of up to **5,000 characters**; a longer
+  line is drawn as plain text, and the line after it carries on in the state the long line began in.
+  A pattern the lint passes can still scan to the end of the line from every position, which grows
+  with the square of the line's length: about 20 ms on a 5,000-character line, but about a third of a
+  second on one of 20,000, the limit Monaco keeps for its own grammars. Studio does this by starting
+  each of your states with one rule of its own, `["^.{5000}.*", ""]`, so you'll see it if you inspect
+  the registered grammar. It doesn't count towards the rule limit below.
 
 - **Bounded sizes**: at most 256 states, 8,192 rules counted with every `include` expanded (an include
   copies the included state's rules), 16,384 characters in a pattern once its references are filled in,
@@ -135,6 +140,11 @@ Emit Monaco's standard token names — `keyword`, `comment`, `string`, `number`,
 `attribute.name`, `attribute.value`, `variable`, `type`, `delimiter` and so on — so Studio's themes
 colour your grammar as they colour the built-in ones. A name the themes don't know is drawn in the
 default text colour.
+
+Studio sets the grammar's `tokenPostfix` to `.` and its language (`.sass` for `sass`), whatever the
+file says. The postfix is how a user's colours for one language (Settings › Code › Appearance) reach that language's tokens and no other's: a grammar copied from SCSS's, still saying
+`.scss`, would otherwise share SCSS's colours, and one saying `""` could have none of its own. The
+themes match token names by how they start, so this changes no theme colour. Leave `tokenPostfix` out.
 
 ## How Studio uses it
 
