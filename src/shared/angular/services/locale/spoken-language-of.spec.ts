@@ -14,15 +14,22 @@ describe('spokenLanguageOf', () => {
     expect(spokenLanguageOf('zh')).toBe('zh-Hans');
   });
 
-  it('does not read Traditional Chinese as Simplified', () => {
-    expect(spokenLanguageOf('zh-TW')).toBeUndefined();
-    expect(spokenLanguageOf('zh-HK')).toBeUndefined();
-    expect(spokenLanguageOf('zh-MO')).toBeUndefined();
-    expect(spokenLanguageOf('zh-Hant-CN')).toBeUndefined();
+  it('reads Traditional Chinese from its script or a region that writes it', () => {
+    expect(spokenLanguageOf('zh-Hant')).toBe('zh-Hant');
+    expect(spokenLanguageOf('zh-Hant-CN')).toBe('zh-Hant');
+    expect(spokenLanguageOf('zh-Hant-TW')).toBe('zh-Hant');
+    expect(spokenLanguageOf('zh-TW')).toBe('zh-Hant');
+    expect(spokenLanguageOf('zh-HK')).toBe('zh-Hant');
+    expect(spokenLanguageOf('zh-MO')).toBe('zh-Hant');
   });
 
   it('matches Arabic in any region', () => {
     expect(spokenLanguageOf('ar-MA')).toBe('ar');
+  });
+
+  it('matches Japanese', () => {
+    expect(spokenLanguageOf('ja-JP')).toBe('ja');
+    expect(spokenLanguageOf('ja')).toBe('ja');
   });
 
   it('matches Hebrew by its legacy code too', () => {

@@ -34,6 +34,10 @@ async function translationsFor(language: Exclude<SpokenLanguage, 'en'>): Promise
       return import('./messages.zh-Hans.json');
     case 'ar':
       return import('./messages.ar.json');
+    case 'zh-Hant':
+      return import('./messages.zh-Hant.json');
+    case 'ja':
+      return import('./messages.ja.json');
     case 'he':
       return import('./messages.he.json');
     case 'pseudo':
@@ -61,6 +65,12 @@ async function localeDataFor(language: SpokenLanguage): Promise<unknown> {
       return (await import('@angular/common/locales/zh')).default;
     case 'ar':
       return (await import('@angular/common/locales/ar')).default;
+    case 'zh-Hant':
+      // Registered as `zh` (see `loadLanguage`), as Angular looks a regional locale up by its language
+      // alone: `zh-TW` and `zh-HK` would otherwise find no data.
+      return (await import('@angular/common/locales/zh-Hant')).default;
+    case 'ja':
+      return (await import('@angular/common/locales/ja')).default;
     case 'he':
       return (await import('@angular/common/locales/he')).default;
     case 'en':
@@ -83,7 +93,7 @@ async function localeDataFor(language: SpokenLanguage): Promise<unknown> {
  * is shown.
  *
  * The document's `lang` is set here too, before the first paint: it picks the fonts for the script
- * (Simplified rather than Japanese forms of shared Han characters), and child windows copy it from
+ * (Simplified or Japanese forms of shared Han characters), and child windows copy it from
  * their opener (see `ChildWindowStyling`). The layout stays left to right in every language, as most
  * IDEs' do; right-to-left text takes its direction paragraph by paragraph instead (see
  * `styles/_direction.scss`).
@@ -97,7 +107,9 @@ export async function loadLanguage(
 ): Promise<SpokenLanguage> {
   const language: SpokenLanguage = resolveLanguage(setting, preferred);
   const locale: string = formattingLocale(language, preferred);
-  registerLocaleData(await localeDataFor(language));
+  // Traditional Chinese's data stands in for `zh`, the parent Angular falls back to from `zh-TW`, `zh-HK`
+  // and `zh-Hant` alike; only one language is ever loaded, so it displaces nothing.
+  registerLocaleData(await localeDataFor(language), language === 'zh-Hant' ? 'zh' : undefined);
   $localize.locale = locale;
   document.documentElement.lang = language === 'pseudo' ? 'en' : locale;
   if (language === 'en') {

@@ -22,12 +22,19 @@ describe('resolveLanguage', () => {
     expect(resolveLanguage('system', ['zh-CN', 'en-GB'])).toBe('zh-Hans');
   });
 
-  it('passes over Traditional Chinese, which Studio does not speak yet', () => {
-    expect(resolveLanguage('system', ['zh-TW', 'zh-HK', 'fr-FR'])).toBe('fr');
+  it('takes Traditional Chinese from a region that writes it', () => {
+    expect(resolveLanguage('system', ['zh-TW', 'fr-FR'])).toBe('zh-Hant');
+    expect(resolveLanguage('system', ['zh-HK'])).toBe('zh-Hant');
+    expect(resolveLanguage('system', ['zh-MO'])).toBe('zh-Hant');
+    expect(resolveLanguage('system', ['zh-Hant-TW'])).toBe('zh-Hant');
   });
 
   it('takes Arabic whatever its region', () => {
     expect(resolveLanguage('system', ['ar-EG'])).toBe('ar');
+  });
+
+  it('takes Japanese', () => {
+    expect(resolveLanguage('system', ['ja-JP', 'en-GB'])).toBe('ja');
   });
 
   it('takes Hebrew by its current code or its legacy one', () => {
