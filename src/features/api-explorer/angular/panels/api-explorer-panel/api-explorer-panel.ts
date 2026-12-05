@@ -44,6 +44,8 @@ import {
   runRequestCodeItem,
 } from '../../api-conversions/request-code-menu';
 import { DELETE_CHORD, RENAME_CHORD } from '@shared/angular/services/keybindings/row-chords';
+import { ApiRunner } from '../../api-runner/api-runner';
+import { runFolderItem, runFolderMenuItem } from '../../api-runner/run-menu';
 
 /**
  * The commands offered by the toolbar's more-actions menu.
@@ -313,6 +315,11 @@ export class ApiExplorerPanel {
    * Holds the conversions a request's Copy as cURL and Generate Code run.
    */
   private readonly conversions: ApiConversions = inject(ApiConversions);
+
+  /**
+   * Holds the collection runner a collection's or folder's Run opens (#1670).
+   */
+  private readonly runner: ApiRunner = inject(ApiRunner);
 
   /**
    * Holds the icon tokens used by the template.
@@ -648,6 +655,7 @@ export class ApiExplorerPanel {
       case 'collection':
         return [
           ...this.addItems(),
+          runFolderItem(),
           { id: ACTION_RENAME, label: 'Rename', icon: Icon.PENCIL, chord: RENAME_CHORD },
           this.scopeItem(),
           {
@@ -669,6 +677,7 @@ export class ApiExplorerPanel {
       case 'folder':
         return [
           ...this.addItems(),
+          runFolderItem(),
           { id: ACTION_RENAME, label: 'Rename', icon: Icon.PENCIL, chord: RENAME_CHORD },
           this.scopeItem(),
           { id: 'api-menu.sep', label: '', separator: true },
@@ -740,7 +749,10 @@ export class ApiExplorerPanel {
   public onContextAction(selection: TreeMenuSelection): void {
     const data: ApiRow = selection.row.data as ApiRow;
     const target: RowTarget = { kind: data.kind, id: selection.row.id, label: data.label };
-    if (runRequestCodeItem(this.conversions, selection.itemId, selection.row.id)) {
+    if (
+      runRequestCodeItem(this.conversions, selection.itemId, selection.row.id) ||
+      runFolderMenuItem(this.runner, selection.itemId, selection.row.id)
+    ) {
       return;
     }
     switch (selection.itemId) {

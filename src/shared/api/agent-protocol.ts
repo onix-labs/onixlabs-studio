@@ -260,8 +260,13 @@ import { AiEvent } from './ai/ai-event-types';
  * has not trusted runs nothing, and a hook is a command. Optional, so a harness written before it reads
  * the request it always did; Studio therefore runs an agent in an untrusted folder only on a harness
  * that declares 1.20.0 or later, and refuses otherwise.
+ *
+ * `1.21.0` adds a context reference's optional `origin` (#1531): `repository` marks a selection whose
+ * text is the repository's — a conflicted file's sides — rather than the user's, for the harness to
+ * present as content and not as the user's words. Optional, so a harness written before it reads the
+ * selection as it always did; the text carries its own warning for that case.
  */
-export const AGENT_PROTOCOL_VERSION: string = '1.20.0';
+export const AGENT_PROTOCOL_VERSION: string = '1.21.0';
 
 /**
  * The first protocol version whose harnesses honour a turn's `projectSettings` (#1504).
@@ -596,6 +601,13 @@ export interface TurnContextRef {
    * Gets the attached content, when Studio resolved it rather than leaving the harness to read it.
    */
   readonly content?: string;
+
+  /**
+   * Gets where a selection's text came from when it is not the user's own (1.21.0, #1531):
+   * `repository` for a conflicted file's sides. A harness presents such text as content to work on,
+   * never as the user's words.
+   */
+  readonly origin?: 'repository';
 }
 
 /**

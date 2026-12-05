@@ -21,6 +21,7 @@ import {
   OPEN_DOCUMENT,
   OPEN_FILE,
   OPEN_TERMINAL,
+  PROPOSE_MERGE_RESOLUTION,
   READ_SOURCE_CONTROL_STATUS,
   RENAME_PATH,
   REVEAL_IN_EXPLORER,
@@ -127,6 +128,10 @@ class FakeActiveWorkspace {
       },
       documents: (): readonly WellDocument[] => this.documents,
       sourceControl: (): WellSourceControl | null => this.sourceControl,
+      proposeMergeResolution: (path: string, content: string): Promise<string | null> => {
+        this.tree.push({ op: 'propose', path, extra: content });
+        return Promise.resolve(this.treeRefusal);
+      },
       openTerminal: (): WellTerminal => {
         const terminal: WellTerminal = {
           id: `term-${this.terminals.length + 1}`,
@@ -331,6 +336,7 @@ describe('WorkbenchAgentCapabilities', () => {
         LIST_OPEN_DOCUMENTS,
         OPEN_DIFF,
         READ_SOURCE_CONTROL_STATUS,
+        PROPOSE_MERGE_RESOLUTION,
         LIST_TERMINALS,
         CREATE_FILE,
         CREATE_FOLDER,
@@ -586,6 +592,63 @@ describe('WorkbenchAgentCapabilities', () => {
 
       expect(result['ok']).toBe(true);
       expect(result['status']).toBeNull();
+    });
+  });
+
+  describe(PROPOSE_MERGE_RESOLUTION, () => {
+    it('resolvesTheRelativePath_andHandsTheContentToTheWell', async () => {
+      workspace.publish('/ws');
+
+      const result: Record<string, unknown> = await invoke(PROPOSE_MERGE_RESOLUTION, {
+        path: 'src/a.ts',
+        content: 'merged\n',
+      });
+
+      expect(result).toEqual({ ok: true, path: '/ws/src/a.ts', conflictsLeft: 0 });
+      expect(workspace.tree).toEqual([{ op: 'propose', path: '/ws/src/a.ts', extra: 'merged\n' }]);
+    });
+
+    it('aProposalStillHoldingMarkers_isTakenAndCounted', async () => {
+      workspace.publish('/ws');
+
+      const result: Record<string, unknown> = await invoke(PROPOSE_MERGE_RESOLUTION, {
+        path: 'a.ts',
+        content: '<<<<<<< HEAD\nmine\n=======\ntheirs\n>>>>>>> topic\n',
+      });
+
+      expect(result['conflictsLeft']).toBe(1);
+    });
+
+    it('withoutContent_refusesWithoutAskingTheWell', async () => {
+      workspace.publish('/ws');
+
+      const result: Record<string, unknown> = await invoke(PROPOSE_MERGE_RESOLUTION, {
+        path: 'a.ts',
+      });
+
+      expect(result['ok']).toBe(false);
+      expect(workspace.tree).toEqual([]);
+    });
+
+    it('theWellsRefusal_isReported', async () => {
+      workspace.publish('/ws');
+      workspace.treeRefusal = 'not conflicted';
+
+      const result: Record<string, unknown> = await invoke(PROPOSE_MERGE_RESOLUTION, {
+        path: 'a.ts',
+        content: 'x',
+      });
+
+      expect(result).toEqual({ ok: false, error: 'not conflicted' });
+    });
+
+    it('withNoWorkspace_refuses', async () => {
+      const result: Record<string, unknown> = await invoke(PROPOSE_MERGE_RESOLUTION, {
+        path: 'a.ts',
+        content: 'x',
+      });
+
+      expect(result['ok']).toBe(false);
     });
   });
 

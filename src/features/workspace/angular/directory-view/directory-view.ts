@@ -187,6 +187,8 @@ import { REPOSITORY_WORKTREES } from '@shared/angular/services/repository-worktr
 import { CONFLICT_CONTEXT } from '@shared/angular/services/repository/conflict-context';
 import { MergeTools } from '@shared/angular/services/merge-tool/merge-tools';
 import { MergeToolOpener } from '@shared/angular/services/merge-tool/merge-tool-opener';
+import { MergeAgent } from '@shared/angular/services/merge-tool/merge-agent';
+import { MERGE_AGENT } from '@shared/angular/services/merge-tool/merge-tools';
 import { OpenOptions } from '@shared/angular/services/tabs/tab';
 import { TERMINAL_PATH_LINKS } from '@shared/angular/services/terminal-path-links/terminal-path-links';
 import { WorkspaceTerminalPathLinks } from '@shared/angular/services/terminal-path-links/workspace-terminal-path-links';
@@ -313,6 +315,9 @@ function workspaceViewProviders(): Provider[] {
     // this tab's well, and the panel edits this tab's documents.
     MergeTools,
     MergeToolOpener,
+    // Resolve with Agent (#1531), beside the merge tool it opens and the agent it hands to.
+    MergeAgent,
+    { provide: MERGE_AGENT, useExisting: MergeAgent },
     // The find requests on their way to this tab's Search panel (#1007), per view as the panel is.
     SearchPanelRequests,
     // The list this tab's References panel shows (#1014), per view so it outlives the panel.
@@ -803,6 +808,12 @@ export class DirectoryView implements OnInit, OnDestroy {
    * starts (peeking its stack when collapsed).
    */
   private readonly dockReveal: DockReveal = inject(DockReveal);
+
+  /**
+   * Holds this tab's hand-off of conflicted files to its agent, which takes the agent's proposed
+   * resolution back into the merge tool (#1531).
+   */
+  private readonly mergeAgent: MergeAgent = inject(MergeAgent);
 
   /**
    * Holds this tab's multiplexed log surface. Watched so the demoted Logs panel joins the dock (in
@@ -2210,6 +2221,8 @@ export class DirectoryView implements OnInit, OnDestroy {
     openDiff: (path: string): Promise<string | null> => this.openDiffForAgent(path),
     documents: (): readonly WellDocument[] => this.wellDocumentsForAgent(),
     sourceControl: (): WellSourceControl | null => this.sourceControlForAgent(),
+    proposeMergeResolution: (path: string, content: string): Promise<string | null> =>
+      this.mergeAgent.receive(path, content),
     openTerminal: (): WellTerminal => this.openTerminalForAgent(),
     terminals: (): readonly WellTerminal[] => this.terminalsForAgent(),
     createFile: (path: string, content: string | null): Promise<string | null> =>

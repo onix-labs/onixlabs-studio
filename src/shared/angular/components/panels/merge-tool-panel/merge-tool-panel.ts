@@ -15,6 +15,7 @@ import {
   WritableSignal,
 } from '@angular/core';
 import type * as MonacoApi from 'monaco-editor';
+import { Alert } from '@shared/angular/components/alert/alert';
 import { Button } from '@shared/angular/components/forms/button/button';
 import {
   ConflictLens,
@@ -26,7 +27,13 @@ import { Icon } from '@shared/angular/icons/icon';
 import { DockPanel } from '@shared/angular/services/dock-layout/dock-panel';
 import { CodeDocument, Documents } from '@shared/angular/services/documents/documents';
 import { Log } from '@shared/angular/services/log/log';
-import { MergeToolReveal, MergeTools } from '@shared/angular/services/merge-tool/merge-tools';
+import {
+  MERGE_AGENT,
+  MergeAgentHandoff,
+  MergeProposal,
+  MergeToolReveal,
+  MergeTools,
+} from '@shared/angular/services/merge-tool/merge-tools';
 import {
   CONFLICT_CONTEXT,
   ConflictContext,
@@ -85,12 +92,16 @@ const SIDE_CLASSES: Readonly<Record<SidePane, string>> = {
  * the file. The tool strip moves between conflicts and marks the file resolved once none is left,
  * refusing while any is, with Mark Resolved Anyway for a file whose marker-like text is meant.
  *
+ * Resolve with Agent hands the file to the workspace's agent (#1531), whose proposal arrives in the file
+ * below for review, under a note saying so; Discard puts the file back as it was. Nothing is saved or
+ * staged until the user marks the file resolved.
+ *
  * Drawn by Studio: the panes are Studio's text editor and the rows above each conflict the code
  * editor's own lens, not Monaco's merge editor (#946).
  */
 @Component({
   selector: 'app-merge-tool-panel',
-  imports: [Button, PanelToolbar, TextEditor],
+  imports: [Alert, Button, PanelToolbar, TextEditor],
   templateUrl: './merge-tool-panel.html',
   styleUrl: './merge-tool-panel.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -126,6 +137,14 @@ export class MergeToolPanel implements OnDestroy {
    * git wrote them, and Mark Resolved. Null outside a repository.
    */
   private readonly conflictContext: ConflictContext | null = inject(CONFLICT_CONTEXT, {
+    optional: true,
+  });
+
+  /**
+   * Holds the workspace's hand-off to its agent (#1531), or null where there is none to hand to (a
+   * merge tool outside a workspace).
+   */
+  private readonly mergeAgent: MergeAgentHandoff | null = inject(MERGE_AGENT, {
     optional: true,
   });
 
@@ -340,6 +359,22 @@ export class MergeToolPanel implements OnDestroy {
   });
 
   /**
+   * Gets whether Resolve with Agent is on offer: the file is conflicted, still holds conflicts, and the
+   * workspace has an agent to hand it to.
+   */
+  protected readonly canResolveWithAgent: Signal<boolean> = computed(
+    (): boolean => this.mergeAgent !== null && this.canMarkResolved() && this.conflictCount() > 0,
+  );
+
+  /**
+   * Gets the agent's proposal waiting in the file below, or null when there is none (#1531).
+   */
+  protected readonly proposal: Signal<MergeProposal | null> = computed((): MergeProposal | null => {
+    const path: string | null = this.path();
+    return path === null ? null : this.mergeTools.proposalFor(path);
+  });
+
+  /**
    * Gets the tooltips the strip's buttons carry.
    */
   protected readonly tooltips: {
@@ -348,12 +383,16 @@ export class MergeToolPanel implements OnDestroy {
     readonly base: string;
     readonly markResolved: string;
     readonly anyway: string;
+    readonly agent: string;
+    readonly discard: string;
   } = {
     previous: $localize`:Tooltip of the merge tool's Previous Conflict button:Previous conflict`,
     next: $localize`:Tooltip of the merge tool's Next Conflict button:Next conflict`,
     base: $localize`:Tooltip of the merge tool's button showing or hiding the common ancestor:Show the version both sides started from`,
     markResolved: $localize`:Tooltip of the merge tool's Mark Resolved button:Save the file and mark it resolved — refused while conflicts are left`,
     anyway: $localize`:Tooltip of the merge tool's Mark Resolved Anyway button:Stage the file as it is, conflict markers and all`,
+    agent: $localize`:Tooltip of the merge tool's Resolve with Agent button:Ask the agent to resolve this file — you review its proposal here before anything is saved`,
+    discard: $localize`:Tooltip of the merge tool's button discarding the agent's proposal:Put the file back as it was before the agent's proposal`,
   };
 
   /**
@@ -407,6 +446,34 @@ export class MergeToolPanel implements OnDestroy {
    */
   protected toggleBase(): void {
     this.baseWanted.update((wanted: boolean): boolean => !wanted);
+  }
+
+  /**
+   * Hands the file to the workspace's agent, whose proposal arrives in the file below (#1531).
+   */
+  protected resolveWithAgent(): void {
+    const path: string | null = this.path();
+    if (path !== null && this.mergeAgent !== null) {
+      void this.mergeAgent.resolve(path);
+    }
+  }
+
+  /**
+   * Discards the agent's proposal, putting the file back as it was before it arrived — edits made
+   * since included, which the tooltip says.
+   */
+  protected discardProposal(): void {
+    const path: string | null = this.path();
+    const proposal: MergeProposal | null = this.proposal();
+    const document: CodeDocument | undefined = this.document();
+    if (path === null || proposal === null) {
+      return;
+    }
+    if (document !== undefined) {
+      this.documents.setContent(document.id, proposal.previous);
+    }
+    this.mergeTools.clearProposal(path);
+    this.refused.set(false);
   }
 
   /**
@@ -490,7 +557,10 @@ export class MergeToolPanel implements OnDestroy {
       const result: { readonly success: boolean; readonly error?: string } =
         await context.markResolved([path], anyway);
       this.refused.set(!result.success && !anyway);
-      if (!result.success) {
+      if (result.success) {
+        // Marking it resolved is accepting what is in the file, the agent's proposal included.
+        this.mergeTools.clearProposal(path);
+      } else {
         this.log.warn('MergeToolPanel', 'Mark resolved was refused', path, result.error);
       }
     } finally {

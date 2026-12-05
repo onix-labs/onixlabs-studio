@@ -10,10 +10,17 @@ import { openTabFromWelcome } from './helpers';
 const PLUGIN_ID: string = 'e2e-grammars';
 
 /**
- * A grammar for a language Studio does not know: a section header is a tag, a `;` line a comment.
+ * The longest line a plugin grammar's patterns are run on (`PLUGIN_GRAMMAR_MAX_LINE_LENGTH`).
+ */
+const MAX_LINE_LENGTH: number = 5000;
+
+/**
+ * A grammar for a language Studio does not know: a section header is a tag, a `;` line a comment. It
+ * claims CSS's postfix, as a grammar copied from another would, which Studio replaces with its own.
  */
 const DEMO_INI: Record<string, unknown> = {
   defaultToken: '',
+  tokenPostfix: '.css',
   tokenizer: {
     root: [
       ['^\\[[^\\]]*\\]', 'tag'],
@@ -149,6 +156,16 @@ test.describe('plugin grammars (#765)', () => {
         ).monaco.languages.getLanguages(),
     );
     expect(languages.find((language) => language.id === 'demo-ini')?.aliases).toEqual(['Demo INI']);
+
+    // A line up to the cap is coloured by the plugin's rules; a longer one is drawn as plain text.
+    const header: (length: number) => string = (length: number): string =>
+      `[${'a'.repeat(length - 2)}]`;
+    const capped: string[][] = await tokenTypes(
+      page,
+      'demo-ini',
+      `${header(MAX_LINE_LENGTH - 1)}\n${header(MAX_LINE_LENGTH)}`,
+    );
+    expect(capped.map((line: string[]): string => line[0] ?? '')).toEqual(['tag.demo-ini', '']);
 
     // Sideloaded, so reviewed by nobody: it may bring a language, not replace Less's grammar.
     const less: string[][] = await tokenTypes(page, 'less', 'mix-blend-mode');
