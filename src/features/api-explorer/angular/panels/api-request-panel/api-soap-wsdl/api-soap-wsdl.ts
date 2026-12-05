@@ -16,7 +16,7 @@ import {
 } from '@shared/angular/components/forms/text-field/text-field';
 import { AppIcon } from '@shared/angular/components/icon/app-icon';
 import { Icon } from '@shared/angular/icons/icon';
-import { ApiRequest } from '@shared/api/api-client-types';
+import { ApiFolder, ApiRequest } from '@shared/api/api-client-types';
 import { ApiWsdl, WsdlState } from '../../../api-soap/api-wsdl';
 import type { WsdlOperation } from '../../../api-soap/wsdl';
 
@@ -161,14 +161,16 @@ export class ApiSoapWsdl {
    * @param operation The operation.
    */
   protected use(operation: WsdlOperation): void {
-    this.wsdl.use(this.request().id, operation);
+    void this.wsdl.use(this.request().id, operation);
   }
 
   /**
    * Adds a request for every operation.
    */
   protected addAll(): void {
-    this.added.set(this.wsdl.addAll(this.request().id)?.name ?? null);
+    void this.wsdl.addAll(this.request().id).then((folder: ApiFolder | null): void => {
+      this.added.set(folder?.name ?? null);
+    });
   }
 
   /**

@@ -1,12 +1,13 @@
 import { Buffer } from 'node:buffer';
-import { constants, statSync, type Stats } from 'node:fs';
+import { constants, realpathSync, statSync, type Stats } from 'node:fs';
 import { open, type FileHandle } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { dirname, join, sep } from 'node:path';
 import {
   Enum,
   Field,
   MapField,
   Method,
+  Message,
   Namespace,
   ReflectionObject,
   Root,
@@ -75,6 +76,14 @@ export interface ProtoFiles {
   read(path: string): Promise<string>;
 
   /**
+   * Gets where a file really is, its links followed.
+   * @param path The absolute path.
+   * @returns Returns the real path.
+   * @throws {@link Error} When it isn't a `.proto` file once its links are followed.
+   */
+  real(path: string): string;
+
+  /**
    * Determines whether a file is there, for looking an import up.
    * @param path The absolute path.
    * @returns Returns true when there is a file there.
@@ -89,10 +98,10 @@ export interface ProtoFiles {
  * @returns Returns a promise resolving the text.
  */
 async function readProtoFile(path: string): Promise<string> {
-  if (!path.toLowerCase().endsWith('.proto')) {
-    throw new Error(`Only .proto files are read, not ${path}`);
-  }
-  const handle: FileHandle = await open(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
+  // A link is followed, but only to another .proto file: a .proto named as a link to a key file
+  // would otherwise have that file's text echoed back in a parse error.
+  const real: string = realProtoPath(path);
+  const handle: FileHandle = await open(real, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
   try {
     const info: Stats = await handle.stat();
     if (!info.isFile()) {
@@ -108,10 +117,50 @@ async function readProtoFile(path: string): Promise<string> {
 }
 
 /**
+ * Follows a path's links, and checks it still names a `.proto` file.
+ * @param path The absolute path.
+ * @returns Returns the real path.
+ * @throws {@link Error} When it doesn't, or doesn't exist.
+ */
+function realProtoPath(path: string): string {
+  if (!path.toLowerCase().endsWith('.proto')) {
+    throw new Error(`Only .proto files are read, not ${path}`);
+  }
+  const real: string = realpathSync(path);
+  if (!real.toLowerCase().endsWith('.proto')) {
+    throw new Error(`${path} leads to a file that isn't a .proto file`);
+  }
+  return real;
+}
+
+/**
+ * Determines whether a real path is in one of some folders, or below one.
+ * @param path The real path.
+ * @param folders The folders' real paths.
+ * @returns Returns true when it is.
+ */
+function isWithin(path: string, folders: readonly string[]): boolean {
+  return folders.some((folder: string): boolean =>
+    path.startsWith(folder.endsWith(sep) ? folder : `${folder}${sep}`),
+  );
+}
+
+/**
+ * Takes the quoted text out of a parse error, so an error can't be made to show a file's contents.
+ * @param message The error's message.
+ * @returns Returns it without the quoted text.
+ */
+export function withoutQuotedText(message: string): string {
+  // protobuf.js's parse errors that quote the text they stopped at all open with this word.
+  return message.startsWith('illegal ') ? message.replace(/'[^'\n]*'/g, "'…'") : message;
+}
+
+/**
  * The `.proto` files on this computer, read from disk.
  */
 export const DISK_PROTOS: ProtoFiles = {
   read: readProtoFile,
+  real: realProtoPath,
   exists: (path: string): boolean => {
     try {
       return statSync(path).isFile();
@@ -162,6 +211,14 @@ export async function loadProtos(
     throw new Error('Choose a .proto file first.');
   }
   const roots: readonly string[] = importRoots(files);
+  // The folders imports may come from, their links followed as an import's are.
+  const realRoots: readonly string[] = roots.map((folder: string): string => {
+    try {
+      return realpathSync(folder);
+    } catch {
+      return folder;
+    }
+  });
   const missing: string[] = [];
   let count: number = 0;
   let total: number = 0;
@@ -194,6 +251,20 @@ export async function loadProtos(
       callback(new Error(`More than ${MAX_PROTO_LOAD_FILES} .proto files would be read`));
       return;
     }
+    if (!files.includes(path)) {
+      // An import, unlike a chosen file, must really be in the folders imports are read from.
+      let real: string;
+      try {
+        real = source.real(path);
+      } catch (error: unknown) {
+        callback(error instanceof Error ? error : new Error(String(error)));
+        return;
+      }
+      if (!isWithin(real, [...roots, ...realRoots])) {
+        callback(new Error(`${path} is outside the folders imports are read from`));
+        return;
+      }
+    }
     source.read(path).then(
       (text: string): void => {
         total += Buffer.byteLength(text);
@@ -217,7 +288,9 @@ export async function loadProtos(
     delete (root as Partial<Pick<Root, 'resolveAll'>>).resolveAll;
     root.resolveAll();
   } catch (error: unknown) {
-    const message: string = error instanceof Error ? error.message : String(error);
+    const message: string = withoutQuotedText(
+      error instanceof Error ? error.message : String(error),
+    );
     throw new Error(
       missing.length === 0
         ? message
@@ -473,6 +546,67 @@ export function serializerFor(type: Type): (value: Record<string, unknown>) => B
  * @returns Returns the deserializer.
  */
 export function deserializerFor(type: Type): (bytes: Buffer) => string {
-  return (bytes: Buffer): string =>
-    JSON.stringify(type.toObject(type.decode(bytes), JSON_CONVERSION), null, 2);
+  return (bytes: Buffer): string => {
+    const message: Message = type.decode(bytes);
+    // Every field is written, set or not: a few bytes of empty submessages can stand for millions of
+    // properties, so they are counted, cheaply, before any is written.
+    if (shownFields(type, message, { left: MAX_SHOWN_FIELDS }) < 0) {
+      throw new Error(
+        `The message has more than ${MAX_SHOWN_FIELDS} fields to show, which is more than Studio lays out`,
+      );
+    }
+    return JSON.stringify(type.toObject(message, JSON_CONVERSION), null, 2);
+  };
+}
+
+/**
+ * The most fields a message the server sent may have when written as JSON, every field counted,
+ * nested ones and each repeated item too.
+ */
+export const MAX_SHOWN_FIELDS: number = 200_000;
+
+/**
+ * Counts down the fields a decoded message has when written with every field present, stopping as
+ * soon as there are too many.
+ * @param type The message's type.
+ * @param message The decoded message.
+ * @param budget What is left to count.
+ * @returns Returns what is left, below zero once there are too many.
+ */
+export function shownFields(type: Type, message: Message, budget: { left: number }): number {
+  for (const field of type.fieldsArray) {
+    budget.left -= 1;
+    if (budget.left < 0) {
+      return budget.left;
+    }
+    field.resolve();
+    const value: unknown = (message as unknown as Record<string, unknown>)[field.name];
+    const nested: Type | null = field.resolvedType instanceof Type ? field.resolvedType : null;
+    const items: readonly unknown[] =
+      value === undefined || value === null
+        ? []
+        : field instanceof MapField
+          ? Object.values(value as Record<string, unknown>)
+          : field.repeated && Array.isArray(value)
+            ? value
+            : [value];
+    if (field.repeated || field instanceof MapField) {
+      budget.left -= items.length;
+    }
+    if (nested !== null) {
+      for (const item of items) {
+        if (
+          typeof item === 'object' &&
+          item !== null &&
+          shownFields(nested, item as Message, budget) < 0
+        ) {
+          return budget.left;
+        }
+      }
+    }
+    if (budget.left < 0) {
+      return budget.left;
+    }
+  }
+  return budget.left;
 }

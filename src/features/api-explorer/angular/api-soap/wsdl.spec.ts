@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { addSoapHeaders, emptyEnvelope } from './soap-request';
-import { readWsdl, WsdlDescription, WsdlOperation } from './wsdl';
+import {
+  MAX_WSDL_OPERATIONS,
+  MAX_WSDL_TEMPLATE_ELEMENTS,
+  readWsdl,
+  WsdlDescription,
+  WsdlOperation,
+} from './wsdl';
 import { ORDERS_WSDL } from './wsdl.testing';
 import { readXml, XmlError } from './xml-reader';
 
@@ -132,6 +138,59 @@ describe('readWsdl', () => {
     const envelope: string = readWsdl(wide).operations[0].envelope;
     expect(performance.now() - started).toBeLessThan(2000);
     expect(envelope.split('\n').length).toBeLessThan(5000);
+  });
+
+  it('boundsEveryTemplateOfAWsdlTogether_andTheOperationsItLists', () => {
+    // One fat type, many operations on it, and many ports each binding them all.
+    const fat: string = `<xs:element name="Fat"><xs:complexType><xs:sequence>${Array.from(
+      { length: 1500 },
+      (_unused: unknown, index: number): string =>
+        `<xs:element name="f${index}" type="xs:string"/>`,
+    ).join('')}</xs:sequence></xs:complexType></xs:element>`;
+    const operations: string = Array.from(
+      { length: 200 },
+      (_unused: unknown, index: number): string =>
+        `<wsdl:operation name="Op${index}"><wsdl:input message="tns:FatIn"/></wsdl:operation>`,
+    ).join('');
+    const bound: string = Array.from(
+      { length: 200 },
+      (_unused: unknown, index: number): string =>
+        `<wsdl:operation name="Op${index}"><soap:operation soapAction="a${index}"/><wsdl:input><soap:body use="literal"/></wsdl:input></wsdl:operation>`,
+    ).join('');
+    const ports: string = Array.from(
+      { length: 50 },
+      (_unused: unknown, index: number): string =>
+        `<wsdl:port name="P${index}" binding="tns:B"><soap:address location="http://h/${index}"/></wsdl:port>`,
+    ).join('');
+    const text: string = `<wsdl:definitions targetNamespace="urn:f" xmlns:wsdl="http://schemas.xmlsoap.org/wsdl/" xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:tns="urn:f">
+      <wsdl:types><xs:schema targetNamespace="urn:f">${fat}</xs:schema></wsdl:types>
+      <wsdl:message name="FatIn"><wsdl:part name="p" element="tns:Fat"/></wsdl:message>
+      <wsdl:portType name="T">${operations}</wsdl:portType>
+      <wsdl:binding name="B" type="tns:T"><soap:binding style="document"/>${bound}</wsdl:binding>
+      <wsdl:service name="S">${ports}</wsdl:service>
+    </wsdl:definitions>`;
+    const started: number = performance.now();
+    const described: WsdlDescription = readWsdl(text);
+    expect(performance.now() - started).toBeLessThan(5000);
+    expect(described.operations).toHaveLength(MAX_WSDL_OPERATIONS);
+    const lines: number = described.operations.reduce(
+      (total: number, operation: WsdlOperation): number =>
+        total + operation.envelope.split('\n').length,
+      0,
+    );
+    expect(lines).toBeLessThan(MAX_WSDL_TEMPLATE_ELEMENTS * 3 + MAX_WSDL_OPERATIONS * 8);
+    expect([...described.notes].sort()).toEqual([
+      'Only the first 500 operations are listed.',
+      'Some envelopes are too large to write in full, and stop where the limit was reached.',
+    ]);
+  });
+
+  it('stops_atAnElementThatRefersToItself', () => {
+    const looped: string = ORDERS_WSDL.replace(
+      '<xs:element name="Note" type="xs:string"/>',
+      '<xs:element name="Note" ref="tns:Note"/>',
+    );
+    expect(readWsdl(looped).operations[0].envelope).toContain('GetOrder');
   });
 
   it('writesNamesFromTheFile_safely', () => {

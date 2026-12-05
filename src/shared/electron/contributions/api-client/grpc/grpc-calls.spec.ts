@@ -1,7 +1,7 @@
 import { Buffer } from 'node:buffer';
-import { Metadata } from '@grpc/grpc-js';
+import { Metadata, Server, ServerCredentials, type ServerDuplexStream } from '@grpc/grpc-js';
 import type { WebContents } from 'electron';
-import type { Root, Type } from 'protobufjs';
+import { parse, type Root, type Type } from 'protobufjs';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { ApiClientChannel } from '@shared/api/api-client-channels';
 import type { ResolvedHttpRequest } from '@shared/api/api-client-types';
@@ -19,6 +19,7 @@ import type {
   InvokeHandler,
 } from '../../main-contribution';
 import { ApiGrpcCalls, describeError, messageFrom, metadataOf, metadataText } from './grpc-calls';
+import type { Route } from '../api-client-proxy';
 import { loadProtos } from './grpc-protos';
 import { type GreeterServer, startGreeter, writeGreeterProtos } from './grpc-test-server.testing';
 
@@ -133,6 +134,7 @@ describe('ApiGrpcCalls', () => {
   let calls: ApiGrpcCalls;
   let sender: FakeSender;
   let tokens: number;
+  let proxied: boolean;
 
   beforeAll(async () => {
     protoPath = writeGreeterProtos();
@@ -149,6 +151,7 @@ describe('ApiGrpcCalls', () => {
     handlers = new Map<string, InvokeHandler>();
     listeners = new Map<string, ContributionListener>();
     tokens = 0;
+    proxied = false;
     sender = new FakeSender();
     calls = new ApiGrpcCalls({
       certificates: {
@@ -163,6 +166,12 @@ describe('ApiGrpcCalls', () => {
         (window as unknown as FakeSender).on('destroyed', gone);
         return (): void => undefined;
       },
+      routes: (): Promise<readonly Route[]> =>
+        Promise.resolve(
+          proxied
+            ? [{ endpoint: { scheme: 'http', host: 'proxy.test', port: 3128 } }, null]
+            : [null],
+        ),
     });
     const log: ContributionLogger = {
       info: () => undefined,
@@ -457,8 +466,65 @@ describe('ApiGrpcCalls', () => {
         ),
       ),
     ).rejects.toThrow("That call isn't open for more messages");
+    // Nor cancel it.
+    listeners.get(ApiClientChannel.GrpcCancel)?.(
+      { sender: stranger } as unknown as Parameters<ContributionListener>[0],
+      id,
+    );
+    await invoke<void>(ApiClientChannel.GrpcSend, id, '{"name":"still here"}');
+    await until((): boolean => sender.updates().some((update) => update.kind === 'message'));
     calls.dispose();
     expect(await running).toMatchObject({ kind: 'status', code: 1 });
+  });
+
+  it('refuses a call whose proxy settings send it through a proxy, rather than going directly', async () => {
+    proxied = true;
+    expect(await invoke<ApiGrpcOutcome>(ApiClientChannel.GrpcCall, call('SayHello', '{}'))).toEqual(
+      expect.objectContaining({
+        kind: 'failure',
+        message:
+          "This request's proxy settings send it through http://proxy.test:3128, and a gRPC call can't go through a proxy. Set the collection's proxy to None, or add the host to the bypass list, to call it directly.",
+      }),
+    );
+  });
+
+  it('fails reflection on an answer the server was not asked for', async () => {
+    const chatty: Server = new Server();
+    const response: Type = parse(
+      'syntax = "proto3"; message R { oneof m { L list_services_response = 6; } } message L { repeated S service = 1; } message S { string name = 1; }',
+      { keepCase: true },
+    ).root.lookupType('R');
+    chatty.register(
+      '/grpc.reflection.v1.ServerReflection/ServerReflectionInfo',
+      (stream: ServerDuplexStream<Buffer, object>): void => {
+        stream.on('data', (): void => {
+          for (let index: number = 0; index < 3; index += 1) {
+            stream.write({ list_services_response: { service: [{ name: 'demo.Greeter' }] } });
+          }
+        });
+      },
+      (value: object): Buffer => Buffer.from(response.encode(response.fromObject(value)).finish()),
+      (bytes: Buffer): Buffer => bytes,
+      'bidi',
+    );
+    const port: number = await new Promise<number>((resolve: (port: number) => void): void => {
+      chatty.bindAsync(
+        '127.0.0.1:0',
+        ServerCredentials.createInsecure(),
+        (_error: Error | null, bound: number): void => {
+          resolve(bound);
+        },
+      );
+    });
+    const described: ApiGrpcDescription = await invoke<ApiGrpcDescription>(
+      ApiClientChannel.GrpcDescribe,
+      {
+        ...resolved(`grpc://127.0.0.1:${port}`, { timeoutMs: 0 }),
+        grpc: { source: 'reflection', protoFiles: [] },
+      },
+    );
+    chatty.forceShutdown();
+    expect(described).toMatchObject({ kind: 'failure' });
   });
 
   /**

@@ -4,6 +4,7 @@ import {
   decodeEntities,
   indentXml,
   MAX_XML_DEPTH,
+  MAX_XML_ELEMENTS,
   MAX_XML_LENGTH,
   readXml,
   resolveQName,
@@ -112,5 +113,36 @@ describe('xml-reader', () => {
     );
     expect(indentXml('<!DOCTYPE x><x/>')).toBeNull();
     expect(indentXml('not <xml')).toBeNull();
+  });
+  it('readXml_staysFast_whenEveryElementDeclaresNamespaces', () => {
+    const declarations: string = Array.from(
+      { length: 40 },
+      (_unused: unknown, index: number): string => `xmlns:p${index}="urn:${index}"`,
+    ).join(' ');
+    const child: string = `<p3:c ${declarations}/>`;
+    const text: string = `<root>${child.repeat(Math.floor(4_000_000 / child.length))}</root>`;
+    const started: number = performance.now();
+    const root: XmlElement = readXml(text);
+    expect(performance.now() - started).toBeLessThan(5000);
+    expect(root.children[0].namespace).toBe('urn:3');
+    expect(resolveQName(root.children[0], 'p39:x').namespace).toBe('urn:39');
+  });
+
+  it('readXml_inheritsANamespaceFromFarAbove', () => {
+    const text: string = `<a xmlns:t="urn:t">${'<b>'.repeat(100)}<t:leaf/>${'</b>'.repeat(100)}</a>`;
+    let element: XmlElement = readXml(text);
+    while (element.children.length > 0) {
+      element = element.children[0];
+    }
+    expect(element.namespace).toBe('urn:t');
+  });
+
+  it('indentXml_showsAsItCame_pastTheReadersLimits', () => {
+    const deep: string = '<a>'.repeat(MAX_XML_DEPTH + 5) + '</a>'.repeat(MAX_XML_DEPTH + 5);
+    expect(indentXml(deep)).toBeNull();
+    const started: number = performance.now();
+    expect(indentXml('<a>'.repeat(2_000_000))).toBeNull();
+    expect(indentXml(`<r>${'<x/>'.repeat(MAX_XML_ELEMENTS + 1)}</r>`)).toBeNull();
+    expect(performance.now() - started).toBeLessThan(5000);
   });
 });

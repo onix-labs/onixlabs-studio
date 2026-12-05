@@ -57,6 +57,11 @@ export const REFLECTION_METHODS: readonly string[] = [
 ];
 
 /**
+ * What reflection fails with when the server answers what it wasn't asked.
+ */
+const UNASKED: string = "The server's reflection answered something it wasn't asked";
+
+/**
  * The most files a server's reflection may hand over.
  */
 export const MAX_REFLECTED_FILES: number = 500;
@@ -115,14 +120,31 @@ interface FileDescriptor {
 }
 
 /**
+ * A file a server's reflection handed over: its serialized descriptor, and the files it imports, read
+ * once as it arrived.
+ */
+interface ReflectedFile {
+  /**
+   * Gets the serialized descriptor.
+   */
+  readonly bytes: Uint8Array;
+
+  /**
+   * Gets the names of the files it imports.
+   */
+  readonly imports: readonly string[];
+}
+
+/**
+ * How long asking a server's reflection may take when the request sets no timeout: reflection is a
+ * handful of questions, and a server that never answers must not hold the stream open for ever.
+ */
+export const REFLECTION_TIMEOUT_MS: number = 30_000;
+
+/**
  * Asks a server's reflection service, on one stream, one question after another.
  */
 class ReflectionStream {
-  /**
-   * Holds the answers that came before they were asked for.
-   */
-  private readonly answers: ReflectionResponse[] = [];
-
   /**
    * Holds who is waiting for the next answer.
    */
@@ -147,7 +169,10 @@ class ReflectionStream {
       const waiting: ReflectionStream['waiting'] = this.waiting;
       this.waiting = null;
       if (waiting === null) {
-        this.answers.push(answer);
+        // Each question has one answer, and is asked only once the last is in: anything else is a
+        // server sending what it wasn't asked for, which isn't held on to.
+        this.finish(new Error(UNASKED));
+        this.stream.cancel();
       } else {
         waiting.resolve(answer);
       }
@@ -166,17 +191,13 @@ class ReflectionStream {
    * @returns Returns a promise resolving the answer.
    */
   public ask(request: ReflectionRequest): Promise<ReflectionResponse> {
-    this.stream.write(request);
-    const ready: ReflectionResponse | undefined = this.answers.shift();
-    if (ready !== undefined) {
-      return Promise.resolve(ready);
-    }
     if (this.ended !== null) {
       return Promise.reject(this.ended);
     }
     return new Promise<ReflectionResponse>(
       (resolve: (answer: ReflectionResponse) => void, reject: (error: Error) => void): void => {
         this.waiting = { resolve, reject };
+        this.stream.write(request);
       },
     );
   }
@@ -258,17 +279,24 @@ async function reflectOn(
   try {
     const listed: ReflectionResponse = await stream.ask({ list_services: '' });
     failOn(listed);
+    if (listed.list_services_response === undefined) {
+      throw new Error(UNASKED);
+    }
     const services: readonly string[] = (listed.list_services_response?.service ?? [])
       .map((service: { readonly name?: string }): string => service.name ?? '')
       .filter((name: string): boolean => name !== '' && !name.startsWith('grpc.reflection.'));
-    const files: Map<string, Uint8Array> = new Map<string, Uint8Array>();
+    const files: Map<string, ReflectedFile> = new Map<string, ReflectedFile>();
     let bytes: number = 0;
     const take: (answer: ReflectionResponse) => void = (answer: ReflectionResponse): void => {
       failOn(answer);
+      if (answer.file_descriptor_response === undefined) {
+        throw new Error(UNASKED);
+      }
       for (const file of answer.file_descriptor_response?.file_descriptor_proto ?? []) {
         const decoded: FileDescriptor = descriptor.FileDescriptorProto.decode(
           file,
         ) as unknown as FileDescriptor;
+        checkNames(decoded);
         const name: string = decoded.name ?? `file${files.size}`;
         if (files.has(name)) {
           continue;
@@ -277,7 +305,7 @@ async function reflectOn(
         if (files.size >= MAX_REFLECTED_FILES || bytes > MAX_REFLECTED_BYTES) {
           throw new Error("The server's reflection described more than Studio reads");
         }
-        files.set(name, file);
+        files.set(name, { bytes: file, imports: decoded.dependency ?? [] });
       }
     };
     for (const service of services) {
@@ -294,10 +322,72 @@ async function reflectOn(
       }
       pending = next;
     }
-    return typesOf([...files.values()]);
+    return typesOf([...files.values()].map((file: ReflectedFile): Uint8Array => file.bytes));
   } finally {
     stream.close();
   }
+}
+
+/**
+ * The fields of a file descriptor that name a package, type, field, service or method, or refer to a
+ * type. The file's own name is a path and isn't one of them.
+ */
+const NAME_FIELDS: ReadonlySet<string> = new Set<string>([
+  'package',
+  'name',
+  'typeName',
+  'inputType',
+  'outputType',
+  'extendee',
+  'jsonName',
+]);
+
+/**
+ * Matches a protobuf name or a reference to one: dotted identifiers, with a leading dot for a full
+ * reference. Each part after the first begins with a dot, which no part holds, so it can't backtrack.
+ */
+const PROTOBUF_NAME: RegExp = /^\.?[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/;
+
+/**
+ * The longest name accepted.
+ */
+const MAX_PROTOBUF_NAME: number = 512;
+
+/**
+ * Checks that a reflected file names its types, fields and services as protobuf allows, before
+ * protobuf.js builds code from them: the server is anyone's.
+ * @param file The decoded file descriptor.
+ * @throws {@link Error} When a name isn't one.
+ */
+export function checkNames(file: object): void {
+  const visit: (value: unknown, depth: number, top: boolean) => void = (
+    value: unknown,
+    depth: number,
+    top: boolean,
+  ): void => {
+    if (depth > 64) {
+      throw new Error("The server's reflection described types nested too deeply");
+    }
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        visit(item, depth + 1, false);
+      }
+      return;
+    }
+    if (typeof value !== 'object' || value === null || value instanceof Uint8Array) {
+      return;
+    }
+    for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+      if (NAME_FIELDS.has(key) && !(top && key === 'name') && typeof item === 'string') {
+        if (item.length > MAX_PROTOBUF_NAME || !PROTOBUF_NAME.test(item)) {
+          throw new Error("The server's reflection named a type in a way Studio doesn't read");
+        }
+      } else if (key !== 'options' && key !== 'sourceCodeInfo') {
+        visit(item, depth + 1, false);
+      }
+    }
+  };
+  visit(file, 0, true);
 }
 
 /**
@@ -319,13 +409,10 @@ function failOn(answer: ReflectionResponse): void {
  * @param files The files so far, by name.
  * @returns Returns the names of those missing.
  */
-function missingImports(files: ReadonlyMap<string, Uint8Array>): readonly string[] {
+function missingImports(files: ReadonlyMap<string, ReflectedFile>): readonly string[] {
   const missing: Set<string> = new Set<string>();
   for (const file of files.values()) {
-    const decoded: FileDescriptor = descriptor.FileDescriptorProto.decode(
-      file,
-    ) as unknown as FileDescriptor;
-    for (const name of decoded.dependency ?? []) {
+    for (const name of file.imports) {
       if (!files.has(name)) {
         missing.add(name);
       }

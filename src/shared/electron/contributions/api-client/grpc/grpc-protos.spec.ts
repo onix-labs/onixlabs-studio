@@ -1,16 +1,19 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { Buffer } from 'node:buffer';
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import type { Root } from 'protobufjs';
+import { parse, type Root, type Type } from 'protobufjs';
 import {
   describeServices,
+  deserializerFor,
   importRoots,
   loadProtos,
   MAX_PROTO_LOAD_FILES,
   type ProtoFiles,
+  withoutQuotedText,
 } from './grpc-protos';
-import { descriptorSet, typesOf } from './grpc-reflection';
+import { checkNames, descriptorSet, typesOf } from './grpc-reflection';
 import { writeGreeterProtos } from './grpc-test-server.testing';
 import * as descriptor from 'protobufjs/ext/descriptor';
 
@@ -30,6 +33,7 @@ function memory(
       const text: string | undefined = files[path];
       return text === undefined ? Promise.reject(new Error(`No ${path}`)) : Promise.resolve(text);
     },
+    real: (path: string): string => path,
     exists: (path: string): boolean => files[path] !== undefined,
   };
 }
@@ -105,5 +109,78 @@ describe('grpc-protos', () => {
     expect(describeServices(typesOf(files)).map((service) => service.name)).toEqual([
       'demo.Greeter',
     ]);
+  });
+
+  it('deserializerFor_refusesAMessageWithTooManyFieldsToShow_beforeWritingAny', () => {
+    const fields: string = Array.from(
+      { length: 50 },
+      (_unused: unknown, index: number): string => `string f${index} = ${index + 1};`,
+    ).join(' ');
+    const root: Root = parse(
+      `syntax = "proto3"; message Wide { ${fields} } message Many { repeated Wide items = 1; }`,
+    ).root;
+    const many: Type = root.lookupType('Many');
+    // Each empty item is two bytes on the wire, and fifty fields once written out.
+    const bytes: Buffer = Buffer.from(
+      many
+        .encode(many.fromObject({ items: Array.from({ length: 10_000 }, (): object => ({})) }))
+        .finish(),
+    );
+    const started: number = performance.now();
+    expect(() => deserializerFor(many)(bytes)).toThrow(/more than 200000 fields/);
+    expect(performance.now() - started).toBeLessThan(2000);
+    const one: Buffer = Buffer.from(many.encode(many.fromObject({ items: [{}] })).finish());
+    expect(deserializerFor(many)(one)).toContain('"f49": ""');
+  });
+
+  it('loadProtos_refusesALinkToAFileThatIsntAProto_andAnImportOutsideItsFolders', async () => {
+    const folder: string = mkdtempSync(join(tmpdir(), 'grpc-links-'));
+    const outside: string = mkdtempSync(join(tmpdir(), 'grpc-outside-'));
+    writeFileSync(join(folder, 'secret.txt'), 'key = hunter2');
+    symlinkSync(join(folder, 'secret.txt'), join(folder, 'linked.proto'));
+    await expect(loadProtos([join(folder, 'linked.proto')])).rejects.toThrow(/isn't a .proto file/);
+
+    const deep: string = join(folder, 'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h');
+    mkdirSync(deep, { recursive: true });
+    writeFileSync(join(outside, 'far.proto'), 'syntax = "proto3"; message Far {}');
+    symlinkSync(join(outside, 'far.proto'), join(deep, 'near.proto'));
+    writeFileSync(
+      join(deep, 'main.proto'),
+      'syntax = "proto3"; import "near.proto"; message M { Far far = 1; }',
+    );
+    await expect(loadProtos([join(deep, 'main.proto')])).rejects.toThrow(
+      /outside the folders imports are read from/,
+    );
+  });
+
+  it('loadProtos_doesNotEchoTheTextAParseStoppedAt', async () => {
+    const source: ProtoFiles & { readonly reads: string[] } = memory({
+      '/p/bad.proto': 'key = hunter2',
+    });
+    const failure: unknown = await loadProtos(['/p/bad.proto'], source).catch(
+      (error: unknown): unknown => error,
+    );
+    expect(String(failure)).not.toContain('hunter2');
+    expect(withoutQuotedText("illegal token 'hunter2' (line 1)")).toBe(
+      "illegal token '…' (line 1)",
+    );
+    expect(withoutQuotedText("no such type 'Far'")).toBe("no such type 'Far'");
+  });
+
+  it('checkNames_refusesAReflectedNameProtobufWouldNotWrite', () => {
+    expect(() =>
+      checkNames({
+        name: 'any/path.proto',
+        package: 'demo',
+        messageType: [{ name: 'Ok', field: [{ name: 'a_b', typeName: '.demo.Ok' }] }],
+      }),
+    ).not.toThrow();
+    expect(() => checkNames({ name: 'x.proto', messageType: [{ name: 'a"];x(' }] })).toThrow(
+      /named a type/,
+    );
+    expect(() => checkNames({ package: 'a.b..c' })).toThrow(/named a type/);
+    const started: number = performance.now();
+    expect(() => checkNames({ package: `${'a.'.repeat(250)}!` })).toThrow();
+    expect(performance.now() - started).toBeLessThan(100);
   });
 });

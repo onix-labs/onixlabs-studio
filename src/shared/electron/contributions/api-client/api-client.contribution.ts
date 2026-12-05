@@ -32,6 +32,7 @@ import {
   shownMessage,
 } from '@shared/api/api-client-streams';
 import {
+  ApiProxy,
   HttpFailure,
   HttpOutcome,
   HttpResponse,
@@ -49,12 +50,13 @@ import { isSessionDocument } from '../../session-documents';
 import { ApiDocumentPaths, DISK_PATHS } from './api-client-document-paths';
 import { ApiPassphrases, SecretFile, SecretStorage } from './api-client-passphrases';
 import { ApiSecretChannels } from './api-client-secret-channels';
-import { systemLookup } from './api-client-proxy';
+import { type Route, systemLookup } from './api-client-proxy';
 import { PassphraseNeededError, readCertificateFile } from './api-client-tls';
 import { defaultScriptRunner, ScriptRunner } from './api-script-runner';
 import {
   ApiTransport,
   createApiTransport,
+  routesFor,
   TransportHead,
   TransportRequest,
   TransportResponse,
@@ -648,6 +650,11 @@ export class ApiClientContribution implements MainContribution {
       ): Promise<string | undefined> =>
         (await this.prepareSigning(request, this.transportRequest(request, signal))).token,
       watchWindow: whenWindowGoes,
+      routes: (url: URL, proxy: ApiProxy): Promise<readonly Route[]> =>
+        routesFor(url, proxy, async (address: string): Promise<string> => {
+          const { session } = await import('electron');
+          return session.defaultSession.resolveProxy(address);
+        }),
     });
   }
 

@@ -240,6 +240,8 @@ class FakeGrpc {
 
 describe('gRPC and SOAP in the renderer (#1673)', () => {
   let http: FakeHttp;
+  let asked: string[];
+  let allow: boolean;
   let grpc: FakeGrpc;
   let workspace: ApiWorkspace;
   let collection: ApiFolder;
@@ -248,6 +250,8 @@ describe('gRPC and SOAP in the renderer (#1673)', () => {
   beforeEach(() => {
     globalThis.localStorage?.clear();
     http = new FakeHttp();
+    asked = [];
+    allow = true;
     grpc = new FakeGrpc();
     layout = signal<DockNode>({
       kind: 'stack',
@@ -266,7 +270,12 @@ describe('gRPC and SOAP in the renderer (#1673)', () => {
         { provide: DockState, useValue: { layout, isReleased: (): boolean => false } },
         {
           provide: FileSystem,
-          useValue: { confirmDestructive: (): Promise<boolean> => Promise.resolve(true) },
+          useValue: {
+            confirmDestructive: (question: { readonly message: string }): Promise<boolean> => {
+              asked.push(question.message);
+              return Promise.resolve(allow);
+            },
+          },
         },
       ],
     });
@@ -525,7 +534,9 @@ describe('gRPC and SOAP in the renderer (#1673)', () => {
       if (state?.kind !== 'ready') {
         return;
       }
-      wsdl.use(request.id, state.description.operations[2]);
+      await wsdl.use(request.id, state.description.operations[2]);
+      // Its header would go to the WSDL's host, which isn't the one it was fetched from: asked.
+      expect(asked).toEqual(['The WSDL puts this service at localhost.']);
       expect(workspace.request(request.id)).toMatchObject({
         url: 'http://localhost/orders12',
         soap: { version: '1.2', action: 'urn:orders/GetOrder12' },
@@ -567,6 +578,75 @@ describe('gRPC and SOAP in the renderer (#1673)', () => {
       );
     });
 
+    it('use_asksBeforeAWsdlSendsTheRequestsAuthToAnotherHost_andKeepsTheAddressWhenRefused', async () => {
+      const wsdl: ApiWsdl = TestBed.inject(ApiWsdl);
+      const request: ApiRequest = workspace.addRequest(collection.id, {
+        kind: 'soap',
+        url: 'https://mine.test/orders',
+        soap: { version: '1.1', action: '' },
+        auth: { kind: 'basic', username: 'ann', password: 'secret' },
+        body: { kind: 'xml', text: '', fields: [] },
+      });
+      grpc.wsdlFile = { name: 'orders.wsdl', text: ORDERS_WSDL };
+      await wsdl.loadFromFile(request.id);
+      const state: WsdlState | undefined = wsdl.stateOf(request.id);
+      if (state?.kind !== 'ready') {
+        throw new Error('Not read');
+      }
+      allow = false;
+      await wsdl.use(request.id, state.description.operations[0]);
+      expect(asked).toEqual(['The WSDL puts this service at localhost.']);
+      expect(workspace.request(request.id)).toMatchObject({
+        url: 'https://mine.test/orders',
+        soap: { action: 'urn:orders/GetOrder' },
+        body: { text: state.description.operations[0].envelope },
+      });
+    });
+
+    it('use_asksForAFoldersInheritedAuthToo_butNotWhenTheHostStaysTheSame', async () => {
+      const wsdl: ApiWsdl = TestBed.inject(ApiWsdl);
+      workspace.setFolderAuth(collection.id, { kind: 'bearer', token: 'tok' });
+      const request: ApiRequest = workspace.addRequest(collection.id, {
+        kind: 'soap',
+        url: 'http://localhost/old',
+        soap: { version: '1.1', action: '' },
+        body: { kind: 'xml', text: '', fields: [] },
+      });
+      grpc.wsdlFile = { name: 'orders.wsdl', text: ORDERS_WSDL };
+      await wsdl.loadFromFile(request.id);
+      const state: WsdlState | undefined = wsdl.stateOf(request.id);
+      if (state?.kind !== 'ready') {
+        throw new Error('Not read');
+      }
+      await wsdl.use(request.id, state.description.operations[0]);
+      expect(asked).toEqual([]);
+      expect(workspace.request(request.id)?.url).toBe('http://localhost/orders');
+
+      workspace.updateRequest(request.id, { url: 'https://mine.test/x' });
+      allow = false;
+      await wsdl.use(request.id, state.description.operations[0]);
+      expect(asked).toHaveLength(1);
+      expect(workspace.request(request.id)?.url).toBe('https://mine.test/x');
+    });
+
+    it('addAll_leavesOutAnAddressOnAnotherHost_whenTheInheritedAuthMayNotGoThere', async () => {
+      const wsdl: ApiWsdl = TestBed.inject(ApiWsdl);
+      workspace.setFolderAuth(collection.id, { kind: 'basic', username: 'a', password: 'b' });
+      const request: ApiRequest = workspace.addRequest(collection.id, {
+        kind: 'soap',
+        url: 'https://mine.test/orders',
+        soap: { version: '1.1', action: '' },
+      });
+      grpc.wsdlFile = { name: 'orders.wsdl', text: ORDERS_WSDL };
+      await wsdl.loadFromFile(request.id);
+      allow = false;
+      const folder: ApiFolder | null = await wsdl.addAll(request.id);
+      expect(asked).toEqual(['The WSDL puts this service at localhost.']);
+      const added: readonly ApiRequest[] = workspace.requestsIn(folder?.id ?? '');
+      expect(added.map((item: ApiRequest): string => item.url)).toEqual(['', '', '']);
+      expect(added[0].description).toContain('http://localhost/orders');
+    });
+
     it('addAll_addsARequestPerOperation_inANewFolder', async () => {
       const wsdl: ApiWsdl = TestBed.inject(ApiWsdl);
       const request: ApiRequest = workspace.addRequest(collection.id, {
@@ -575,7 +655,9 @@ describe('gRPC and SOAP in the renderer (#1673)', () => {
       });
       grpc.wsdlFile = { name: 'orders.wsdl', text: ORDERS_WSDL };
       await wsdl.loadFromFile(request.id);
-      const folder: ApiFolder | null = wsdl.addAll(request.id);
+      const folder: ApiFolder | null = await wsdl.addAll(request.id);
+      // Nothing would go with them: nothing to ask.
+      expect(asked).toEqual([]);
       expect(folder?.name).toBe('Orders');
       expect(
         workspace

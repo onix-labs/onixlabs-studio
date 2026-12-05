@@ -46,6 +46,27 @@ const MAX_TEMPLATE_DEPTH: number = 12;
 const MAX_TEMPLATE_ELEMENTS: number = 2000;
 
 /**
+ * The most elements all of one WSDL's templates write together: a WSDL of many ports and operations
+ * sharing one large type would otherwise multiply the per-template limit by each.
+ */
+export const MAX_WSDL_TEMPLATE_ELEMENTS: number = 20_000;
+
+/**
+ * The most operations read from one WSDL, every port's together.
+ */
+export const MAX_WSDL_OPERATIONS: number = 500;
+
+/**
+ * The note on a WSDL with more operations than are read.
+ */
+const TOO_MANY_OPERATIONS_NOTE: string = $localize`:Note on a WSDL with more operations than Studio lists; the placeholder is how many are listed:Only the first ${MAX_WSDL_OPERATIONS}:count: operations are listed.`;
+
+/**
+ * The note on a WSDL whose envelopes together are bigger than are written.
+ */
+const TOO_LARGE_NOTE: string = $localize`:Note on a WSDL whose envelope templates were cut because together they are too large:Some envelopes are too large to write in full, and stop where the limit was reached.`;
+
+/**
  * The note on a WSDL that imports another WSDL file.
  */
 const IMPORTED_WSDL_NOTE: string = $localize`:Note on a WSDL that imports another WSDL file:The WSDL imports another WSDL file, which is not read.`;
@@ -244,12 +265,26 @@ export function readWsdl(text: string): WsdlDescription {
       })),
     );
   }
-  const portTypes: Map<QName, XmlElement> = new Map<QName, XmlElement>(
-    childrenOf(root, WSDL, 'portType').map((portType: XmlElement): [QName, XmlElement] => [
-      qname(target, portType.attributes.get('name') ?? ''),
-      portType,
-    ]),
+  // Each port type's operations by name, so finding one is a lookup, not a search per operation.
+  const portTypes: Map<QName, ReadonlyMap<string, XmlElement>> = new Map<
+    QName,
+    ReadonlyMap<string, XmlElement>
+  >(
+    childrenOf(root, WSDL, 'portType').map(
+      (portType: XmlElement): [QName, ReadonlyMap<string, XmlElement>] => [
+        qname(target, portType.attributes.get('name') ?? ''),
+        new Map<string, XmlElement>(
+          [...childrenOf(portType, WSDL, 'operation')]
+            .reverse()
+            .map((operation: XmlElement): [string, XmlElement] => [
+              operation.attributes.get('name') ?? '',
+              operation,
+            ]),
+        ),
+      ],
+    ),
   );
+  const shared: TemplateBudget = { left: MAX_WSDL_TEMPLATE_ELEMENTS };
   const bindings: Map<QName, XmlElement> = new Map<QName, XmlElement>(
     childrenOf(root, WSDL, 'binding').map((binding: XmlElement): [QName, XmlElement] => [
       qname(target, binding.attributes.get('name') ?? ''),
@@ -278,11 +313,15 @@ export function readWsdl(text: string): WsdlDescription {
       const address: string =
         childrenOf(port, bindingNamespace, 'address')[0]?.attributes.get('location') ?? '';
       const typeName: QName | undefined = qnameAttribute(binding, 'type');
-      const portType: XmlElement | undefined =
+      const portType: ReadonlyMap<string, XmlElement> | undefined =
         typeName === undefined ? undefined : portTypes.get(typeName);
       const defaultStyle: string =
         childrenOf(binding, bindingNamespace, 'binding')[0]?.attributes.get('style') ?? 'document';
       for (const operation of childrenOf(binding, WSDL, 'operation')) {
+        if (operations.length >= MAX_WSDL_OPERATIONS) {
+          notes.add(TOO_MANY_OPERATIONS_NOTE);
+          break;
+        }
         const name: string = operation.attributes.get('name') ?? '';
         const soapOperation: XmlElement | undefined = childrenOf(
           operation,
@@ -295,12 +334,7 @@ export function readWsdl(text: string): WsdlDescription {
           bindingNamespace,
           'body',
         )[0];
-        const abstract: XmlElement | undefined =
-          portType === undefined
-            ? undefined
-            : childrenOf(portType, WSDL, 'operation').find(
-                (candidate: XmlElement): boolean => candidate.attributes.get('name') === name,
-              );
+        const abstract: XmlElement | undefined = portType?.get(name);
         const inputMessage: QName | undefined =
           abstract === undefined
             ? undefined
@@ -319,6 +353,7 @@ export function readWsdl(text: string): WsdlDescription {
           envelope: envelopeFor(version, {
             schemas,
             notes,
+            shared,
             parts,
             rpc:
               style === 'rpc'
@@ -461,6 +496,11 @@ interface EnvelopeSource {
   readonly notes: Set<string>;
 
   /**
+   * Gets what is left of the WSDL's whole budget of elements, shared by all its envelopes.
+   */
+  readonly shared?: TemplateBudget;
+
+  /**
    * Gets the body's parts.
    */
   readonly parts: readonly MessagePart[];
@@ -479,7 +519,11 @@ interface EnvelopeSource {
  * @returns Returns the envelope.
  */
 export function envelopeFor(version: ApiSoapVersion, source: EnvelopeSource): string {
-  const writer: TemplateWriter = new TemplateWriter(source.schemas, source.notes);
+  const writer: TemplateWriter = new TemplateWriter(
+    source.schemas,
+    source.notes,
+    source.shared ?? { left: MAX_WSDL_TEMPLATE_ELEMENTS },
+  );
   const body: string[] = [];
   if (source.rpc === null) {
     for (const part of source.parts) {
@@ -512,6 +556,16 @@ export function envelopeFor(version: ApiSoapVersion, source: EnvelopeSource): st
 }
 
 /**
+ * How many more elements may be written, shared by every envelope of one WSDL.
+ */
+interface TemplateBudget {
+  /**
+   * Holds how many are left.
+   */
+  left: number;
+}
+
+/**
  * Writes the elements of an envelope's body from a schema, giving each namespace a prefix declared
  * on the envelope.
  */
@@ -534,7 +588,20 @@ class TemplateWriter {
   public constructor(
     private readonly schemas: Schemas,
     private readonly notes: Set<string>,
+    private readonly shared: TemplateBudget,
   ) {}
+
+  /**
+   * Determines whether another element may be written, by this template's limit and the WSDL's.
+   * @returns Returns true when it may.
+   */
+  private canWrite(): boolean {
+    if (this.shared.left <= 0) {
+      this.notes.add(TOO_LARGE_NOTE);
+      return false;
+    }
+    return this.budget > 0;
+  }
 
   /**
    * Gets the prefix of a namespace, giving it one when it has none yet.
@@ -621,10 +688,11 @@ class TemplateWriter {
     global: boolean,
     marked: boolean = true,
   ): void {
-    if (this.budget <= 0) {
+    if (!this.canWrite()) {
       return;
     }
     this.budget -= 1;
+    this.shared.left -= 1;
     const reference: QName | undefined = qnameAttribute(node, 'ref');
     const min: string = node.attributes.get('minOccurs') ?? '1';
     const max: string = node.attributes.get('maxOccurs') ?? '1';
@@ -643,8 +711,8 @@ class TemplateWriter {
         );
         return;
       }
-      // Its occurrence is the reference's, already marked.
-      this.budget += 1;
+      // Its occurrence is the reference's, already marked. It counts again toward the limits, so a
+      // reference that leads back to itself stops.
       this.element(target.node, target, depth, lines, open, true, false);
       return;
     }
@@ -792,7 +860,7 @@ class TemplateWriter {
     open: ReadonlySet<XmlElement>,
   ): void {
     for (const child of entry.node.children) {
-      if (child.namespace !== XSD || this.budget <= 0) {
+      if (child.namespace !== XSD || !this.canWrite()) {
         continue;
       }
       switch (child.local) {
@@ -827,7 +895,7 @@ class TemplateWriter {
     open: ReadonlySet<XmlElement>,
   ): void {
     for (const item of entry.node.children) {
-      if (item.namespace !== XSD || this.budget <= 0) {
+      if (item.namespace !== XSD || !this.canWrite()) {
         continue;
       }
       switch (item.local) {

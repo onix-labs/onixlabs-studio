@@ -33,11 +33,6 @@ export const MAX_XML_ELEMENTS: number = 250_000;
 const MAX_ATTRIBUTES: number = 512;
 
 /**
- * The namespace the `xml:` prefix is bound to, always.
- */
-const XML_NAMESPACE: string = 'http://www.w3.org/XML/1998/namespace';
-
-/**
  * Says why a text couldn't be read as XML, in words fit to show the user.
  */
 export class XmlError extends Error {
@@ -50,6 +45,41 @@ export class XmlError extends Error {
     this.name = 'XmlError';
   }
 }
+
+/**
+ * The namespaces in scope at an element: those it declares, then its parent's. Each element shares
+ * its parent's scope unless it declares one of its own, and a scope holds only its own declarations,
+ * so a document that declares a namespace on every element costs no more than its attributes do.
+ */
+export class NamespaceScope {
+  /**
+   * Initializes a new instance of the {@link NamespaceScope} class.
+   * @param own The namespaces declared here, by prefix.
+   * @param parent The scope around it, or null at the top.
+   */
+  public constructor(
+    private readonly own: ReadonlyMap<string, string>,
+    private readonly parent: NamespaceScope | null,
+  ) {}
+
+  /**
+   * Finds the namespace a prefix stands for here.
+   * @param prefix The prefix, or an empty string for the default namespace.
+   * @returns Returns the namespace, or undefined when the prefix isn't declared.
+   */
+  public get(prefix: string): string | undefined {
+    // As deep as the elements nest at most (MAX_XML_DEPTH).
+    return this.own.get(prefix) ?? this.parent?.get(prefix);
+  }
+}
+
+/**
+ * The scope every document starts in: only `xml:` is bound.
+ */
+const ROOT_SCOPE: NamespaceScope = new NamespaceScope(
+  new Map<string, string>([['xml', 'http://www.w3.org/XML/1998/namespace']]),
+  null,
+);
 
 /**
  * One element as read: its names, its attributes, the namespaces in scope, its children and its text.
@@ -78,7 +108,7 @@ export interface XmlElement {
   /**
    * Gets the namespaces in scope, by prefix; the default namespace under the empty prefix.
    */
-  readonly namespaces: ReadonlyMap<string, string>;
+  readonly namespaces: NamespaceScope;
 
   /**
    * Gets the child elements, in order.
@@ -235,14 +265,13 @@ function readTag(inner: string): {
  * Cuts an XML text into its tags, text and the rest (comments, processing instructions, CDATA). A
  * `<!DOCTYPE>` is refused.
  * @param text The text.
- * @returns Returns the pieces, in order.
+ * @returns Returns a generator of the pieces, in order, so a reader can stop early.
  * @throws {@link XmlError} When the text is too long, has a DOCTYPE, or a piece isn't closed.
  */
-export function xmlTokens(text: string): readonly XmlToken[] {
+export function* scanXml(text: string): Generator<XmlToken, void, undefined> {
   if (text.length > MAX_XML_LENGTH) {
     throw new XmlError('The XML is too big to read');
   }
-  const tokens: XmlToken[] = [];
   let at: number = text.startsWith('﻿') ? 1 : 0;
   const through: (end: string, from: number, what: string) => number = (
     end: string,
@@ -260,18 +289,18 @@ export function xmlTokens(text: string): readonly XmlToken[] {
     if (lt !== at) {
       const end: number = lt < 0 ? text.length : lt;
       const raw: string = text.slice(at, end);
-      tokens.push({ kind: 'text', text: decodeEntities(raw), raw });
+      yield { kind: 'text', text: decodeEntities(raw), raw };
       at = end;
       continue;
     }
     if (text.startsWith('<!--', at)) {
       const end: number = through('-->', at + 4, 'A comment');
-      tokens.push({ kind: 'other', raw: text.slice(at, end) });
+      yield { kind: 'other', raw: text.slice(at, end) };
       at = end;
     } else if (text.startsWith('<![CDATA[', at)) {
       const end: number = through(']]>', at + 9, 'A CDATA section');
       const raw: string = text.slice(at, end);
-      tokens.push({ kind: 'text', text: raw.slice(9, -3), raw });
+      yield { kind: 'text', text: raw.slice(9, -3), raw };
       at = end;
     } else if (text.startsWith('<!', at)) {
       // A DOCTYPE (or anything else of the DTD's) could declare entities: none are read.
@@ -280,23 +309,32 @@ export function xmlTokens(text: string): readonly XmlToken[] {
       );
     } else if (text.startsWith('<?', at)) {
       const end: number = through('?>', at + 2, 'A processing instruction');
-      tokens.push({ kind: 'other', raw: text.slice(at, end) });
+      yield { kind: 'other', raw: text.slice(at, end) };
       at = end;
     } else if (text.startsWith('</', at)) {
       const end: number = through('>', at + 2, 'A closing tag');
       const raw: string = text.slice(at, end);
-      tokens.push({ kind: 'close', name: raw.slice(2, -1).trim(), raw });
+      yield { kind: 'close', name: raw.slice(2, -1).trim(), raw };
       at = end;
     } else {
       const end: number = tagEnd(text, at);
       const raw: string = text.slice(at, end);
       const empty: boolean = raw.endsWith('/>');
       const tag: ReturnType<typeof readTag> = readTag(raw.slice(1, empty ? -2 : -1));
-      tokens.push({ kind: 'open', ...tag, empty, raw });
+      yield { kind: 'open', ...tag, empty, raw };
       at = end;
     }
   }
-  return tokens;
+}
+
+/**
+ * Cuts an XML text into all its pieces at once.
+ * @param text The text.
+ * @returns Returns the pieces, in order.
+ * @throws {@link XmlError} As {@link scanXml} does.
+ */
+export function xmlTokens(text: string): readonly XmlToken[] {
+  return [...scanXml(text)];
 }
 
 /**
@@ -376,7 +414,7 @@ export function readXml(text: string): XmlElement {
       parent.children.push(element);
     }
   };
-  for (const token of xmlTokens(text)) {
+  for (const token of scanXml(text)) {
     switch (token.kind) {
       case 'open': {
         if (root !== null) {
@@ -443,10 +481,9 @@ export function readXml(text: string): XmlElement {
  */
 function headOf(
   token: Extract<XmlToken, { kind: 'open' }>,
-  inherited: ReadonlyMap<string, string> | undefined,
+  inherited: NamespaceScope | undefined,
 ): Omit<XmlElement, 'children' | 'text'> {
-  let namespaces: ReadonlyMap<string, string> =
-    inherited ?? new Map<string, string>([['xml', XML_NAMESPACE]]);
+  let namespaces: NamespaceScope = inherited ?? ROOT_SCOPE;
   const declared: [string, string][] = token.attributes
     .filter(
       ([name]: readonly [string, string]): boolean => name === 'xmlns' || name.startsWith('xmlns:'),
@@ -456,7 +493,7 @@ function headOf(
       value,
     ]);
   if (declared.length > 0) {
-    namespaces = new Map<string, string>([...namespaces, ...declared]);
+    namespaces = new NamespaceScope(new Map<string, string>(declared), namespaces);
   }
   const { prefix, local } = splitName(token.name);
   const namespace: string | undefined = namespaces.get(prefix);
@@ -519,9 +556,24 @@ const INDENT: string = '  ';
  * @returns Returns the XML laid out, or null.
  */
 export function indentXml(text: string): string | null {
-  let tokens: readonly XmlToken[];
+  // Read with the reader's own limits, stopping at the first piece past them: laying out text nested
+  // thousands deep would write each line's indent again and again.
+  const tokens: XmlToken[] = [];
+  let open: number = 0;
+  let nesting: number = 0;
   try {
-    tokens = xmlTokens(text);
+    for (const token of scanXml(text)) {
+      if (token.kind === 'open') {
+        open += 1;
+        nesting += token.empty ? 0 : 1;
+        if (open > MAX_XML_ELEMENTS || nesting > MAX_XML_DEPTH) {
+          return null;
+        }
+      } else if (token.kind === 'close') {
+        nesting -= 1;
+      }
+      tokens.push(token);
+    }
   } catch {
     return null;
   }

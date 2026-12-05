@@ -18,7 +18,9 @@ import type { IpcMainEvent, IpcMainInvokeEvent, WebContents } from 'electron';
 import type { Method, Root, Type } from 'protobufjs';
 import { ApiClientChannel } from '@shared/api/api-client-channels';
 import { MAX_SHOWN_LENGTH } from '@shared/api/api-client-streams';
+import { formatProxyAddress } from '@shared/api/api-proxy';
 import type {
+  ApiProxy,
   ApiSelfSignedPolicy,
   ResolvedHttpRequest,
   ResolvedTls,
@@ -36,6 +38,7 @@ import {
 import type { ResolvedSigning } from '@shared/api/api-auth-types';
 import type { ContributionContext } from '../../main-contribution';
 import { UpdateBatcher } from '../api-client-batcher';
+import type { Route } from '../api-client-proxy';
 import { type CertificateSource, TlsMaterial, type TlsConnectionOptions } from '../api-client-tls';
 import { shouldVerify } from '../api-client-transport';
 import { sanitizeSigning } from '../auth/signing-payload';
@@ -49,13 +52,19 @@ import {
   serializerFor,
   unknownFieldIn,
 } from './grpc-protos';
-import { reflectServices } from './grpc-reflection';
+import { reflectServices, REFLECTION_TIMEOUT_MS } from './grpc-reflection';
 
 /**
  * The largest message sent or received, and the largest message text the renderer may hand over,
  * unless a request's Maximum Response Size says less, in bytes.
  */
 export const MAX_GRPC_MESSAGE_BYTES: number = 32 * 1024 * 1024;
+
+/**
+ * The largest message received, whatever Maximum Response Size says: each is laid out as JSON in the
+ * main process to be shown, and a log is for reading, not for downloading.
+ */
+export const MAX_GRPC_RECEIVE_BYTES: number = 8 * 1024 * 1024;
 
 /**
  * How many servers' reflected services are remembered, so a call doesn't ask the server again each
@@ -114,6 +123,30 @@ export interface GrpcServices {
    * Reads `.proto` files; from disk unless a test says otherwise.
    */
   readonly protos?: ProtoFiles;
+
+  /**
+   * Finds the ways an address is reached under a request's proxy settings, as a send's are; going
+   * directly, when unset.
+   * @param url The address, as `https:` or `http:`.
+   * @param proxy The request's proxy settings.
+   * @returns Returns a promise resolving the routes, in order; null is going directly.
+   */
+  readonly routes?: (url: URL, proxy: ApiProxy) => Promise<readonly Route[]>;
+}
+
+/**
+ * A call or description still starting, and the window that started it.
+ */
+interface Starting {
+  /**
+   * Gets what abandons it.
+   */
+  readonly controller: AbortController;
+
+  /**
+   * Gets the window that started it, which alone may cancel it.
+   */
+  readonly owner: WebContents;
 }
 
 /**
@@ -260,7 +293,7 @@ export class ApiGrpcCalls {
   /**
    * Holds what abandons a call or a description still starting, by its id.
    */
-  private readonly starting: Map<string, AbortController> = new Map<string, AbortController>();
+  private readonly starting: Map<string, Starting> = new Map<string, Starting>();
 
   /**
    * Holds the services servers described by reflection, by address, the latest last.
@@ -327,7 +360,11 @@ export class ApiGrpcCalls {
       if (typeof id !== 'string') {
         return;
       }
-      this.starting.get(id)?.abort();
+      const starting: Starting | undefined = this.starting.get(id);
+      // Only the window that started a call may cancel it, starting or under way.
+      if (starting?.owner === event.sender) {
+        starting.controller.abort();
+      }
       const open: OpenCall | undefined = this.calls.get(id);
       if (open?.owner === event.sender) {
         open.cancel();
@@ -339,8 +376,8 @@ export class ApiGrpcCalls {
    * Cancels every call, so a closed view or a quitting application leaves none running.
    */
   public dispose(): void {
-    for (const controller of this.starting.values()) {
-      controller.abort();
+    for (const starting of this.starting.values()) {
+      starting.controller.abort();
     }
     this.starting.clear();
     for (const open of this.calls.values()) {
@@ -367,7 +404,7 @@ export class ApiGrpcCalls {
       return { kind: 'failure', message: 'Not a gRPC request' };
     }
     const controller: AbortController = new AbortController();
-    this.starting.set(request.id, controller);
+    this.starting.set(request.id, { controller, owner: sender });
     const stopWatching: () => void = this.services.watchWindow(sender, (): void => {
       controller.abort();
     });
@@ -437,7 +474,7 @@ export class ApiGrpcCalls {
       return failure('The message is too big to send.');
     }
     const controller: AbortController = new AbortController();
-    this.starting.set(id, controller);
+    this.starting.set(id, { controller, owner: sender });
     const stopWatching: () => void = this.services.watchWindow(sender, (): void => {
       controller.abort();
       this.calls.get(id)?.cancel();
@@ -710,6 +747,7 @@ export class ApiGrpcCalls {
     if (address === null) {
       throw new Error('A gRPC address is written grpc://host:port, or grpcs://host:port for TLS.');
     }
+    await this.refuseProxy(request, address);
     const signing: ResolvedSigning | undefined = sanitizeSigning(request.signing);
     if (signing !== undefined && signing.kind !== 'oauth2') {
       throw new Error(SIGNING_REFUSED);
@@ -722,8 +760,8 @@ export class ApiGrpcCalls {
     const channel: { readonly credentials: ChannelCredentials; readonly unverified: boolean } =
       await this.credentialsFor(request, address);
     const limit: number = Math.min(
-      request.maxBodyBytes ?? MAX_GRPC_MESSAGE_BYTES,
-      MAX_GRPC_MESSAGE_BYTES,
+      typeof request.maxBodyBytes === 'number' ? request.maxBodyBytes : MAX_GRPC_RECEIVE_BYTES,
+      MAX_GRPC_RECEIVE_BYTES,
     );
     const client: Client = new Client(address.target, channel.credentials, {
       'grpc.max_receive_message_length': limit,
@@ -737,6 +775,28 @@ export class ApiGrpcCalls {
       return await work(client, metadata, channel.unverified);
     } finally {
       client.close();
+    }
+  }
+
+  /**
+   * Refuses a call whose proxy settings send it through a proxy: the gRPC library opens its own
+   * connections and can't go through one, and going directly instead would quietly leave the route
+   * the user chose. A route that goes directly first, as most do, is fine.
+   * @param request The resolved request, for its proxy settings.
+   * @param address Where the call goes.
+   * @throws {@link Error} When the first route is a proxy.
+   */
+  private async refuseProxy(request: ResolvedHttpRequest, address: GrpcAddress): Promise<void> {
+    const proxy: ApiProxy =
+      typeof request.proxy === 'object' && request.proxy !== null
+        ? request.proxy
+        : { mode: 'none', address: '', bypass: '' };
+    const routes: readonly Route[] = (await this.services.routes?.(address.url, proxy)) ?? [null];
+    const first: Route = routes[0] ?? null;
+    if (first !== null) {
+      throw new Error(
+        `This request's proxy settings send it through ${formatProxyAddress(first.endpoint)}, and a gRPC call can't go through a proxy. Set the collection's proxy to None, or add the host to the bypass list, to call it directly.`,
+      );
     }
   }
 
@@ -810,11 +870,12 @@ export class ApiGrpcCalls {
         return known;
       }
     }
-    const root: Root = await reflectServices(
-      client,
-      metadata,
-      request.timeoutMs > 0 ? { deadline: new Date(Date.now() + request.timeoutMs) } : {},
-    );
+    // Always with a deadline: No Limit is for a call the user watches, not for this.
+    const root: Root = await reflectServices(client, metadata, {
+      deadline: new Date(
+        Date.now() + (request.timeoutMs > 0 ? request.timeoutMs : REFLECTION_TIMEOUT_MS),
+      ),
+    });
     this.reflected.delete(key);
     this.reflected.set(key, root);
     for (const oldest of [...this.reflected.keys()].slice(0, -REFLECTION_CACHE_SIZE)) {
@@ -829,6 +890,9 @@ export class ApiGrpcCalls {
    * @returns Returns the key.
    */
   private reflectionKey(request: ResolvedHttpRequest): string {
+    // By the server alone, not the metadata or auth it was asked with: a server's services are the
+    // same whoever asks, and Load Services always asks afresh. The scheme is in it, since a server's
+    // plain and TLS ports may be different servers.
     const address: GrpcAddress | null = grpcAddress(String(request.url));
     return address === null ? '' : `${address.secure ? 's' : ''}${address.target}`;
   }
