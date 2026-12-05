@@ -5,6 +5,7 @@ import {
   LIST_TERMINALS,
   OPEN_DIFF,
   OPEN_TERMINAL,
+  PROPOSE_MERGE_RESOLUTION,
   READ_SOURCE_CONTROL_STATUS,
   READ_TERMINAL_OUTPUT,
   RENAME_PATH,
@@ -19,6 +20,7 @@ import {
   listTerminals,
   openDiff,
   openTerminal,
+  proposeMergeResolution,
   readSourceControlStatus,
   readTerminalOutput,
   renamePath,
@@ -246,6 +248,44 @@ describe('workspace studio tools', () => {
       const { context } = confined({ ok: true }, { workspaceRoot: null });
 
       expect(await createFile(context, 'a.txt')).toContain('No workspace is open');
+    });
+
+    it('proposeMergeResolution_passesThePathAndContentThrough_andLeavesAcceptingToTheUser', async () => {
+      const { context, calls } = confined({ ok: true, path: '/ws/a.ts', conflictsLeft: 0 });
+
+      const text: string = await proposeMergeResolution(context, 'a.ts', 'merged\n');
+
+      expect(calls[0]).toEqual({
+        capability: PROPOSE_MERGE_RESOLUTION,
+        input: { path: 'a.ts', content: 'merged\n' },
+      });
+      expect(text).toContain('Nothing has been saved, staged or marked resolved');
+    });
+
+    it('proposeMergeResolution_withMarkersLeft_tellsTheModelMarkResolvedWillRefuse', async () => {
+      const { context } = confined({ ok: true, path: '/ws/a.ts', conflictsLeft: 2 });
+
+      const text: string = await proposeMergeResolution(context, 'a.ts', 'x');
+
+      expect(text).toContain('2 conflict blocks');
+    });
+
+    it('proposeMergeResolution_refusesAPathOutsideTheWorkspaceWithoutAskingTheRenderer', async () => {
+      // The proposal is one Save away from disk, so it is confined as a write would be.
+      const { context, calls } = confined({ ok: true });
+
+      const text: string = await proposeMergeResolution(context, '/etc/hosts', 'x');
+
+      expect(text).toContain('Blocked');
+      expect(calls).toEqual([]);
+    });
+
+    it('proposeMergeResolution_surfacesTheRenderersRefusal', async () => {
+      const { context } = confined({ ok: false, error: '"a.ts" is not a conflicted file.' });
+
+      expect(await proposeMergeResolution(context, 'a.ts', 'x')).toBe(
+        '"a.ts" is not a conflicted file.',
+      );
     });
 
     it('renamePath_passesTheNewNameThrough', async () => {

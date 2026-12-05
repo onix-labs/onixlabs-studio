@@ -14,6 +14,7 @@ import {
 import { MutationResult } from '@shared/angular/services/source-control/source-control-provider';
 import { GitOperationState, RepositoryInfo } from '@shared/api/source-control-channels';
 import { MergeToolOpener } from '@shared/angular/services/merge-tool/merge-tool-opener';
+import { MERGE_AGENT } from '@shared/angular/services/merge-tool/merge-tools';
 import { FileSystem } from '@shared/angular/services/file-system/file-system';
 import { CommitDetail } from './commit-detail';
 
@@ -294,6 +295,7 @@ describe('CommitDetail', () => {
   let opened: GitFileChange[];
   let mergeToolOpened: string[];
   let mergeToolOpens: boolean;
+  let handedToAgent: string[];
   let confirmAnswer: boolean;
   let host: HTMLElement;
 
@@ -303,6 +305,7 @@ describe('CommitDetail', () => {
     opened = [];
     mergeToolOpened = [];
     mergeToolOpens = true;
+    handedToAgent = [];
     confirmAnswer = false;
     await TestBed.configureTestingModule({
       imports: [CommitDetail],
@@ -329,6 +332,15 @@ describe('CommitDetail', () => {
             open: (path: string): Promise<boolean> => {
               mergeToolOpened.push(path);
               return Promise.resolve(mergeToolOpens);
+            },
+          },
+        },
+        {
+          provide: MERGE_AGENT,
+          useValue: {
+            resolve: (path: string): Promise<boolean> => {
+              handedToAgent.push(path);
+              return Promise.resolve(true);
             },
           },
         },
@@ -440,6 +452,7 @@ describe('CommitDetail', () => {
       expect(menuOf('both.ts')).toEqual([
         'Open in Merge Tool',
         'Show Differences',
+        'Resolve with Agent',
         'Mark Resolved',
         'Keep main (Yours)',
         'Keep topic (Theirs)',
@@ -452,6 +465,7 @@ describe('CommitDetail', () => {
       expect(menuOf('both.ts')).toEqual([
         'Open in Merge Tool',
         'Show Differences',
+        'Resolve with Agent',
         'Mark Resolved',
         'Mark Resolved Anyway',
       ]);
@@ -529,6 +543,36 @@ describe('CommitDetail', () => {
         .conflictMenu({ id: 'gone.ts', data: { kind: 'file', file: deleted } })
         .map((item: { label: string }): string => item.label);
       expect(labels).not.toContain('Open in Merge Tool');
+    });
+
+    it('aConflictedRow_handsTheFileToTheAgent_fromItsButtonAndItsMenu', async () => {
+      midOperation({ kind: 'merge', target: 'topic' }, ['src/both.ts']);
+
+      host.querySelector<HTMLElement>('[data-testid="commit-resolve-with-agent"] button')?.click();
+      (
+        fixture.componentInstance as unknown as {
+          onConflictMenu: (selection: unknown) => void;
+        }
+      ).onConflictMenu({
+        itemId: 'conflict.resolveWithAgent',
+        row: {
+          id: 'src/both.ts',
+          data: { kind: 'file', file: makeFile('src/both.ts', 'conflicted') },
+        },
+      });
+      await fixture.whenStable();
+
+      expect(handedToAgent).toEqual(['/repo/src/both.ts', '/repo/src/both.ts']);
+      // The button acts on its own: the row's click, which opens the merge tool, is not also run.
+      expect(mergeToolOpened).toEqual([]);
+    });
+
+    it('aFileOneSideDeleted_offersNoResolveWithAgent', () => {
+      midOperation({ kind: 'merge', target: 'topic' }, []);
+      repository.conflicted.set([{ ...makeFile('gone.ts', 'conflicted'), conflict: 'deleted' }]);
+      fixture.detectChanges();
+
+      expect(host.querySelector('[data-testid="commit-resolve-with-agent"]')).toBeNull();
     });
 
     it('aConflictedRowsMenu_opensTheMergeToolOrTheDiff', async () => {

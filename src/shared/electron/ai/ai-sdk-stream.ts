@@ -71,6 +71,7 @@ import {
   LIST_OPEN_DOCUMENTS,
   OPEN_DIFF,
   READ_SOURCE_CONTROL_STATUS,
+  PROPOSE_MERGE_RESOLUTION,
   LIST_TERMINALS,
   CREATE_FILE,
   CREATE_FOLDER,
@@ -132,6 +133,7 @@ import {
   deletePath,
   revealInExplorer,
   readSourceControlStatus,
+  proposeMergeResolution,
   openTerminal,
   saveDocument,
   askUser,
@@ -416,7 +418,8 @@ export async function createReadActiveDocumentTool(context: AgentRunContext): Pr
  * tool lets the model see what the user is looking at; the listing, the diff and the source-control
  * status let it see the workspace as the user does; none of the edit tools, which would act on
  * whatever happened to be focused. All read-only in effect — opening a diff shows something, it
- * changes nothing — so none is gated.
+ * changes nothing — so none is gated. The one that is, the merge proposal (#1531), comes from
+ * {@link createMergeProposalTool}.
  * @param context The run context the tools act through.
  * @returns Returns the tool set.
  */
@@ -448,8 +451,46 @@ export async function createWorkspaceTools(context: AgentRunContext): Promise<To
       inputSchema: z.object({}),
       execute: (): Promise<string> => readSourceControlStatus(context),
     }),
+    ...(await createMergeProposalTool(context)),
     ...(await createWorkspaceTerminalTools(context)),
     ...(await createWorkspaceTreeTools(context)),
+  };
+}
+
+/**
+ * Builds the workspace surface's merge proposal tool (#1531): the way an agent hands back its
+ * resolution of a conflicted file, into the file's merge tool for the user to review. Gated, because it
+ * replaces the text of a document the user has open, and withheld from a chat turn, which changes
+ * nothing — the hand-off that asks for a resolution says so to a conversation in chat mode instead.
+ * @param context The run context the tool acts through.
+ * @returns Returns the tool set: the proposal tool, or nothing in chat mode.
+ */
+export async function createMergeProposalTool(context: AgentRunContext): Promise<ToolSet> {
+  if (context.mode === 'chat') {
+    return {};
+  }
+  const { tool } = await import('ai');
+  const { z } = await import('zod');
+  return {
+    [PROPOSE_MERGE_RESOLUTION]: tool({
+      description:
+        'Put your resolution of a conflicted file into its merge tool for the user to review. Give the whole file as you would have it, with every conflict settled and no conflict markers left. Nothing is saved, staged or marked resolved: the user reviews your proposal and accepts it with Mark Resolved. Only a file the repository reports as conflicted can be proposed for. Use this instead of editing a conflicted file on disk.',
+      inputSchema: z.object({
+        path: z
+          .string()
+          .min(1)
+          .describe('The conflicted file, as an absolute path or relative to the workspace root.'),
+        content: z
+          .string()
+          .describe('The whole resolved file, exactly as it should read once resolved.'),
+      }),
+      execute: gated(
+        context,
+        PROPOSE_MERGE_RESOLUTION,
+        (args: { path: string; content: string }): Promise<string> =>
+          proposeMergeResolution(context, args.path, args.content),
+      ),
+    }),
   };
 }
 

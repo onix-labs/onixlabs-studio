@@ -28,6 +28,7 @@ import {
   LIST_OPEN_DOCUMENTS,
   OPEN_DIFF,
   READ_SOURCE_CONTROL_STATUS,
+  PROPOSE_MERGE_RESOLUTION,
   LIST_TERMINALS,
   CREATE_FILE,
   CREATE_FOLDER,
@@ -365,6 +366,10 @@ export const WORKSPACE_PROMPT_APPENDIX: string = [
   '  what you changed, rather than pasting a diff into the conversation.',
   `- "${READ_SOURCE_CONTROL_STATUS}" reports the branch, how it tracks its upstream, and the staged,`,
   '  unstaged and conflicted files — what the Repository panel shows.',
+  `- "${PROPOSE_MERGE_RESOLUTION}" hands your resolution of a conflicted file to the user: the whole`,
+  "  file, with every conflict settled, goes into that file's merge tool for them to review. Use it,",
+  '  not your file tools, when you resolve a conflict: it writes nothing to disk and stages nothing;',
+  '  the user checks your proposal and marks the file resolved themselves.',
   `- "${CREATE_FILE}", "${CREATE_FOLDER}", "${RENAME_PATH}" and "${DELETE_PATH}" act on the tree the`,
   '  way the Explorer does, so it reflects them at once; a created file opens in the well. They are',
   "  confined to the workspace and the user's allowed write paths. Use your own file tools for the",
@@ -1648,6 +1653,54 @@ export async function readSourceControlStatus(context: AgentRunContext): Promise
     section('Unstaged', status.unstaged),
     section('Conflicted', status.conflicted),
   ].join('\n');
+}
+
+/**
+ * Puts the agent's resolution of a conflicted file into that file's merge tool for the user to review
+ * (#1531), through the renderer bridge.
+ *
+ * Confined like a write even though nothing is written here: the proposal sits in the file's open
+ * document, one Save or Mark Resolved away from disk, so a path the agent may not write to is not one
+ * it may propose for either.
+ * @param context The agent run context (carries the bridge and the confinement).
+ * @param path The absolute or workspace-relative path of the conflicted file.
+ * @param content The whole file as the agent would have it, every conflict settled.
+ * @returns Returns what the model is told: that the proposal is waiting, or why it was refused.
+ */
+export async function proposeMergeResolution(
+  context: AgentRunContext,
+  path: string,
+  content: string,
+): Promise<string> {
+  logger.trace('StudioTools', `Tool invoked: propose_merge_resolution (${path})`);
+  const refusal: string | null = refuseOutsideConfinement(context, path);
+  if (refusal !== null) {
+    return refusal;
+  }
+  const result: unknown = await context.bridge.request(PROPOSE_MERGE_RESOLUTION, {
+    path,
+    content,
+  });
+  const outcome: { ok?: boolean; error?: string; path?: string; conflictsLeft?: number } =
+    result ?? {};
+  if (outcome.ok !== true) {
+    logger.debug('StudioTools', `propose_merge_resolution refused: ${outcome.error ?? 'unknown'}`);
+    return outcome.error ?? 'The resolution could not be put in the merge tool.';
+  }
+  const where: string = outcome.path ?? path;
+  logger.info('StudioTools', `Proposed a merge resolution for ${where}`);
+  const left: number = outcome.conflictsLeft ?? 0;
+  // A proposal that still holds markers is shown all the same, since the user may mean them, but the
+  // model is told plainly, so it can say so rather than report the file as resolved.
+  const warning: string =
+    left === 0
+      ? ''
+      : ` It still holds ${left} conflict ${left === 1 ? 'block' : 'blocks'}, so Mark Resolved will refuse it until they are settled.`;
+  return (
+    `Your resolution of ${where} is in its merge tool for the user to review.${warning} Nothing has ` +
+    'been saved, staged or marked resolved: tell the user what you decided for each conflict and ' +
+    'why, then leave accepting it to them.'
+  );
 }
 
 /**

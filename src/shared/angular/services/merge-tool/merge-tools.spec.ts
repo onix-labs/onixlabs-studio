@@ -1,4 +1,4 @@
-import { MergeToolReveal, MergeTools } from './merge-tools';
+import { MergeProposal, MergeToolReveal, MergeTools } from './merge-tools';
 
 describe('MergeTools', () => {
   it('namesAMergeToolByItsFile_andRemembersWhichFileItShows', () => {
@@ -22,5 +22,25 @@ describe('MergeTools', () => {
 
     expect(first).toEqual({ panelId: 'merge-tool:/repo/a.ts', index: 2, sequence: 1 });
     expect(second?.sequence).toBe(2);
+  });
+
+  it('keepsTheTextFromBeforeTheFirstProposal_whenTheAgentProposesAgain', () => {
+    const tools: MergeTools = new MergeTools();
+
+    tools.recordProposal('/repo/a.ts', 'conflicted', 'first');
+    tools.recordProposal('/repo/a.ts', 'first', 'second');
+    const proposal: MergeProposal | null = tools.proposalFor('/repo/a.ts');
+
+    expect(proposal).toEqual({ previous: 'conflicted', proposed: 'second' });
+    expect(tools.proposalFor('/repo/b.ts')).toBeNull();
+  });
+
+  it('forgetsAProposal_onceCleared', () => {
+    const tools: MergeTools = new MergeTools();
+    tools.recordProposal('/repo/a.ts', 'conflicted', 'merged');
+
+    tools.clearProposal('/repo/a.ts');
+
+    expect(tools.proposalFor('/repo/a.ts')).toBeNull();
   });
 });

@@ -104,6 +104,7 @@ const PROMPTED: readonly string[] = [
   'insert_binary_bytes',
   'open_terminal',
   'patch_binary_bytes',
+  'propose_merge_resolution',
   'pull_image',
   'remove_container',
   'remove_image',
