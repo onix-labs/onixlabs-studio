@@ -25,6 +25,7 @@ import {
   OPEN_FILE,
   OPEN_TERMINAL,
   PROPOSE_MERGE_RESOLUTION,
+  MAX_MERGE_PROPOSAL_LENGTH,
   READ_SOURCE_CONTROL_STATUS,
   RENAME_PATH,
   REVEAL_IN_EXPLORER,
@@ -631,6 +632,9 @@ export class WorkbenchAgentCapabilities {
     const args: { content?: unknown } = input ?? {};
     if (typeof args.content !== 'string') {
       return { ok: false, error: 'No content was given: pass the whole resolved file.' };
+    }
+    if (args.content.length > MAX_MERGE_PROPOSAL_LENGTH) {
+      return { ok: false, error: 'The resolution is too long for the merge tool.' };
     }
     const refusal: string | null = await target.well.proposeMergeResolution(
       target.path,

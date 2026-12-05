@@ -48,7 +48,13 @@ export const MERGE_AGENT: InjectionToken<MergeAgentHandoff> = new InjectionToken
  */
 export interface MergeProposal {
   /**
-   * Gets the file's text as it stood before the agent's first proposal, which Discard puts back.
+   * Gets the identifier of the document the proposal was put into. A proposal belongs to that
+   * document: once it is closed, the file reopened is a different document and the proposal is gone.
+   */
+  readonly documentId: string;
+
+  /**
+   * Gets the file's text as it stood just before the latest proposal, which Discard puts back.
    */
   readonly previous: string;
 
@@ -56,6 +62,12 @@ export interface MergeProposal {
    * Gets the text the agent proposed most recently.
    */
   readonly proposed: string;
+
+  /**
+   * Gets the file's text on disk when the proposal arrived. Once that changes — the user saved, or the
+   * file was reloaded from disk — the proposal is no longer what the note says it is.
+   */
+  readonly saved: string;
 }
 
 /**
@@ -138,21 +150,21 @@ export class MergeTools {
   }
 
   /**
-   * Records an agent's proposal for a file (#1531). A second proposal for the same file keeps the text
-   * from before the first, so Discard always puts back the file as the user had it, not an earlier
-   * proposal.
+   * Records an agent's proposal for a file (#1531), replacing any earlier one: Discard puts back the
+   * file as it was just before the latest proposal.
    * @param path The file's absolute path.
-   * @param previous The file's text before this proposal.
-   * @param proposed The proposed text.
+   * @param proposal The proposal.
    */
-  public recordProposal(path: string, previous: string, proposed: string): void {
-    const earlier: MergeProposal | undefined = this.proposals().get(path);
-    this.proposals.set(
-      new Map<string, MergeProposal>(this.proposals()).set(path, {
-        previous: earlier?.previous ?? previous,
-        proposed,
-      }),
-    );
+  public recordProposal(path: string, proposal: MergeProposal): void {
+    this.proposals.set(new Map<string, MergeProposal>(this.proposals()).set(path, proposal));
+  }
+
+  /**
+   * Gets every proposal waiting, by the file's absolute path. Reads a signal.
+   * @returns Returns the proposals.
+   */
+  public allProposals(): ReadonlyMap<string, MergeProposal> {
+    return this.proposals();
   }
 
   /**

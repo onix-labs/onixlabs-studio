@@ -29,6 +29,7 @@ import {
   OPEN_DIFF,
   READ_SOURCE_CONTROL_STATUS,
   PROPOSE_MERGE_RESOLUTION,
+  MAX_MERGE_PROPOSAL_LENGTH,
   LIST_TERMINALS,
   CREATE_FILE,
   CREATE_FOLDER,
@@ -230,13 +231,32 @@ export function buildRunPrompt(context: AgentRunContext): string {
   }
   for (const ref of context.contextPaths) {
     if (ref.kind === 'selection' && typeof ref.content === 'string' && ref.content.length > 0) {
+      // A fence longer than any run of quotes in the text, so the text cannot close it early and go on
+      // as if it were outside: a selection may hold someone else's words, a merge's other side (#1531).
+      const fence: string = quoteFenceFor(ref.content);
       sections.push(
-        `The user attached this editor selection (${ref.path}):\n"""\n${ref.content}\n"""`,
+        `The user attached this editor selection (${ref.path}):\n${fence}\n${ref.content}\n${fence}`,
       );
     }
   }
   sections.push(context.prompt);
   return sections.join('\n\n');
+}
+
+/**
+ * Builds the quote fence an inlined selection is wrapped in: three double quotes, or one more than the
+ * longest run of them in the text, so nothing in the text can close it.
+ * @param content The selection's text.
+ * @returns Returns the fence.
+ */
+export function quoteFenceFor(content: string): string {
+  let longest: number = 0;
+  let run: number = 0;
+  for (const character of content) {
+    run = character === '"' ? run + 1 : 0;
+    longest = Math.max(longest, run);
+  }
+  return '"'.repeat(Math.max(3, longest + 1));
 }
 
 /**
@@ -1656,6 +1676,16 @@ export async function readSourceControlStatus(context: AgentRunContext): Promise
 }
 
 /**
+ * Describes a merge proposal on the permission prompt (#1531): what approving it changes, which is
+ * more than the path alone says.
+ * @param args The tool input.
+ * @returns Returns the one-line description.
+ */
+export function describeMergeProposal(args: { readonly path: string }): string {
+  return `Replace the open text of ${args.path} in its merge tool (unsaved edits are replaced)`;
+}
+
+/**
  * Puts the agent's resolution of a conflicted file into that file's merge tool for the user to review
  * (#1531), through the renderer bridge.
  *
@@ -1673,6 +1703,12 @@ export async function proposeMergeResolution(
   content: string,
 ): Promise<string> {
   logger.trace('StudioTools', `Tool invoked: propose_merge_resolution (${path})`);
+  if (content.length > MAX_MERGE_PROPOSAL_LENGTH) {
+    return (
+      `The resolution is ${content.length} characters long; the merge tool takes at most ` +
+      `${MAX_MERGE_PROPOSAL_LENGTH}. Resolve a file this large by hand.`
+    );
+  }
   const refusal: string | null = refuseOutsideConfinement(context, path);
   if (refusal !== null) {
     return refusal;

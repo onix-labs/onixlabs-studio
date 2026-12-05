@@ -72,6 +72,7 @@ import {
   OPEN_DIFF,
   READ_SOURCE_CONTROL_STATUS,
   PROPOSE_MERGE_RESOLUTION,
+  MAX_MERGE_PROPOSAL_LENGTH,
   LIST_TERMINALS,
   CREATE_FILE,
   CREATE_FOLDER,
@@ -134,6 +135,7 @@ import {
   revealInExplorer,
   readSourceControlStatus,
   proposeMergeResolution,
+  describeMergeProposal,
   openTerminal,
   saveDocument,
   askUser,
@@ -482,6 +484,7 @@ export async function createMergeProposalTool(context: AgentRunContext): Promise
           .describe('The conflicted file, as an absolute path or relative to the workspace root.'),
         content: z
           .string()
+          .max(MAX_MERGE_PROPOSAL_LENGTH)
           .describe('The whole resolved file, exactly as it should read once resolved.'),
       }),
       execute: gated(
@@ -489,6 +492,7 @@ export async function createMergeProposalTool(context: AgentRunContext): Promise
         PROPOSE_MERGE_RESOLUTION,
         (args: { path: string; content: string }): Promise<string> =>
           proposeMergeResolution(context, args.path, args.content),
+        describeMergeProposal,
       ),
     }),
   };

@@ -314,6 +314,12 @@ export const READ_SOURCE_CONTROL_STATUS: string = 'read_source_control_status';
 export const PROPOSE_MERGE_RESOLUTION: string = 'propose_merge_resolution';
 
 /**
+ * The longest resolution {@link PROPOSE_MERGE_RESOLUTION} takes, in characters: the same bound an
+ * attached selection has, so a proposal can be no larger than what the agent could be shown.
+ */
+export const MAX_MERGE_PROPOSAL_LENGTH: number = 200_000;
+
+/**
  * The workspace-surface capability that lists the terminals in the workspace's dock, so an agent that
  * did not open one itself can still find one to drive (#713).
  */

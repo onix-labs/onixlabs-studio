@@ -6,6 +6,7 @@ import {
   OPEN_DIFF,
   OPEN_TERMINAL,
   PROPOSE_MERGE_RESOLUTION,
+  MAX_MERGE_PROPOSAL_LENGTH,
   READ_SOURCE_CONTROL_STATUS,
   READ_TERMINAL_OUTPUT,
   RENAME_PATH,
@@ -21,6 +22,7 @@ import {
   openDiff,
   openTerminal,
   proposeMergeResolution,
+  describeMergeProposal,
   readSourceControlStatus,
   readTerminalOutput,
   renamePath,
@@ -268,6 +270,25 @@ describe('workspace studio tools', () => {
       const text: string = await proposeMergeResolution(context, 'a.ts', 'x');
 
       expect(text).toContain('2 conflict blocks');
+    });
+
+    it('proposeMergeResolution_refusesAResolutionOverTheCap_withoutAskingTheRenderer', async () => {
+      const { context, calls } = confined({ ok: true });
+
+      const text: string = await proposeMergeResolution(
+        context,
+        'a.ts',
+        'x'.repeat(MAX_MERGE_PROPOSAL_LENGTH + 1),
+      );
+
+      expect(text).toContain('at most');
+      expect(calls).toEqual([]);
+    });
+
+    it('describeMergeProposal_saysWhatApprovingChanges', () => {
+      expect(describeMergeProposal({ path: 'src/a.ts' })).toBe(
+        'Replace the open text of src/a.ts in its merge tool (unsaved edits are replaced)',
+      );
     });
 
     it('proposeMergeResolution_refusesAPathOutsideTheWorkspaceWithoutAskingTheRenderer', async () => {

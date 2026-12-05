@@ -13,7 +13,11 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { TextEditor } from '@shared/angular/components/text-editor/text-editor';
 import { DockPanel } from '@shared/angular/services/dock-layout/dock-panel';
 import { Documents } from '@shared/angular/services/documents/documents';
-import { MERGE_AGENT, MergeTools } from '@shared/angular/services/merge-tool/merge-tools';
+import {
+  MERGE_AGENT,
+  MergeProposal,
+  MergeTools,
+} from '@shared/angular/services/merge-tool/merge-tools';
 import {
   CONFLICT_CONTEXT,
   ConflictContext,
@@ -258,6 +262,15 @@ describe('MergeToolPanel', () => {
   }
 
   /**
+   * Builds the agent's proposal for the rendered file, made over the file as the merge left it.
+   * @param proposed The proposed text.
+   * @returns Returns the proposal.
+   */
+  function proposal(proposed: string): MergeProposal {
+    return { documentId, previous: MERGED, proposed, saved: MERGED };
+  }
+
+  /**
    * Renders the merge tool over the file, with its panes ready.
    * @param content The file's content.
    */
@@ -459,7 +472,7 @@ describe('MergeToolPanel', () => {
   it('saysTheAgentsProposalIsInTheFile_andDiscardPutsTheFileBack', async () => {
     await render(MERGED);
     const tools: MergeTools = TestBed.inject(MergeTools);
-    tools.recordProposal(path, MERGED, 'before\nmerged\nafter');
+    tools.recordProposal(path, proposal('before\nmerged\nafter'));
     documents.setContent(documentId, 'before\nmerged\nafter');
     fixture.detectChanges();
     expect(host.querySelector('[data-testid="merge-tool-proposal"]')).not.toBeNull();
@@ -475,7 +488,7 @@ describe('MergeToolPanel', () => {
   it('markResolved_acceptsTheProposal_savingTheFileAndForgettingTheProposal', async () => {
     await render(MERGED);
     const tools: MergeTools = TestBed.inject(MergeTools);
-    tools.recordProposal(path, MERGED, 'before\nmerged\nafter');
+    tools.recordProposal(path, proposal('before\nmerged\nafter'));
     documents.setContent(documentId, 'before\nmerged\nafter');
     fixture.detectChanges();
 
@@ -490,7 +503,7 @@ describe('MergeToolPanel', () => {
   it('markResolved_stillRefusesAProposalThatLeftMarkers_keepingIt', async () => {
     await render(MERGED);
     const tools: MergeTools = TestBed.inject(MergeTools);
-    tools.recordProposal(path, MERGED, MERGED);
+    tools.recordProposal(path, proposal(MERGED));
     fixture.detectChanges();
 
     control('merge-tool-mark-resolved')?.click();

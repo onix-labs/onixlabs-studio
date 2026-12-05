@@ -682,6 +682,23 @@ describe('Documents, with files on disk (#1236)', () => {
     expect(documents.get(untitled.id)?.dirty()).toBe(true);
   });
 
+  it('autoSaveHeld_writesNothingAfterADelay_untilReleased (#1531)', async () => {
+    vi.useFakeTimers();
+    settings.set('textEditor.autoSave', 'delay');
+    const tab: Tab = documents.openFileInfo(SAMPLE_FILE, 'code');
+    documents.setContent(tab.id, 'typed');
+
+    documents.holdAutoSave(tab.id, true);
+    documents.setContent(tab.id, 'proposed');
+    await vi.advanceTimersByTimeAsync(AUTO_SAVE_DELAY_MS * 2);
+    expect(written).toEqual([]);
+
+    documents.holdAutoSave(tab.id, false);
+    documents.setContent(tab.id, 'accepted');
+    await vi.advanceTimersByTimeAsync(AUTO_SAVE_DELAY_MS);
+    expect(written).toEqual(['accepted']);
+  });
+
   it('autoSaveWhenFocusChanges_savesTheDocumentLeft_andOnWindowBlur', async () => {
     settings.set('textEditor.autoSave', 'focus');
     const first: Tab = documents.openFileInfo(SAMPLE_FILE, 'code');
