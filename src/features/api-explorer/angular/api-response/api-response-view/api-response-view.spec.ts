@@ -13,6 +13,8 @@ interface ViewMembers {
   showTab(value: string): void;
   mode: { (): string; set(value: string): void };
   filter: { (): string; set(value: string): void };
+  filtering(): boolean;
+  toggleFilter(): void;
   shown(): { readonly ok: boolean; readonly text?: string; readonly message?: string };
   preview(): string;
   hex(): string;
@@ -126,6 +128,18 @@ describe('ApiResponseView', () => {
     view.filter.set('$.items[*].n');
 
     expect(view.shown()).toMatchObject({ ok: true, text: '[\n  1\n]' });
+  });
+
+  it('toggleFilter_opensTheField_andClosingItClearsTheFilter', () => {
+    view.toggleFilter();
+    const opened: boolean = view.filtering();
+    view.filter.set('$.items');
+
+    view.toggleFilter();
+
+    expect(opened).toBe(true);
+    expect(view.filtering()).toBe(false);
+    expect(view.filter()).toBe('');
   });
 
   it('aNewResponse_startsUnfiltered', () => {

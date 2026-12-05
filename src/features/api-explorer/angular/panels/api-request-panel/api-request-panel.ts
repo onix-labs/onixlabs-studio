@@ -38,6 +38,7 @@ import { Icon } from '@shared/angular/icons/icon';
 import { Diagnostic, Diagnostics } from '@shared/angular/services/diagnostics/diagnostics';
 import { DockPanel } from '@shared/angular/services/dock-layout/dock-panel';
 import {
+  ApiHistoryEntry,
   ApiRequest,
   ApiRequestKind,
   isApiRequestKind,
@@ -1351,14 +1352,21 @@ export class ApiRequestPanel {
    */
   protected keepExample(response: HttpResponse): void {
     const request: ApiRequest | undefined = this.request();
-    if (request !== undefined) {
-      this.update({
-        examples: [
-          ...(request.examples ?? []),
-          exampleOf(response, crypto.randomUUID(), Date.now()),
-        ],
-      });
+    if (request === undefined) {
+      return;
     }
+    // The history's copy of this send has any secret a server echoed back masked: an example goes
+    // into the file, where a secret never does (#1665).
+    const kept: HttpOutcome | undefined = this.workspace
+      .history()
+      .find((entry: ApiHistoryEntry): boolean => entry.requestId === request.id)?.outcome;
+    const source: HttpResponse =
+      kept?.kind === 'response' && kept.id === response.id && kept.status === response.status
+        ? kept
+        : response;
+    this.update({
+      examples: [...(request.examples ?? []), exampleOf(source, crypto.randomUUID(), Date.now())],
+    });
   }
 
   /**

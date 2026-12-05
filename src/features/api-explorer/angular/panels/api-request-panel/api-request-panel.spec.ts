@@ -1,7 +1,12 @@
 import { signal, WritableSignal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import type * as MonacoApi from 'monaco-editor';
-import type { ApiRequest, HttpOutcome, HttpResponse } from '@shared/api/api-client-types';
+import type {
+  ApiHistoryEntry,
+  ApiRequest,
+  HttpOutcome,
+  HttpResponse,
+} from '@shared/api/api-client-types';
 import {
   type ApiVariableReference,
   type ApiVariableSources,
@@ -86,6 +91,10 @@ class FakeWorkspace {
   public cookieJarOf(): string | null {
     return 'doc:collection';
   }
+
+  public readonly history: WritableSignal<readonly ApiHistoryEntry[]> = signal<
+    readonly ApiHistoryEntry[]
+  >([]);
 
   public substitute(text: string): string {
     return this.variables.get(text) ?? text;
@@ -518,6 +527,25 @@ describe('ApiRequestPanel', () => {
         body: '{"a":1}',
         headers: { 'content-type': 'application/json' },
       });
+    });
+
+    it('keepExample_takesTheHistorysMaskedCopy_soNoEchoedSecretReachesTheFile (#1672)', () => {
+      const shown: HttpResponse = jsonResponse('{"token":"s3cret"}');
+      workspace.history.set([
+        {
+          id: 'h1',
+          requestId: 'request-1',
+          name: 'r',
+          method: 'GET',
+          url: 'https://a.test/',
+          at: 0,
+          outcome: { ...shown, body: '{"token":"••••"}' },
+        },
+      ]);
+
+      panel.keepExample(shown);
+
+      expect(workspace.requests()[0].examples?.[0].body).toBe('{"token":"••••"}');
     });
 
     it('cookieJar_isTheCollections (#1672)', () => {

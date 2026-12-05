@@ -10,6 +10,7 @@ import {
   OutputEmitterRef,
   Signal,
   signal,
+  untracked,
   WritableSignal,
 } from '@angular/core';
 import { DomSanitizer, SafeHtml, SafeUrl } from '@angular/platform-browser';
@@ -87,6 +88,12 @@ export class ApiResponseView {
   public readonly console: InputSignal<readonly ApiConsoleLine[]> = input<
     readonly ApiConsoleLine[]
   >([]);
+
+  /**
+   * Gets whether something the panel projects (`responseCover`) is shown in place of the tabs'
+   * content, as the test results are.
+   */
+  public readonly covered: InputSignal<boolean> = input<boolean>(false);
 
   /**
    * Gets whether the response can be kept as an example: false for one that already is.
@@ -179,6 +186,11 @@ export class ApiResponseView {
    * Holds whether the body is shown pretty or raw: per response, starting as the setting says.
    */
   protected readonly mode: WritableSignal<BodyMode> = signal<BodyMode>('pretty');
+
+  /**
+   * Holds whether the filter field is open.
+   */
+  protected readonly filtering: WritableSignal<boolean> = signal<boolean>(false);
 
   /**
    * Holds the filter typed, per response.
@@ -288,8 +300,11 @@ export class ApiResponseView {
     // A new response starts as the setting says, unfiltered.
     effect((): void => {
       this.response();
-      this.mode.set(this.settings.get('apiExplorer.prettyPrintJson') ? 'pretty' : 'raw');
-      this.filter.set('');
+      // Only a new response resets the view: a change to the setting leaves this one as it is.
+      untracked((): void => {
+        this.mode.set(this.settings.get('apiExplorer.prettyPrintJson') ? 'pretty' : 'raw');
+        this.filter.set('');
+      });
     });
     // The jar is asked for when its tab is shown, and again after each response, which may have
     // changed it.
@@ -307,6 +322,17 @@ export class ApiResponseView {
    */
   protected showTab(value: string): void {
     this.tab.set(value as ResponseTab);
+  }
+
+  /**
+   * Opens the filter field, or closes it and clears the filter.
+   */
+  protected toggleFilter(): void {
+    const open: boolean = this.filtering() || this.filter() !== '';
+    this.filtering.set(!open);
+    if (open) {
+      this.filter.set('');
+    }
   }
 
   /**

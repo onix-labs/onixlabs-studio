@@ -10,21 +10,44 @@
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;
-  gap: 0.5rem;
+  gap: 0.25rem;
   min-block-size: 0;
 }
 
 .response-view__bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 0.5rem;
+  justify-content: space-between;
+  gap: 0.25rem 0.75rem;
 }
 
-.response-view__actions {
+// The body and the tools floating in its corner.
+.response-view__body {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 0.25rem;
+  min-block-size: 0;
+}
+
+.response-view__tools {
+  position: absolute;
+  inset-block-start: 0.15rem;
+  inset-inline-end: 1rem;
+  z-index: 1;
   display: inline-flex;
   align-items: center;
-  gap: 0.25rem;
-  margin-inline-start: auto;
+  gap: 0.15rem;
+  padding: 0.1rem;
+  background: var(--form-background-color, var(--panel-background-color));
+  border-radius: calc(0.35rem * var(--border-radius-multiplier));
+  opacity: 0.92;
+}
+
+.response-view__filter {
+  inline-size: 16rem;
 }
 
 // The body's editor, the hex view, the page and the image all take the rest of the pane.
