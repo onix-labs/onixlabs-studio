@@ -30,6 +30,18 @@ describe('formattingLocale', () => {
     expect(formattingLocale('zh-Hans', ['zh-TW', 'en-GB'])).toBe('zh-Hans');
   });
 
+  it('keeps the region the system prefers for Traditional Chinese', () => {
+    expect(formattingLocale('zh-Hant', ['en-GB', 'zh-HK'])).toBe('zh-HK');
+  });
+
+  it('formats Traditional Chinese by its script when the system prefers no variant of it', () => {
+    expect(formattingLocale('zh-Hant', ['zh-CN', 'en-GB'])).toBe('zh-Hant');
+  });
+
+  it('formats Hebrew under its current code when the system reports the legacy one', () => {
+    expect(formattingLocale('he', ['iw-IL'])).toBe('he-IL');
+  });
+
   it('writes Arabic with Western digits', () => {
     expect(formattingLocale('ar', ['ar-SA'])).toBe('ar-SA-u-nu-latn');
     expect(new Intl.NumberFormat(formattingLocale('ar', [])).format(1234)).toBe('1,234');
