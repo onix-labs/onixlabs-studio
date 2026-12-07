@@ -233,12 +233,13 @@ export function boardCardKey(card: BoardCard): string {
 }
 
 /**
- * The name each stage is shown by.
+ * The name each stage is shown by, in the order work moves through them.
  */
 export const BOARD_STAGE_TITLES: Readonly<Record<BoardStage, string>> = {
   open: 'Open',
   'in-progress': 'In Progress',
   testing: 'Testing',
+  done: 'Done',
   'pull-request': 'Pull Request',
   review: 'Review',
   merged: 'Merged',
@@ -252,6 +253,7 @@ export const BOARD_STAGE_TONES: Readonly<Record<BoardStage, ChipTone>> = {
   open: 'neutral',
   'in-progress': 'accent',
   testing: 'info',
+  done: 'success',
   'pull-request': 'warning',
   review: 'warning',
   merged: 'merged',

@@ -138,10 +138,17 @@ export function buildBoard(sources: BoardSources): Board {
     partFactsOf(entry, known.get(entry.issue), stages, open, sources.pullRequests),
   );
   const counts: ReadonlyMap<number, BoardParts> = partCountsOf(partCards);
-  // An issue whose work is split into parts that nobody claimed as a whole is shown by its parts alone:
-  // its own card would sit in Open, unworked, beside the parts being worked.
+  // An issue whose work is split into parts that nobody claimed as a whole is shown by its parts alone
+  // while it is merely Open: its own card would sit there, unworked, beside the parts being worked. Once
+  // it has a pull request, or the host says it moved on, that is the issue's own news, and it shows.
   const issueCards: readonly CardFacts[] = numbers
-    .filter((issue: number): boolean => own.has(issue) || !parted.has(issue))
+    .filter(
+      (issue: number): boolean =>
+        own.has(issue) ||
+        !parted.has(issue) ||
+        pullRequests.get(issue) !== undefined ||
+        stages.get(issue) !== 'open',
+    )
     .map((issue: number): CardFacts => ({
       number: issue,
       issue: known.get(issue),
@@ -203,9 +210,10 @@ interface CardFacts {
 }
 
 /**
- * Works out what a part's card is built from (#1756). A part reported done is Closed. Otherwise, once
- * the issue itself is finished — its pull request merged, or it closed — the part finishes with it;
- * until then the part is wherever its own worker and its own branch's pull request put it. A part has a
+ * Works out what a part's card is built from (#1756). Once the issue itself is finished — its pull
+ * request merged, or it closed — every part finishes with it, at the issue's stage; until then a part
+ * reported done is Done, and any other is wherever its own worker and its own branch's pull request put
+ * it. A part has a
  * pull request only where its worker named a branch: one that merely closes the issue is the issue's.
  * It is blocked by what its worker named and by what the host says holds up its issue.
  * @param entry What the agents said about the part.
@@ -226,7 +234,7 @@ function partFactsOf(
     entry.branch === undefined ? undefined : pullRequestOf(entry.issue, entry, pullRequests);
   const issueStage: BoardStage | undefined = stages.get(entry.issue);
   const stage: BoardStage =
-    entry.stage !== 'done' && issueStage !== undefined && isFinished(issueStage)
+    issueStage !== undefined && isFinished(issueStage)
       ? issueStage
       : stageOf(issue, entry, pullRequest);
   return {
@@ -249,11 +257,20 @@ function partCountsOf(parts: readonly CardFacts[]): ReadonlyMap<number, BoardPar
   for (const part of parts) {
     const count: BoardParts = counts.get(part.number) ?? { done: 0, total: 0 };
     counts.set(part.number, {
-      done: count.done + (isFinished(part.stage) ? 1 : 0),
+      done: count.done + (isSettled(part.stage) ? 1 : 0),
       total: count.total + 1,
     });
   }
   return counts;
+}
+
+/**
+ * Determines whether a stage is work nobody is on any more: a part done (#1756), or work finished.
+ * @param stage The stage.
+ * @returns Returns true when it is.
+ */
+function isSettled(stage: BoardStage): boolean {
+  return stage === 'done' || isFinished(stage);
 }
 
 /**
@@ -333,7 +350,7 @@ function blockersOf(
  */
 function cardOf(facts: CardFacts, now: number): BoardCard {
   const { number, issue, entry, pullRequest, stage, blockers, parts } = facts;
-  const finished: boolean = isFinished(stage);
+  const finished: boolean = isSettled(stage);
   const moved: number = Math.max(
     entry?.updatedAt ?? 0,
     issue === undefined ? 0 : Date.parse(issue.updatedAt) || 0,
@@ -385,9 +402,9 @@ function stageOf(
   entry: AgentBoardEntry | undefined,
   pullRequest: HostedPullRequest | undefined,
 ): BoardStage {
-  // A part its worker said is done is finished whatever else is known (#1756).
+  // A part its worker said is done is Done, short of its issue finishing (#1756).
   if (entry?.stage === 'done') {
-    return 'closed';
+    return 'done';
   }
   const merged: boolean = pullRequest?.state === 'merged';
   // A pull request found only by its saying it closes the issue does not finish an issue known to be

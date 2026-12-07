@@ -16,10 +16,16 @@ import { logger } from '@shared/electron/logger';
 const TEXT_LIMIT: number = 500;
 
 /**
- * The most entries — issues and parts of issues (#1756) — one board holds, so an agent claiming in a
- * loop cannot grow it without end.
+ * The most entries still being worked — issues, and parts of issues not done (#1756) — one board holds,
+ * so an agent claiming in a loop cannot grow it without end. Parts done are kept apart, within
+ * {@link BOARD_DONE_PART_LIMIT}, so finished work never stops new work being claimed.
  */
 export const BOARD_ENTRY_LIMIT: number = 500;
+
+/**
+ * The most parts done one board keeps (#1756). Past it, the part done longest ago is forgotten.
+ */
+export const BOARD_DONE_PART_LIMIT: number = 500;
 
 /**
  * The highest issue number a board accepts.
@@ -171,7 +177,7 @@ export class AgentBoardStore {
     const name: string | undefined = partOf(part);
     const work: string = boardWorkKey(issue, name);
     const current: AgentBoardEntry | undefined = board.get(work);
-    if (current === undefined && board.size >= BOARD_ENTRY_LIMIT) {
+    if (current === undefined && liveCount(board) >= BOARD_ENTRY_LIMIT) {
       return null;
     }
     const next: AgentBoardEntry = applyPatch(
@@ -186,9 +192,34 @@ export class AgentBoardStore {
       this.now(),
     );
     board.set(work, next);
+    forgetOldDoneParts(board);
     boards.set(key, board);
     this.changed(key, board);
     return next;
+  }
+
+  /**
+   * Finishes the parts of issues the host says are finished (#1756): each part not yet done becomes
+   * done, as its card already shows, so it no longer counts towards {@link BOARD_ENTRY_LIMIT}.
+   * @param key The repository's key.
+   * @param issues The issues that are finished: merged or closed.
+   * @returns Returns how many parts it finished.
+   */
+  public async settle(key: string, issues: readonly number[]): Promise<number> {
+    const board: Map<string, AgentBoardEntry> | undefined = (await this.load()).get(key);
+    const finished: ReadonlySet<number> = new Set<number>(issues);
+    let settled: number = 0;
+    for (const [work, entry] of board ?? []) {
+      if (entry.part !== undefined && entry.stage !== 'done' && finished.has(entry.issue)) {
+        board?.set(work, { ...entry, stage: 'done', updatedAt: this.now() });
+        settled += 1;
+      }
+    }
+    if (board !== undefined && settled > 0) {
+      forgetOldDoneParts(board);
+      this.changed(key, board);
+    }
+    return settled;
   }
 
   /**
@@ -389,8 +420,53 @@ function blockersOf(numbers: readonly unknown[], issue: number): readonly number
  * @returns Returns the name, or undefined for the issue's own entry: none given, or a blank one.
  */
 function partOf(part: string | undefined): string | undefined {
-  const trimmed: string | undefined = part === undefined ? undefined : clip(part);
+  // Composed, so a name typed with a separate accent is the same part as one typed precomposed.
+  const trimmed: string | undefined = part === undefined ? undefined : clip(part.normalize('NFC'));
   return trimmed?.slice(0, BOARD_PART_LIMIT).trim();
+}
+
+/**
+ * Counts a board's entries still being worked: every entry but the parts done.
+ * @param board The board's entries.
+ * @returns Returns the count.
+ */
+function liveCount(board: ReadonlyMap<string, AgentBoardEntry>): number {
+  let count: number = 0;
+  for (const entry of board.values()) {
+    count += isDonePart(entry) ? 0 : 1;
+  }
+  return count;
+}
+
+/**
+ * Forgets the parts done longest ago, once a board holds more than {@link BOARD_DONE_PART_LIMIT}.
+ * @param board The board's entries, changed in place.
+ */
+function forgetOldDoneParts(board: Map<string, AgentBoardEntry>): void {
+  const done: readonly [string, AgentBoardEntry][] = [...board].filter(
+    ([, entry]: [string, AgentBoardEntry]): boolean => isDonePart(entry),
+  );
+  if (done.length <= BOARD_DONE_PART_LIMIT) {
+    return;
+  }
+  const oldest: readonly [string, AgentBoardEntry][] = [...done]
+    .sort(
+      (left: [string, AgentBoardEntry], right: [string, AgentBoardEntry]): number =>
+        left[1].updatedAt - right[1].updatedAt,
+    )
+    .slice(0, done.length - BOARD_DONE_PART_LIMIT);
+  for (const [work] of oldest) {
+    board.delete(work);
+  }
+}
+
+/**
+ * Determines whether an entry is a part done.
+ * @param entry The entry.
+ * @returns Returns true when it is.
+ */
+function isDonePart(entry: AgentBoardEntry): boolean {
+  return entry.part !== undefined && entry.stage === 'done';
 }
 
 /**

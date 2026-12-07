@@ -217,7 +217,7 @@ export class AgentBoardList {
   }
 
   /**
-   * Shows the merged and closed cards, or leaves them out.
+   * Shows the done, merged and closed cards, or leaves them out.
    */
   protected toggleDone(): void {
     this.view.set(showBoardListDone(this.view(), !this.view().showDone));

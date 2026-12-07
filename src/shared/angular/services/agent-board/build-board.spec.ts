@@ -552,7 +552,7 @@ describe('parts of an issue (#1756)', () => {
     });
   });
 
-  it('aPartReportedDone_isClosed_andCounted_whileItsSiblingsStay', () => {
+  it('aPartReportedDone_isDone_andCounted_whileItsSiblingsStay', () => {
     const cards: readonly BoardCard[] = cardsOf({
       issues: [issueOf(1)],
       entries: [
@@ -561,7 +561,7 @@ describe('parts of an issue (#1756)', () => {
       ],
     });
 
-    expect(stagesOf(cards)).toEqual(['A closed', 'B testing']);
+    expect(stagesOf(cards)).toEqual(['A done', 'B testing']);
     expect(cards[0]?.worker).toBeUndefined();
     expect(cards.map((card: BoardCard) => card.parts)).toEqual([
       { done: 1, total: 2 },
@@ -577,21 +577,22 @@ describe('parts of an issue (#1756)', () => {
       entries: [entryOf(1, { part: 'A', stage: 'testing' }), entryOf(1, { part: 'B' })],
     });
 
-    expect(stagesOf(cards)).toEqual(['A closed', 'B closed']);
-    expect(cards[0]?.parts).toEqual({ done: 2, total: 2 });
+    expect(stagesOf(cards)).toEqual(['#1 closed', 'A closed', 'B closed']);
+    expect(cards[1]?.parts).toEqual({ done: 2, total: 2 });
   });
 
-  it('theIssuesPullRequestMerging_finishesItsOpenParts_butNotOneAlreadyDone', () => {
+  it('theIssuesPullRequestMerging_finishesEveryPart_doneOrNot', () => {
     const cards: readonly BoardCard[] = cardsOf({
       recentIssues: [{ ...issueOf(1), state: 'closed' }],
       pullRequests: [pullRequestOf(9, 'feat/1', 'merged', { closesIssues: [1] })],
       entries: [entryOf(1, { part: 'A', stage: 'done' }), entryOf(1, { part: 'B' })],
     });
 
-    expect(stagesOf(cards)).toEqual(['A closed', 'B merged']);
+    expect(stagesOf(cards)).toEqual(['#1 merged', 'A merged', 'B merged']);
+    expect(cards[1]?.parts).toEqual({ done: 2, total: 2 });
   });
 
-  it('aPartsOwnBranch_hasItsPullRequest_andTheIssuesClosingOneIsNotEveryParts', () => {
+  it('aPartsOwnBranch_hasItsPullRequest_andTheIssuesClosingOneIsTheIssuesOwnCard', () => {
     const cards: readonly BoardCard[] = cardsOf({
       issues: [issueOf(1)],
       pullRequests: [
@@ -601,15 +602,28 @@ describe('parts of an issue (#1756)', () => {
       entries: [entryOf(1, { part: 'A', branch: 'spike/a' }), entryOf(1, { part: 'B' })],
     });
 
-    expect(stagesOf(cards)).toEqual(['A pull-request', 'B in-progress']);
-    expect(cards[0]?.pullRequest?.number).toBe(9);
-    expect(cards[1]?.pullRequest).toBeUndefined();
+    expect(stagesOf(cards)).toEqual(['#1 pull-request', 'A pull-request', 'B in-progress']);
+    expect(cards.map((card: BoardCard): number | undefined => card.pullRequest?.number)).toEqual([
+      10,
+      9,
+      undefined,
+    ]);
   });
 
   it('anIssueWithPartsButNoClaimOfItsOwn_isShownByItsPartsAlone', () => {
     expect(
       stagesOf(cardsOf({ issues: [issueOf(1), issueOf(2)], entries: [entryOf(1, { part: 'A' })] })),
     ).toEqual(['#2 open', 'A in-progress']);
+  });
+
+  it('anUnclaimedIssueWithParts_thatHasAPullRequest_showsItsOwnCard_atReview', () => {
+    const cards: readonly BoardCard[] = cardsOf({
+      issues: [issueOf(1)],
+      pullRequests: [pullRequestOf(10, 'feat/1', 'open', { closesIssues: [1] })],
+      entries: [entryOf(1, { part: 'A' })],
+    });
+
+    expect(stagesOf(cards)).toEqual(['#1 pull-request', 'A in-progress']);
   });
 
   it('anIssueClaimedAsAWholeAndInParts_hasItsOwnCardBesideThem', () => {
@@ -670,6 +684,7 @@ describe('the team’s board settings (#1680)', () => {
       'Open',
       'In Progress',
       'Testing',
+      'Done',
       'Pull Request',
       'Review',
       'Merged',

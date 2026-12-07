@@ -4,10 +4,11 @@ import {
   type AgentBoardSnapshot,
   agentBoardKey,
   BOARD_PART_LIMIT,
-  boardPartKey,
+  boardPartName,
   type ReportedStage,
 } from '@shared/api/agent-board-channels';
 import type { BoardConfigRead } from '@shared/api/board-config';
+import type { HostedIssue, HostingResponse } from '@shared/api/hosting-protocol';
 import { logger } from '@shared/electron/logger';
 import { readBoardConfigFile } from '../studio/board-config-file';
 import { agentBoards } from '../agent-board/agent-boards';
@@ -38,6 +39,17 @@ export const BOARD_UPDATE: string = 'board_update';
  * The name of the tool that lets an issue go.
  */
 export const BOARD_RELEASE: string = 'board_release';
+
+/**
+ * The longest part name the tools accept as sent, before it is tidied and held to
+ * {@link BOARD_PART_LIMIT}.
+ */
+const PART_INPUT_LIMIT: number = 1_000;
+
+/**
+ * How many of the repository's recently updated issues are read to learn which parts' issues finished.
+ */
+const SETTLE_READ_LIMIT: number = 100;
 
 /**
  * What precedes the board when it is read: the notes on it are other agents' words.
@@ -72,7 +84,7 @@ export function boardPromptAppendix(context: AgentRunContext): string {
     `- ${BOARD_UPDATE} its stage to testing while you test, and to review once your work is being reviewed.`,
     `- Set needs_you with ${BOARD_UPDATE} while you wait on the user, and set clear_needs_you once you are no longer waiting.`,
     `- ${BOARD_RELEASE} it if you stop without finishing.`,
-    `- When several agents work one issue, each claims its own part: give ${BOARD_CLAIM}, ${BOARD_UPDATE} and ${BOARD_RELEASE} the same part name (for example "Spike 14: cache warming"), so each part is its own card, and ${BOARD_UPDATE} its stage to done once that part is finished. Without a part, you claim the issue's own card.`,
+    `- When several agents work one issue, each claims its own part: one part name per sub-agent, the same in every call (for example "Spike 14: cache warming"), given to ${BOARD_CLAIM}, ${BOARD_UPDATE} and ${BOARD_RELEASE}, so each part is its own card; ${BOARD_UPDATE} its stage to done once that part is finished. Without a part, you claim the issue's own card.`,
     `- Before you start agents of your own on this repository's issues, ${BOARD_READ}: it says how many may work at once, if the team set a limit, and you keep to it.`,
     'Pull requests, merges and closed issues reach the board by themselves.',
   ].join('\n');
@@ -149,10 +161,12 @@ export async function createBoardTools(
     .positive()
     .max(BOARD_ISSUE_LIMIT)
     .describe('The issue number.');
+  // Why: the schema only bounds what is sent; the name's own limit is checked once it is tidied (see
+  // checkPart), so spaces an agent adds do not count against it.
   const part: ReturnType<typeof z.string> = z
     .string()
     .min(1)
-    .max(BOARD_PART_LIMIT)
+    .max(PART_INPUT_LIMIT)
     .describe(
       'The part of the issue you work, when several agents share it (for example "Spike 14: cache warming"). Use the same name in every call about it; leave it out for the issue as a whole.',
     );
@@ -164,6 +178,7 @@ export async function createBoardTools(
       inputSchema: z.object({}),
       execute: async (): Promise<string> => {
         const limit: number | undefined = await agentLimitOf(context, readSettings);
+        await settleFinished(hosting, store, key);
         return [describeLimit(limit), describeBoard(await store.read(key))].join('\n');
       },
     }),
@@ -260,7 +275,7 @@ export async function createBoardTools(
         "Let an issue, or the part of one you claimed, go on the repository's agent work board, when you stop working it without finishing — nobody is on it any more. Releasing a part leaves the issue's other parts. Work that reached a pull request needs no release: the board follows the pull request; nor does a part you reported done.",
       inputSchema: z.object({ issue, part: z.optional(part) }),
       execute: async (args: ReleaseInput): Promise<string> => {
-        refuseBlankPart(args.part);
+        checkPart(args.part);
         const work: string = describeWork(args.issue, args.part);
         context.recordAudit(BOARD_RELEASE, work, 'policy');
         const released: boolean = await store.release(key, args.issue, args.part);
@@ -289,46 +304,105 @@ async function write(
   target: ReleaseInput,
   patch: AgentBoardPatch,
 ): Promise<string> {
-  refuseBlankPart(target.part);
+  checkPart(target.part);
   const work: string = describeWork(target.issue, target.part);
   context.recordAudit(name, work, 'policy');
   logger.debug('board-tools', `${name} ${work}`, patch);
   // The conversation reporting, so the board can open it while it is still open (#1680).
   const session: string | null = context.agentSessionId ?? null;
   const reported: AgentBoardPatch = session === null ? patch : { ...patch, conversation: session };
-  const entry: AgentBoardEntry | null = await store.update(
-    key,
-    target.issue,
-    reported,
-    target.part,
-  );
+  const update: () => Promise<AgentBoardEntry | null> = (): Promise<AgentBoardEntry | null> =>
+    store.update(key, target.issue, reported, target.part);
+  let entry: AgentBoardEntry | null = await update();
+  // A full board may hold parts of issues that have since finished, which free their places once
+  // settled (#1756): the host is asked only then, not on every claim.
+  if (entry === null && context.hosting !== null && context.hosting !== undefined) {
+    if ((await settleFinished(context.hosting, store, key)) > 0) {
+      entry = await update();
+    }
+  }
   if (entry === null) {
-    return `The board did not take ${work}: it already holds ${BOARD_ENTRY_LIMIT} issues and parts. Release one you are no longer working first.`;
+    return `The board did not take ${work}: it already holds ${BOARD_ENTRY_LIMIT} issues and parts still being worked. Release one you are no longer working first.`;
   }
   return `${describeWork(entry.issue, entry.part)} is ${entry.stage} with ${entry.worker}${entry.needsYou === undefined ? '' : `, waiting on the user: ${entry.needsYou}`}${describeBlockers(entry, ', blocked by ')}.`;
 }
 
 /**
- * Refuses a part's name with nothing in it but spaces: it would otherwise mean the issue's own card,
- * which the agent did not ask for.
- * @param part The part's name, or undefined for none.
- * @throws {@link Error} When the name is blank.
+ * Finishes the parts of issues the host says are closed (#1756) — a merged pull request closes its
+ * issue — so the board's count of parts done matches what the cards show, and finished parts stop
+ * counting towards the board's limit. The host is asked only while some part is not done, for its
+ * recently updated issues; a host that cannot answer leaves the board as it was.
+ * @param hosting The run's hosting.
+ * @param store The store of boards.
+ * @param key The repository's key.
+ * @returns Returns how many parts it finished.
  */
-function refuseBlankPart(part: string | undefined): void {
-  if (part !== undefined && boardPartKey(part) === '') {
-    // Thrown, the model gets a tool error rather than an answer, and the board is left as it was.
-    throw new Error('The part has no name. Nothing was changed.');
+async function settleFinished(
+  hosting: AgentHosting,
+  store: AgentBoardStore,
+  key: string,
+): Promise<number> {
+  const waiting: ReadonlySet<number> = new Set<number>(
+    (await store.read(key)).entries
+      .filter(
+        (entry: AgentBoardEntry): boolean => entry.part !== undefined && entry.stage !== 'done',
+      )
+      .map((entry: AgentBoardEntry): number => entry.issue),
+  );
+  if (waiting.size === 0) {
+    return 0;
+  }
+  try {
+    const response: HostingResponse<'listIssues'> = await hosting.request('listIssues', {
+      repository: hosting.repository,
+      state: 'all',
+      brief: true,
+      limit: SETTLE_READ_LIMIT,
+    });
+    if (!response.ok) {
+      logger.debug('board-tools', `Could not read which issues finished: ${response.error}`);
+      return 0;
+    }
+    const finished: readonly number[] = response.result
+      .filter(
+        (issue: HostedIssue): boolean => issue.state === 'closed' && waiting.has(issue.number),
+      )
+      .map((issue: HostedIssue): number => issue.number);
+    return finished.length === 0 ? 0 : await store.settle(key, finished);
+  } catch (error: unknown) {
+    logger.error('board-tools', 'Could not read which issues finished', error);
+    return 0;
   }
 }
 
 /**
- * Names an issue, or a part of one, to the model.
+ * Refuses a part's name with nothing in it but spaces — it would otherwise mean the issue's own card,
+ * which the agent did not ask for — or one longer than {@link BOARD_PART_LIMIT} once tidied.
+ * @param part The part's name, or undefined for none.
+ * @throws {@link Error} When the name is blank or too long.
+ */
+function checkPart(part: string | undefined): void {
+  const name: string | undefined = part === undefined ? undefined : boardPartName(part);
+  // Thrown, the model gets a tool error rather than an answer, and the board is left as it was.
+  if (name === '') {
+    throw new Error('The part has no name. Nothing was changed.');
+  }
+  if (name !== undefined && name.length > BOARD_PART_LIMIT) {
+    throw new Error(
+      `The part's name is longer than ${BOARD_PART_LIMIT} characters. Nothing was changed.`,
+    );
+  }
+}
+
+/**
+ * Names an issue, or a part of one, to the model. The part's name is quoted as a JSON string, so a
+ * quotation mark in it cannot end the quote early.
  * @param issue The issue's number.
  * @param part The part's name, or undefined for the issue itself.
  * @returns Returns the name, such as `#12` or `#12 part "Spike 14"`.
  */
 function describeWork(issue: number, part: string | undefined): string {
-  return part === undefined ? `#${issue}` : `#${issue} part "${part.replace(/\s+/g, ' ').trim()}"`;
+  return part === undefined ? `#${issue}` : `#${issue} part ${JSON.stringify(boardPartName(part))}`;
 }
 
 /**

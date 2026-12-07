@@ -2,7 +2,7 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AgentBoardEntry, AgentBoardSnapshot } from '@shared/api/agent-board-channels';
-import { AgentBoardStore, BOARD_ENTRY_LIMIT } from './agent-board-store';
+import { AgentBoardStore, BOARD_DONE_PART_LIMIT, BOARD_ENTRY_LIMIT } from './agent-board-store';
 
 describe('AgentBoardStore', () => {
   let folder: string;
@@ -347,6 +347,57 @@ describe('AgentBoardStore', () => {
           (entry: AgentBoardEntry): string => `${entry.part} ${entry.stage}`,
         ),
       ).toEqual(['B in-progress', 'A done']);
+    });
+
+    it('update_matchesAPartWhateverItsUnicodeComposition', async () => {
+      const store: AgentBoardStore = open();
+      await store.update('k', 7, { worker: 'Agent 1' }, 'Caf\u00e9');
+
+      await store.update('k', 7, { stage: 'testing' }, 'Cafe\u0301');
+
+      expect((await store.read('k')).entries).toHaveLength(1);
+    });
+
+    it('update_onAFullBoard_takesANewPart_onceAPartIsDone_sincePartsDoneDoNotCount', async () => {
+      const store: AgentBoardStore = open();
+      for (let part: number = 1; part <= BOARD_ENTRY_LIMIT; part += 1) {
+        await store.update('k', 7, {}, `Part ${part}`);
+      }
+      expect(await store.update('k', 8, {})).toBeNull();
+
+      await store.update('k', 7, { stage: 'done' }, 'Part 1');
+
+      expect((await store.update('k', 8, {}))?.issue).toBe(8);
+    });
+
+    it('partsDone_pastTheirOwnLimit_forgetTheOneDoneLongestAgo', async () => {
+      const store: AgentBoardStore = open();
+      for (let part: number = 1; part <= BOARD_DONE_PART_LIMIT + 1; part += 1) {
+        clock = 1_000 + part;
+        await store.update('k', 7, { stage: 'done' }, `Part ${part}`);
+      }
+
+      const parts: readonly (string | undefined)[] = (await store.read('k')).entries.map(
+        (entry: AgentBoardEntry): string | undefined => entry.part,
+      );
+      expect(parts).toHaveLength(BOARD_DONE_PART_LIMIT);
+      expect(parts).not.toContain('Part 1');
+    });
+
+    it('settle_finishesTheOpenPartsOfFinishedIssues_only', async () => {
+      const store: AgentBoardStore = open();
+      await store.update('k', 7, {}, 'A');
+      await store.update('k', 7, { stage: 'done' }, 'B');
+      await store.update('k', 7, {});
+      await store.update('k', 8, {}, 'C');
+
+      expect(await store.settle('k', [7])).toBe(1);
+
+      expect(
+        (await store.read('k')).entries.map(
+          (entry: AgentBoardEntry): string => `${entry.issue} ${entry.part ?? '-'} ${entry.stage}`,
+        ),
+      ).toEqual(['7 A done', '7 B done', '7 - in-progress', '8 C in-progress']);
     });
 
     it('aFileFromBeforeParts_readsAsTheIssuesOwnEntries', async () => {

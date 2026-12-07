@@ -5,7 +5,8 @@ import type { ToolSet } from 'ai';
 import type { HostedRepositoryRef } from '@shared/api/hosting-protocol';
 import type { AgentBoardEntry } from '@shared/api/agent-board-channels';
 import type { BoardConfigRead } from '@shared/api/board-config';
-import { AgentBoardStore } from '../agent-board/agent-board-store';
+import { BOARD_PART_LIMIT } from '@shared/api/agent-board-channels';
+import { AgentBoardStore, BOARD_ENTRY_LIMIT } from '../agent-board/agent-board-store';
 import type { AgentHosting, AgentRunContext } from './agent-provider';
 import {
   BOARD_CLAIM,
@@ -44,6 +45,26 @@ describe('board tools (#1683)', () => {
   let folder: string;
   let store: AgentBoardStore;
   let audited: string[];
+  let closedOnHost: readonly number[] | null;
+  let hostReads: number;
+
+  /**
+   * Answers the run's hosting requests: the issues listed in {@link closedOnHost} as closed, or a
+   * refusal while it is null.
+   * @returns Returns the answer.
+   */
+  function answer(): Promise<unknown> {
+    hostReads += 1;
+    return Promise.resolve(
+      closedOnHost === null
+        ? { id: 1, ok: false, error: 'Not signed in.' }
+        : {
+            id: 1,
+            ok: true,
+            result: closedOnHost.map((number: number) => ({ number, state: 'closed' })),
+          },
+    );
+  }
 
   /**
    * Builds a run context.
@@ -56,7 +77,9 @@ describe('board tools (#1683)', () => {
     mode: AgentRunContext['mode'] = 'agent',
     workspaceTrusted: boolean = true,
   ): AgentRunContext {
-    const hosting: Partial<AgentHosting> | null = hosted ? { repository: REPOSITORY } : null;
+    const hosting: Partial<AgentHosting> | null = hosted
+      ? ({ repository: REPOSITORY, request: answer } as unknown as Partial<AgentHosting>)
+      : null;
     return {
       hosting,
       mode,
@@ -77,6 +100,8 @@ describe('board tools (#1683)', () => {
     folder = await mkdtemp(join(tmpdir(), 'board-tools-'));
     store = new AgentBoardStore(join(folder, 'boards.json'), (): number => 1);
     audited = [];
+    closedOnHost = null;
+    hostReads = 0;
   });
 
   afterEach(async () => {
@@ -359,6 +384,80 @@ describe('board tools (#1683)', () => {
         '#12 part "B": in-progress, Agent 2, on x/b',
         '#12 has 2 parts on the board, 1 done.',
       ]);
+    });
+
+    it('read_countsThePartsOfAnIssueTheHostSaysClosed_asDone_likeTheirCards', async () => {
+      const tools: ToolSet = await createBoardTools(contextOf(true), (): AgentBoardStore => store);
+      await run(tools, BOARD_CLAIM, { issue: 12, part: 'A', worker: 'Agent 1' });
+      await run(tools, BOARD_CLAIM, { issue: 13, part: 'B', worker: 'Agent 2' });
+      closedOnHost = [12, 99];
+
+      const lines: readonly string[] = (await run(tools, BOARD_READ, {})).split('\n');
+
+      expect(lines.slice(-2)).toEqual([
+        '#12 has 1 part on the board, 1 done.',
+        '#13 has 1 part on the board, 0 done.',
+      ]);
+    });
+
+    it('read_withAHostThatCannotAnswer_leavesTheBoardAsItWas', async () => {
+      const tools: ToolSet = await createBoardTools(contextOf(true), (): AgentBoardStore => store);
+      await run(tools, BOARD_CLAIM, { issue: 12, part: 'A', worker: 'Agent 1' });
+
+      expect(await run(tools, BOARD_READ, {})).toContain('#12 has 1 part on the board, 0 done.');
+      expect(hostReads).toBe(1);
+    });
+
+    it('claim_onAFullBoard_finishesThePartsOfClosedIssues_andTakesTheClaim', async () => {
+      const tools: ToolSet = await createBoardTools(contextOf(true), (): AgentBoardStore => store);
+      for (let part: number = 1; part <= BOARD_ENTRY_LIMIT; part += 1) {
+        await store.update('github.com/onix-labs/studio', 12, {}, `Part ${part}`);
+      }
+      expect(await run(tools, BOARD_CLAIM, { issue: 13, worker: 'Agent 2' })).toContain(
+        'did not take #13',
+      );
+
+      closedOnHost = [12];
+
+      expect(await run(tools, BOARD_CLAIM, { issue: 13, worker: 'Agent 2' })).toBe(
+        '#13 is in-progress with Agent 2.',
+      );
+    });
+
+    it('aClaimOnABoardWithRoom_doesNotAskTheHost', async () => {
+      const tools: ToolSet = await createBoardTools(contextOf(true), (): AgentBoardStore => store);
+
+      await run(tools, BOARD_CLAIM, { issue: 12, part: 'A', worker: 'Agent 1' });
+
+      expect(hostReads).toBe(0);
+    });
+
+    it('aPartsName_isQuotedSafely_andHeldToItsLimitOnceTidied', async () => {
+      const tools: ToolSet = await createBoardTools(contextOf(true), (): AgentBoardStore => store);
+
+      expect(
+        await run(tools, BOARD_CLAIM, { issue: 12, part: 'Say "hi"', worker: 'Agent 1' }),
+      ).toBe('#12 part "Say \\"hi\\"" is in-progress with Agent 1.');
+      expect(
+        await run(tools, BOARD_CLAIM, {
+          issue: 12,
+          part: `${'x'.repeat(BOARD_PART_LIMIT)}${' '.repeat(50)}`,
+          worker: 'Agent 1',
+        }),
+      ).toContain('in-progress');
+      await expect(
+        run(tools, BOARD_CLAIM, {
+          issue: 12,
+          part: 'x'.repeat(BOARD_PART_LIMIT + 1),
+          worker: 'Agent 1',
+        }),
+      ).rejects.toThrow('longer than');
+    });
+
+    it('promptAppendix_saysOnePartNamePerSubAgent', () => {
+      expect(boardPromptAppendix(contextOf(true))).toContain(
+        'one part name per sub-agent, the same in every call',
+      );
     });
   });
 

@@ -166,6 +166,7 @@ export class AgentBoardCard {
       case 'merged':
         return 'Merged';
       case 'closed':
+      case 'done':
         return 'Done';
       case 'open':
         return 'Not started';

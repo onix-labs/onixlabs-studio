@@ -123,13 +123,23 @@ export function agentBoardKey(host: string, owner: string, name: string): string
 }
 
 /**
- * Builds the key a part's name is matched by (#1756): trimmed, its runs of whitespace single spaces, and
- * in lower case, so " Spike 14 " and "spike 14" are the same part.
+ * Builds the key a part's name is matched by (#1756): composed (NFC), trimmed, its runs of whitespace
+ * single spaces, and in lower case, so " Spike 14 " and "spike 14" are the same part.
  * @param part The part's name.
  * @returns Returns the key, or the empty string when the name is blank.
  */
 export function boardPartKey(part: string): string {
-  return part.replace(/\s+/g, ' ').trim().toLowerCase();
+  return boardPartName(part).toLowerCase();
+}
+
+/**
+ * Tidies a part's name as it is kept and shown (#1756): composed (NFC), trimmed, and its runs of
+ * whitespace single spaces.
+ * @param part The part's name, as given.
+ * @returns Returns the name, or the empty string when it is blank.
+ */
+export function boardPartName(part: string): string {
+  return part.normalize('NFC').replace(/\s+/g, ' ').trim();
 }
 
 /**

@@ -23,7 +23,7 @@ export interface BoardListView {
   readonly needsYouFirst: boolean;
 
   /**
-   * Gets whether merged and closed cards are shown at all.
+   * Gets whether finished work — parts done, and work merged or closed — is shown at all.
    */
   readonly showDone: boolean;
 
@@ -86,9 +86,10 @@ export const BOARD_SORT_TITLES: Readonly<Record<BoardSort, string>> = {
 const STAGE_ORDER: readonly BoardStage[] = Object.keys(BOARD_STAGE_TITLES) as BoardStage[];
 
 /**
- * The stages of finished work, which the list leaves out until it is asked to show them.
+ * The stages of finished work, which the list leaves out until it is asked to show them: a part done
+ * (#1756), and work merged or closed.
  */
-const DONE_STAGES: ReadonlySet<BoardStage> = new Set<BoardStage>(['merged', 'closed']);
+const DONE_STAGES: ReadonlySet<BoardStage> = new Set<BoardStage>(['done', 'merged', 'closed']);
 
 /**
  * Orders two cards by a single key, returning zero where the key cannot tell them apart.
@@ -136,7 +137,7 @@ const COMPARERS: Readonly<Record<BoardSort, CardComparer>> = {
 
 /**
  * Gets the stages the list can show as a view stands: every stage while finished work is shown, and
- * otherwise every stage but merged and closed.
+ * otherwise every stage but done, merged and closed.
  * @param view The view.
  * @returns Returns the stages, in order.
  */
