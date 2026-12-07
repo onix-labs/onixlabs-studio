@@ -3,6 +3,8 @@ import {
   type AgentBoardEntry,
   type AgentBoardSnapshot,
   agentBoardKey,
+  BOARD_PART_LIMIT,
+  boardPartKey,
   type ReportedStage,
 } from '@shared/api/agent-board-channels';
 import type { BoardConfigRead } from '@shared/api/board-config';
@@ -70,26 +72,29 @@ export function boardPromptAppendix(context: AgentRunContext): string {
     `- ${BOARD_UPDATE} its stage to testing while you test, and to review once your work is being reviewed.`,
     `- Set needs_you with ${BOARD_UPDATE} while you wait on the user, and set clear_needs_you once you are no longer waiting.`,
     `- ${BOARD_RELEASE} it if you stop without finishing.`,
+    `- When several agents work one issue, each claims its own part: give ${BOARD_CLAIM}, ${BOARD_UPDATE} and ${BOARD_RELEASE} the same part name (for example "Spike 14: cache warming"), so each part is its own card, and ${BOARD_UPDATE} its stage to done once that part is finished. Without a part, you claim the issue's own card.`,
     `- Before you start agents of your own on this repository's issues, ${BOARD_READ}: it says how many may work at once, if the team set a limit, and you keep to it.`,
     'Pull requests, merges and closed issues reach the board by themselves.',
   ].join('\n');
 }
 
 /**
- * Describes what a board tool is told to claim an issue.
+ * Describes what a board tool is told to claim an issue, or a part of one.
  */
 interface ClaimInput {
   readonly issue: number;
+  readonly part?: string;
   readonly worker: string;
   readonly branch?: string;
   readonly note?: string;
 }
 
 /**
- * Describes what a board tool is told to report progress on an issue.
+ * Describes what a board tool is told to report progress on an issue, or a part of one.
  */
 interface UpdateInput {
   readonly issue: number;
+  readonly part?: string;
   readonly stage?: ReportedStage;
   readonly branch?: string;
   readonly note?: string;
@@ -100,8 +105,17 @@ interface UpdateInput {
 }
 
 /**
+ * Describes what a board tool is told to let an issue, or a part of one, go.
+ */
+interface ReleaseInput {
+  readonly issue: number;
+  readonly part?: string;
+}
+
+/**
  * Builds the agent work board's tools (#1683), wherever a run works in a hosted repository: read the
- * repository's board, claim an issue, report its progress, and let it go. They write only Studio's own
+ * repository's board, claim an issue, report its progress, and let it go. Where several agents share an
+ * issue, each names its own part (#1756), which is a card of its own with its own stage and worker. They write only Studio's own
  * board, which shows the user the work, so they need no permission; each write is still audited. A
  * chat-mode run, which may not act, may only read it, as may a run in a workspace not yet trusted.
  *
@@ -135,11 +149,18 @@ export async function createBoardTools(
     .positive()
     .max(BOARD_ISSUE_LIMIT)
     .describe('The issue number.');
-  const stages: [ReportedStage, ...ReportedStage[]] = ['in-progress', 'testing', 'review'];
+  const part: ReturnType<typeof z.string> = z
+    .string()
+    .min(1)
+    .max(BOARD_PART_LIMIT)
+    .describe(
+      'The part of the issue you work, when several agents share it (for example "Spike 14: cache warming"). Use the same name in every call about it; leave it out for the issue as a whole.',
+    );
+  const stages: [ReportedStage, ...ReportedStage[]] = ['in-progress', 'testing', 'review', 'done'];
   const read: ToolSet = {
     [BOARD_READ]: tool({
       description:
-        "Read the repository's agent work board: how many agents the team lets work at once, which issues agents have claimed, who is working each, the stage each reported, what each waits on the user for, and which other issues each waits on.",
+        "Read the repository's agent work board: how many agents the team lets work at once, which issues and parts of issues agents have claimed, who is working each, the stage each reported, what each waits on the user for, which other issues each waits on, and how many of each issue's parts are done.",
       inputSchema: z.object({}),
       execute: async (): Promise<string> => {
         const limit: number | undefined = await agentLimitOf(context, readSettings);
@@ -155,15 +176,16 @@ export async function createBoardTools(
     ...read,
     [BOARD_CLAIM]: tool({
       description:
-        "Claim an issue on the repository's agent work board as you start work on it, so the user sees who is working what. Name yourself as the user should see you (for example 'Agent 2'), and give the branch your work is on when you know it. Claiming puts the issue In Progress.",
+        "Claim an issue on the repository's agent work board as you start work on it, so the user sees who is working what. Name yourself as the user should see you (for example 'Agent 2'), and give the branch your work is on when you know it. When several agents work one issue, each claims its own part, which is its own card. Claiming puts the issue, or the part, In Progress.",
       inputSchema: z.object({
         issue,
+        part: z.optional(part),
         worker: z.string().min(1).max(60).describe('The name you go by on the board.'),
         branch: z.string().min(1).optional().describe('The branch your work is on.'),
         note: z.string().min(1).optional().describe('What you are about to do, in a sentence.'),
       }),
       execute: (args: ClaimInput): Promise<string> =>
-        write(context, store, key, BOARD_CLAIM, args.issue, {
+        write(context, store, key, BOARD_CLAIM, args, {
           stage: 'in-progress',
           worker: args.worker,
           ...(args.branch === undefined ? {} : { branch: args.branch }),
@@ -172,10 +194,14 @@ export async function createBoardTools(
     }),
     [BOARD_UPDATE]: tool({
       description:
-        "Report progress on an issue you claimed on the repository's agent work board. Set stage to testing while you test and to review while the work is being reviewed (the board sees pull requests, merges and closed issues for itself). Give a short note of what you are doing as it changes. Set needs_you to what you need from the user whenever you are waiting on them, and clear it once you are not. Set blocked_by to the issues your work cannot go on without, and clear it once it can; the board clears a blocker by itself once that issue is closed or its work merged.",
+        "Report progress on an issue, or the part of one, you claimed on the repository's agent work board. Set stage to testing while you test and to review while the work is being reviewed (the board sees pull requests, merges and closed issues for itself). Set stage to done once a part you claimed is finished; only a part is reported done, since the issue itself is done when its pull request merges or it closes. Give a short note of what you are doing as it changes. Set needs_you to what you need from the user whenever you are waiting on them, and clear it once you are not. Set blocked_by to the issues your work cannot go on without, and clear it once it can; the board clears a blocker by itself once that issue is closed or its work merged.",
       inputSchema: z.object({
         issue,
-        stage: z.enum(stages).optional().describe('The stage the work is at.'),
+        part: z.optional(part),
+        stage: z
+          .enum(stages)
+          .optional()
+          .describe('The stage the work is at; done only for a part, once it is finished.'),
         branch: z.string().min(1).optional().describe('The branch your work is on.'),
         note: z.string().min(1).optional().describe('What you are doing now, in a sentence.'),
         needs_you: z
@@ -205,7 +231,14 @@ export async function createBoardTools(
             new Error('Give blocked_by or clear_blocked_by, not both. Nothing was changed.'),
           );
         }
-        return write(context, store, key, BOARD_UPDATE, args.issue, {
+        if (args.stage === 'done' && args.part === undefined) {
+          return Promise.reject(
+            new Error(
+              'Only a part is reported done: the issue itself is done when its pull request merges or it closes. Nothing was changed.',
+            ),
+          );
+        }
+        return write(context, store, key, BOARD_UPDATE, args, {
           ...(args.stage === undefined ? {} : { stage: args.stage }),
           ...(args.branch === undefined ? {} : { branch: args.branch }),
           ...(args.note === undefined ? {} : { note: args.note }),
@@ -224,45 +257,78 @@ export async function createBoardTools(
     }),
     [BOARD_RELEASE]: tool({
       description:
-        "Let an issue go on the repository's agent work board, when you stop working it without finishing — nobody is on it any more. Work that reached a pull request needs no release: the board follows the pull request.",
-      inputSchema: z.object({ issue }),
-      execute: async (args: { issue: number }): Promise<string> => {
-        context.recordAudit(BOARD_RELEASE, `#${args.issue}`, 'policy');
-        const released: boolean = await store.release(key, args.issue);
-        return released ? `Let #${args.issue} go.` : `#${args.issue} was not claimed on the board.`;
+        "Let an issue, or the part of one you claimed, go on the repository's agent work board, when you stop working it without finishing — nobody is on it any more. Releasing a part leaves the issue's other parts. Work that reached a pull request needs no release: the board follows the pull request; nor does a part you reported done.",
+      inputSchema: z.object({ issue, part: z.optional(part) }),
+      execute: async (args: ReleaseInput): Promise<string> => {
+        refuseBlankPart(args.part);
+        const work: string = describeWork(args.issue, args.part);
+        context.recordAudit(BOARD_RELEASE, work, 'policy');
+        const released: boolean = await store.release(key, args.issue, args.part);
+        return released ? `Let ${work} go.` : `${work} was not claimed on the board.`;
       },
     }),
   };
 }
 
 /**
- * Changes an issue on the board, auditing the change.
+ * Changes an issue, or a part of one, on the board, auditing the change.
  * @param context The run context.
  * @param store The store of boards.
  * @param key The repository's key.
  * @param name The tool making the change.
- * @param issue The issue's number.
+ * @param target The issue's number, and the part's name where it is a part.
  * @param patch The change.
  * @returns Returns what the tool answers.
+ * @throws {@link Error} When the part's name is blank, so the change would land on the issue's own card.
  */
 async function write(
   context: AgentRunContext,
   store: AgentBoardStore,
   key: string,
   name: string,
-  issue: number,
+  target: ReleaseInput,
   patch: AgentBoardPatch,
 ): Promise<string> {
-  context.recordAudit(name, `#${issue}`, 'policy');
-  logger.debug('board-tools', `${name} #${issue}`, patch);
+  refuseBlankPart(target.part);
+  const work: string = describeWork(target.issue, target.part);
+  context.recordAudit(name, work, 'policy');
+  logger.debug('board-tools', `${name} ${work}`, patch);
   // The conversation reporting, so the board can open it while it is still open (#1680).
   const session: string | null = context.agentSessionId ?? null;
   const reported: AgentBoardPatch = session === null ? patch : { ...patch, conversation: session };
-  const entry: AgentBoardEntry | null = await store.update(key, issue, reported);
+  const entry: AgentBoardEntry | null = await store.update(
+    key,
+    target.issue,
+    reported,
+    target.part,
+  );
   if (entry === null) {
-    return `The board did not take #${issue}: it already holds ${BOARD_ENTRY_LIMIT} issues. Release one you are no longer working first.`;
+    return `The board did not take ${work}: it already holds ${BOARD_ENTRY_LIMIT} issues and parts. Release one you are no longer working first.`;
   }
-  return `#${entry.issue} is ${entry.stage} with ${entry.worker}${entry.needsYou === undefined ? '' : `, waiting on the user: ${entry.needsYou}`}${describeBlockers(entry, ', blocked by ')}.`;
+  return `${describeWork(entry.issue, entry.part)} is ${entry.stage} with ${entry.worker}${entry.needsYou === undefined ? '' : `, waiting on the user: ${entry.needsYou}`}${describeBlockers(entry, ', blocked by ')}.`;
+}
+
+/**
+ * Refuses a part's name with nothing in it but spaces: it would otherwise mean the issue's own card,
+ * which the agent did not ask for.
+ * @param part The part's name, or undefined for none.
+ * @throws {@link Error} When the name is blank.
+ */
+function refuseBlankPart(part: string | undefined): void {
+  if (part !== undefined && boardPartKey(part) === '') {
+    // Thrown, the model gets a tool error rather than an answer, and the board is left as it was.
+    throw new Error('The part has no name. Nothing was changed.');
+  }
+}
+
+/**
+ * Names an issue, or a part of one, to the model.
+ * @param issue The issue's number.
+ * @param part The part's name, or undefined for the issue itself.
+ * @returns Returns the name, such as `#12` or `#12 part "Spike 14"`.
+ */
+function describeWork(issue: number, part: string | undefined): string {
+  return part === undefined ? `#${issue}` : `#${issue} part "${part.replace(/\s+/g, ' ').trim()}"`;
 }
 
 /**
@@ -303,14 +369,51 @@ function describeBoard(board: AgentBoardSnapshot): string {
   }
   const lines: readonly string[] = board.entries.map((entry: AgentBoardEntry): string =>
     [
-      `#${entry.issue}: ${entry.stage}, ${entry.worker}`,
+      `${describeWork(entry.issue, entry.part)}: ${entry.stage}, ${entry.worker}`,
       entry.branch === undefined ? '' : `, on ${entry.branch}`,
       entry.note === undefined ? '' : `. ${entry.note}`,
       entry.needsYou === undefined ? '' : ` Waiting on the user: ${entry.needsYou}`,
       describeBlockers(entry, ' Blocked by '),
     ].join(''),
   );
-  return [BOARD_PREAMBLE, ...lines].join('\n');
+  return [BOARD_PREAMBLE, ...lines, ...describeParts(board.entries)].join('\n');
+}
+
+/**
+ * Describes how many parts an issue's work is split into on the board, and how many are done.
+ */
+interface PartCount {
+  /**
+   * Gets or sets how many parts the issue has on the board.
+   */
+  total: number;
+
+  /**
+   * Gets or sets how many of them are done.
+   */
+  done: number;
+}
+
+/**
+ * Counts, for each issue whose work is split into parts (#1756), how many of its parts are done, so a
+ * parent agent sees at a glance how far each has got.
+ * @param entries The board's entries.
+ * @returns Returns a line per issue with parts, in the order the issues first appear.
+ */
+function describeParts(entries: readonly AgentBoardEntry[]): readonly string[] {
+  const counts: Map<number, PartCount> = new Map<number, PartCount>();
+  for (const entry of entries) {
+    if (entry.part !== undefined) {
+      const count: PartCount = counts.get(entry.issue) ?? { total: 0, done: 0 };
+      count.total += 1;
+      count.done += entry.stage === 'done' ? 1 : 0;
+      counts.set(entry.issue, count);
+    }
+  }
+  return [...counts].map(
+    ([issue, count]: [number, PartCount]): string =>
+      `#${issue} has ${count.total} ${count.total === 1 ? 'part' : 'parts'} on the board, ${count.done} done.`,
+  );
 }
 
 /**
