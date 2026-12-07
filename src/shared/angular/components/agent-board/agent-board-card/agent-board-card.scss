@@ -87,6 +87,11 @@
   flex: none;
 }
 
+// A part card's issue tag (#1756) keeps its width beside the part's name, which gives way instead.
+.board-card__issue-tag {
+  flex: none;
+}
+
 .board-card__updated {
   flex: none;
   color: var(--gray-500);

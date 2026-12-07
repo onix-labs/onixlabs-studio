@@ -12,6 +12,7 @@ import {
   BoardChecks,
   BoardColumn,
   BoardLabel,
+  BoardParts,
   BoardPullRequest,
   BoardStage,
   DEFAULT_BOARD_COLUMNS,
@@ -85,20 +86,31 @@ export interface BoardSources {
  * A card is blocked (#1693) while any issue it waits on — by the host's "blocked by" links or its
  * worker's report, combined — is neither merged nor closed. Each card names only what it waits on
  * directly, so a chain reads link by link.
+ *
+ * Where several agents share an issue, each claimed part is a card of its own (#1756), moving across
+ * the board on its own and counted on every part card's issue tag: see {@link partFactsOf}.
  * @param sources What the board is built from.
  * @returns Returns the board.
  */
 export function buildBoard(sources: BoardSources): Board {
-  const entries: ReadonlyMap<number, AgentBoardEntry> = new Map<number, AgentBoardEntry>(
-    sources.entries.map((entry: AgentBoardEntry): [number, AgentBoardEntry] => [
-      entry.issue,
-      entry,
-    ]),
+  // The issues' own entries; the parts' are cards beside them (#1756).
+  const own: ReadonlyMap<number, AgentBoardEntry> = new Map<number, AgentBoardEntry>(
+    sources.entries
+      .filter((entry: AgentBoardEntry): boolean => entry.part === undefined)
+      .map((entry: AgentBoardEntry): [number, AgentBoardEntry] => [entry.issue, entry]),
+  );
+  const parts: readonly AgentBoardEntry[] = sources.entries.filter(
+    (entry: AgentBoardEntry): boolean => entry.part !== undefined,
   );
   const open: ReadonlyMap<number, HostedIssue> = new Map<number, HostedIssue>(
     sources.issues.map((issue: HostedIssue): [number, HostedIssue] => [issue.number, issue]),
   );
-  const numbers: readonly number[] = [...new Set<number>([...open.keys(), ...entries.keys()])];
+  const parted: ReadonlySet<number> = new Set<number>(
+    parts.map((entry: AgentBoardEntry): number => entry.issue),
+  );
+  const numbers: readonly number[] = [
+    ...new Set<number>([...open.keys(), ...own.keys(), ...parted]),
+  ];
   // The open list is the fresher where both hold an issue; the recent one only fills in the rest.
   const known: ReadonlyMap<number, HostedIssue> = new Map<number, HostedIssue>([
     ...(sources.recentIssues ?? []).map((issue: HostedIssue): [number, HostedIssue] => [
@@ -113,29 +125,144 @@ export function buildBoard(sources: BoardSources): Board {
   >(
     numbers.map((issue: number): [number, HostedPullRequest | undefined] => [
       issue,
-      pullRequestOf(issue, entries.get(issue), sources.pullRequests),
+      pullRequestOf(issue, own.get(issue), sources.pullRequests),
     ]),
   );
   const stages: ReadonlyMap<number, BoardStage> = new Map<number, BoardStage>(
     numbers.map((issue: number): [number, BoardStage] => [
       issue,
-      stageOf(known.get(issue), entries.get(issue), pullRequests.get(issue)),
+      stageOf(known.get(issue), own.get(issue), pullRequests.get(issue)),
     ]),
   );
+  const partCards: readonly CardFacts[] = parts.map((entry: AgentBoardEntry): CardFacts =>
+    partFactsOf(entry, known.get(entry.issue), stages, open, sources.pullRequests),
+  );
+  const counts: ReadonlyMap<number, BoardParts> = partCountsOf(partCards);
+  // An issue whose work is split into parts that nobody claimed as a whole is shown by its parts alone:
+  // its own card would sit in Open, unworked, beside the parts being worked.
+  const issueCards: readonly CardFacts[] = numbers
+    .filter((issue: number): boolean => own.has(issue) || !parted.has(issue))
+    .map((issue: number): CardFacts => ({
+      number: issue,
+      issue: known.get(issue),
+      entry: own.get(issue),
+      pullRequest: pullRequests.get(issue),
+      stage: stages.get(issue) ?? 'open',
+      blockers: blockersOf(issue, known.get(issue), own.get(issue), stages, open),
+    }));
   return {
     repository: sources.repository,
     ...boardSettingsOf(sources.settings),
-    cards: numbers.map((issue: number): BoardCard =>
-      cardOf(
-        issue,
-        known.get(issue),
-        entries.get(issue),
-        pullRequests.get(issue),
-        blockersOf(issue, known.get(issue), entries.get(issue), stages, open),
-        sources.now,
+    cards: [
+      ...issueCards.map((facts: CardFacts): BoardCard => cardOf(facts, sources.now)),
+      ...partCards.map((facts: CardFacts): BoardCard =>
+        cardOf({ ...facts, parts: counts.get(facts.number) }, sources.now),
       ),
-    ),
+    ],
   };
+}
+
+/**
+ * Describes what a card is built from: its issue, what was said about it, and the facts worked out.
+ */
+interface CardFacts {
+  /**
+   * Gets the issue's number.
+   */
+  readonly number: number;
+
+  /**
+   * Gets the issue, or undefined when it was not read.
+   */
+  readonly issue: HostedIssue | undefined;
+
+  /**
+   * Gets what the agents said about the card's work, or undefined when nobody claimed it.
+   */
+  readonly entry: AgentBoardEntry | undefined;
+
+  /**
+   * Gets the pull request its work is in, or undefined when there is none.
+   */
+  readonly pullRequest: HostedPullRequest | undefined;
+
+  /**
+   * Gets the stage the work is at.
+   */
+  readonly stage: BoardStage;
+
+  /**
+   * Gets the issues that still hold it up.
+   */
+  readonly blockers: readonly number[];
+
+  /**
+   * Gets how far the issue's parts have got, on a part card, or undefined on the issue's own card.
+   */
+  readonly parts?: BoardParts | undefined;
+}
+
+/**
+ * Works out what a part's card is built from (#1756). A part reported done is Closed. Otherwise, once
+ * the issue itself is finished — its pull request merged, or it closed — the part finishes with it;
+ * until then the part is wherever its own worker and its own branch's pull request put it. A part has a
+ * pull request only where its worker named a branch: one that merely closes the issue is the issue's.
+ * It is blocked by what its worker named and by what the host says holds up its issue.
+ * @param entry What the agents said about the part.
+ * @param issue The issue, or undefined when it was not read.
+ * @param stages The stage of every issue on the board.
+ * @param open The issues read, by number.
+ * @param pullRequests The repository's pull requests.
+ * @returns Returns the facts.
+ */
+function partFactsOf(
+  entry: AgentBoardEntry,
+  issue: HostedIssue | undefined,
+  stages: ReadonlyMap<number, BoardStage>,
+  open: ReadonlyMap<number, HostedIssue>,
+  pullRequests: readonly HostedPullRequest[],
+): CardFacts {
+  const pullRequest: HostedPullRequest | undefined =
+    entry.branch === undefined ? undefined : pullRequestOf(entry.issue, entry, pullRequests);
+  const issueStage: BoardStage | undefined = stages.get(entry.issue);
+  const stage: BoardStage =
+    entry.stage !== 'done' && issueStage !== undefined && isFinished(issueStage)
+      ? issueStage
+      : stageOf(issue, entry, pullRequest);
+  return {
+    number: entry.issue,
+    issue,
+    entry,
+    pullRequest,
+    stage,
+    blockers: blockersOf(entry.issue, issue, entry, stages, open),
+  };
+}
+
+/**
+ * Counts, for each issue with parts, how many there are and how many are done.
+ * @param parts The parts' cards, as worked out.
+ * @returns Returns the counts, by issue.
+ */
+function partCountsOf(parts: readonly CardFacts[]): ReadonlyMap<number, BoardParts> {
+  const counts: Map<number, BoardParts> = new Map<number, BoardParts>();
+  for (const part of parts) {
+    const count: BoardParts = counts.get(part.number) ?? { done: 0, total: 0 };
+    counts.set(part.number, {
+      done: count.done + (isFinished(part.stage) ? 1 : 0),
+      total: count.total + 1,
+    });
+  }
+  return counts;
+}
+
+/**
+ * Determines whether a stage is finished work: merged or closed.
+ * @param stage The stage.
+ * @returns Returns true when it is.
+ */
+function isFinished(stage: BoardStage): boolean {
+  return stage === 'merged' || stage === 'closed';
 }
 
 /**
@@ -200,24 +327,13 @@ function blockersOf(
 
 /**
  * Builds one card.
- * @param number The issue's number.
- * @param issue The issue, or undefined when it was not read.
- * @param entry What the agents said about it, or undefined when nobody claimed it.
- * @param pullRequest The pull request its work is in, or undefined when there is none.
- * @param blockers The issues that still hold it up.
+ * @param facts What it is built from.
  * @param now The time now, in milliseconds since the epoch.
  * @returns Returns the card.
  */
-function cardOf(
-  number: number,
-  issue: HostedIssue | undefined,
-  entry: AgentBoardEntry | undefined,
-  pullRequest: HostedPullRequest | undefined,
-  blockers: readonly number[],
-  now: number,
-): BoardCard {
-  const stage: BoardStage = stageOf(issue, entry, pullRequest);
-  const finished: boolean = stage === 'merged' || stage === 'closed';
+function cardOf(facts: CardFacts, now: number): BoardCard {
+  const { number, issue, entry, pullRequest, stage, blockers, parts } = facts;
+  const finished: boolean = isFinished(stage);
   const moved: number = Math.max(
     entry?.updatedAt ?? 0,
     issue === undefined ? 0 : Date.parse(issue.updatedAt) || 0,
@@ -235,6 +351,8 @@ function cardOf(
         };
   return {
     issue: number,
+    ...(entry?.part === undefined ? {} : { part: entry.part }),
+    ...(parts === undefined ? {} : { parts }),
     title: issue?.title ?? `Issue #${number}`,
     ...(issue?.url ? { url: issue.url } : {}),
     labels: (issue?.labels ?? []).map(labelOf),
@@ -267,6 +385,10 @@ function stageOf(
   entry: AgentBoardEntry | undefined,
   pullRequest: HostedPullRequest | undefined,
 ): BoardStage {
+  // A part its worker said is done is finished whatever else is known (#1756).
+  if (entry?.stage === 'done') {
+    return 'closed';
+  }
   const merged: boolean = pullRequest?.state === 'merged';
   // A pull request found only by its saying it closes the issue does not finish an issue known to be
   // open: the issue was reopened since, or the pull request merged into a branch that closes nothing.

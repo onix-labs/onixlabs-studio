@@ -187,8 +187,8 @@ export class WorkspaceBoard {
     if (open === null) {
       return '';
     }
-    return this.entries()
-      .map((entry: AgentBoardEntry): number => entry.issue)
+    // Each issue once, however many of its parts are claimed (#1756).
+    return [...new Set<number>(this.entries().map((entry: AgentBoardEntry): number => entry.issue))]
       .filter((issue: number): boolean => !open.has(issue))
       .sort((a: number, b: number): number => a - b)
       .join(',');

@@ -48,11 +48,12 @@ function writeBoardSettings(repository: string, settings: string): void {
 }
 
 /**
- * Seeds Git and GitHub as installed, and an agent's claim on issue 12 at Testing, which is what puts a
- * card on the board without reading anything from GitHub.
+ * Seeds Git and GitHub as installed, and what agents have said on the board, which is what puts cards on
+ * it without reading anything from GitHub.
  * @param userDataDir The isolated userData directory.
+ * @param entries The board's entries, as the store keeps them.
  */
-function seed(userDataDir: string): void {
+function seedBoard(userDataDir: string, entries: readonly Record<string, unknown>[]): void {
   fs.writeFileSync(
     path.join(userDataDir, 'plugins.json'),
     JSON.stringify(
@@ -65,12 +66,31 @@ function seed(userDataDir: string): void {
   );
   fs.writeFileSync(
     path.join(userDataDir, 'agent-boards.json'),
-    JSON.stringify({
-      'github.com/acme/demo': [
-        { issue: 12, stage: 'testing', worker: 'Agent 1', note: 'Testing it.', updatedAt: 1 },
-      ],
-    }),
+    JSON.stringify({ 'github.com/acme/demo': entries }),
   );
+}
+
+/**
+ * Seeds an agent's claim on issue 12 at Testing.
+ * @param userDataDir The isolated userData directory.
+ */
+function seed(userDataDir: string): void {
+  seedBoard(userDataDir, [
+    { issue: 12, stage: 'testing', worker: 'Agent 1', note: 'Testing it.', updatedAt: 1 },
+  ]);
+}
+
+/**
+ * Seeds two parts of issue 12 (#1756), worked by two agents at different stages, and issue 30 claimed
+ * as a whole at Review.
+ * @param userDataDir The isolated userData directory.
+ */
+function seedParts(userDataDir: string): void {
+  seedBoard(userDataDir, [
+    { issue: 12, part: 'Spike 1', stage: 'in-progress', worker: 'Agent 1', updatedAt: 3 },
+    { issue: 12, part: 'Spike 2', stage: 'testing', worker: 'Agent 2', updatedAt: 2 },
+    { issue: 30, stage: 'review', worker: 'Agent 3', updatedAt: 1 },
+  ]);
 }
 
 /**
@@ -199,5 +219,58 @@ test.describe('the workspace board', () => {
       },
     );
     expect(await columns(board)).toHaveLength(7);
+  });
+});
+
+/**
+ * Parts of one issue as cards of their own (#1756): each at its own stage, and the issue's tag on a
+ * part card narrowing the board to that issue.
+ */
+test.describe('parts on the workspace board', () => {
+  test.use({ seedUserData: { write: seedParts } });
+
+  test('partsOfOneIssue_standInTheirOwnColumns_andTheIssueTagFiltersToThem', async ({
+    app,
+    page,
+    scratch,
+  }) => {
+    writeRepository(scratch);
+    await openTrusted(app, page, scratch);
+
+    const board: Locator = await openBoard(page);
+
+    // The two parts of #12 stand apart: one In Progress, the other in Testing; #30 is in Review.
+    await expect
+      .poll(() => columns(board))
+      .toEqual([
+        'Open 0',
+        'In Progress 1',
+        'Testing 1',
+        'Pull Request 0',
+        'Review 1',
+        'Merged 0',
+        'Closed 0',
+      ]);
+    const spike: Locator = board.locator('app-agent-board-card', { hasText: 'Spike 1' });
+    await expect(spike.locator('.board-card__title')).toHaveText('Spike 1');
+    await expect(spike.locator('.board-card__issue-tag')).toHaveText('#12 · 0/2');
+
+    // The tag shows only #12's cards...
+    await spike.locator('.board-card__issue-tag button').click();
+    await expect
+      .poll(() => columns(board))
+      .toEqual([
+        'Open 0',
+        'In Progress 1',
+        'Testing 1',
+        'Pull Request 0',
+        'Review 0',
+        'Merged 0',
+        'Closed 0',
+      ]);
+
+    // ...until the toolbar's button naming it is pressed.
+    await board.getByRole('button', { name: 'Only #12' }).click();
+    await expect.poll(() => columns(board)).toContain('Review 1');
   });
 });

@@ -5,8 +5,8 @@
   <app-text-field
     class="board-list__search"
     kind="search"
-    placeholder="Number or title"
-    ariaLabel="Filter by number or title"
+    placeholder="Number, title or part"
+    ariaLabel="Filter by number, title or part"
     [value]="shown.text"
     (valueChange)="setText($event)"
     (escape)="setText('')"
@@ -52,6 +52,17 @@
     tooltip="Show only the cards waiting on you"
     (click)="toggleNeedsYouOnly()"
   />
+  @if (shown.issue !== null) {
+    <!-- Narrowed to one issue's cards by a part card's issue tag (#1756); pressed, it shows them all. -->
+    <app-button
+      variant="none"
+      [icon]="Icon.CLOSE"
+      [label]="issueFilterLabel()"
+      [pressed]="true"
+      [tooltip]="issueFilterTooltip"
+      (click)="clearIssue()"
+    />
+  }
   <span class="panel-toolbar__spacer"></span>
   <app-button
     variant="none"
@@ -79,8 +90,13 @@
      the message stands alone rather than as a list that has no items. -->
 @if (rows().length > 0) {
   <div class="board-list" role="list">
-    @for (card of rows(); track card.issue) {
-      <app-agent-board-card role="listitem" [card]="card" [showStage]="true" />
+    @for (card of rows(); track cardKey(card)) {
+      <app-agent-board-card
+        role="listitem"
+        [card]="card"
+        [showStage]="true"
+        (issueChosen)="showIssue($event)"
+      />
     }
   </div>
 } @else {

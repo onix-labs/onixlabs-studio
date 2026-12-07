@@ -198,6 +198,38 @@ describe('board list view (#1684)', () => {
     });
   });
 
+  describe('parts (#1756)', () => {
+    const parts: readonly BoardCard[] = [
+      card(5, { part: 'Spike 1', parts: { done: 0, total: 2 } }),
+      card(6),
+      card(5, { part: 'Spike 2', parts: { done: 0, total: 2 } }),
+      card(5),
+    ];
+
+    it('byIssue_showsOnlyThatIssuesCards_itsOwnAndItsParts', () => {
+      expect(
+        arrangeBoardList(parts, view({ issue: 5 })).map(
+          (each: BoardCard): string => each.part ?? `#${each.issue}`,
+        ),
+      ).toEqual(['Spike 1', 'Spike 2', '#5']);
+    });
+
+    it('byText_matchesAPartsName', () => {
+      expect(
+        arrangeBoardList(parts, view({ text: 'spike 2' })).map(
+          (each: BoardCard): string | undefined => each.part,
+        ),
+      ).toEqual(['Spike 2']);
+    });
+
+    it('anIssue_filters_andIsCleared_andIsRemembered', () => {
+      expect(isBoardListFiltered(view({ issue: 5 }))).toBe(true);
+      expect(clearBoardListFilters(view({ issue: 5 })).issue).toBeNull();
+      expect(readBoardListView(view({ issue: 5 })).issue).toBe(5);
+      expect(readBoardListView({ issue: -2 }).issue).toBeNull();
+    });
+  });
+
   describe('reading a remembered view', () => {
     it('keepsAWellFormedView', () => {
       const remembered: BoardListView = view({
