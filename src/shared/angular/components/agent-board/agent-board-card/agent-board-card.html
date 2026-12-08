@@ -13,8 +13,21 @@
   >
     <app-icon [icon]="Icon.CARET_RIGHT" [class.board-card__chevron--open]="expanded()" />
   </button>
-  <span class="board-card__number">#{{ item.issue }}</span>
-  <span class="board-card__title" [title]="item.title">{{ item.title }}</span>
+  @if (item.part; as part) {
+    <!-- A part card (#1756) leads with the part; its issue is a tag that shows only that issue's cards. -->
+    <span class="board-card__title" [title]="part">{{ part }}</span>
+    <app-button
+      class="board-card__issue-tag"
+      variant="none"
+      size="small"
+      [label]="issueTag()"
+      [tooltip]="issueTagTooltip()"
+      (click)="chooseIssue()"
+    />
+  } @else {
+    <span class="board-card__number">#{{ item.issue }}</span>
+    <span class="board-card__title" [title]="item.title">{{ item.title }}</span>
+  }
   @if (showStage()) {
     <app-chip class="board-card__stage" [tone]="stageTones[item.stage]">{{
       stageTitles[item.stage]
@@ -62,7 +75,9 @@
   </div>
 } @else {
   <div class="board-card__details">
-    <p class="board-card__full-title">{{ item.title }}</p>
+    <p class="board-card__full-title">
+      {{ item.part === undefined ? '' : '#' + item.issue + ' ' }}{{ item.title }}
+    </p>
 
     @if (item.labels.length > 0) {
       <div class="board-card__labels">

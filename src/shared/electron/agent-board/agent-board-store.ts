@@ -3,6 +3,8 @@ import { dirname } from 'node:path';
 import {
   type AgentBoardEntry,
   type AgentBoardSnapshot,
+  BOARD_PART_LIMIT,
+  boardWorkKey,
   REPORTED_STAGES,
   type ReportedStage,
 } from '@shared/api/agent-board-channels';
@@ -14,9 +16,16 @@ import { logger } from '@shared/electron/logger';
 const TEXT_LIMIT: number = 500;
 
 /**
- * The most issues one board holds, so an agent claiming in a loop cannot grow it without end.
+ * The most entries still being worked — issues, and parts of issues not done (#1756) — one board holds,
+ * so an agent claiming in a loop cannot grow it without end. Parts done are kept apart, within
+ * {@link BOARD_DONE_PART_LIMIT}, so finished work never stops new work being claimed.
  */
 export const BOARD_ENTRY_LIMIT: number = 500;
+
+/**
+ * The most parts done one board keeps (#1756). Past it, the part done longest ago is forgotten.
+ */
+export const BOARD_DONE_PART_LIMIT: number = 500;
 
 /**
  * The highest issue number a board accepts.
@@ -24,12 +33,13 @@ export const BOARD_ENTRY_LIMIT: number = 500;
 export const BOARD_ISSUE_LIMIT: number = 10_000_000;
 
 /**
- * Describes a change an agent makes to an issue on a board. Only what is present changes; `needsYou`
- * set to null clears it.
+ * Describes a change an agent makes to an issue, or a part of one, on a board. Only what is present
+ * changes; `needsYou` set to null clears it.
  */
 export interface AgentBoardPatch {
   /**
-   * Gets the stage the worker reports.
+   * Gets the stage the worker reports. `done` changes only a part (#1756): the issue's own entry
+   * finishes when its pull request merges or it closes.
    */
   readonly stage?: ReportedStage;
 
@@ -82,7 +92,7 @@ export type AgentBoardListener = (snapshot: AgentBoardSnapshot) => void;
 
 /**
  * Keeps each repository's agent work board (#1683): what the agents have said about the issues they
- * work, by repository key, in one file in Studio's own data folder. Studio's own board is local by
+ * work, and the parts of them (#1756), by repository key, in one file in Studio's own data folder. Studio's own board is local by
  * ruling — it is never committed — and a board kept in a GitHub project will hold its state there
  * instead (#1681).
  *
@@ -90,14 +100,15 @@ export type AgentBoardListener = (snapshot: AgentBoardSnapshot) => void;
  */
 export class AgentBoardStore {
   /**
-   * Holds each repository's entries, by key and then by issue, once read.
+   * Holds each repository's entries, by key and then by issue and part (see {@link boardWorkKey}),
+   * once read.
    */
-  private boards: Map<string, Map<number, AgentBoardEntry>> | null = null;
+  private boards: Map<string, Map<string, AgentBoardEntry>> | null = null;
 
   /**
    * Holds the read of the file in flight, so concurrent first uses read it once.
    */
-  private loading: Promise<Map<string, Map<number, AgentBoardEntry>>> | null = null;
+  private loading: Promise<Map<string, Map<string, AgentBoardEntry>>> | null = null;
 
   /**
    * Holds the write in flight, so writes land in the order they were made.
@@ -137,42 +148,78 @@ export class AgentBoardStore {
    * @returns Returns the board, with no entries when nothing has been said about it.
    */
   public async read(key: string): Promise<AgentBoardSnapshot> {
-    const boards: Map<string, Map<number, AgentBoardEntry>> = await this.load();
+    const boards: Map<string, Map<string, AgentBoardEntry>> = await this.load();
     return snapshotOf(key, boards.get(key));
   }
 
   /**
-   * Changes what is said about an issue, claiming it when nobody has.
+   * Changes what is said about an issue, or a part of one, claiming it when nobody has. A part's name is
+   * matched trimmed and in any case (#1756), and keeps the spelling it was first claimed with.
    * @param key The repository's key.
    * @param issue The issue's number.
    * @param patch The change.
-   * @returns Returns the issue's entry as it now stands, or null when the board would not take it: an
-   * issue number out of range, or a new issue on a board already holding {@link BOARD_ENTRY_LIMIT}.
+   * @param part The part's name, or undefined (or blank) for the issue's own entry.
+   * @returns Returns the entry as it now stands, or null when the board would not take it: an issue
+   * number out of range, or a new entry on a board already holding {@link BOARD_ENTRY_LIMIT}.
    */
   public async update(
     key: string,
     issue: number,
     patch: AgentBoardPatch,
+    part?: string,
   ): Promise<AgentBoardEntry | null> {
     if (!Number.isInteger(issue) || issue <= 0 || issue > BOARD_ISSUE_LIMIT) {
       return null;
     }
-    const boards: Map<string, Map<number, AgentBoardEntry>> = await this.load();
-    const board: Map<number, AgentBoardEntry> =
-      boards.get(key) ?? new Map<number, AgentBoardEntry>();
-    const current: AgentBoardEntry | undefined = board.get(issue);
-    if (current === undefined && board.size >= BOARD_ENTRY_LIMIT) {
+    const boards: Map<string, Map<string, AgentBoardEntry>> = await this.load();
+    const board: Map<string, AgentBoardEntry> =
+      boards.get(key) ?? new Map<string, AgentBoardEntry>();
+    const name: string | undefined = partOf(part);
+    const work: string = boardWorkKey(issue, name);
+    const current: AgentBoardEntry | undefined = board.get(work);
+    if (current === undefined && liveCount(board) >= BOARD_ENTRY_LIMIT) {
       return null;
     }
     const next: AgentBoardEntry = applyPatch(
-      current ?? { issue, stage: 'in-progress', worker: 'Agent', updatedAt: 0 },
+      current ?? {
+        issue,
+        ...(name === undefined ? {} : { part: name }),
+        stage: 'in-progress',
+        worker: 'Agent',
+        updatedAt: 0,
+      },
       patch,
       this.now(),
     );
-    board.set(issue, next);
+    board.set(work, next);
+    forgetOldDoneParts(board);
     boards.set(key, board);
     this.changed(key, board);
     return next;
+  }
+
+  /**
+   * Finishes the parts of issues the host says are finished (#1756): each part not yet done becomes
+   * done, as its card already shows, so it no longer counts towards {@link BOARD_ENTRY_LIMIT}.
+   * @param key The repository's key.
+   * @param issues The issues that are finished: merged or closed.
+   * @returns Returns how many parts it finished.
+   */
+  public async settle(key: string, issues: readonly number[]): Promise<number> {
+    const board: Map<string, AgentBoardEntry> | undefined = (await this.load()).get(key);
+    const finished: ReadonlySet<number> = new Set<number>(issues);
+    let settled: number = 0;
+    for (const [work, entry] of board ?? []) {
+      if (entry.part !== undefined && entry.stage !== 'done' && finished.has(entry.issue)) {
+        board?.set(work, { ...entry, stage: 'done', updatedAt: this.now() });
+        settled += 1;
+      }
+    }
+    if (board !== undefined && settled > 0) {
+      forgetOldDoneParts(board);
+      this.changed(key, board);
+    }
+    return settled;
   }
 
   /**
@@ -184,15 +231,17 @@ export class AgentBoardStore {
   }
 
   /**
-   * Lets an issue go: nobody is working it any more, and what was said about it is forgotten.
+   * Lets an issue, or one part of it, go: nobody is working it any more, and what was said about it is
+   * forgotten. The issue's other parts, and its own entry, stay (#1756).
    * @param key The repository's key.
    * @param issue The issue's number.
+   * @param part The part's name, or undefined (or blank) for the issue's own entry.
    * @returns Returns true when the board had it.
    */
-  public async release(key: string, issue: number): Promise<boolean> {
-    const boards: Map<string, Map<number, AgentBoardEntry>> = await this.load();
-    const board: Map<number, AgentBoardEntry> | undefined = boards.get(key);
-    if (board?.delete(issue) !== true) {
+  public async release(key: string, issue: number, part?: string): Promise<boolean> {
+    const boards: Map<string, Map<string, AgentBoardEntry>> = await this.load();
+    const board: Map<string, AgentBoardEntry> | undefined = boards.get(key);
+    if (board?.delete(boardWorkKey(issue, partOf(part))) !== true) {
       return false;
     }
     if (board.size === 0) {
@@ -207,7 +256,7 @@ export class AgentBoardStore {
    * @param key The repository whose board changed.
    * @param board Its entries.
    */
-  private changed(key: string, board: ReadonlyMap<number, AgentBoardEntry>): void {
+  private changed(key: string, board: ReadonlyMap<string, AgentBoardEntry>): void {
     this.save();
     const snapshot: AgentBoardSnapshot = snapshotOf(key, board);
     for (const listener of this.listeners) {
@@ -219,23 +268,24 @@ export class AgentBoardStore {
    * Reads the file the first time it is needed. A missing or unreadable file is an empty set of boards.
    * @returns Returns the boards.
    */
-  private async load(): Promise<Map<string, Map<number, AgentBoardEntry>>> {
+  private async load(): Promise<Map<string, Map<string, AgentBoardEntry>>> {
     if (this.boards !== null) {
       return this.boards;
     }
-    this.loading ??= (async (): Promise<Map<string, Map<number, AgentBoardEntry>>> => {
-      const boards: Map<string, Map<number, AgentBoardEntry>> = new Map<
+    this.loading ??= (async (): Promise<Map<string, Map<string, AgentBoardEntry>>> => {
+      const boards: Map<string, Map<string, AgentBoardEntry>> = new Map<
         string,
-        Map<number, AgentBoardEntry>
+        Map<string, AgentBoardEntry>
       >();
       try {
         const raw: unknown = JSON.parse(await readFile(this.file, 'utf8'));
         for (const [key, entries] of Object.entries(isRecord(raw) ? raw : {})) {
-          const board: Map<number, AgentBoardEntry> = new Map<number, AgentBoardEntry>();
+          // An entry from before parts (#1756) has none, and reads as its issue's own entry.
+          const board: Map<string, AgentBoardEntry> = new Map<string, AgentBoardEntry>();
           for (const entry of Array.isArray(entries) ? entries : []) {
             const read: AgentBoardEntry | null = readEntry(entry);
             if (read !== null) {
-              board.set(read.issue, read);
+              board.set(boardWorkKey(read.issue, read.part), read);
             }
           }
           if (board.size > 0) {
@@ -267,14 +317,14 @@ export class AgentBoardStore {
    * leaves half a file.
    */
   private save(): void {
-    const boards: Map<string, Map<number, AgentBoardEntry>> | null = this.boards;
+    const boards: Map<string, Map<string, AgentBoardEntry>> | null = this.boards;
     if (boards === null) {
       return;
     }
     const json: string = JSON.stringify(
       Object.fromEntries(
         [...boards].map(
-          ([key, board]: [string, Map<number, AgentBoardEntry>]): [string, AgentBoardEntry[]] => [
+          ([key, board]: [string, Map<string, AgentBoardEntry>]): [string, AgentBoardEntry[]] => [
             key,
             [...board.values()],
           ],
@@ -305,7 +355,8 @@ function applyPatch(entry: AgentBoardEntry, patch: AgentBoardPatch, now: number)
   const next: {
     -readonly [K in keyof AgentBoardEntry]: AgentBoardEntry[K];
   } = { ...entry, updatedAt: now };
-  if (patch.stage !== undefined) {
+  // Only a part is reported done: the issue's own entry is finished by its pull request or its closing.
+  if (patch.stage !== undefined && (patch.stage !== 'done' || entry.part !== undefined)) {
     next.stage = patch.stage;
   }
   if (patch.worker !== undefined) {
@@ -364,6 +415,61 @@ function blockersOf(numbers: readonly unknown[], issue: number): readonly number
 }
 
 /**
+ * Reads the name of a part as it is kept (#1756): one line, cut to {@link BOARD_PART_LIMIT}.
+ * @param part The name given, or undefined for none.
+ * @returns Returns the name, or undefined for the issue's own entry: none given, or a blank one.
+ */
+function partOf(part: string | undefined): string | undefined {
+  // Composed, so a name typed with a separate accent is the same part as one typed precomposed.
+  const trimmed: string | undefined = part === undefined ? undefined : clip(part.normalize('NFC'));
+  return trimmed?.slice(0, BOARD_PART_LIMIT).trim();
+}
+
+/**
+ * Counts a board's entries still being worked: every entry but the parts done.
+ * @param board The board's entries.
+ * @returns Returns the count.
+ */
+function liveCount(board: ReadonlyMap<string, AgentBoardEntry>): number {
+  let count: number = 0;
+  for (const entry of board.values()) {
+    count += isDonePart(entry) ? 0 : 1;
+  }
+  return count;
+}
+
+/**
+ * Forgets the parts done longest ago, once a board holds more than {@link BOARD_DONE_PART_LIMIT}.
+ * @param board The board's entries, changed in place.
+ */
+function forgetOldDoneParts(board: Map<string, AgentBoardEntry>): void {
+  const done: readonly [string, AgentBoardEntry][] = [...board].filter(
+    ([, entry]: [string, AgentBoardEntry]): boolean => isDonePart(entry),
+  );
+  if (done.length <= BOARD_DONE_PART_LIMIT) {
+    return;
+  }
+  const oldest: readonly [string, AgentBoardEntry][] = [...done]
+    .sort(
+      (left: [string, AgentBoardEntry], right: [string, AgentBoardEntry]): number =>
+        left[1].updatedAt - right[1].updatedAt,
+    )
+    .slice(0, done.length - BOARD_DONE_PART_LIMIT);
+  for (const [work] of oldest) {
+    board.delete(work);
+  }
+}
+
+/**
+ * Determines whether an entry is a part done.
+ * @param entry The entry.
+ * @returns Returns true when it is.
+ */
+function isDonePart(entry: AgentBoardEntry): boolean {
+  return entry.part !== undefined && entry.stage === 'done';
+}
+
+/**
  * Trims a piece of text to what is kept: one line, its runs of whitespace single spaces.
  * @param text The text.
  * @returns Returns it trimmed and cut to {@link TEXT_LIMIT}, or undefined when nothing is left.
@@ -383,7 +489,7 @@ function clip(text: string): string | undefined {
  */
 function snapshotOf(
   key: string,
-  board: ReadonlyMap<number, AgentBoardEntry> | undefined,
+  board: ReadonlyMap<string, AgentBoardEntry> | undefined,
 ): AgentBoardSnapshot {
   return {
     key,
@@ -402,10 +508,13 @@ function readEntry(value: unknown): AgentBoardEntry | null {
   if (!isRecord(value)) {
     return null;
   }
-  const { issue, stage, worker, branch, note, needsYou, blockedBy, conversation, updatedAt } =
+  const { issue, part, stage, worker, branch, note, needsYou, blockedBy, conversation, updatedAt } =
     value;
+  const name: string | undefined = typeof part === 'string' ? partOf(part) : undefined;
+  // Only a part may be done; an issue's own entry said to be is not one Studio wrote.
   const reported: ReportedStage | undefined = REPORTED_STAGES.find(
-    (candidate: ReportedStage): boolean => candidate === stage,
+    (candidate: ReportedStage): boolean =>
+      candidate === stage && (candidate !== 'done' || name !== undefined),
   );
   if (
     typeof issue !== 'number' ||
@@ -419,6 +528,7 @@ function readEntry(value: unknown): AgentBoardEntry | null {
   }
   return {
     issue,
+    ...(name === undefined ? {} : { part: name }),
     stage: reported,
     worker,
     updatedAt,

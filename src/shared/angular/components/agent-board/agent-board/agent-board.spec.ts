@@ -39,6 +39,7 @@ describe('AgentBoard', () => {
       'Open 3',
       'In Progress 2',
       'Testing 1',
+      'Done 0',
       'Pull Request 2',
       'Review 1',
       'Merged 1',
@@ -57,6 +58,7 @@ describe('AgentBoard', () => {
       'Open 0',
       'In Progress 1',
       'Testing 0',
+      'Done 0',
       'Pull Request 1',
       'Review 0',
       'Merged 0',
@@ -285,4 +287,57 @@ describe('AgentBoard', () => {
         .join(' '),
     );
   }
+
+  describe('parts (#1756)', () => {
+    beforeEach(() => {
+      fixture.componentRef.setInput('board', {
+        ...SAMPLE_BOARD,
+        columns: DEFAULT_BOARD_COLUMNS,
+        cards: [
+          card(5, { part: 'A', parts: { done: 1, total: 2 }, stage: 'in-progress' }),
+          card(5, { part: 'B', parts: { done: 1, total: 2 }, stage: 'closed' }),
+          card(6, { stage: 'in-progress' }),
+        ],
+      });
+      fixture.detectChanges();
+    });
+
+    it('partsOfOneIssue_moveAcrossTheBoardApart', () => {
+      expect(columns()).toEqual([
+        'Open 0',
+        'In Progress 2',
+        'Testing 0',
+        'Done 0',
+        'Pull Request 0',
+        'Review 0',
+        'Merged 0',
+        'Closed 1',
+      ]);
+    });
+
+    it('anIssueTag_narrowsTheBoardToThatIssuesCards_untilTheToolbarsButtonIsPressed', () => {
+      const element: HTMLElement = fixture.nativeElement as HTMLElement;
+
+      element.querySelector<HTMLButtonElement>('.board-card__issue-tag button')?.click();
+      fixture.detectChanges();
+
+      expect(columns().filter((column: string): boolean => !column.endsWith(' 0'))).toEqual([
+        'In Progress 1',
+        'Closed 1',
+      ]);
+      const filter: HTMLButtonElement = element.querySelector<HTMLButtonElement>(
+        '.board__issue-filter button',
+      )!;
+      expect(filter.textContent?.trim()).toBe('Only #5');
+
+      filter.click();
+      fixture.detectChanges();
+
+      expect(element.querySelector('.board__issue-filter')).toBeNull();
+      expect(columns().filter((column: string): boolean => !column.endsWith(' 0'))).toEqual([
+        'In Progress 2',
+        'Closed 1',
+      ]);
+    });
+  });
 });

@@ -1,4 +1,5 @@
 import { ChipTone } from '@shared/angular/components/chip/chip';
+import { boardWorkKey } from '@shared/api/agent-board-channels';
 import { BOARD_STAGES, type BoardStage } from '@shared/api/board-config';
 
 export type { BoardStage };
@@ -64,13 +65,41 @@ export interface BoardPullRequest {
 }
 
 /**
- * Describes one card on an agent work board: an issue and how the work on it stands.
+ * Describes how far the parts of an issue's work have got (#1756): how many there are on the board,
+ * and how many of them are done.
+ */
+export interface BoardParts {
+  /**
+   * Gets how many of the issue's parts are done: reported done, or finished with the issue.
+   */
+  readonly done: number;
+
+  /**
+   * Gets how many parts of the issue are on the board.
+   */
+  readonly total: number;
+}
+
+/**
+ * Describes one card on an agent work board: an issue, or one part of an issue's work (#1756), and how
+ * the work on it stands.
  */
 export interface BoardCard {
   /**
-   * Gets the issue's number.
+   * Gets the issue's number: the card's own issue, or the issue a part card is a part of.
    */
   readonly issue: number;
+
+  /**
+   * Gets the name of the part of the issue the card is (#1756), or undefined for the issue's own card.
+   * A part card leads with it, the issue only a tag beside it.
+   */
+  readonly part?: string;
+
+  /**
+   * Gets how far the issue's parts have got, on a part card, or undefined on the issue's own card.
+   */
+  readonly parts?: BoardParts;
 
   /**
    * Gets the issue's title.
@@ -194,12 +223,23 @@ export interface Board {
 }
 
 /**
- * The name each stage is shown by.
+ * Gets the key a card is told apart from every other on its board by: its issue's number, and its
+ * part's key on a part card (#1756), several cards sharing one issue.
+ * @param card The card.
+ * @returns Returns the key.
+ */
+export function boardCardKey(card: BoardCard): string {
+  return boardWorkKey(card.issue, card.part);
+}
+
+/**
+ * The name each stage is shown by, in the order work moves through them.
  */
 export const BOARD_STAGE_TITLES: Readonly<Record<BoardStage, string>> = {
   open: 'Open',
   'in-progress': 'In Progress',
   testing: 'Testing',
+  done: 'Done',
   'pull-request': 'Pull Request',
   review: 'Review',
   merged: 'Merged',
@@ -213,6 +253,7 @@ export const BOARD_STAGE_TONES: Readonly<Record<BoardStage, ChipTone>> = {
   open: 'neutral',
   'in-progress': 'accent',
   testing: 'info',
+  done: 'success',
   'pull-request': 'warning',
   review: 'warning',
   merged: 'merged',

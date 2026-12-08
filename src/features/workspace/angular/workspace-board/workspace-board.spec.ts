@@ -294,7 +294,7 @@ describe('WorkspaceBoard (#1683)', () => {
     it('board_hasTheTeamsColumnsAndLimit_andFollowsThemLive', () => {
       const board: WorkspaceBoard = TestBed.inject(WorkspaceBoard);
       reference.set(REFERENCE);
-      expect(board.board()?.columns.length).toBe(7);
+      expect(board.board()?.columns.length).toBe(8);
 
       settings.set({
         config: {
@@ -316,7 +316,7 @@ describe('WorkspaceBoard (#1683)', () => {
       expect(board.board()?.agentLimit).toBe(2);
 
       settings.set({ config: {}, problem: 'It is not valid JSON.' });
-      expect(board.board()?.columns.length).toBe(7);
+      expect(board.board()?.columns.length).toBe(8);
       expect(board.board()?.settingsProblem).toBe('It is not valid JSON.');
     });
 

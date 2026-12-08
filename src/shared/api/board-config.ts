@@ -13,10 +13,11 @@
 
 /**
  * Names the stage a piece of work is at on an agent work board (#1683): Studio's own fixed stages, which
- * a team's columns group as it likes.
+ * a team's columns group as it likes. `done` is a part of an issue its agent finished (#1756), waiting
+ * on the issue's own pull request.
  */
 export type BoardStage =
-  'open' | 'in-progress' | 'testing' | 'pull-request' | 'review' | 'merged' | 'closed';
+  'open' | 'in-progress' | 'testing' | 'done' | 'pull-request' | 'review' | 'merged' | 'closed';
 
 /**
  * Studio's stages, in the order work moves through them.
@@ -25,6 +26,7 @@ export const BOARD_STAGES: readonly BoardStage[] = [
   'open',
   'in-progress',
   'testing',
+  'done',
   'pull-request',
   'review',
   'merged',
@@ -184,7 +186,22 @@ function readConfig(raw: unknown): BoardConfig {
 }
 
 /**
- * Reads the team's columns, checking that every stage lands in exactly one.
+ * The stage a team's columns may leave out, having been written before it existed (#1756): its cards go
+ * to the column holding {@link LATE_STAGE_HOME}.
+ */
+const LATE_STAGE: BoardStage = 'done';
+
+/**
+ * The stage whose column takes the cards of {@link LATE_STAGE} when a team's columns leave it out: the
+ * stage it comes just before. A finished part waits on its issue's pull request, so it belongs with the
+ * work being shipped rather than with the work being done, or with the work already merged.
+ */
+const LATE_STAGE_HOME: BoardStage = 'pull-request';
+
+/**
+ * Reads the team's columns, checking that every stage lands in exactly one. A file written before the
+ * Done stage (#1756) that leaves it out is not wrong: Done joins the column holding Pull Request, just
+ * before it.
  * @param value What the file holds for them.
  * @returns Returns the columns.
  * @throws {@link BoardConfigProblem} When they break the schema.
@@ -220,12 +237,27 @@ function readColumns(value: unknown): readonly BoardColumnConfig[] {
     }
   }
   const missing: BoardStage | undefined = BOARD_STAGES.find(
-    (stage: BoardStage): boolean => !placed.has(stage),
+    (stage: BoardStage): boolean => stage !== LATE_STAGE && !placed.has(stage),
   );
   if (missing !== undefined) {
     throw new BoardConfigProblem(`The stage "${missing}" is in no column.`);
   }
-  return columns;
+  return placed.has(LATE_STAGE) ? columns : columns.map(withLateStage);
+}
+
+/**
+ * Puts {@link LATE_STAGE} into a column that holds {@link LATE_STAGE_HOME}, just before it.
+ * @param column The column.
+ * @returns Returns the column, with the stage added where it holds its home.
+ */
+function withLateStage(column: BoardColumnConfig): BoardColumnConfig {
+  const home: number = column.stages.indexOf(LATE_STAGE_HOME);
+  return home < 0
+    ? column
+    : {
+        name: column.name,
+        stages: [...column.stages.slice(0, home), LATE_STAGE, ...column.stages.slice(home)],
+      };
 }
 
 /**

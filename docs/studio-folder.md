@@ -26,15 +26,16 @@ Studio can't read is dropped rather than failing the whole file.
 The agent work board (View › Panels › Board) sorts every issue into one of Studio's stages, which are
 fixed:
 
-| Stage          | Means                              |
-| -------------- | ---------------------------------- |
-| `open`         | Nobody has started it              |
-| `in-progress`  | An agent is working on it          |
-| `testing`      | Its agent is testing the work      |
-| `pull-request` | A pull request is open for it      |
-| `review`       | The pull request is being reviewed |
-| `merged`       | Its pull request merged            |
-| `closed`       | The issue closed                   |
+| Stage          | Means                                                                      |
+| -------------- | -------------------------------------------------------------------------- |
+| `open`         | Nobody has started it                                                      |
+| `in-progress`  | An agent is working on it                                                  |
+| `testing`      | Its agent is testing the work                                              |
+| `done`         | A part of an issue its agent finished, waiting on the issue's pull request |
+| `pull-request` | A pull request is open for it                                              |
+| `review`       | The pull request is being reviewed                                         |
+| `merged`       | Its pull request merged                                                    |
+| `closed`       | The issue closed                                                           |
 
 Without a `board.json`, the board has one column per stage. A team that wants fewer, or wants its own
 names, lists its columns and the stages each holds:
@@ -57,8 +58,10 @@ Every setting is optional.
 - **`version`**: `1`, the only version so far.
 - **`columns`**: the board's columns, left to right. Each has a `name` (one line, up to 40
   characters, different from every other column's) and its `stages` (at least one). Every stage must be
-  in exactly one column, so no card has nowhere to go and none shows twice. Leave `columns` out to keep
-  a column per stage.
+  in exactly one column, so no card has nowhere to go and none shows twice. The one exception is
+  `done`, which is newer than most files: left out, it joins the column holding `pull-request`, just
+  before it, since a finished part waits on its issue's pull request. Leave `columns` out to keep a
+  column per stage.
 - **`maxAgents`**: how many agents may work this repository's issues at once, from 1 to 50. The board's
   toolbar shows it ("3 of 4 agents working"), and agents are told it when they read the board, so the
   agent in charge keeps the agents it starts within it. Leave it out for no limit.
