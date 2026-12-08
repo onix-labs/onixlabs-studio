@@ -21,6 +21,19 @@
     >
   }
   <span class="panel-toolbar__spacer"></span>
+  @if (issueFilter() !== null) {
+    <!-- Narrowed to one issue's cards by a part card's issue tag (#1756); pressed, it shows them all. -->
+    <app-button
+      class="board__issue-filter"
+      variant="none"
+      [icon]="Icon.CLOSE"
+      [label]="issueFilterLabel()"
+      [pressed]="true"
+      [disabled]="standupShown()"
+      [tooltip]="issueFilterTooltip"
+      (click)="clearIssueFilter()"
+    />
+  }
   <app-button
     variant="none"
     [icon]="Icon.BELL"
@@ -56,11 +69,11 @@
   <div class="board__standup">
     <section class="board__standup-section" aria-label="Yesterday">
       <h3 class="board__standup-title">Yesterday</h3>
-      @for (card of summary.yesterday; track card.issue) {
+      @for (card of summary.yesterday; track cardKey(card)) {
         <p class="board__standup-item">
           <span class="board__standup-number">#{{ card.issue }}</span>
           <span class="board__standup-text"
-            >{{ card.title }} — {{ stageTitles[card.stage]
+            >{{ card.part ?? card.title }} — {{ stageTitles[card.stage]
             }}{{ card.note === undefined ? '' : '. ' + card.note }}</span
           >
         </p>
@@ -71,11 +84,11 @@
 
     <section class="board__standup-section" aria-label="Today">
       <h3 class="board__standup-title">Today</h3>
-      @for (card of summary.today; track card.issue) {
+      @for (card of summary.today; track cardKey(card)) {
         <p class="board__standup-item">
           <span class="board__standup-number">#{{ card.issue }}</span>
           <span class="board__standup-text"
-            >{{ card.title }} — {{ stageTitles[card.stage]
+            >{{ card.part ?? card.title }} — {{ stageTitles[card.stage]
             }}{{ card.worker === undefined ? '' : ', ' + card.worker.name }}</span
           >
         </p>
@@ -86,18 +99,20 @@
 
     <section class="board__standup-section" aria-label="Blocked">
       <h3 class="board__standup-title">Blocked</h3>
-      @for (card of summary.blocked; track card.issue) {
+      @for (card of summary.blocked; track cardKey(card)) {
         <p class="board__standup-item">
           <span class="board__standup-number">#{{ card.issue }}</span>
           <span class="board__standup-text"
-            >{{ card.title }} — waiting on {{ blockersOf(card) }}</span
+            >{{ card.part ?? card.title }} — waiting on {{ blockersOf(card) }}</span
           >
         </p>
       }
-      @for (card of summary.needsYou; track card.issue) {
+      @for (card of summary.needsYou; track cardKey(card)) {
         <p class="board__standup-item">
           <span class="board__standup-number">#{{ card.issue }}</span>
-          <span class="board__standup-text">{{ card.title }} — needs you: {{ card.needsYou }}</span>
+          <span class="board__standup-text"
+            >{{ card.part ?? card.title }} — needs you: {{ card.needsYou }}</span
+          >
         </p>
       }
       @if (summary.blocked.length === 0 && summary.needsYou.length === 0) {
@@ -114,10 +129,11 @@
           <span class="board__column-count">{{ column.cards.length }}</span>
         </header>
         <div class="board__cards">
-          @for (card of column.cards; track card.issue) {
-            @let menu = withMenu().has(card.issue);
+          @for (card of column.cards; track cardKey(card)) {
+            @let menu = withMenu().has(cardKey(card));
             <app-agent-board-card
               [card]="card"
+              (issueChosen)="showIssue($event)"
               [cdkContextMenuTriggerFor]="
                 cardMenu() === null ? null : (cardMenuPanel.panel() ?? null)
               "

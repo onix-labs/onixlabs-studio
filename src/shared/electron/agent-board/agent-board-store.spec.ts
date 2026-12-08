@@ -2,7 +2,7 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AgentBoardEntry, AgentBoardSnapshot } from '@shared/api/agent-board-channels';
-import { AgentBoardStore, BOARD_ENTRY_LIMIT } from './agent-board-store';
+import { AgentBoardStore, BOARD_DONE_PART_LIMIT, BOARD_ENTRY_LIMIT } from './agent-board-store';
 
 describe('AgentBoardStore', () => {
   let folder: string;
@@ -234,6 +234,192 @@ describe('AgentBoardStore', () => {
 
     expect(await store.update('k', BOARD_ENTRY_LIMIT + 1, {})).toBeNull();
     expect((await store.update('k', 1, { stage: 'testing' }))?.stage).toBe('testing');
+  });
+
+  describe('parts (#1756)', () => {
+    it('update_ofDifferentPartsOfOneIssue_keepsAnEntryEach_besideTheIssuesOwn', async () => {
+      const store: AgentBoardStore = open();
+
+      await store.update('k', 7, { worker: 'Agent 1' }, 'Spike 1');
+      await store.update('k', 7, { worker: 'Agent 2' }, 'Spike 2');
+      await store.update('k', 7, { worker: 'Lead' });
+
+      const entries: readonly AgentBoardEntry[] = (await store.read('k')).entries;
+      expect(
+        entries.map((entry: AgentBoardEntry): string => `${entry.part ?? '-'} ${entry.worker}`),
+      ).toEqual(['Spike 1 Agent 1', 'Spike 2 Agent 2', '- Lead']);
+    });
+
+    it('update_ofOnePart_changesOnlyThatPart', async () => {
+      const store: AgentBoardStore = open();
+      await store.update('k', 7, { worker: 'Agent 1', needsYou: 'Approve a command.' }, 'A');
+      await store.update('k', 7, { worker: 'Agent 2', branch: 'spike/b' }, 'B');
+
+      clock = 2_000;
+      await store.update('k', 7, { stage: 'testing', note: 'Testing.', needsYou: null }, 'B');
+
+      const entries: readonly AgentBoardEntry[] = (await store.read('k')).entries;
+      expect(entries).toEqual([
+        {
+          issue: 7,
+          part: 'B',
+          stage: 'testing',
+          worker: 'Agent 2',
+          branch: 'spike/b',
+          note: 'Testing.',
+          updatedAt: 2_000,
+        },
+        {
+          issue: 7,
+          part: 'A',
+          stage: 'in-progress',
+          worker: 'Agent 1',
+          needsYou: 'Approve a command.',
+          updatedAt: 1_000,
+        },
+      ]);
+    });
+
+    it('update_matchesAPartTrimmedAndInAnyCase_keepingTheNameItWasFirstClaimedBy', async () => {
+      const store: AgentBoardStore = open();
+      await store.update('k', 7, { worker: 'Agent 1' }, 'Spike 14: Cache warming');
+
+      await store.update('k', 7, { stage: 'testing' }, '  spike 14:   CACHE WARMING ');
+
+      const entries: readonly AgentBoardEntry[] = (await store.read('k')).entries;
+      expect(entries).toHaveLength(1);
+      expect(entries[0]).toMatchObject({ part: 'Spike 14: Cache warming', stage: 'testing' });
+    });
+
+    it('update_withABlankPart_isTheIssuesOwnEntry', async () => {
+      const entry: AgentBoardEntry | null = await open().update('k', 7, { worker: 'A' }, '   ');
+
+      expect(entry?.part).toBeUndefined();
+    });
+
+    it('update_reportsAPartDone_butNotTheIssuesOwnEntry', async () => {
+      const store: AgentBoardStore = open();
+
+      expect((await store.update('k', 7, { stage: 'done' }, 'A'))?.stage).toBe('done');
+      expect((await store.update('k', 7, { stage: 'done' }))?.stage).toBe('in-progress');
+    });
+
+    it('release_ofOnePart_leavesTheOthersAndTheIssuesOwn', async () => {
+      const store: AgentBoardStore = open();
+      await store.update('k', 7, {}, 'A');
+      await store.update('k', 7, {}, 'B');
+      await store.update('k', 7, {});
+
+      expect(await store.release('k', 7, ' a ')).toBe(true);
+      expect(await store.release('k', 7, 'A')).toBe(false);
+
+      expect(
+        (await store.read('k')).entries.map((entry: AgentBoardEntry): string => entry.part ?? '-'),
+      ).toEqual(['B', '-']);
+    });
+
+    it('release_ofTheIssue_leavesItsParts', async () => {
+      const store: AgentBoardStore = open();
+      await store.update('k', 7, {}, 'A');
+      await store.update('k', 7, {});
+
+      expect(await store.release('k', 7)).toBe(true);
+
+      expect(
+        (await store.read('k')).entries.map(
+          (entry: AgentBoardEntry): string | undefined => entry.part,
+        ),
+      ).toEqual(['A']);
+    });
+
+    it('parts_areKept_acrossAStoreReopened', async () => {
+      const first: AgentBoardStore = open();
+      await first.update('k', 7, { stage: 'done', worker: 'Agent 1' }, 'A');
+      await first.update('k', 7, { worker: 'Agent 2' }, 'B');
+      await first.flush();
+
+      const second: AgentBoardStore = open();
+      clock = 2_000;
+      await second.update('k', 7, { note: 'Still going.' }, 'b');
+
+      expect(
+        (await second.read('k')).entries.map(
+          (entry: AgentBoardEntry): string => `${entry.part} ${entry.stage}`,
+        ),
+      ).toEqual(['B in-progress', 'A done']);
+    });
+
+    it('update_matchesAPartWhateverItsUnicodeComposition', async () => {
+      const store: AgentBoardStore = open();
+      await store.update('k', 7, { worker: 'Agent 1' }, 'Caf\u00e9');
+
+      await store.update('k', 7, { stage: 'testing' }, 'Cafe\u0301');
+
+      expect((await store.read('k')).entries).toHaveLength(1);
+    });
+
+    it('update_onAFullBoard_takesANewPart_onceAPartIsDone_sincePartsDoneDoNotCount', async () => {
+      const store: AgentBoardStore = open();
+      for (let part: number = 1; part <= BOARD_ENTRY_LIMIT; part += 1) {
+        await store.update('k', 7, {}, `Part ${part}`);
+      }
+      expect(await store.update('k', 8, {})).toBeNull();
+
+      await store.update('k', 7, { stage: 'done' }, 'Part 1');
+
+      expect((await store.update('k', 8, {}))?.issue).toBe(8);
+    });
+
+    it('partsDone_pastTheirOwnLimit_forgetTheOneDoneLongestAgo', async () => {
+      const store: AgentBoardStore = open();
+      for (let part: number = 1; part <= BOARD_DONE_PART_LIMIT + 1; part += 1) {
+        clock = 1_000 + part;
+        await store.update('k', 7, { stage: 'done' }, `Part ${part}`);
+      }
+
+      const parts: readonly (string | undefined)[] = (await store.read('k')).entries.map(
+        (entry: AgentBoardEntry): string | undefined => entry.part,
+      );
+      expect(parts).toHaveLength(BOARD_DONE_PART_LIMIT);
+      expect(parts).not.toContain('Part 1');
+    });
+
+    it('settle_finishesTheOpenPartsOfFinishedIssues_only', async () => {
+      const store: AgentBoardStore = open();
+      await store.update('k', 7, {}, 'A');
+      await store.update('k', 7, { stage: 'done' }, 'B');
+      await store.update('k', 7, {});
+      await store.update('k', 8, {}, 'C');
+
+      expect(await store.settle('k', [7])).toBe(1);
+
+      expect(
+        (await store.read('k')).entries.map(
+          (entry: AgentBoardEntry): string => `${entry.issue} ${entry.part ?? '-'} ${entry.stage}`,
+        ),
+      ).toEqual(['7 A done', '7 B done', '7 - in-progress', '8 C in-progress']);
+    });
+
+    it('aFileFromBeforeParts_readsAsTheIssuesOwnEntries', async () => {
+      await writeFile(
+        file,
+        JSON.stringify({
+          k: [
+            { issue: 7, stage: 'testing', worker: 'Agent 1', updatedAt: 5 },
+            { issue: 8, stage: 'done', worker: 'Agent 1', updatedAt: 4 },
+          ],
+        }),
+      );
+      const store: AgentBoardStore = open();
+
+      await store.update('k', 7, { worker: 'Agent 2' }, 'A');
+
+      expect(
+        (await store.read('k')).entries.map(
+          (entry: AgentBoardEntry): string => `${entry.issue} ${entry.part ?? '-'} ${entry.worker}`,
+        ),
+      ).toEqual(['7 A Agent 2', '7 - Agent 1']);
+    });
   });
 
   it('aFileThatCannotBeRead_isKeptAside_notOverwritten', async () => {

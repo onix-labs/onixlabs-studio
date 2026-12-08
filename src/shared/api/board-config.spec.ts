@@ -36,7 +36,7 @@ describe('parseBoardConfig (#1680)', () => {
           columns: [
             { name: 'To do', stages: ['open'] },
             { name: 'Doing', stages: ['in-progress', 'testing'] },
-            { name: 'In review', stages: ['pull-request', 'review'] },
+            { name: 'In review', stages: ['done', 'pull-request', 'review'] },
             { name: 'Done', stages: ['merged', 'closed'] },
           ],
         },
@@ -50,6 +50,39 @@ describe('parseBoardConfig (#1680)', () => {
       ];
 
       expect(read({ columns }).config.columns?.[0]?.name).toBe('Backlog');
+    });
+
+    it('parse_columnsNamingDone_keepItWhereTheyPutIt (#1756)', () => {
+      const columns: readonly unknown[] = [
+        { name: 'To do', stages: ['open'] },
+        { name: 'Doing', stages: ['in-progress', 'testing', 'done'] },
+        ...FOUR_COLUMNS.slice(2),
+      ];
+
+      expect(read({ columns }).config.columns?.map((column) => column.stages)).toEqual([
+        ['open'],
+        ['in-progress', 'testing', 'done'],
+        ['pull-request', 'review'],
+        ['merged', 'closed'],
+      ]);
+    });
+
+    it('parse_columnsLeavingOutDone_putItBeforePullRequest_inThatStagesColumn (#1756)', () => {
+      const columns: readonly unknown[] = [
+        { name: 'Work', stages: ['open', 'in-progress', 'testing'] },
+        { name: 'Ship', stages: ['review', 'pull-request', 'merged'] },
+        { name: 'Gone', stages: ['closed'] },
+      ];
+
+      expect(read({ columns })).toEqual({
+        config: {
+          columns: [
+            { name: 'Work', stages: ['open', 'in-progress', 'testing'] },
+            { name: 'Ship', stages: ['review', 'done', 'pull-request', 'merged'] },
+            { name: 'Gone', stages: ['closed'] },
+          ],
+        },
+      });
     });
 
     it('parse_maxAgentsAlone_keepsStudiosColumns', () => {
@@ -69,8 +102,8 @@ describe('parseBoardConfig (#1680)', () => {
     });
 
     it.each<[string, unknown, string]>([
-      ['columns not a list', { a: 1 }, 'Its "columns" must be a list of 1 to 7 columns.'],
-      ['no columns', [], 'Its "columns" must be a list of 1 to 7 columns.'],
+      ['columns not a list', { a: 1 }, 'Its "columns" must be a list of 1 to 8 columns.'],
+      ['no columns', [], 'Its "columns" must be a list of 1 to 8 columns.'],
       ['a column not an object', ['Open'], 'Column 1 must be an object, with a name and stages.'],
       [
         'a column with an unknown field',
@@ -107,7 +140,7 @@ describe('parseBoardConfig (#1680)', () => {
       [
         'an unknown stage',
         [{ name: 'All', stages: ['qa'] }],
-        'The column "All" names an unknown stage "qa". The stages are open, in-progress, testing, pull-request, review, merged, closed.',
+        'The column "All" names an unknown stage "qa". The stages are open, in-progress, testing, done, pull-request, review, merged, closed.',
       ],
       [
         'two columns of one name, whatever their case',

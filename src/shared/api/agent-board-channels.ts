@@ -16,23 +16,41 @@ export enum AgentBoardChannel {
 
 /**
  * Names a stage an agent reports itself. The others are facts Studio reads from the repository's host:
- * a pull request, and whether it merged or the issue closed.
+ * a pull request, and whether it merged or the issue closed. `done` is a part's alone (#1756): a part
+ * has no pull request of its own to finish it, so its worker says when it is finished.
  */
-export type ReportedStage = 'in-progress' | 'testing' | 'review';
+export type ReportedStage = 'in-progress' | 'testing' | 'review' | 'done';
 
 /**
  * The stages an agent may report, in order.
  */
-export const REPORTED_STAGES: readonly ReportedStage[] = ['in-progress', 'testing', 'review'];
+export const REPORTED_STAGES: readonly ReportedStage[] = [
+  'in-progress',
+  'testing',
+  'review',
+  'done',
+];
 
 /**
- * Describes what the agents have said about one issue on a repository's board.
+ * The longest a part's name may be.
+ */
+export const BOARD_PART_LIMIT: number = 120;
+
+/**
+ * Describes what the agents have said about one piece of work on a repository's board: an issue, or one
+ * part of an issue (#1756) where several agents share it.
  */
 export interface AgentBoardEntry {
   /**
    * Gets the issue's number.
    */
   readonly issue: number;
+
+  /**
+   * Gets the name of the part of the issue the entry is about (#1756), as it was first claimed, or
+   * undefined for the issue's own entry. Each part is its own card, with its own stage and worker.
+   */
+  readonly part?: string;
 
   /**
    * Gets the stage its worker last reported.
@@ -87,7 +105,7 @@ export interface AgentBoardSnapshot {
   readonly key: string;
 
   /**
-   * Gets what the agents have said, one entry per issue they have claimed.
+   * Gets what the agents have said, one entry per issue, or part of an issue, they have claimed.
    */
   readonly entries: readonly AgentBoardEntry[];
 }
@@ -102,4 +120,36 @@ export interface AgentBoardSnapshot {
  */
 export function agentBoardKey(host: string, owner: string, name: string): string {
   return `${host}/${owner}/${name}`.toLowerCase();
+}
+
+/**
+ * Builds the key a part's name is matched by (#1756): composed (NFC), trimmed, its runs of whitespace
+ * single spaces, and in lower case, so " Spike 14 " and "spike 14" are the same part.
+ * @param part The part's name.
+ * @returns Returns the key, or the empty string when the name is blank.
+ */
+export function boardPartKey(part: string): string {
+  return boardPartName(part).toLowerCase();
+}
+
+/**
+ * Tidies a part's name as it is kept and shown (#1756): composed (NFC), trimmed, and its runs of
+ * whitespace single spaces.
+ * @param part The part's name, as given.
+ * @returns Returns the name, or the empty string when it is blank.
+ */
+export function boardPartName(part: string): string {
+  return part.normalize('NFC').replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * Builds the key a piece of work is kept under on a board: its issue, and its part's key where it is a
+ * part (#1756). The issue's own entry is keyed by its number alone, as it was before parts.
+ * @param issue The issue's number.
+ * @param part The part's name, or undefined for the issue's own entry.
+ * @returns Returns the key.
+ */
+export function boardWorkKey(issue: number, part: string | undefined): string {
+  const key: string = part === undefined ? '' : boardPartKey(part);
+  return key === '' ? `${issue}` : `${issue}/${key}`;
 }

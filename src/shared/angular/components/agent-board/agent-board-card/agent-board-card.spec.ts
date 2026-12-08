@@ -126,4 +126,52 @@ describe('AgentBoardCard', () => {
     );
     expect(element.querySelector('.board-card__summary')?.textContent).not.toContain('Blocked');
   });
+
+  describe('a part card (#1756)', () => {
+    const PART: BoardCard = {
+      ...WAITING,
+      needsYou: undefined,
+      part: 'Spike 14: cache warming',
+      parts: { done: 5, total: 31 },
+    };
+
+    it('leadsWithThePartsName_andShowsTheIssueAsATagCountingItsPartsDone', () => {
+      const element: HTMLElement = draw(PART);
+
+      expect(element.querySelector('.board-card__title')?.textContent).toBe(
+        'Spike 14: cache warming',
+      );
+      expect(element.querySelector('.board-card__number')).toBeNull();
+      expect(element.querySelector('.board-card__issue-tag')?.textContent?.trim()).toBe(
+        '#12 · 5/31',
+      );
+      expect(element.getAttribute('aria-label')).toBe('Spike 14: cache warming, part of #12');
+    });
+
+    it('itsTag_asksForTheBoardToShowOnlyItsIssue', () => {
+      const element: HTMLElement = draw(PART);
+      const chosen: number[] = [];
+      fixture.componentInstance.issueChosen.subscribe((issue: number): void => {
+        chosen.push(issue);
+      });
+
+      element.querySelector<HTMLButtonElement>('.board-card__issue-tag button')?.click();
+
+      expect(chosen).toEqual([12]);
+    });
+
+    it('expanded_namesTheIssueItIsPartOf', () => {
+      const element: HTMLElement = draw(PART);
+
+      toggle(element);
+
+      expect(element.querySelector('.board-card__full-title')?.textContent?.trim()).toBe(
+        '#12 Fix it',
+      );
+    });
+
+    it('theIssuesOwnCard_hasNoTag', () => {
+      expect(draw(WAITING).querySelector('.board-card__issue-tag')).toBeNull();
+    });
+  });
 });

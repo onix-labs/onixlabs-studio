@@ -22,9 +22,11 @@ import {
   Board,
   BOARD_STAGE_TITLES,
   BoardCard,
+  boardCardKey,
   BoardColumn,
   BoardStage,
 } from '@shared/angular/services/agent-board/agent-board';
+import { isCardOfIssue } from '@shared/angular/services/agent-board/board-list-view';
 import { BoardStandup, buildStandup } from '@shared/angular/services/agent-board/standup';
 import { AgentBoardCard } from '../agent-board-card/agent-board-card';
 
@@ -63,6 +65,8 @@ export interface BoardCardChoice {
  * stages it groups, beneath a toolbar saying where the board is kept, how many agents are at work, and
  * how many cards wait on the user — which narrows the board to them. Its Standup button (#1693) shows,
  * in place of the columns, what moved since yesterday, what is being worked today, and what is blocked.
+ * A part card's issue tag (#1756) narrows the board to that issue's cards, until the toolbar's button
+ * naming the issue is pressed.
  */
 @Component({
   selector: 'app-agent-board',
@@ -144,6 +148,31 @@ export class AgentBoard {
   protected readonly needsYouOnly: WritableSignal<boolean> = signal<boolean>(false);
 
   /**
+   * Holds the issue whose cards alone the board shows (#1756), or null for every issue's.
+   */
+  protected readonly issueFilter: WritableSignal<number | null> = signal<number | null>(null);
+
+  /**
+   * Gets the label of the toolbar's button showing which issue the board is narrowed to.
+   */
+  protected readonly issueFilterLabel: Signal<string> = computed((): string => {
+    const issue: number | null = this.issueFilter();
+    return issue === null
+      ? ''
+      : $localize`:Toolbar button on the agent work board while it shows only one issue's cards; pressing it shows every card again:Only #${issue}:issue:`;
+  });
+
+  /**
+   * Gets the tooltip of the toolbar's button showing which issue the board is narrowed to.
+   */
+  protected readonly issueFilterTooltip: string = $localize`:Tooltip of the agent work board's button that stops showing only one issue's cards:Show every issue's cards again`;
+
+  /**
+   * Gets the key each card is told apart by, exposed for the template.
+   */
+  protected readonly cardKey: (card: BoardCard) => string = boardCardKey;
+
+  /**
    * Gets how many cards wait on the user.
    */
   protected readonly needsYouCount: Signal<number> = computed(
@@ -169,7 +198,8 @@ export class AgentBoard {
         cards: this.board().cards.filter(
           (card: BoardCard): boolean =>
             column.stages.includes(card.stage) &&
-            (!this.needsYouOnly() || card.needsYou !== undefined),
+            (!this.needsYouOnly() || card.needsYou !== undefined) &&
+            isCardOfIssue(card, this.issueFilter()),
         ),
       })),
   );
@@ -183,16 +213,17 @@ export class AgentBoard {
   });
 
   /**
-   * Gets the issues of the cards that have a menu — one is offered, and it has something on it —
-   * worked out once each time the board or what the menus offer changes, rather than on every check.
+   * Gets the keys (see {@link boardCardKey}) of the cards that have a menu — one is offered, and it has
+   * something on it — worked out once each time the board or what the menus offer changes, rather than
+   * on every check.
    */
-  protected readonly withMenu: Signal<ReadonlySet<number>> = computed((): ReadonlySet<number> =>
+  protected readonly withMenu: Signal<ReadonlySet<string>> = computed((): ReadonlySet<string> =>
     this.cardMenu() === null
-      ? new Set<number>()
-      : new Set<number>(
+      ? new Set<string>()
+      : new Set<string>(
           this.board()
             .cards.filter((card: BoardCard): boolean => this.menuItemsFor(card).length > 0)
-            .map((card: BoardCard): number => card.issue),
+            .map(boardCardKey),
         ),
   );
 
@@ -220,6 +251,24 @@ export class AgentBoard {
    */
   protected toggleStandup(): void {
     this.standupShown.update((shown: boolean): boolean => !shown);
+  }
+
+  /**
+   * Shows only one issue's cards — its own and its parts' — or every issue's again when it already
+   * shows only that one's.
+   * @param issue The issue.
+   */
+  protected showIssue(issue: number): void {
+    this.issueFilter.update((shown: number | null): number | null =>
+      shown === issue ? null : issue,
+    );
+  }
+
+  /**
+   * Shows every issue's cards again.
+   */
+  protected clearIssueFilter(): void {
+    this.issueFilter.set(null);
   }
 
   /**

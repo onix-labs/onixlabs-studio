@@ -23,7 +23,7 @@ export interface BoardListView {
   readonly needsYouFirst: boolean;
 
   /**
-   * Gets whether merged and closed cards are shown at all.
+   * Gets whether finished work — parts done, and work merged or closed — is shown at all.
    */
   readonly showDone: boolean;
 
@@ -44,9 +44,15 @@ export interface BoardListView {
   readonly worker: string | null;
 
   /**
-   * Gets the text a card's number or title must contain, or the empty string for none.
+   * Gets the text a card's number, title or part must contain, or the empty string for none.
    */
   readonly text: string;
+
+  /**
+   * Gets the issue whose cards alone are shown — its own and its parts' (#1756) — or null for every
+   * issue's. Set by a part card's issue tag.
+   */
+  readonly issue: number | null;
 }
 
 /**
@@ -61,6 +67,7 @@ export const DEFAULT_BOARD_LIST_VIEW: BoardListView = {
   needsYouOnly: false,
   worker: null,
   text: '',
+  issue: null,
 };
 
 /**
@@ -79,9 +86,10 @@ export const BOARD_SORT_TITLES: Readonly<Record<BoardSort, string>> = {
 const STAGE_ORDER: readonly BoardStage[] = Object.keys(BOARD_STAGE_TITLES) as BoardStage[];
 
 /**
- * The stages of finished work, which the list leaves out until it is asked to show them.
+ * The stages of finished work, which the list leaves out until it is asked to show them: a part done
+ * (#1756), and work merged or closed.
  */
-const DONE_STAGES: ReadonlySet<BoardStage> = new Set<BoardStage>(['merged', 'closed']);
+const DONE_STAGES: ReadonlySet<BoardStage> = new Set<BoardStage>(['done', 'merged', 'closed']);
 
 /**
  * Orders two cards by a single key, returning zero where the key cannot tell them apart.
@@ -129,7 +137,7 @@ const COMPARERS: Readonly<Record<BoardSort, CardComparer>> = {
 
 /**
  * Gets the stages the list can show as a view stands: every stage while finished work is shown, and
- * otherwise every stage but merged and closed.
+ * otherwise every stage but done, merged and closed.
  * @param view The view.
  * @returns Returns the stages, in order.
  */
@@ -180,7 +188,7 @@ export function showBoardListDone(view: BoardListView, shown: boolean): BoardLis
 }
 
 /**
- * Determines whether a view filters the list: by stage, Needs You, worker or text.
+ * Determines whether a view filters the list: by stage, Needs You, worker, text or issue.
  * @param view The view.
  * @returns Returns true when it does.
  */
@@ -189,7 +197,8 @@ export function isBoardListFiltered(view: BoardListView): boolean {
     pickedBoardStages(view).length > 0 ||
     view.needsYouOnly ||
     view.worker !== null ||
-    view.text.trim() !== ''
+    view.text.trim() !== '' ||
+    view.issue !== null
   );
 }
 
@@ -199,7 +208,18 @@ export function isBoardListFiltered(view: BoardListView): boolean {
  * @returns Returns the view without filters.
  */
 export function clearBoardListFilters(view: BoardListView): BoardListView {
-  return { ...view, stages: [], needsYouOnly: false, worker: null, text: '' };
+  return { ...view, stages: [], needsYouOnly: false, worker: null, text: '', issue: null };
+}
+
+/**
+ * Determines whether a card is one of an issue's: its own, or one of its parts (#1756). Shared by the
+ * list and the full board, whose part cards' issue tags filter both alike.
+ * @param card The card.
+ * @param issue The issue, or null for any.
+ * @returns Returns true when it is, or when no issue is given.
+ */
+export function isCardOfIssue(card: BoardCard, issue: number | null): boolean {
+  return issue === null || card.issue === issue;
 }
 
 /**
@@ -207,7 +227,7 @@ export function clearBoardListFilters(view: BoardListView): BoardListView {
  * @param card The card.
  * @param view The view.
  * @param stages The stages the view narrows the list to, or none.
- * @param query The text the card's number or title must contain, trimmed and in lower case.
+ * @param query The text the card's number, title or part must contain, trimmed and in lower case.
  * @returns Returns true when it does.
  */
 function passes(
@@ -220,9 +240,11 @@ function passes(
     (stages.length === 0 || stages.includes(card.stage)) &&
     (!view.needsYouOnly || card.needsYou !== undefined) &&
     (view.worker === null || (card.worker?.name ?? '') === view.worker) &&
+    isCardOfIssue(card, view.issue) &&
     (query === '' ||
       `#${card.issue}`.includes(query) ||
-      card.title.toLocaleLowerCase().includes(query))
+      card.title.toLocaleLowerCase().includes(query) ||
+      (card.part?.toLocaleLowerCase().includes(query) ?? false))
   );
 }
 
@@ -290,5 +312,9 @@ export function readBoardListView(raw: unknown): BoardListView {
     worker:
       typeof value.worker === 'string' || value.worker === null ? value.worker : fallback.worker,
     text: typeof value.text === 'string' ? value.text : fallback.text,
+    issue:
+      typeof value.issue === 'number' && Number.isInteger(value.issue) && value.issue > 0
+        ? value.issue
+        : fallback.issue,
   };
 }

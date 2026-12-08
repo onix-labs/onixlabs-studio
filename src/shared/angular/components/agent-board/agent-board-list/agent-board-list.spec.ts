@@ -86,7 +86,7 @@ describe('AgentBoardList', () => {
    */
   function type(text: string): void {
     const field: HTMLInputElement = element().querySelector<HTMLInputElement>(
-      'input[aria-label="Filter by number or title"]',
+      'input[aria-label="Filter by number, title or part"]',
     )!;
     field.value = text;
     field.dispatchEvent(new Event('input'));
@@ -293,5 +293,33 @@ describe('AgentBoardList', () => {
       text: 'paste',
       showDone: true,
     });
+  });
+
+  it('anIssueTag_narrowsTheListToThatIssuesCards_asAFilter (#1756)', () => {
+    fixture.componentRef.setInput('board', {
+      ...SAMPLE_BOARD,
+      cards: [
+        card(5, { part: 'A', parts: { done: 0, total: 2 } }),
+        card(6),
+        card(5, { part: 'B', parts: { done: 0, total: 2 } }),
+      ],
+    });
+    fixture.detectChanges();
+
+    element().querySelector<HTMLButtonElement>('.board-card__issue-tag button')?.click();
+    fixture.detectChanges();
+
+    expect(
+      [...element().querySelectorAll('.board-card__title')].map(
+        (title: Element): string => title.textContent ?? '',
+      ),
+    ).toEqual(['A', 'B']);
+    expect(count()).toBe('2 of 3');
+    expect(fixture.componentInstance.view().issue).toBe(5);
+
+    press('Only #5');
+
+    expect(fixture.componentInstance.view().issue).toBeNull();
+    expect(element().querySelectorAll('app-agent-board-card')).toHaveLength(3);
   });
 });

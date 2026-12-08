@@ -21,6 +21,7 @@ import {
   Board,
   BOARD_STAGE_TITLES,
   BoardCard,
+  boardCardKey,
   BoardStage,
 } from '@shared/angular/services/agent-board/agent-board';
 import {
@@ -67,6 +68,7 @@ const SORT_OPTIONS: readonly DropdownOption[] = (Object.keys(BOARD_SORT_TITLES) 
  * the cards (by stage, number, last update or worker), keeps the ones waiting on the user at the top,
  * and filters them (by stage, Needs You, worker, and text in the number or title); the finished ones can
  * be left out. How it is sorted and filtered is its {@link view}, which the surface showing it can keep.
+ * A part card's issue tag (#1756) narrows the list to that issue's cards, as one more filter.
  */
 @Component({
   selector: 'app-agent-board-list',
@@ -85,6 +87,16 @@ export class AgentBoardList {
    * Gets the sorts offered, exposed for the template.
    */
   protected readonly sortOptions: readonly DropdownOption[] = SORT_OPTIONS;
+
+  /**
+   * Gets the key each card is told apart by, exposed for the template.
+   */
+  protected readonly cardKey: (card: BoardCard) => string = boardCardKey;
+
+  /**
+   * Gets the tooltip of the button showing which issue the list is narrowed to.
+   */
+  protected readonly issueFilterTooltip: string = $localize`:Tooltip of the agent work board's button that stops showing only one issue's cards:Show every issue's cards again`;
 
   /**
    * Gets the board.
@@ -116,6 +128,16 @@ export class AgentBoardList {
   protected readonly filtered: Signal<boolean> = computed((): boolean =>
     isBoardListFiltered(this.view()),
   );
+
+  /**
+   * Gets the label of the button showing which issue the list is narrowed to, or empty while it is not.
+   */
+  protected readonly issueFilterLabel: Signal<string> = computed((): string => {
+    const issue: number | null = this.view().issue;
+    return issue === null
+      ? ''
+      : $localize`:Toolbar button on the agent work board while it shows only one issue's cards; pressing it shows every card again:Only #${issue}:issue:`;
+  });
 
   /**
    * Gets how many cards wait on the user.
@@ -195,7 +217,7 @@ export class AgentBoardList {
   }
 
   /**
-   * Shows the merged and closed cards, or leaves them out.
+   * Shows the done, merged and closed cards, or leaves them out.
    */
   protected toggleDone(): void {
     this.view.set(showBoardListDone(this.view(), !this.view().showDone));
@@ -236,6 +258,22 @@ export class AgentBoardList {
    */
   protected setText(text: string): void {
     this.change({ text });
+  }
+
+  /**
+   * Shows only one issue's cards — its own and its parts' (#1756) — or every issue's again when the list
+   * already shows only that one's.
+   * @param issue The issue.
+   */
+  protected showIssue(issue: number): void {
+    this.change({ issue: this.view().issue === issue ? null : issue });
+  }
+
+  /**
+   * Shows every issue's cards again.
+   */
+  protected clearIssue(): void {
+    this.change({ issue: null });
   }
 
   /**
