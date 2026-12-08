@@ -48,6 +48,12 @@ updates:
       # the SDK moves with a plugin release, which updates the plugin, this copy and the shipped
       # lockfile together (#1127). Security updates still arrive.
       - dependency-name: '@anthropic-ai/claude-agent-sdk'
+      # Milkdown 7.23.1 drops a link of only spaces on save (its serialiser no longer writes a mark
+      # that holds nothing but spaces), undoing #1723, and writes a digit after inline maths as
+      # `&#x31;`, which defeats Studio's two-dollar shape from #1722. Crepe is pinned at 7.23.0 until
+      # Studio's save shapes are reworked for it; a later release is still offered.
+      - dependency-name: '@milkdown/crepe'
+        versions: ['7.23.1']
 
   - package-ecosystem: github-actions
     directory: /
