@@ -104,7 +104,10 @@ describe('WorkspaceDiagnosticsPull (#1144)', () => {
     const subject: InstanceType<typeof WorkspaceDiagnosticsPull> = pull();
     subject.start();
     subject.partial({
-      items: [{ uri: 'file:///root/A.cs', kind: 'full', resultId: 'a1', items: [] }],
+      items: [
+        { uri: 'file:///root/A.cs', kind: 'full', resultId: 'a1', items: [] },
+        { uri: 'file:///root/B.cs', kind: 'full', resultId: 'b0', items: [] },
+      ],
     });
 
     sent[0].answer({
@@ -389,6 +392,95 @@ describe('WorkspaceDiagnosticsPull (#1144)', () => {
       ]);
       // Only a file with something to show is looked for: the check stays as cheap as the problems.
       expect(looked).toEqual(['/root/Gone.cs', '/root/Kept.cs']);
+    });
+
+    it('theCheckOnCompletion_runsAtMostOnceEveryThirtySeconds', async () => {
+      onDisk.add('/root/A.cs');
+      const looked: string[] = [];
+      const subject: InstanceType<typeof WorkspaceDiagnosticsPull> = pull(
+        (filePath: string): Promise<boolean> => {
+          looked.push(filePath);
+          return exists(filePath);
+        },
+      );
+      subject.start();
+      subject.partial({ items: [broken('A.cs')] });
+
+      // A server that answers at once completes a pull every two seconds.
+      for (let answered: number = 0; answered < 5; answered++) {
+        sent.at(-1)!.answer({ items: [] });
+        await vi.advanceTimersByTimeAsync(2_000);
+      }
+      expect(looked).toEqual(['/root/A.cs']);
+
+      await vi.advanceTimersByTimeAsync(30_000);
+      sent.at(-1)!.answer({ items: [] });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(looked).toEqual(['/root/A.cs', '/root/A.cs']);
+    });
+
+    it('aFileDroppedThenRestoredUnchanged_whileARequestCarriedItsResultIdentifier_comesBackInFull', async () => {
+      onDisk.add('/root/A.cs');
+      const subject: InstanceType<typeof WorkspaceDiagnosticsPull> = pull(exists);
+      subject.start();
+      subject.partial({ items: [broken('A.cs', 'a1')] });
+      sent[0].answer({ items: [] });
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(sent[1]?.params.previousResultIds).toEqual([
+        { uri: 'file:///root/A.cs', value: 'a1' },
+      ]);
+
+      // `git switch` takes A away, and `git switch -` puts it back as it was.
+      onDisk.delete('/root/A.cs');
+      subject.pathsChanged(['/root/A.cs']);
+      await vi.advanceTimersByTimeAsync(0);
+      onDisk.add('/root/A.cs');
+      // The request sent while A was held is answered: A has not changed since a1.
+      subject.partial({ items: [{ uri: 'file:///root/A.cs', kind: 'unchanged', resultId: 'a1' }] });
+      await vi.advanceTimersByTimeAsync(2_000);
+
+      // The pull is sent again, asking for A in full, so its errors come back.
+      expect(sent[1]?.token.isCancellationRequested).toBe(true);
+      expect(sent.at(-1)?.params.previousResultIds).toEqual([]);
+      sent.at(-1)!.answer({ items: [broken('A.cs', 'a2')] });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(subject.snapshot()).toEqual([broken('A.cs', 'a2')]);
+    });
+
+    it('anUnchangedAnswerForADroppedFile_atTheEndOfARequest_hasTheNextOneAskForItInFull', async () => {
+      const subject: InstanceType<typeof WorkspaceDiagnosticsPull> = pull(exists);
+      subject.start();
+      subject.partial({ items: [broken('A.cs', 'a1')] });
+      subject.pathsChanged(['/root/A.cs']);
+      await vi.advanceTimersByTimeAsync(0);
+      onDisk.add('/root/A.cs');
+
+      sent[0].answer({ items: [{ uri: 'file:///root/A.cs', kind: 'unchanged', resultId: 'a1' }] });
+      await vi.advanceTimersByTimeAsync(2_000);
+
+      expect(sent).toHaveLength(2);
+      expect(sent[1]?.params.previousResultIds).toEqual([]);
+    });
+
+    it('aCheckStillLookingWhenThePullStops_dropsNothing', async () => {
+      let answer: (present: boolean) => void = (): void => undefined;
+      const subject: InstanceType<typeof WorkspaceDiagnosticsPull> = pull(
+        (): Promise<boolean> =>
+          new Promise<boolean>((resolve: (present: boolean) => void): void => {
+            answer = resolve;
+          }),
+      );
+      subject.start();
+      subject.partial({ items: [broken('A.cs')] });
+      delivered = [];
+
+      subject.pathsChanged(['/root/A.cs']);
+      // The session ends (or restarts under the same id) before the look comes back.
+      subject.stop();
+      answer(false);
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(delivered).toEqual([]);
     });
   });
 });

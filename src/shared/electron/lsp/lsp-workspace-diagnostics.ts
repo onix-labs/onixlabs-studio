@@ -68,6 +68,11 @@ const MAX_FAILURES: number = 3;
 const CHECK_BATCH_SIZE: number = 256;
 
 /**
+ * The shortest time between two checks, on a pull completing, for files gone from disk (#1760).
+ */
+const CHECK_INTERVAL_MS: number = 30_000;
+
+/**
  * Keeps a server's diagnostics for the whole workspace flowing (#1144) — every file, open or not, as
  * far as the server's own analysis scope reaches.
  *
@@ -88,10 +93,7 @@ export class WorkspaceDiagnosticsPull {
    * Holds each document's latest full report, so a window that attaches to the session later is
    * given what the windows before it were (see {@link snapshot}).
    */
-  private readonly latest: Map<string, WorkspaceDocumentReport> = new Map<
-    string,
-    WorkspaceDocumentReport
-  >();
+  private readonly latest: Map<string, HeldReport> = new Map<string, HeldReport>();
 
   /**
    * Holds the open request's cancellation, or null when none is open.
@@ -133,6 +135,11 @@ export class WorkspaceDiagnosticsPull {
    * in quick succession do not stack them up (#1760).
    */
   private checking: boolean = false;
+
+  /**
+   * Holds when a completed pull's check for files gone from disk last started (#1760).
+   */
+  private checkedAt: number = Number.NEGATIVE_INFINITY;
 
   /**
    * Initializes a new instance of the {@link WorkspaceDiagnosticsPull} class.
@@ -210,7 +217,9 @@ export class WorkspaceDiagnosticsPull {
    * @returns Returns the reports.
    */
   public snapshot(): readonly WorkspaceDocumentReport[] {
-    return [...this.latest.values()];
+    return [...this.latest.values()].map(
+      (held: HeldReport): WorkspaceDocumentReport => held.report,
+    );
   }
 
   /**
@@ -229,11 +238,10 @@ export class WorkspaceDiagnosticsPull {
       return;
     }
     const changed: ReadonlySet<string> = new Set<string>(paths.map(comparable));
-    const candidates: HeldReport[] = [];
-    for (const [uri, report] of this.latest) {
-      const filePath: string | null = pathOf(uri);
-      if (filePath !== null && isAtOrBeneath(comparable(filePath), changed)) {
-        candidates.push({ uri, filePath, report });
+    const candidates: Candidate[] = [];
+    for (const [uri, held] of this.latest) {
+      if (held.location !== null && isAtOrBeneath(held.location.key, changed)) {
+        candidates.push({ uri, held, filePath: held.location.filePath });
       }
     }
     if (candidates.length > 0) {
@@ -256,7 +264,11 @@ export class WorkspaceDiagnosticsPull {
    * @param value The `$/progress` value: `{ items }`.
    */
   public partial(value: unknown): void {
-    this.accept((value as { items?: unknown } | null)?.items);
+    // The open request carried a result identifier for a file whose report has since been dropped:
+    // it must be asked for again in full, and Roslyn holds this request until something changes.
+    if (this.accept((value as { items?: unknown } | null)?.items)) {
+      this.refresh();
+    }
   }
 
   /**
@@ -294,6 +306,8 @@ export class WorkspaceDiagnosticsPull {
         if (generation !== this.generation || !this.running) {
           return;
         }
+        // A file this answer calls unchanged but whose report was dropped has its identifier
+        // forgotten, so the request sent next asks for it in full; no refresh is needed.
         this.accept((result as { items?: unknown } | null)?.items);
         this.failures = 0;
         // The request ran to its end: every document the server reports has been reported (#1182).
@@ -342,22 +356,27 @@ export class WorkspaceDiagnosticsPull {
    * Looks for every file the pull holds problems for, and drops those no longer on disk (#1760): the
    * backstop for a deletion the file watcher missed — a path the watcher filters out, or a watcher
    * that failed — since a server will not report on the file again. Only files with problems are
-   * looked for (a clean file shows nothing to go stale), and only one check runs at a time.
+   * looked for (a clean file shows nothing to go stale), only one check runs at a time, and at most
+   * one every {@link CHECK_INTERVAL_MS}: a server that answers at once completes a pull every couple
+   * of seconds, and the watcher catches nearly every deletion as it happens, so the backstop need only
+   * be timely, not immediate. It is throttled by time rather than run only after the watcher reported
+   * something, because the deletions it exists for are those the watcher did not report.
    */
   private checkHeld(): void {
-    if (this.checking) {
+    const now: number = Date.now();
+    if (this.checking || now - this.checkedAt < CHECK_INTERVAL_MS) {
       return;
     }
-    const candidates: HeldReport[] = [];
-    for (const [uri, report] of this.latest) {
-      const filePath: string | null = (report.items?.length ?? 0) > 0 ? pathOf(uri) : null;
-      if (filePath !== null) {
-        candidates.push({ uri, filePath, report });
+    const candidates: Candidate[] = [];
+    for (const [uri, held] of this.latest) {
+      if (held.location !== null && (held.report.items?.length ?? 0) > 0) {
+        candidates.push({ uri, held, filePath: held.location.filePath });
       }
     }
     if (candidates.length === 0) {
       return;
     }
+    this.checkedAt = now;
     this.checking = true;
     void this.dropMissing(candidates).finally((): void => {
       this.checking = false;
@@ -369,28 +388,33 @@ export class WorkspaceDiagnosticsPull {
    * identifiers and latest reports, and delivers an empty full report for each that had diagnostics.
    * @param candidates The held reports to check.
    */
-  private async dropMissing(candidates: readonly HeldReport[]): Promise<void> {
-    const missing: HeldReport[] = [];
+  private async dropMissing(candidates: readonly Candidate[]): Promise<void> {
+    const missing: Candidate[] = [];
     for (let start: number = 0; start < candidates.length; start += CHECK_BATCH_SIZE) {
-      const batch: readonly HeldReport[] = candidates.slice(start, start + CHECK_BATCH_SIZE);
+      const batch: readonly Candidate[] = candidates.slice(start, start + CHECK_BATCH_SIZE);
       const present: readonly boolean[] = await Promise.all(
-        batch.map((candidate: HeldReport): Promise<boolean> =>
+        batch.map((candidate: Candidate): Promise<boolean> =>
           // One that cannot be looked for is kept: dropping real errors is worse than keeping stale ones.
           this.exists(candidate.filePath).catch((): boolean => true),
         ),
       );
-      missing.push(...batch.filter((_: HeldReport, index: number): boolean => !present[index]));
+      missing.push(...batch.filter((_: Candidate, index: number): boolean => !present[index]));
+    }
+    // The pull stopped while the files were looked for: its session has gone, or been restarted under
+    // the same id, and a drop sent now would wipe the new server's report for the file.
+    if (!this.running) {
+      return;
     }
     const dropped: WorkspaceDocumentReport[] = [];
-    for (const { uri, report } of missing) {
+    for (const { uri, held } of missing) {
       // A report given since the file was looked for is newer than the look: the file is back (or the
       // pull started over), and what it says now stands.
-      if (this.latest.get(uri) !== report) {
+      if (this.latest.get(uri) !== held) {
         continue;
       }
       this.latest.delete(uri);
       this.resultIds.delete(uri);
-      if ((report.items?.length ?? 0) > 0) {
+      if ((held.report.items?.length ?? 0) > 0) {
         dropped.push({ uri, kind: 'full', items: [] });
       }
     }
@@ -406,11 +430,15 @@ export class WorkspaceDiagnosticsPull {
   /**
    * Takes reports: records each document's result identifier and delivers the well-formed ones.
    * @param items The reports, untrusted.
+   * @returns Returns true when one called a document unchanged whose report the pull no longer holds
+   * — dropped as gone from disk while the request carrying its result identifier was out, and back
+   * as it was (`git switch -`) — so its identifier was forgotten and it must be asked for again.
    */
-  private accept(items: unknown): void {
+  private accept(items: unknown): boolean {
     if (!Array.isArray(items) || items.length === 0) {
-      return;
+      return false;
     }
+    let forgotten: boolean = false;
     const reports: WorkspaceDocumentReport[] = [];
     for (const item of items as readonly unknown[]) {
       const report: Partial<WorkspaceDocumentReport> | null =
@@ -419,6 +447,12 @@ export class WorkspaceDiagnosticsPull {
         typeof report?.uri !== 'string' ||
         (report.kind !== 'full' && report.kind !== 'unchanged')
       ) {
+        continue;
+      }
+      // "Unchanged" from a report the pull no longer holds would leave the file with nothing at all.
+      if (report.kind === 'unchanged' && !this.latest.has(report.uri)) {
+        this.resultIds.delete(report.uri);
+        forgotten = true;
         continue;
       }
       if (typeof report.resultId === 'string') {
@@ -431,34 +465,76 @@ export class WorkspaceDiagnosticsPull {
         ...(typeof report.resultId === 'string' ? { resultId: report.resultId } : {}),
       };
       if (accepted.kind === 'full') {
-        this.latest.set(accepted.uri, accepted);
+        this.latest.set(accepted.uri, { report: accepted, location: locationOf(accepted.uri) });
       }
       reports.push(accepted);
     }
     if (reports.length > 0) {
       this.deliver(reports);
     }
+    return forgotten;
   }
 }
 
 /**
- * A report the pull holds, with the file it is about.
+ * Where a held report's file is, worked out once when the report is stored rather than on every
+ * watcher flush.
+ */
+interface FileLocation {
+  /**
+   * Gets the file's absolute path.
+   */
+  readonly filePath: string;
+
+  /**
+   * Gets the path normalised for comparison (see {@link comparable}).
+   */
+  readonly key: string;
+}
+
+/**
+ * A report the pull holds, with where its file is.
  */
 interface HeldReport {
+  /**
+   * Gets the report.
+   */
+  readonly report: WorkspaceDocumentReport;
+
+  /**
+   * Gets where its file is, or null when its URI is not a file's.
+   */
+  readonly location: FileLocation | null;
+}
+
+/**
+ * A held report whose file is to be looked for on disk.
+ */
+interface Candidate {
   /**
    * Gets the document's URI, as the server gave it.
    */
   readonly uri: string;
 
   /**
-   * Gets the document's absolute path.
+   * Gets the report held for it when the look began.
    */
-  readonly filePath: string;
+  readonly held: HeldReport;
 
   /**
-   * Gets the report held for it.
+   * Gets the file's absolute path.
    */
-  readonly report: WorkspaceDocumentReport;
+  readonly filePath: string;
+}
+
+/**
+ * Works out where a document's file is.
+ * @param uri The URI, from the server.
+ * @returns Returns the location, or null when it is not a file's.
+ */
+function locationOf(uri: string): FileLocation | null {
+  const filePath: string | null = pathOf(uri);
+  return filePath === null ? null : { filePath, key: comparable(filePath) };
 }
 
 /**

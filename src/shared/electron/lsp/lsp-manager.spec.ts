@@ -724,7 +724,7 @@ describe('LspManager (#1015)', () => {
       expect(pulling('rust', { diagnosticProvider: { workspaceDiagnostics: false } })).toEqual([]);
     });
 
-    it('whatTheWatcherSawChange_reachesThePull_asAbsolutePaths (#1760)', () => {
+    it('whatTheWatcherSawChange_reachesThePull_asAbsolutePaths_butNotFromAServerSinceReplaced (#1760)', () => {
       const manager: InstanceType<typeof LspManager> = new LspManager(
         (): BrowserWindow | null => null,
         new WorkspaceContext(),
@@ -732,21 +732,28 @@ describe('LspManager (#1015)', () => {
         TRUSTED,
         new LspApplyEditForwarder(),
       );
+      const internals: ManagerInternals & {
+        forgetVanished(sessionId: string, child: unknown, relativePaths: readonly string[]): void;
+      } = manager as unknown as ManagerInternals & {
+        forgetVanished(sessionId: string, child: unknown, relativePaths: readonly string[]): void;
+      };
       const told: (readonly string[])[] = [];
-
-      (
-        manager as unknown as {
-          forgetVanished(session: unknown, relativePaths: readonly string[]): void;
-        }
-      ).forgetVanished(
-        {
-          rootPath: '/root',
-          workspaceDiagnostics: {
-            pathsChanged: (paths: readonly string[]): void => void told.push(paths),
-          },
+      const child: object = {};
+      internals.sessions.set('/root::csharp', {
+        child,
+        rootPath: '/root',
+        workspaceDiagnostics: {
+          pathsChanged: (paths: readonly string[]): void => void told.push(paths),
         },
-        ['spikes/292-root/LedgerException.cs', 'spikes/292-root'],
-      );
+      });
+
+      internals.forgetVanished('/root::csharp', child, [
+        'spikes/292-root/LedgerException.cs',
+        'spikes/292-root',
+      ]);
+      // A late flush from the watcher of a server restarted under the same id.
+      internals.forgetVanished('/root::csharp', {}, ['Other.cs']);
+      internals.forgetVanished('/elsewhere::csharp', child, ['Other.cs']);
 
       expect(told).toEqual([['/root/spikes/292-root/LedgerException.cs', '/root/spikes/292-root']]);
     });
