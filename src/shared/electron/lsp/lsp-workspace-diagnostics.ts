@@ -1,3 +1,6 @@
+import { stat } from 'node:fs/promises';
+import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { CancellationToken, CancellationTokenSource } from 'vscode-jsonrpc/node';
 import { logger } from '../logger';
 
@@ -57,6 +60,12 @@ const RETRY_MS: number = 5_000;
  * How many pulls in a row may fail before the pull gives up for the session.
  */
 const MAX_FAILURES: number = 3;
+
+/**
+ * How many files are looked for on disk at once, when checking which held reports are of files that
+ * have gone (#1760).
+ */
+const CHECK_BATCH_SIZE: number = 256;
 
 /**
  * Keeps a server's diagnostics for the whole workspace flowing (#1144) — every file, open or not, as
@@ -120,11 +129,18 @@ export class WorkspaceDiagnosticsPull {
   private running: boolean = false;
 
   /**
+   * Holds whether a completed pull's check for files gone from disk is running, so pulls completing
+   * in quick succession do not stack them up (#1760).
+   */
+  private checking: boolean = false;
+
+  /**
    * Initializes a new instance of the {@link WorkspaceDiagnosticsPull} class.
    * @param connection The server connection.
    * @param deliver Receives each batch of document reports, partial or final — or, with `reset`, word to
    * drop every report it holds, or, with `complete`, word that a request ran to its end (#1182).
    * @param label Names the session in the log.
+   * @param exists Says whether a file is on disk; asked only about files whose reports it holds.
    */
   public constructor(
     private readonly connection: WorkspaceDiagnosticsConnection,
@@ -134,6 +150,7 @@ export class WorkspaceDiagnosticsPull {
       complete?: boolean,
     ) => void,
     private readonly label: string,
+    private readonly exists: (filePath: string) => Promise<boolean> = fileExists,
   ) {}
 
   /**
@@ -197,6 +214,34 @@ export class WorkspaceDiagnosticsPull {
   }
 
   /**
+   * Takes paths the file watcher saw change under the session's root (#1760), and drops the reports
+   * it holds for any of them, or for any file beneath them, that is no longer on disk — telling the
+   * receiver with an empty full report, which it already takes to mean "no diagnostics". A server
+   * never mentions a deleted file again, so without this a file deleted while it had errors (by a git
+   * pull, say, while the server briefly saw a half-updated tree) kept them, and every folder above it
+   * its squiggle, until the server restarted. A folder deleted whole may be reported as the folder
+   * alone, hence "beneath". Only held reports are looked for on disk, so a burst of changes costs no
+   * more than the files with reports in it.
+   * @param paths The changed paths, absolute.
+   */
+  public pathsChanged(paths: readonly string[]): void {
+    if (paths.length === 0 || this.latest.size === 0) {
+      return;
+    }
+    const changed: ReadonlySet<string> = new Set<string>(paths.map(comparable));
+    const candidates: HeldReport[] = [];
+    for (const [uri, report] of this.latest) {
+      const filePath: string | null = pathOf(uri);
+      if (filePath !== null && isAtOrBeneath(comparable(filePath), changed)) {
+        candidates.push({ uri, filePath, report });
+      }
+    }
+    if (candidates.length > 0) {
+      void this.dropMissing(candidates);
+    }
+  }
+
+  /**
    * Determines whether a progress token is the open request's, so its partial results come here
    * rather than to the renderer as a server's own progress.
    * @param token The token of a `$/progress` notification.
@@ -253,6 +298,7 @@ export class WorkspaceDiagnosticsPull {
         this.failures = 0;
         // The request ran to its end: every document the server reports has been reported (#1182).
         this.deliver([], false, true);
+        this.checkHeld();
         this.send();
       })
       .catch((error: unknown): void => {
@@ -293,6 +339,71 @@ export class WorkspaceDiagnosticsPull {
   }
 
   /**
+   * Looks for every file the pull holds problems for, and drops those no longer on disk (#1760): the
+   * backstop for a deletion the file watcher missed — a path the watcher filters out, or a watcher
+   * that failed — since a server will not report on the file again. Only files with problems are
+   * looked for (a clean file shows nothing to go stale), and only one check runs at a time.
+   */
+  private checkHeld(): void {
+    if (this.checking) {
+      return;
+    }
+    const candidates: HeldReport[] = [];
+    for (const [uri, report] of this.latest) {
+      const filePath: string | null = (report.items?.length ?? 0) > 0 ? pathOf(uri) : null;
+      if (filePath !== null) {
+        candidates.push({ uri, filePath, report });
+      }
+    }
+    if (candidates.length === 0) {
+      return;
+    }
+    this.checking = true;
+    void this.dropMissing(candidates).finally((): void => {
+      this.checking = false;
+    });
+  }
+
+  /**
+   * Looks for files on disk and drops the held reports of those that have gone: forgets their result
+   * identifiers and latest reports, and delivers an empty full report for each that had diagnostics.
+   * @param candidates The held reports to check.
+   */
+  private async dropMissing(candidates: readonly HeldReport[]): Promise<void> {
+    const missing: HeldReport[] = [];
+    for (let start: number = 0; start < candidates.length; start += CHECK_BATCH_SIZE) {
+      const batch: readonly HeldReport[] = candidates.slice(start, start + CHECK_BATCH_SIZE);
+      const present: readonly boolean[] = await Promise.all(
+        batch.map((candidate: HeldReport): Promise<boolean> =>
+          // One that cannot be looked for is kept: dropping real errors is worse than keeping stale ones.
+          this.exists(candidate.filePath).catch((): boolean => true),
+        ),
+      );
+      missing.push(...batch.filter((_: HeldReport, index: number): boolean => !present[index]));
+    }
+    const dropped: WorkspaceDocumentReport[] = [];
+    for (const { uri, report } of missing) {
+      // A report given since the file was looked for is newer than the look: the file is back (or the
+      // pull started over), and what it says now stands.
+      if (this.latest.get(uri) !== report) {
+        continue;
+      }
+      this.latest.delete(uri);
+      this.resultIds.delete(uri);
+      if ((report.items?.length ?? 0) > 0) {
+        dropped.push({ uri, kind: 'full', items: [] });
+      }
+    }
+    if (dropped.length > 0) {
+      logger.debug(
+        'WorkspaceDiagnosticsPull',
+        `Dropped the diagnostics of ${dropped.length} file(s) gone from disk for ${this.label}`,
+      );
+      this.deliver(dropped);
+    }
+  }
+
+  /**
    * Takes reports: records each document's result identifier and delivers the well-formed ones.
    * @param items The reports, untrusted.
    */
@@ -327,5 +438,85 @@ export class WorkspaceDiagnosticsPull {
     if (reports.length > 0) {
       this.deliver(reports);
     }
+  }
+}
+
+/**
+ * A report the pull holds, with the file it is about.
+ */
+interface HeldReport {
+  /**
+   * Gets the document's URI, as the server gave it.
+   */
+  readonly uri: string;
+
+  /**
+   * Gets the document's absolute path.
+   */
+  readonly filePath: string;
+
+  /**
+   * Gets the report held for it.
+   */
+  readonly report: WorkspaceDocumentReport;
+}
+
+/**
+ * Says whether a file is on disk. Anything but its being absent counts as present, so a file that is
+ * merely unreadable keeps its diagnostics.
+ * @param filePath The file's absolute path.
+ * @returns Returns true unless it is gone.
+ */
+async function fileExists(filePath: string): Promise<boolean> {
+  try {
+    await stat(filePath);
+    return true;
+  } catch (error: unknown) {
+    const code: unknown = (error as { code?: unknown } | null)?.code;
+    return code !== 'ENOENT' && code !== 'ENOTDIR';
+  }
+}
+
+/**
+ * Reads the path a document URI names.
+ * @param uri The URI, from the server.
+ * @returns Returns the absolute path, or null when it is not a file's.
+ */
+function pathOf(uri: string): string | null {
+  try {
+    return fileURLToPath(uri);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Normalises a path for comparison. Case is folded on every platform: the comparison only picks
+ * which files to look for on disk, so a needless match costs one look, while a missed one on a
+ * case-insensitive disk (a server's `c:` against the watcher's `C:`) would leave stale errors.
+ * @param filePath The absolute path.
+ * @returns Returns it normalised.
+ */
+function comparable(filePath: string): string {
+  return path.resolve(filePath).toLowerCase();
+}
+
+/**
+ * Determines whether a path is one of a set, or lies beneath one of them.
+ * @param filePath The path, normalised.
+ * @param paths The set, normalised.
+ * @returns Returns true when it does.
+ */
+function isAtOrBeneath(filePath: string, paths: ReadonlySet<string>): boolean {
+  let current: string = filePath;
+  for (;;) {
+    if (paths.has(current)) {
+      return true;
+    }
+    const parent: string = path.dirname(current);
+    if (parent === current) {
+      return false;
+    }
+    current = parent;
   }
 }

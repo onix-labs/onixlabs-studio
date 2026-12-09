@@ -53,4 +53,31 @@ describe('WorkspaceProblems (#1182 follow-up)', () => {
     // Windows paths compare with forward slashes.
     expect(problems.has('C:/ws/App', 'warning')).toBe(true);
   });
+
+  it('aFolderLosesItsSquiggle_onceTheErrorsOfTheFilesBeneathItAreDropped (#1760)', () => {
+    TestBed.configureTestingModule({ providers: [Diagnostics, WorkspaceProblems] });
+    let push: (diagnostics: readonly Diagnostic[]) => void = (): void => undefined;
+    const provider: DiagnosticsProvider = {
+      id: 'test',
+      connect: (onChange: (diagnostics: readonly Diagnostic[]) => void): (() => void) => {
+        push = onChange;
+        return (): void => undefined;
+      },
+    };
+    TestBed.inject(Diagnostics).register(provider);
+    const problems: WorkspaceProblems = TestBed.inject(WorkspaceProblems);
+    push([
+      problem('/ws/spikes/292-root/LedgerException.cs', 'error'),
+      problem('/ws/spikes/Refusal.cs', 'warning'),
+    ]);
+    expect(problems.has('/ws/spikes', 'error')).toBe(true);
+
+    // The deleted file's errors are dropped; the warning elsewhere stays.
+    push([problem('/ws/spikes/Refusal.cs', 'warning')]);
+
+    expect(problems.has('/ws/spikes/292-root', 'error')).toBe(false);
+    expect(problems.has('/ws/spikes', 'error')).toBe(false);
+    expect(problems.has('/ws', 'error')).toBe(false);
+    expect(problems.has('/ws/spikes', 'warning')).toBe(true);
+  });
 });

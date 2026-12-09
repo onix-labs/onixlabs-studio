@@ -1405,6 +1405,40 @@ describe('LspClient', () => {
       });
       expect(diagnostics.emitted).toEqual([]);
     });
+
+    it('filesGoneFromDisk_areDroppedByTheBatchTheMainProcessSends_andAMovedFileKeepsItsNewPath (#1760)', async () => {
+      const client: LspClient = build();
+      await openCsharp(client);
+      /**
+       * Builds a report of one error in a file.
+       * @param name The file's name beneath /root/src.
+       * @returns Returns the report.
+       */
+      const broken: (name: string) => unknown = (name: string): unknown => ({
+        ...(BROKEN as object),
+        uri: `file:///root/src/${name}`,
+      });
+      lsp.notify('/root::csharp', 'studio/workspaceDiagnostics', {
+        reports: [broken('LedgerException.cs'), broken('Ledger.cs'), broken('Refusal.cs')],
+      });
+      expect(diagnostics.emitted).toHaveLength(3);
+
+      // A pull deleted two files and moved the third; the server reports the moved one at its new path.
+      lsp.notify('/root::csharp', 'studio/workspaceDiagnostics', {
+        reports: [broken('Refusals/Refusal.cs')],
+      });
+      lsp.notify('/root::csharp', 'studio/workspaceDiagnostics', {
+        reports: ['LedgerException.cs', 'Ledger.cs', 'Refusal.cs'].map((name: string): unknown => ({
+          uri: `file:///root/src/${name}`,
+          kind: 'full',
+          items: [],
+        })),
+      });
+
+      expect(
+        diagnostics.emitted.map((diagnostic: Diagnostic): string | null => diagnostic.path),
+      ).toEqual(['/root/src/Refusals/Refusal.cs']);
+    });
   });
 
   describe('restore when asked first (#1143)', () => {

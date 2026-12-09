@@ -723,6 +723,33 @@ describe('LspManager (#1015)', () => {
       );
       expect(pulling('rust', { diagnosticProvider: { workspaceDiagnostics: false } })).toEqual([]);
     });
+
+    it('whatTheWatcherSawChange_reachesThePull_asAbsolutePaths (#1760)', () => {
+      const manager: InstanceType<typeof LspManager> = new LspManager(
+        (): BrowserWindow | null => null,
+        new WorkspaceContext(),
+        {} as LspServerRegistry,
+        TRUSTED,
+        new LspApplyEditForwarder(),
+      );
+      const told: (readonly string[])[] = [];
+
+      (
+        manager as unknown as {
+          forgetVanished(session: unknown, relativePaths: readonly string[]): void;
+        }
+      ).forgetVanished(
+        {
+          rootPath: '/root',
+          workspaceDiagnostics: {
+            pathsChanged: (paths: readonly string[]): void => void told.push(paths),
+          },
+        },
+        ['spikes/292-root/LedgerException.cs', 'spikes/292-root'],
+      );
+
+      expect(told).toEqual([['/root/spikes/292-root/LedgerException.cs', '/root/spikes/292-root']]);
+    });
   });
 
   describe('workspace diagnostics from the renderer and settings (#1144)', () => {
