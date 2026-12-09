@@ -27,9 +27,12 @@ describe('WorkspaceDiagnosticsPull (#1144)', () => {
 
   /**
    * Builds a pull over a fake server that holds each request until the test answers it.
+   * @param exists Says whether a file is on disk; every file is, unless the test says otherwise.
    * @returns Returns the pull.
    */
-  function pull(): InstanceType<typeof WorkspaceDiagnosticsPull> {
+  function pull(
+    exists: (filePath: string) => Promise<boolean> = (): Promise<boolean> => Promise.resolve(true),
+  ): InstanceType<typeof WorkspaceDiagnosticsPull> {
     return new WorkspaceDiagnosticsPull(
       {
         sendRequest: (
@@ -58,6 +61,7 @@ describe('WorkspaceDiagnosticsPull (#1144)', () => {
         delivered.push(reports);
       },
       '/root::csharp',
+      exists,
     );
   }
 
@@ -100,7 +104,10 @@ describe('WorkspaceDiagnosticsPull (#1144)', () => {
     const subject: InstanceType<typeof WorkspaceDiagnosticsPull> = pull();
     subject.start();
     subject.partial({
-      items: [{ uri: 'file:///root/A.cs', kind: 'full', resultId: 'a1', items: [] }],
+      items: [
+        { uri: 'file:///root/A.cs', kind: 'full', resultId: 'a1', items: [] },
+        { uri: 'file:///root/B.cs', kind: 'full', resultId: 'b0', items: [] },
+      ],
     });
 
     sent[0].answer({
@@ -212,5 +219,268 @@ describe('WorkspaceDiagnosticsPull (#1144)', () => {
 
     subject.reset();
     expect(subject.snapshot()).toEqual([]);
+  });
+
+  describe('files gone from disk (#1760)', () => {
+    /**
+     * A diagnostic, as the server reports it.
+     */
+    const ERROR: unknown = { message: "The type 'LedgerException' could not be found" };
+
+    /**
+     * Holds the absolute paths of the files on disk.
+     */
+    let onDisk: Set<string>;
+
+    /**
+     * Says whether a file is on disk.
+     * @param filePath The file's absolute path.
+     * @returns Returns true when it is.
+     */
+    function exists(filePath: string): Promise<boolean> {
+      return Promise.resolve(onDisk.has(filePath));
+    }
+
+    /**
+     * Builds a full report with an error in it.
+     * @param name The file's path beneath /root.
+     * @param resultId The report's result identifier.
+     * @returns Returns the report.
+     */
+    function broken(name: string, resultId: string = `${name}-1`): WorkspaceDocumentReport {
+      return { uri: `file:///root/${name}`, kind: 'full', resultId, items: [ERROR] };
+    }
+
+    /**
+     * Builds the empty full report that drops a file's diagnostics.
+     * @param name The file's path beneath /root.
+     * @returns Returns the report.
+     */
+    function dropped(name: string): WorkspaceDocumentReport {
+      return { uri: `file:///root/${name}`, kind: 'full', items: [] };
+    }
+
+    beforeEach(() => {
+      onDisk = new Set<string>();
+    });
+
+    it('aDeletedFile_hasItsErrorsDropped_isForgotten_andIsNotGivenToAWindowThatAttachesLater', async () => {
+      onDisk.add('/root/Kept.cs');
+      const subject: InstanceType<typeof WorkspaceDiagnosticsPull> = pull(exists);
+      subject.start();
+      subject.partial({ items: [broken('Gone.cs'), broken('Kept.cs')] });
+      delivered = [];
+
+      // The file watcher saw Gone.cs go; the server will never mention it again.
+      subject.pathsChanged(['/root/Gone.cs']);
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(delivered).toEqual([[dropped('Gone.cs')]]);
+      expect(subject.snapshot()).toEqual([broken('Kept.cs')]);
+      sent[0].answer({ items: [] });
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(sent[1]?.params.previousResultIds).toEqual([
+        { uri: 'file:///root/Kept.cs', value: 'Kept.cs-1' },
+      ]);
+    });
+
+    it('aPullThatDeletesAFolderOfFiles_dropsEveryOneOfThem_inOneBatch', async () => {
+      onDisk.add('/root/spikes/Refusal.cs');
+      const subject: InstanceType<typeof WorkspaceDiagnosticsPull> = pull(exists);
+      subject.start();
+      subject.partial({
+        items: [
+          broken('spikes/292-root/LedgerException.cs'),
+          broken('spikes/292-root/Errors/NotFound.cs'),
+          broken('spikes/292-root/Ledger.cs'),
+          broken('spikes/Refusal.cs'),
+        ],
+      });
+      delivered = [];
+
+      // A folder removed whole may be reported as the folder alone.
+      subject.pathsChanged(['/root/spikes/292-root', '/root/README.md']);
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(delivered).toEqual([
+        [
+          dropped('spikes/292-root/LedgerException.cs'),
+          dropped('spikes/292-root/Errors/NotFound.cs'),
+          dropped('spikes/292-root/Ledger.cs'),
+        ],
+      ]);
+      expect(subject.snapshot()).toEqual([broken('spikes/Refusal.cs')]);
+    });
+
+    it('aMovedFile_hasItsOldPathDropped_andItsNewPathsReportKept', async () => {
+      onDisk.add('/root/Refusals/Refusal.cs');
+      const subject: InstanceType<typeof WorkspaceDiagnosticsPull> = pull(exists);
+      subject.start();
+      subject.partial({ items: [broken('Refusal.cs')] });
+      delivered = [];
+
+      subject.pathsChanged(['/root/Refusal.cs', '/root/Refusals/Refusal.cs']);
+      subject.partial({ items: [broken('Refusals/Refusal.cs')] });
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(delivered).toEqual([[broken('Refusals/Refusal.cs')], [dropped('Refusal.cs')]]);
+      expect(subject.snapshot()).toEqual([broken('Refusals/Refusal.cs')]);
+    });
+
+    it('aFileDeletedThenRecreated_keepsTheReportItWasGivenSince', async () => {
+      let answer: (present: boolean) => void = (): void => undefined;
+      const subject: InstanceType<typeof WorkspaceDiagnosticsPull> = pull(
+        (): Promise<boolean> =>
+          new Promise<boolean>((resolve: (present: boolean) => void): void => {
+            answer = resolve;
+          }),
+      );
+      subject.start();
+      subject.partial({ items: [broken('A.cs', 'a1')] });
+      delivered = [];
+
+      // Looked for while it was gone; it is back, and reported afresh, before the answer lands.
+      subject.pathsChanged(['/root/A.cs']);
+      subject.partial({ items: [broken('A.cs', 'a2')] });
+      answer(false);
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(delivered).toEqual([[broken('A.cs', 'a2')]]);
+      expect(subject.snapshot()).toEqual([broken('A.cs', 'a2')]);
+    });
+
+    it('aFileThatIsStillThere_keepsItsErrors', async () => {
+      onDisk.add('/root/A.cs');
+      const subject: InstanceType<typeof WorkspaceDiagnosticsPull> = pull(exists);
+      subject.start();
+      subject.partial({ items: [broken('A.cs')] });
+      delivered = [];
+
+      subject.pathsChanged(['/root/A.cs']);
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(delivered).toEqual([]);
+      expect(subject.snapshot()).toEqual([broken('A.cs')]);
+    });
+
+    it('whenAPullCompletes_dropsHeldErrorsOfFilesNoLongerOnDisk_thoughNoWatcherSaidSo', async () => {
+      onDisk.add('/root/Kept.cs');
+      const looked: string[] = [];
+      const subject: InstanceType<typeof WorkspaceDiagnosticsPull> = pull(
+        (filePath: string): Promise<boolean> => {
+          looked.push(filePath);
+          return exists(filePath);
+        },
+      );
+      subject.start();
+      subject.partial({
+        items: [
+          broken('Gone.cs'),
+          broken('Kept.cs'),
+          { uri: 'file:///root/Clean.cs', kind: 'full', resultId: 'c1', items: [] },
+        ],
+      });
+      delivered = [];
+
+      sent[0].answer({ items: [] });
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(delivered).toEqual([[dropped('Gone.cs')]]);
+      expect(subject.snapshot()).toEqual([
+        broken('Kept.cs'),
+        { uri: 'file:///root/Clean.cs', kind: 'full', resultId: 'c1', items: [] },
+      ]);
+      // Only a file with something to show is looked for: the check stays as cheap as the problems.
+      expect(looked).toEqual(['/root/Gone.cs', '/root/Kept.cs']);
+    });
+
+    it('theCheckOnCompletion_runsAtMostOnceEveryThirtySeconds', async () => {
+      onDisk.add('/root/A.cs');
+      const looked: string[] = [];
+      const subject: InstanceType<typeof WorkspaceDiagnosticsPull> = pull(
+        (filePath: string): Promise<boolean> => {
+          looked.push(filePath);
+          return exists(filePath);
+        },
+      );
+      subject.start();
+      subject.partial({ items: [broken('A.cs')] });
+
+      // A server that answers at once completes a pull every two seconds.
+      for (let answered: number = 0; answered < 5; answered++) {
+        sent.at(-1)!.answer({ items: [] });
+        await vi.advanceTimersByTimeAsync(2_000);
+      }
+      expect(looked).toEqual(['/root/A.cs']);
+
+      await vi.advanceTimersByTimeAsync(30_000);
+      sent.at(-1)!.answer({ items: [] });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(looked).toEqual(['/root/A.cs', '/root/A.cs']);
+    });
+
+    it('aFileDroppedThenRestoredUnchanged_whileARequestCarriedItsResultIdentifier_comesBackInFull', async () => {
+      onDisk.add('/root/A.cs');
+      const subject: InstanceType<typeof WorkspaceDiagnosticsPull> = pull(exists);
+      subject.start();
+      subject.partial({ items: [broken('A.cs', 'a1')] });
+      sent[0].answer({ items: [] });
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(sent[1]?.params.previousResultIds).toEqual([
+        { uri: 'file:///root/A.cs', value: 'a1' },
+      ]);
+
+      // `git switch` takes A away, and `git switch -` puts it back as it was.
+      onDisk.delete('/root/A.cs');
+      subject.pathsChanged(['/root/A.cs']);
+      await vi.advanceTimersByTimeAsync(0);
+      onDisk.add('/root/A.cs');
+      // The request sent while A was held is answered: A has not changed since a1.
+      subject.partial({ items: [{ uri: 'file:///root/A.cs', kind: 'unchanged', resultId: 'a1' }] });
+      await vi.advanceTimersByTimeAsync(2_000);
+
+      // The pull is sent again, asking for A in full, so its errors come back.
+      expect(sent[1]?.token.isCancellationRequested).toBe(true);
+      expect(sent.at(-1)?.params.previousResultIds).toEqual([]);
+      sent.at(-1)!.answer({ items: [broken('A.cs', 'a2')] });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(subject.snapshot()).toEqual([broken('A.cs', 'a2')]);
+    });
+
+    it('anUnchangedAnswerForADroppedFile_atTheEndOfARequest_hasTheNextOneAskForItInFull', async () => {
+      const subject: InstanceType<typeof WorkspaceDiagnosticsPull> = pull(exists);
+      subject.start();
+      subject.partial({ items: [broken('A.cs', 'a1')] });
+      subject.pathsChanged(['/root/A.cs']);
+      await vi.advanceTimersByTimeAsync(0);
+      onDisk.add('/root/A.cs');
+
+      sent[0].answer({ items: [{ uri: 'file:///root/A.cs', kind: 'unchanged', resultId: 'a1' }] });
+      await vi.advanceTimersByTimeAsync(2_000);
+
+      expect(sent).toHaveLength(2);
+      expect(sent[1]?.params.previousResultIds).toEqual([]);
+    });
+
+    it('aCheckStillLookingWhenThePullStops_dropsNothing', async () => {
+      let answer: (present: boolean) => void = (): void => undefined;
+      const subject: InstanceType<typeof WorkspaceDiagnosticsPull> = pull(
+        (): Promise<boolean> =>
+          new Promise<boolean>((resolve: (present: boolean) => void): void => {
+            answer = resolve;
+          }),
+      );
+      subject.start();
+      subject.partial({ items: [broken('A.cs')] });
+      delivered = [];
+
+      subject.pathsChanged(['/root/A.cs']);
+      // The session ends (or restarts under the same id) before the look comes back.
+      subject.stop();
+      answer(false);
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(delivered).toEqual([]);
+    });
   });
 });
