@@ -4,6 +4,7 @@ import type { MilkdownPlugin } from '@milkdown/ctx';
 import { editorViewOptionsCtx } from '@milkdown/kit/core';
 import { blockConfig } from '@milkdown/kit/plugin/block';
 import { historyProviderConfig } from '@milkdown/kit/plugin/history';
+import { syncListOrderPlugin } from '@milkdown/kit/preset/commonmark';
 import type { EditorState } from '@milkdown/kit/prose/state';
 import type { EditorView } from '@milkdown/kit/prose/view';
 import type { CursorBlinkingStyle } from '@shared/angular/services/settings/settings';
@@ -27,6 +28,7 @@ import { htmlImagePlugin, htmlImageNode } from './html-image-plugin';
 import { imageAltPlugin } from './image-alt-plugin';
 import { imageTitlePlugin } from './image-title-plugin';
 import { createLinkOpenPlugin } from './link-open-plugin';
+import { listOrderPlugin } from './list-order-plugin';
 import { detectMarkdownConventions, markdownConventionsPlugin } from './markdown-conventions';
 import { markdownEscapesPlugin } from './markdown-escapes';
 import { markdownSaveShapesPlugin } from './markdown-save-shapes';
@@ -322,6 +324,10 @@ export function createStudioCrepe(options: StudioCrepeOptions): Crepe {
     }));
   });
 
+  // Milkdown's list-order plugin changes the wrong place in the document (#1749); ours replaces it.
+  // Removing a plugin before the editor is created takes it out of the store there and then.
+  void crepe.editor.remove(syncListOrderPlugin);
+  crepe.editor.use(listOrderPlugin);
   // The escapes a save needs to read back as itself (#1660). Ahead of the conventions, which wrap the
   // handlers it sets.
   crepe.editor.use(markdownEscapesPlugin);
