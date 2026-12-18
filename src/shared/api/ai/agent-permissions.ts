@@ -178,7 +178,7 @@ export const AGENT_PERMISSIONS: readonly AgentPermission[] = [
     id: 'webFetch',
     label: 'Fetch Web Pages',
     description:
-      'Read a web page. Which hosts shell commands reach without asking is set by the host lists below.',
+      'Read a web page. Which hosts shell commands reach without asking is set by the host lists below. Codex cannot limit its network to some hosts: it has one switch, so any host list turns its network off.',
     tools: ['WebFetch'],
     defaultLevel: 'ask',
     opensSandbox: false,

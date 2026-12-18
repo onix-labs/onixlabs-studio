@@ -5232,8 +5232,8 @@ export const SETTINGS_REGISTRY: readonly SectionDef[] = [
         description:
           'Commands that run outside the OS sandbox in every workspace, such as a toolchain that ' +
           'crashes inside it (e.g. npx ng:*, dotnet:*). They still ask for permission as any ' +
-          'command does; only the sandbox is removed. Claude agents only: Codex cannot take one ' +
-          'command out of its sandbox.',
+          'command does; only the sandbox is removed. Claude runs them outside the sandbox ' +
+          'every time; Codex only when it asks to run one there.',
         control: { kind: 'custom', component: 'ai-excluded-commands' },
         default: [],
       },
