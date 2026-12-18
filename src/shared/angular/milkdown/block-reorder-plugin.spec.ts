@@ -4,8 +4,10 @@ import { commonmark } from '@milkdown/kit/preset/commonmark';
 import { gfm } from '@milkdown/kit/preset/gfm';
 import { Slice } from '@milkdown/kit/prose/model';
 import type { Node as ProseMirrorNode } from '@milkdown/kit/prose/model';
-import { NodeSelection, TextSelection } from '@milkdown/kit/prose/state';
+import { NodeSelection, Plugin, type PluginView, TextSelection } from '@milkdown/kit/prose/state';
 import type { EditorView } from '@milkdown/kit/prose/view';
+import { $prose } from '@milkdown/kit/utils';
+import type { $Prose } from '@milkdown/utils';
 
 import { drainMilkdownTimers } from '../testing/drain-milkdown-timers';
 import {
@@ -220,6 +222,33 @@ describe('blockReorderPlugin', () => {
       // Crepe's handle writes this on every key press; already there, the first press restyles
       // nothing (#1747).
       expect(view.dom.dataset['dragging']).toBe('false');
+    });
+
+    it('anEditorAlreadyMarkedDragging_keepsItsMark', async () => {
+      // A plugin ahead of the reorder's marks the editor first, as a drag already under way would.
+      const marksDragging: $Prose = $prose(
+        (): Plugin =>
+          new Plugin({
+            view: (marked: EditorView): PluginView => {
+              marked.dom.dataset['dragging'] = 'true';
+              return {};
+            },
+          }),
+      );
+      root = document.body.appendChild(document.createElement('div'));
+      declines = [];
+      editor = await Editor.make()
+        .config((ctx: Ctx): void => {
+          ctx.set(rootCtx, root);
+          ctx.set(defaultValueCtx, 'one\n');
+        })
+        .use(commonmark)
+        .use(marksDragging)
+        .use(createBlockReorderPlugin((): void => undefined))
+        .create();
+      view = editor.action((ctx: Ctx): EditorView => ctx.get(editorViewCtx));
+
+      expect(view.dom.dataset['dragging']).toBe('true');
     });
   });
 

@@ -228,5 +228,19 @@ describe('Crepe vendor contract', () => {
       expect(view.dom.dataset['dragging']).toBe('false');
       expect(root.querySelector('.milkdown')?.classList.contains('cdk-reordering')).toBe(false);
     });
+
+    it('keyPress_leavesTheEditorMarkedNotDragging_asItWasFromTheStart', async () => {
+      const { view }: BootedCrepe = await boot('first\n');
+      expect(view.dom.dataset['dragging']).toBe('false');
+
+      view.dom.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true }));
+
+      expect(
+        view.dom.dataset['dragging'],
+        'the block handle writes "false" on every key press; Studio sets it up front so the first ' +
+          'press changes nothing. Removing the attribute instead would restyle the whole document ' +
+          'on a key press again (#1747)',
+      ).toBe('false');
+    });
   });
 });

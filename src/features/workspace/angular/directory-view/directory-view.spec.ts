@@ -35,6 +35,8 @@ import { DiffOpener } from '@shared/angular/services/diffs/diff-opener';
 import { Diffs } from '@shared/angular/services/diffs/diffs';
 import { DockPanelRegistry } from '@shared/angular/services/dock-layout/dock-panel-registry';
 import { DockState } from '@shared/angular/services/dock-layout/dock-state';
+import { DockFloating } from '@shared/angular/services/dock-layout/dock-floating';
+import { PopoutPanels } from '@shared/angular/services/dock-layout/popout-panels';
 import { IssueOpener } from '@shared/angular/services/issues/issue-opener';
 import { IssueStore } from '@shared/angular/services/issues/issue-store';
 
@@ -894,13 +896,22 @@ describe('DirectoryView', () => {
   });
 
   describe('closing a well document (#1747)', () => {
-    it('close_releasesTheDocumentAndItsPanelRegistration', async (): Promise<void> => {
+    let registry: DockPanelRegistry;
+    let dockState: DockState;
+    let documents: Documents;
+    let id: string;
+
+    /**
+     * Activates the view and opens a well document in it, registered as the file opener registers
+     * one: its dirty marker reads the document.
+     */
+    beforeEach(async (): Promise<void> => {
       fixture.componentRef.setInput('isActive', true);
       fixture.detectChanges();
-      const registry: DockPanelRegistry = fixture.debugElement.injector.get(DockPanelRegistry);
-      const dockState: DockState = fixture.debugElement.injector.get(DockState);
-      const documents: Documents = fixture.debugElement.injector.get(Documents);
-      const id: string = documents.createWellDocument({
+      registry = fixture.debugElement.injector.get(DockPanelRegistry);
+      dockState = fixture.debugElement.injector.get(DockState);
+      documents = fixture.debugElement.injector.get(Documents);
+      id = documents.createWellDocument({
         path: '/ws/README.md',
         name: 'README.md',
         extension: '.md',
@@ -910,7 +921,6 @@ describe('DirectoryView', () => {
       if (document === undefined) {
         throw new Error('The well document was not created');
       }
-      // Registered as the file opener registers a document: its dirty marker reads the document.
       registry.register({
         id,
         title: 'README.md',
@@ -925,13 +935,51 @@ describe('DirectoryView', () => {
       }
       dockState.tabInto(well.id, id);
       await fixture.whenStable();
+    });
 
+    it('close_releasesTheDocumentAndItsPanelRegistration', async (): Promise<void> => {
       dockState.release(id);
       await fixture.whenStable();
 
       expect(documents.get(id)).toBeUndefined();
       // Left registered, the panel's dirty marker would keep the closed document's text alive.
       expect(registry.has(id)).toBe(false);
+    });
+
+    it('anEditedDocument_leavingTheLayoutUnclosed_staysRegistered_andIsPutBack', async (): Promise<void> => {
+      documents.setContent(id, '# Edited');
+
+      // Undone away, say: it leaves the layout without the user closing it.
+      dockState.removeFromLayout(id);
+      await fixture.whenStable();
+
+      expect(documents.get(id)).toBeDefined();
+      expect(registry.has(id)).toBe(true);
+      expect(collectPanelIds(dockState.layout())).toContain(id);
+    });
+
+    it('aFloatingDocument_keepsItsDocumentAndRegistration', async (): Promise<void> => {
+      fixture.debugElement.injector
+        .get(DockFloating)
+        .float(id, { left: 10, top: 10, width: 400, height: 300 });
+      await fixture.whenStable();
+
+      expect(collectPanelIds(dockState.layout())).not.toContain(id);
+      expect(documents.get(id)).toBeDefined();
+      expect(registry.has(id)).toBe(true);
+    });
+
+    it('aPoppedOutDocument_keepsItsDocumentAndRegistration', async (): Promise<void> => {
+      const popouts: PopoutPanels = fixture.debugElement.injector.get(PopoutPanels);
+      vi.spyOn(popouts, 'isPopped').mockImplementation(
+        (panelId: string): boolean => panelId === id,
+      );
+
+      dockState.removeFromLayout(id);
+      await fixture.whenStable();
+
+      expect(documents.get(id)).toBeDefined();
+      expect(registry.has(id)).toBe(true);
     });
   });
 
