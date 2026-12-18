@@ -168,6 +168,22 @@ describe('WorkspaceBoardProject (#1681)', () => {
     expect(project.busy()).toBe(false);
   });
 
+  it('accept_sendsTheProjectTheUserWasShown', async () => {
+    reference.set({ provider: 'onixlabs.github', host: 'github.com', owner: 'octo', name: 'app' });
+    await settle();
+    bridge.push(AgentBoardChannel.ProjectChanged, {
+      root: '/work/app',
+      status: { state: 'awaiting', awaiting: { owner: 'octo', number: 3, public: true } },
+    });
+
+    await project.accept();
+
+    expect(bridge.calls.at(-1)).toEqual({
+      channel: AgentBoardChannel.ProjectAccept,
+      args: ['/work/app', { owner: 'octo', number: 3, public: true }],
+    });
+  });
+
   it('listProjects_keepsTheChoices', async () => {
     reference.set({ provider: 'onixlabs.github', host: 'github.com', owner: 'octo', name: 'app' });
     await settle();

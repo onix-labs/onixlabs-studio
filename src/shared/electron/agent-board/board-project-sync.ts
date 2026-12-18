@@ -1,6 +1,7 @@
 import {
   type AgentBoardSnapshot,
   agentBoardKey,
+  type BoardProjectAwaiting,
   type BoardProjectStatus,
 } from '@shared/api/agent-board-channels';
 import type { BoardConfig, BoardConfigRead, BoardProjectConfig } from '@shared/api/board-config';
@@ -29,6 +30,7 @@ import type {
 import { logger } from '../logger';
 import type { AgentBoardStore } from './agent-board-store';
 import type { BoardProjectConsent, BoardProjectConsentSource } from './board-project-consents';
+import { type BoardProjectMemorySource, projectMemoryKey } from './board-project-memories';
 
 /**
  * Sends one hosting request as the user: the sync acts on a project the user accepted on this computer.
@@ -62,6 +64,19 @@ export const PROJECT_WRITES_PER_SYNC: number = 30;
  * milliseconds.
  */
 export const PROJECT_BACKOFF_MS: number = 5 * 60_000;
+
+/**
+ * How long, per page of the project read, before the project is read again, in milliseconds. A page is
+ * a hundred items with their fields, a point or two of GitHub's GraphQL budget (5,000 an hour, shared
+ * with everything else the sign-in does); spacing reads by their pages holds any project to at most
+ * 360 pages an hour, and a small one to a read a minute on the poll, however often agents move cards.
+ */
+export const PROJECT_PAGE_SPACING_MS: number = 10_000;
+
+/**
+ * How many items one page of a project's read holds.
+ */
+const ITEMS_PER_PAGE: number = 100;
 
 /**
  * How many of the repository's issues and pull requests each sync reads: one page of each.
@@ -107,6 +122,11 @@ export interface BoardProjectSyncOptions {
    * Keeps which project the user accepted for each workspace on this computer.
    */
   readonly consents: BoardProjectConsentSource;
+
+  /**
+   * Keeps what each project's sync remembers, so it outlives a restart.
+   */
+  readonly memories: BoardProjectMemorySource;
 
   /**
    * Reads the time, in milliseconds since the epoch.
@@ -168,6 +188,12 @@ interface Followed {
    * Gets or sets when the host said the sync may next send anything, in milliseconds since the epoch.
    */
   pausedUntil: number;
+
+  /**
+   * Gets or sets when the project may next be read, in milliseconds since the epoch: reads are spaced
+   * by how many pages the last one took.
+   */
+  nextReadAt: number;
 
   /**
    * Gets or sets the function that stops the poll.
@@ -271,11 +297,12 @@ export class BoardProjectSync {
       running: null,
       queued: null,
       pausedUntil: 0,
+      nextReadAt: 0,
       stopPoll: (): void => undefined,
       stopSettle: (): void => undefined,
     };
     this.followed.set(root, followed);
-    followed.stopPoll = every((): void => void this.sync(root), PROJECT_POLL_MS);
+    followed.stopPoll = every((): void => void this.syncWhenDue(root), PROJECT_POLL_MS);
     this.stopListening ??= this.options
       .boards()
       .onChange((snapshot: AgentBoardSnapshot): void => this.boardChanged(snapshot.key));
@@ -324,23 +351,29 @@ export class BoardProjectSync {
 
   /**
    * Accepts, for this computer, the project a followed workspace's settings link — and, where its
-   * status said so, that it is public while the repository is private — then syncs.
+   * status said so, that it is public while the repository is private — then syncs. What the user was
+   * shown must be what is waiting now: a link or a project's visibility that changed since is refused.
    * @param root The workspace's root.
+   * @param shown The project the user was shown, and whether it was shown as public.
    * @returns Returns how it then stands, or why nothing was accepted.
    */
-  public async accept(root: string): Promise<BoardProjectStatus | string> {
+  public async accept(
+    root: string,
+    shown: BoardProjectAwaiting,
+  ): Promise<BoardProjectStatus | string> {
     const followed: Followed | undefined = this.followed.get(root);
-    const awaiting: BoardProjectStatus['awaiting'] = followed?.status.awaiting;
-    const repository: HostedRepositoryRef | null =
-      followed?.repository ?? (await this.options.resolveRepository(root));
+    const awaiting: BoardProjectAwaiting | undefined = followed?.status.awaiting;
+    const repository: HostedRepositoryRef | null = await this.options.resolveRepository(root);
     const link: BoardProjectConfig | undefined = (await this.options.readSettings(root)).config
       .project;
     if (followed === undefined || repository === null || link === undefined) {
       return 'There is no GitHub project to use here.';
     }
     if (
-      awaiting?.owner.toLowerCase() !== link.owner.toLowerCase() ||
-      awaiting.number !== link.number
+      awaiting === undefined ||
+      !sameProject(awaiting, shown) ||
+      awaiting.public !== shown.public ||
+      !sameProject(awaiting, link)
     ) {
       return 'The project linked here changed. Look at it again before using it.';
     }
@@ -435,8 +468,9 @@ export class BoardProjectSync {
     if (!this.options.trusted(root)) {
       return { state: 'problem', problem: UNTRUSTED };
     }
-    followed.repository ??= await this.options.resolveRepository(root);
-    const repository: HostedRepositoryRef | null = followed.repository;
+    // Worked out afresh each time: a remote changed since names another repository.
+    const repository: HostedRepositoryRef | null = await this.options.resolveRepository(root);
+    followed.repository = repository;
     if (repository === null) {
       return {
         state: 'problem',
@@ -457,10 +491,14 @@ export class BoardProjectSync {
     if (!accepts(consent, link)) {
       return awaitingConsent(link, false);
     }
-    const linked: string = `${link.owner.toLowerCase()}/${link.number}`;
+    const linked: string = projectMemoryKey(
+      root,
+      keyOf(repository),
+      `${link.owner.toLowerCase()}/${link.number}`,
+    );
     if (followed.linked !== linked) {
       followed.linked = linked;
-      followed.memory = EMPTY_PROJECT_SYNC_MEMORY;
+      followed.memory = await this.options.memories.load(linked);
     }
     if (followed.pausedUntil > this.now()) {
       return { ...followed.status, state: 'problem', problem: pausedProblem(followed.pausedUntil) };
@@ -474,14 +512,16 @@ export class BoardProjectSync {
     if (!read.ok) {
       return { state: 'problem', problem: read.error };
     }
+    followed.nextReadAt = this.now() + readPages(read.result) * PROJECT_PAGE_SPACING_MS;
     const named: Pick<BoardProjectStatus, 'title' | 'url'> = {
       title: read.result.project.title,
       url: read.result.project.url,
     };
     // A private repository's work on a public project shows to anyone: only if the user said so here.
+    // Either not said is taken the careful way: a repository private, a project public.
     if (
-      read.result.repositoryPrivate === true &&
-      read.result.project.public === true &&
+      read.result.repositoryPrivate !== false &&
+      read.result.project.public !== false &&
       consent?.publicAllowed !== true
     ) {
       return { ...named, ...awaitingConsent(link, true) };
@@ -514,7 +554,12 @@ export class BoardProjectSync {
     const problems: string[] = [];
     const board: HostedProjectBoard = await this.prepare(repository, read, cards, budget, problems);
     const plan: ProjectSyncPlan = planProjectSync(cards, board, config, followed.memory);
+    const before: ProjectSyncMemory = followed.memory;
     followed.memory = await this.apply(repository, board, plan, followed.memory, budget, problems);
+    // Written only when it changed: a quiet poll costs no disk write.
+    if (followed.linked !== null && serialised(followed.memory) !== serialised(before)) {
+      await this.options.memories.save(followed.linked, followed.memory);
+    }
     problems.push(...plan.problems);
     return problems.length === 0
       ? { ...named, state: 'synced', syncedAt: this.now() }
@@ -745,9 +790,40 @@ export class BoardProjectSync {
         followed.linked !== null
       ) {
         followed.stopSettle();
-        followed.stopSettle = after((): void => void this.sync(root), PROJECT_SETTLE_MS);
+        followed.stopSettle = after((): void => void this.syncWhenDue(root), PROJECT_SETTLE_MS);
       }
     }
+  }
+
+  /**
+   * Syncs a followed workspace from the poll or after an agent moved a card: now, if the project's last
+   * read is spaced far enough behind for its size, or else once it is. What the user asks for — linking,
+   * accepting — is synced at once, through {@link sync}.
+   * @param root The workspace's root.
+   * @returns Returns how the sync then stands, or null when it waits for its time.
+   */
+  public async syncWhenDue(root: string): Promise<BoardProjectStatus | null> {
+    const followed: Followed | undefined = this.followed.get(root);
+    if (followed === undefined) {
+      return null;
+    }
+    if (followed.nextReadAt > this.now()) {
+      this.syncAt(root, followed, followed.nextReadAt);
+      return null;
+    }
+    return this.sync(root);
+  }
+
+  /**
+   * Syncs a followed workspace at a given time, in place of any sync already waiting.
+   * @param root The workspace's root.
+   * @param followed The workspace.
+   * @param at When, in milliseconds since the epoch.
+   */
+  private syncAt(root: string, followed: Followed, at: number): void {
+    const after: (callback: () => void, ms: number) => () => void = this.options.after ?? once;
+    followed.stopSettle();
+    followed.stopSettle = after((): void => void this.sync(root), Math.max(0, at - this.now()));
   }
 
   /**
@@ -782,6 +858,38 @@ export class BoardProjectSync {
  */
 function keyOf(repository: HostedRepositoryRef): string {
   return agentBoardKey(repository.host, repository.owner, repository.name);
+}
+
+/**
+ * Counts the pages a project's read took: one per hundred items, and every page there is to read when
+ * it stopped short.
+ * @param board The project, as read.
+ * @returns Returns the pages.
+ */
+export function readPages(board: HostedProjectBoard): number {
+  return Math.max(1, Math.ceil(board.items.length / ITEMS_PER_PAGE));
+}
+
+/**
+ * Writes a sync's memory as text, to tell whether it changed.
+ * @param memory The memory.
+ * @returns Returns the text.
+ */
+function serialised(memory: ProjectSyncMemory): string {
+  return JSON.stringify([...memory]);
+}
+
+/**
+ * Determines whether two projects are the same one.
+ * @param left One project.
+ * @param right The other.
+ * @returns Returns true when they are.
+ */
+function sameProject(
+  left: { readonly owner: string; readonly number: number },
+  right: { readonly owner: string; readonly number: number },
+): boolean {
+  return left.owner.toLowerCase() === right.owner.toLowerCase() && left.number === right.number;
 }
 
 /**

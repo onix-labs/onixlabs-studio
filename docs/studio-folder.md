@@ -111,7 +111,19 @@ only what it wrote itself. Once a minute Studio reads the project for moves made
 - a card one of your agents is working is moved back, with a note saying why. An agent is stopped by
   telling it, not by moving its card.
 
-If GitHub asks Studio to slow down, it waits as long as GitHub says (five minutes when it doesn't say).
+A card an agent lets go of without finishing stays in its last column, losing only the fields Studio
+wrote. If agents on two computers work the same issue, the second Studio finds the first one's words on
+the card, leaves it alone and says so, rather than the two overwriting each other. Studio remembers
+which cards it keeps (in its own data folder), so work that finished while it was closed still reaches
+its last column.
+
+Agents' notes and **Needs you** text reach the project through this sync, as the user's own writes, even
+when an agent's run is not allowed to write to GitHub itself: link a project only where that is wanted.
+
+A big project is read less often: each read waits ten seconds per hundred cards after the one before,
+so no project costs more than 360 pages an hour of GitHub's shared GraphQL allowance, and a small one is
+read once a minute. If GitHub asks Studio to slow down, it waits as long as GitHub says (five minutes
+when it doesn't say).
 
 GitHub Projects needs the `project` permission on your GitHub sign-in. If it is missing, the board says
 so: for the GitHub CLI's login, run `gh auth refresh -s project`; for a token, give it the `project`

@@ -2,6 +2,7 @@ import { BrowserWindow, ipcMain, IpcMainInvokeEvent, WebContents } from 'electro
 import {
   AgentBoardChannel,
   agentBoardKey,
+  type BoardProjectAwaiting,
   type BoardProjectChoice,
   type BoardProjectResult,
   type BoardProjectStatus,
@@ -52,6 +53,12 @@ export interface BoardProjectManagerOptions {
    * Works out a workspace's repository on the host from its own remotes, or null when it is in none.
    */
   readonly resolveRepository: (root: string) => Promise<HostedRepositoryRef | null>;
+
+  /**
+   * Determines whether the user trusted a folder. Working out a folder's repository runs its version
+   * control on it, so nothing is asked of an untrusted one.
+   */
+  readonly trusted: (root: string) => boolean;
 
   /**
    * Keeps which project the user accepted for each workspace on this computer.
@@ -133,7 +140,8 @@ export class BoardProjectManager {
       (
         _event: IpcMainInvokeEvent,
         root: unknown,
-      ): Promise<BoardProjectResult<BoardProjectStatus>> => this.accept(root),
+        shown: unknown,
+      ): Promise<BoardProjectResult<BoardProjectStatus>> => this.accept(root, shown),
     );
     this.options.sync.onStatus((root: string, status: BoardProjectStatus): void => {
       const change: BoardProjectStatusChange = { root, status };
@@ -268,16 +276,29 @@ export class BoardProjectManager {
   }
 
   /**
-   * Accepts on this computer the project a workspace's committed settings link, as its status
-   * described it, and syncs.
+   * Accepts on this computer the project a workspace's committed settings link, as the user was shown
+   * it, and syncs. A project other than the one shown, or shown otherwise public or private, is refused.
    * @param root The workspace's root, untrusted.
+   * @param shown The project the user was shown, untrusted.
    * @returns Returns how the sync then stands, or why nothing was accepted.
    */
-  public async accept(root: unknown): Promise<BoardProjectResult<BoardProjectStatus>> {
+  public async accept(
+    root: unknown,
+    shown: unknown,
+  ): Promise<BoardProjectResult<BoardProjectStatus>> {
+    const project: BoardProjectConfig | null = choiceOf(shown);
+    const isPublic: unknown =
+      typeof shown === 'object' && shown !== null
+        ? (shown as Record<string, unknown>)['public']
+        : null;
     if (!this.isOpen(root)) {
       return refused();
     }
-    const accepted: BoardProjectStatus | string = await this.options.sync.accept(root);
+    if (project === null || typeof isPublic !== 'boolean') {
+      return { ok: false, error: 'Studio was not told which project to use.' };
+    }
+    const awaiting: BoardProjectAwaiting = { ...project, public: isPublic };
+    const accepted: BoardProjectStatus | string = await this.options.sync.accept(root, awaiting);
     return typeof accepted === 'string'
       ? { ok: false, error: accepted }
       : { ok: true, value: accepted };
@@ -336,6 +357,9 @@ export class BoardProjectManager {
   private async target(root: unknown): Promise<Target | string> {
     if (!this.isOpen(root)) {
       return 'That workspace is not open here.';
+    }
+    if (!this.options.trusted(root)) {
+      return 'This folder is not trusted. Trust it from the status bar first.';
     }
     const repository: HostedRepositoryRef | null = await this.options.resolveRepository(root);
     return repository === null

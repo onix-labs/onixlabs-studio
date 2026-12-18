@@ -193,7 +193,15 @@ export class WorkspaceBoardProject {
    * @returns Returns a promise that settles once it is done, or the failure is known.
    */
   public accept(): Promise<void> {
-    return this.change(AgentBoardChannel.ProjectAccept);
+    // The project the user was shown goes with it, so a link changed meanwhile is not accepted unseen.
+    const shown: BoardProjectStatus['awaiting'] = this.current().awaiting;
+    return shown === undefined
+      ? Promise.resolve()
+      : this.change(AgentBoardChannel.ProjectAccept, {
+          owner: shown.owner,
+          number: shown.number,
+          public: shown.public,
+        });
   }
 
   /**

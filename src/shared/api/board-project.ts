@@ -523,6 +523,17 @@ function planCard(facts: CardFacts): CardPlan {
   const finished: boolean = card.stage === 'merged' || card.stage === 'closed';
   // Kept while an agent here works it, and for the sync that puts its finished work in its last column.
   const keeps: boolean = card.tracked || (before.kept === true && finished);
+  // Another Studio's agent on the same issue (parts claimed on two computers, say) writes its own
+  // words on the card: this Studio then leaves the card alone rather than each overwriting the other
+  // every minute, and says so.
+  if (keeps && isContested(card, item, fields, before)) {
+    return {
+      values: [],
+      memory: before,
+      movedBack: false,
+      problem: `Another Studio is working #${card.issue} too, so this one leaves its card on GitHub alone.`,
+    };
+  }
   const column: ColumnDecision = decideColumn(facts, keeps);
   const movedBack: ProjectMoveBack | undefined =
     column.note === null
@@ -680,13 +691,7 @@ function keptText(
   fields: readonly HostedProjectField[],
   written: Readonly<Record<string, string>>,
 ): TextPlan {
-  const wanted: Readonly<Record<ProjectTextField, string | undefined>> = {
-    agent: card.agent,
-    branch: card.branch,
-    pullRequest: card.pullRequest,
-    note,
-    needsYou: card.needsYou,
-  };
+  const wanted: Readonly<Record<ProjectTextField, string | undefined>> = wantedText(card, note);
   const values: HostedProjectFieldValue[] = [];
   const now: Record<string, string> = {};
   for (const key of TEXT_FIELDS) {
@@ -711,6 +716,61 @@ function keptText(
     }
   }
   return { values, written: now };
+}
+
+/**
+ * Works out what a card's text fields should say.
+ * @param card The card.
+ * @param note The note to show: one left on putting it back, or its own.
+ * @returns Returns the text, by field.
+ */
+function wantedText(
+  card: ProjectCard,
+  note: string | undefined,
+): Readonly<Record<ProjectTextField, string | undefined>> {
+  return {
+    agent: card.agent,
+    branch: card.branch,
+    pullRequest: card.pullRequest,
+    note,
+    needsYou: card.needsYou,
+  };
+}
+
+/**
+ * Determines whether a card shows words this Studio neither wrote nor would write: another Studio is
+ * keeping it too.
+ * @param card The card.
+ * @param item Its item on the project.
+ * @param fields The project's fields.
+ * @param before What the last sync remembered of it.
+ * @returns Returns true when it does.
+ */
+function isContested(
+  card: ProjectCard,
+  item: HostedProjectItem,
+  fields: readonly HostedProjectField[],
+  before: ProjectCardMemory,
+): boolean {
+  const wanted: Readonly<Record<ProjectTextField, string | undefined>> = wantedText(
+    card,
+    before.movedBack?.note ?? card.note,
+  );
+  const written: Readonly<Record<string, string>> = before.written ?? {};
+  return TEXT_FIELDS.some((key: ProjectTextField): boolean => {
+    const field: HostedProjectField | undefined = fieldNamed(
+      fields,
+      PROJECT_TEXT_FIELDS[key],
+      'text',
+    );
+    const current: string = field === undefined ? '' : (valueNamed(item, field.name) ?? '');
+    return (
+      field !== undefined &&
+      current !== '' &&
+      current !== written[field.name] &&
+      current !== wanted[key]?.slice(0, TEXT_LIMIT)
+    );
+  });
 }
 
 /**

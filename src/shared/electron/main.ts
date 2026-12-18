@@ -162,6 +162,7 @@ import {
 } from '@shared/electron/agent-board/board-project-sync';
 import { BoardProjectManager } from '@shared/electron/agent-board/board-project-manager';
 import { BoardProjectConsents } from '@shared/electron/agent-board/board-project-consents';
+import { BoardProjectMemories } from '@shared/electron/agent-board/board-project-memories';
 import type { HostedRepositoryRef } from '@shared/api/hosting-protocol';
 import { CloneManager } from '@shared/electron/clone/clone-manager';
 import { NewProjectManager } from '@shared/electron/new-project/new-project-manager';
@@ -803,19 +804,25 @@ class Program {
     const consents: BoardProjectConsents = new BoardProjectConsents(
       path.join(app.getPath('userData'), 'board-project-consents.json'),
     );
+    const trusted: (root: string) => boolean = (root: string): boolean =>
+      mayRunIn(this.repositoryTrust, root);
     return new BoardProjectManager({
       sync: new BoardProjectSync({
         request,
         boards: agentBoards,
         readSettings,
         resolveRepository,
-        trusted: (root: string): boolean => mayRunIn(this.repositoryTrust, root),
+        trusted,
         consents,
+        memories: new BoardProjectMemories(
+          path.join(app.getPath('userData'), 'board-project-memories.json'),
+        ),
       }),
       workspace: this.workspaceContext,
       request,
       readSettings,
       resolveRepository,
+      trusted,
       consents,
       writeProject: writeBoardProject,
     });

@@ -397,10 +397,11 @@ describe('planning a sync against a fake project (#1681)', () => {
       [card(1, 'merged')],
       project({ 1: 'Review' }, { 1: { Agent: 'Agent 2' } }),
       {},
-      remembered({ 1: 'Review' }, true),
+      new Map([[1, { placed: 'Review', kept: true, written: { Agent: 'Agent 2' } }]]),
     );
 
     expect(columnSet(first, 1)).toBe('option:Merged');
+    expect(textSet(first, 1, 'agent')).toBeNull();
     expect(first.memory.get(1)?.kept).toBeUndefined();
   });
 
@@ -646,16 +647,44 @@ describe('planning a sync against a fake project (#1681)', () => {
 
       const plan: ProjectSyncPlan = planProjectSync(
         [tracked(1, 'testing')],
-        project(
-          { 1: 'Testing' },
-          { 1: { Agent: 'Agent 2', 'Needs you': 'A key', Branch: 'theirs' } },
-        ),
+        project({ 1: 'Testing' }, { 1: { Agent: 'Agent 2', 'Needs you': 'A key' } }),
         {},
         memory,
       );
 
       expect(textSet(plan, 1, 'needs')).toBeNull();
-      expect(textSet(plan, 1, 'branch')).toBeUndefined();
+    });
+
+    it('plan_aCardShowingWordsThisStudioNeitherWroteNorWouldWrite_isLeftAlone_andSaysWhy', () => {
+      // Two computers' agents on parts of one issue: the other Studio's words are on the card.
+      const plan: ProjectSyncPlan = planProjectSync(
+        [tracked(1, 'review', { note: 'Mine' })],
+        project({ 1: 'Testing' }, { 1: { Agent: 'Agent 7', Note: 'Theirs' } }),
+        {},
+        remembered({ 1: 'Testing' }, true),
+      );
+
+      expect(plan.changes).toEqual([]);
+      expect(plan.problems).toEqual([
+        'Another Studio is working #1 too, so this one leaves its card on GitHub alone.',
+      ]);
+      expect(plan.memory.get(1)).toEqual({ placed: 'Testing', kept: true });
+    });
+
+    it('plan_aCardShowingOnlyWhatThisStudioWroteOrWants_isNotContested', () => {
+      const memory: ProjectSyncMemory = new Map([
+        [1, { placed: 'Testing', kept: true, written: { Note: 'Old words' } }],
+      ]);
+
+      const plan: ProjectSyncPlan = planProjectSync(
+        [tracked(1, 'testing', { note: 'New words' })],
+        project({ 1: 'Testing' }, { 1: { Agent: 'Agent 2', Note: 'Old words' } }),
+        {},
+        memory,
+      );
+
+      expect(textSet(plan, 1, 'note')).toBe('New words');
+      expect(plan.problems).toEqual([]);
     });
 
     it('plan_aCardThatLeftTheBoard_clearsWhatThisStudioWrote_andIsForgotten', () => {

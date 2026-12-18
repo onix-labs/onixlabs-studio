@@ -44,7 +44,8 @@ describe('BoardProjectManager (#1681)', () => {
   let consented: Map<string, BoardProjectConsent>;
   let repository: HostedRepositoryRef | null;
   let synced: number;
-  let accepted: number;
+  let accepted: unknown[];
+  let trusted: boolean;
   let manager: BoardProjectManager;
 
   beforeEach(() => {
@@ -54,7 +55,8 @@ describe('BoardProjectManager (#1681)', () => {
     consented = new Map<string, BoardProjectConsent>();
     repository = REPOSITORY;
     synced = 0;
-    accepted = 0;
+    accepted = [];
+    trusted = true;
     const workspace: WorkspaceContext = new WorkspaceContext();
     workspace.addRoot(ROOT);
     const request: ProjectRequest = <Op extends HostingOp>(
@@ -71,8 +73,8 @@ describe('BoardProjectManager (#1681)', () => {
         synced += 1;
         return Promise.resolve({ state: 'synced', title: 'Board 3' });
       },
-      accept: (): Promise<BoardProjectStatus> => {
-        accepted += 1;
+      accept: (_root: string, shown: unknown): Promise<BoardProjectStatus> => {
+        accepted.push(shown);
         return Promise.resolve({ state: 'synced' });
       },
     };
@@ -92,6 +94,7 @@ describe('BoardProjectManager (#1681)', () => {
           config: { columns: [{ name: 'All', stages: ['open', 'in-progress'] }] },
         }),
       resolveRepository: (): Promise<HostedRepositoryRef | null> => Promise.resolve(repository),
+      trusted: (): boolean => trusted,
       consents,
       writeProject: (_root: string, linked: BoardProjectConfig | null): Promise<string | null> => {
         written.push(linked);
@@ -193,9 +196,29 @@ describe('BoardProjectManager (#1681)', () => {
     expect(consented.get(`${ROOT} github.com/octo/app`)?.number).toBe(7);
   });
 
-  it('accept_passesToTheSync_forAnOpenWorkspaceOnly', async () => {
-    expect((await manager.accept('/elsewhere')).ok).toBe(false);
-    expect((await manager.accept(ROOT)).ok).toBe(true);
-    expect(accepted).toBe(1);
+  it('accept_passesWhatTheUserWasShownToTheSync_forAnOpenWorkspaceOnly', async () => {
+    const shown: unknown = { owner: 'octo', number: 3, public: true };
+
+    expect((await manager.accept('/elsewhere', shown)).ok).toBe(false);
+    expect((await manager.accept(ROOT, { owner: 'octo', number: 3 })).ok).toBe(false);
+    expect((await manager.accept(ROOT, shown)).ok).toBe(true);
+    expect(accepted).toEqual([shown]);
+  });
+
+  it('anUntrustedFolder_isNotLookedInto_norAskedAbout', async () => {
+    trusted = false;
+    let resolved: number = 0;
+    const looked: BoardProjectManager = new BoardProjectManager({
+      ...(manager as unknown as { options: object }).options,
+      resolveRepository: (): Promise<HostedRepositoryRef | null> => {
+        resolved += 1;
+        return Promise.resolve(REPOSITORY);
+      },
+    } as never);
+
+    expect((await looked.list(ROOT)).ok).toBe(false);
+    expect((await looked.create(ROOT)).ok).toBe(false);
+    expect(resolved).toBe(0);
+    expect(asked).toEqual([]);
   });
 });

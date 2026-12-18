@@ -16,10 +16,13 @@ import type {
   HostingResponse,
 } from '@shared/api/hosting-protocol';
 import { AgentBoardStore } from './agent-board-store';
+import type { ProjectSyncMemory } from '@shared/api/board-project';
 import type { BoardProjectConsent, BoardProjectConsentSource } from './board-project-consents';
+import type { BoardProjectMemorySource } from './board-project-memories';
 import {
   BoardProjectSync,
   PROJECT_BACKOFF_MS,
+  PROJECT_POLL_MS,
   PROJECT_WRITES_PER_SYNC,
   type ProjectRequest,
 } from './board-project-sync';
@@ -119,7 +122,7 @@ class FakeProject {
   /**
    * Gets or sets whether the repository is private.
    */
-  public repositoryPrivate: boolean = false;
+  public repositoryPrivate: boolean | undefined = false;
 
   /**
    * Gets or sets how many more requests are answered as too fast, and when to try again.
@@ -227,7 +230,9 @@ class FakeProject {
             closed: false,
             public: this.isPublic,
           },
-          repositoryPrivate: this.repositoryPrivate,
+          ...(this.repositoryPrivate === undefined
+            ? {}
+            : { repositoryPrivate: this.repositoryPrivate }),
           ...(this.hidden.length > 0 ? { complete: false } : {}),
           fields: this.fields,
           statusField: 'status',
@@ -336,6 +341,37 @@ class FakeConsents implements BoardProjectConsentSource {
   }
 }
 
+/**
+ * Stands in for the sync memory kept in Studio's data folder: shared by the syncs given it, as one
+ * computer's Studio before and after a restart.
+ */
+class FakeMemories implements BoardProjectMemorySource {
+  /**
+   * Holds each project's memory, by key.
+   */
+  public readonly kept: Map<string, ProjectSyncMemory> = new Map<string, ProjectSyncMemory>();
+
+  /**
+   * Reads a project's memory.
+   * @param key The key.
+   * @returns Returns it, empty for none.
+   */
+  public load(key: string): Promise<ProjectSyncMemory> {
+    return Promise.resolve(this.kept.get(key) ?? new Map());
+  }
+
+  /**
+   * Keeps a project's memory.
+   * @param key The key.
+   * @param memory The memory.
+   * @returns Returns a promise that settles at once.
+   */
+  public save(key: string, memory: ProjectSyncMemory): Promise<void> {
+    this.kept.set(key, memory);
+    return Promise.resolve();
+  }
+}
+
 describe('BoardProjectSync (#1681)', () => {
   let folder: string;
   let store: AgentBoardStore;
@@ -344,22 +380,32 @@ describe('BoardProjectSync (#1681)', () => {
   let trusted: boolean;
   let clock: number;
   let consents: FakeConsents;
+  let memories: FakeMemories;
+  let repository: HostedRepositoryRef | null;
   let sync: BoardProjectSync;
 
   /**
    * Builds a sync over a store, as one computer's Studio.
    * @param boards Its store of boards.
    * @param accepted Its user's accepted projects.
+   * @param remembered What its syncs remember.
+   * @param request How it reaches the host.
    * @returns Returns the sync.
    */
-  function studio(boards: AgentBoardStore, accepted: FakeConsents): BoardProjectSync {
+  function studio(
+    boards: AgentBoardStore,
+    accepted: FakeConsents,
+    remembered: FakeMemories = new FakeMemories(),
+    request: ProjectRequest = github.request,
+  ): BoardProjectSync {
     return new BoardProjectSync({
-      request: github.request,
+      request,
       boards: (): AgentBoardStore => boards,
       readSettings: (): Promise<BoardConfigRead> => Promise.resolve(settings),
-      resolveRepository: (): Promise<HostedRepositoryRef | null> => Promise.resolve(REPOSITORY),
+      resolveRepository: (): Promise<HostedRepositoryRef | null> => Promise.resolve(repository),
       trusted: (): boolean => trusted,
       consents: accepted,
+      memories: remembered,
       now: (): number => clock,
       every: (): (() => void) => (): void => undefined,
       after: (): (() => void) => (): void => undefined,
@@ -374,8 +420,10 @@ describe('BoardProjectSync (#1681)', () => {
     trusted = true;
     clock = 5_000;
     consents = new FakeConsents();
+    memories = new FakeMemories();
+    repository = REPOSITORY;
     await consents.accept(ROOT, KEY, { owner: 'octo', number: 3, publicAllowed: false });
-    sync = studio(store, consents);
+    sync = studio(store, consents, memories);
   });
 
   afterEach(async () => {
@@ -541,7 +589,11 @@ describe('BoardProjectSync (#1681)', () => {
       await consents.forget(ROOT, KEY);
       await follow();
 
-      const status: BoardProjectStatus | string = await sync.accept(ROOT);
+      const status: BoardProjectStatus | string = await sync.accept(ROOT, {
+        owner: 'octo',
+        number: 3,
+        public: false,
+      });
 
       expect(status).toMatchObject({ state: 'synced' });
       expect(github.columnOf(1)).toBe('Open');
@@ -572,7 +624,7 @@ describe('BoardProjectSync (#1681)', () => {
       github.isPublic = true;
       await follow();
 
-      await sync.accept(ROOT);
+      await sync.accept(ROOT, { owner: 'octo', number: 3, public: true });
 
       expect(consents.accepted.get(`${ROOT} ${KEY}`)?.publicAllowed).toBe(true);
       expect(github.columnOf(1)).toBe('Open');
@@ -652,17 +704,7 @@ describe('BoardProjectSync (#1681)', () => {
           }
           return response;
         });
-      sync = new BoardProjectSync({
-        request: missing,
-        boards: (): AgentBoardStore => store,
-        readSettings: (): Promise<BoardConfigRead> => Promise.resolve(settings),
-        resolveRepository: (): Promise<HostedRepositoryRef | null> => Promise.resolve(REPOSITORY),
-        trusted: (): boolean => true,
-        consents,
-        now: (): number => clock,
-        every: (): (() => void) => (): void => undefined,
-        after: (): (() => void) => (): void => undefined,
-      });
+      sync = studio(store, consents, memories, missing);
 
       await follow();
 
@@ -778,5 +820,140 @@ describe('BoardProjectSync (#1681)', () => {
     await follow();
 
     expect(heard.at(-1)?.state).toBe('synced');
+  });
+
+  describe('after a restart', () => {
+    it('sync_workThatFinishedWhileStudioWasClosed_stillReachesItsLastColumn_andLosesItsAgent', async () => {
+      await store.update(KEY, 2, { worker: 'Agent 2', note: 'Writing it' });
+      await follow();
+      sync.forget(ROOT);
+      // Closed while Studio was down; the agent's words stay in its board until it is let go.
+      github.issues = [issue(1), { ...issue(2), state: 'closed' }];
+
+      const restarted: BoardProjectSync = studio(store, consents, memories);
+      restarted.follow(ROOT);
+      await restarted.sync(ROOT);
+
+      expect(github.columnOf(2)).toBe('Closed');
+      expect(github.valueOf(2, 'Agent')).toBeUndefined();
+      expect(github.valueOf(2, 'Note')).toBeUndefined();
+    });
+
+    it('sync_aFieldTheAgentClearedWhileStudioWasClosed_isCleared', async () => {
+      await store.update(KEY, 2, { worker: 'Agent 2', needsYou: 'A key' });
+      await follow();
+      sync.forget(ROOT);
+      await store.update(KEY, 2, { needsYou: null });
+
+      const restarted: BoardProjectSync = studio(store, consents, memories);
+      restarted.follow(ROOT);
+      await restarted.sync(ROOT);
+
+      expect(github.valueOf(2, 'Needs you')).toBeUndefined();
+    });
+  });
+
+  describe('two Studios with agents on the same issue', () => {
+    it('sync_theSecondLeavesTheCardAlone_andSaysWhy_ratherThanFightingEveryMinute', async () => {
+      const otherFolder: string = await mkdtemp(join(tmpdir(), 'board-project-c-'));
+      const otherStore: AgentBoardStore = new AgentBoardStore(
+        join(otherFolder, 'agent-boards.json'),
+        (): number => 1_000,
+      );
+      const otherConsents: FakeConsents = new FakeConsents();
+      await otherConsents.accept(ROOT, KEY, { owner: 'octo', number: 3, publicAllowed: false });
+      const other: BoardProjectSync = studio(otherStore, otherConsents);
+      await store.update(KEY, 2, { worker: 'Agent A', stage: 'testing', note: 'A testing' });
+      await otherStore.update(KEY, 2, { worker: 'Agent B', note: 'B writing' }, 'Spike 2');
+
+      await follow();
+      other.follow(ROOT);
+      await other.sync(ROOT);
+      for (let poll: number = 0; poll < 2; poll++) {
+        await sync.sync(ROOT);
+        await other.sync(ROOT);
+      }
+      const writes: number = github.count('setProjectItemFields');
+      await sync.sync(ROOT);
+      const otherStatus: BoardProjectStatus = await other.sync(ROOT);
+
+      expect(github.columnOf(2)).toBe('Testing');
+      expect(github.valueOf(2, 'Agent')).toBe('Agent A');
+      expect(otherStatus.problem).toBe(
+        'Another Studio is working #2 too, so this one leaves its card on GitHub alone.',
+      );
+      expect(github.count('setProjectItemFields')).toBe(writes);
+      await otherStore.flush();
+      await rm(otherFolder, { recursive: true, force: true });
+    });
+  });
+
+  describe('the GraphQL budget', () => {
+    it('sync_ofAFiveThousandItemProject_readsAtMostThreeHundredAndSixtyPagesAnHour', async () => {
+      for (let index: number = 0; index < 5_000; index++) {
+        github.items.push({ id: `other:${index}`, values: {} });
+      }
+      await follow();
+      const reads: number = github.count('readProject');
+
+      for (let minute: number = 1; minute <= 60; minute++) {
+        clock += PROJECT_POLL_MS;
+        await sync.syncWhenDue(ROOT);
+      }
+      const pages: number = (github.count('readProject') - reads) * 50;
+
+      expect(pages).toBeGreaterThan(0);
+      expect(pages).toBeLessThanOrEqual(360);
+    });
+
+    it('sync_ofASmallProject_readsOnceAMinute_onThePoll', async () => {
+      await follow();
+      const reads: number = github.count('readProject');
+
+      for (let minute: number = 1; minute <= 60; minute++) {
+        clock += PROJECT_POLL_MS;
+        await sync.syncWhenDue(ROOT);
+      }
+
+      expect(github.count('readProject') - reads).toBe(60);
+    });
+  });
+
+  describe('the repository', () => {
+    it('sync_isWorkedOutAfreshEachTime_soAChangedRemoteIsSeen', async () => {
+      await follow();
+
+      repository = { host: 'github.com', owner: 'someone-else', name: 'app' };
+      const status: BoardProjectStatus = await sync.sync(ROOT);
+
+      expect(status.problem).toContain('only a project of someone-else');
+    });
+
+    it('sync_aRepositoryThatDoesNotSayItIsPublic_isTakenForPrivate', async () => {
+      github.repositoryPrivate = undefined;
+      github.isPublic = true;
+
+      expect((await follow()).awaiting?.public).toBe(true);
+    });
+  });
+
+  it('accept_ofAProjectOtherThanTheOneShown_isRefused', async () => {
+    await consents.forget(ROOT, KEY);
+    await follow();
+
+    const refused: BoardProjectStatus | string = await sync.accept(ROOT, {
+      owner: 'octo',
+      number: 4,
+      public: false,
+    });
+    const notShownPublic: BoardProjectStatus | string = await sync.accept(ROOT, {
+      owner: 'octo',
+      number: 3,
+      public: true,
+    });
+
+    expect(refused).toBe('The project linked here changed. Look at it again before using it.');
+    expect(typeof notShownPublic).toBe('string');
+    expect(consents.accepted.size).toBe(0);
   });
 });
