@@ -103,6 +103,10 @@ describe('runPermissions', () => {
     expect(run.toolPolicies['NotebookEdit']).toBe('deny');
     expect(run.toolPolicies['edit_active_document']).toBe('deny');
     expect(run.toolPolicies['create_file']).toBe('deny');
+    expect(run.toolPolicies['save_document']).toBe('deny');
+    expect(run.toolPolicies['save_run_configurations']).toBe('deny');
+    expect(run.toolPolicies['delete_run_configurations']).toBe('deny');
+    expect(run.toolPolicies['propose_merge_resolution']).toBe('deny');
   });
 
   it('run_whenShellDenied_deniesStudiosTerminalAndRunTools', () => {
@@ -114,6 +118,14 @@ describe('runPermissions', () => {
       write_terminal_input: 'deny',
       run_active_document: 'deny',
       run_container: 'deny',
+      control_container: 'deny',
+      pull_image: 'deny',
+      remove_container: 'deny',
+      remove_image: 'deny',
+      remove_volume: 'deny',
+      run_api_collection: 'deny',
+      script_api_request: 'deny',
+      run_database_query: 'deny',
     });
   });
 
@@ -166,6 +178,19 @@ describe('runPermissions', () => {
     );
 
     expect(run).toEqual({ permissionPosture: 'prompt', toolPolicies: {} });
+  });
+
+  it('run_whenTheDeniedToolsAreNotAList_ignoresThem', () => {
+    // A hand-edited setting must not stop a run from being made.
+    const stored: unknown = { mcp__other__tool: true };
+
+    expect(runPermissions('auto-all', DEFAULTS, stored as readonly string[]).toolPolicies).toEqual(
+      {},
+    );
+    expect(runPermissions('auto-all', DEFAULTS, null as unknown as readonly string[])).toEqual({
+      permissionPosture: 'auto-all',
+      toolPolicies: {},
+    });
   });
 
   it('run_carriesTheToolsDeniedOutright', () => {

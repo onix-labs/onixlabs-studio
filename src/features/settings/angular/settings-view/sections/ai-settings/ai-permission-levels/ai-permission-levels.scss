@@ -26,4 +26,19 @@
   &__outcome {
     color: var(--settings-muted-foreground-color);
   }
+
+  &__denied {
+    margin: 0 0 12px;
+    padding: 0;
+    list-style: none;
+    font-size: 0.75rem;
+    color: var(--settings-muted-foreground-color);
+  }
+
+  &__denied-item {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    padding-block: 2px;
+  }
 }

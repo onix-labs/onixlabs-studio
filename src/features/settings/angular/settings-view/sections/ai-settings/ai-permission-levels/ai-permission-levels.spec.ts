@@ -109,6 +109,32 @@ describe('AiPermissionLevels', () => {
     expect(outcome('Shell Commands')).toBe('Without asking');
   });
 
+  it('deniedTools_areListedUnderTheTable_andRemoveTakesOneBack', () => {
+    settings.setAiDeniedTools(['mcp__one__tool', 'mcp__two__tool']);
+    fixture.detectChanges();
+    const items: HTMLElement[] = Array.from(
+      (fixture.nativeElement as HTMLElement).querySelectorAll<HTMLElement>(
+        '.permission-levels__denied-item',
+      ),
+    );
+
+    items[0].querySelector('button')?.click();
+    fixture.detectChanges();
+
+    expect(items.length).toBe(2);
+    expect(settings.aiDeniedTools()).toEqual(['mcp__two__tool']);
+  });
+
+  it('deniedTools_whenStoredAsSomethingElse_listNothing', () => {
+    settings.set('ai.deniedTools', { tool: true } as unknown as readonly string[]);
+    fixture.detectChanges();
+
+    expect(settings.aiDeniedTools()).toEqual([]);
+    expect(
+      (fixture.nativeElement as HTMLElement).querySelector('.permission-levels__denied'),
+    ).toBeNull();
+  });
+
   it('outcome_forAPartOfTheSandbox_isOpenOrClosed', () => {
     expect(outcome('Docker Socket')).toBe('Closed');
 

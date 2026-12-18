@@ -1,4 +1,5 @@
 import { ChangeDetectionStrategy, Component, computed, inject, Signal } from '@angular/core';
+import { Button } from '@shared/angular/components/forms/button/button';
 import {
   ButtonGroup,
   ButtonGroupOption,
@@ -41,7 +42,7 @@ const POSTURE_NAMES: Readonly<Record<AgentPosture, string>> = {
  */
 @Component({
   selector: 'app-ai-permission-levels',
-  imports: [ButtonGroup, SettingRow, Table, TableRowDef],
+  imports: [Button, ButtonGroup, SettingRow, Table, TableRowDef],
   templateUrl: './ai-permission-levels.html',
   styleUrl: './ai-permission-levels.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -71,6 +72,12 @@ export class AiPermissionLevels {
    * Gets every permission's level.
    */
   private readonly levels: Signal<PermissionLevels> = this.settings.aiPermissionLevels;
+
+  /**
+   * Gets the tools denied outright by an earlier version that no permission covers, listed under the
+   * table so a Deny the migration kept can be found and taken back.
+   */
+  protected readonly deniedTools: Signal<readonly string[]> = this.settings.aiDeniedTools;
 
   /**
    * Gets the table's columns; the last is headed with the posture its answers are for.
@@ -137,5 +144,16 @@ export class AiPermissionLevels {
   protected setLevel(permission: AgentPermission, level: string): void {
     this.log.info('settings.ai', 'Permission level changed', permission.id, level);
     this.settings.setAiPermissionLevel(permission.id, level as PermissionLevel);
+  }
+
+  /**
+   * Stops denying a tool that was kept from an earlier version.
+   * @param tool The tool.
+   */
+  protected removeDenied(tool: string): void {
+    this.log.info('settings.ai', 'Denied tool removed', tool);
+    this.settings.setAiDeniedTools(
+      this.deniedTools().filter((candidate: string): boolean => candidate !== tool),
+    );
   }
 }

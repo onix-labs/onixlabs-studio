@@ -19,10 +19,12 @@ import {
 } from './ai-tool-policy';
 import {
   COMMIT_EDIT_PREVIEW,
+  CONTROL_CONTAINER,
   CREATE_FILE,
   CREATE_FOLDER,
   DELETE_BINARY_BYTES,
   DELETE_PATH,
+  DELETE_RUN_CONFIGURATIONS,
   EDIT_ACTIVE_DOCUMENT,
   EDIT_DOCUMENT,
   INSERT_ACTIVE_DOCUMENT,
@@ -30,11 +32,21 @@ import {
   OPEN_TERMINAL,
   PATCH_BINARY_BYTES,
   PREVIEW_ACTIVE_DOCUMENT_EDIT,
+  PROPOSE_MERGE_RESOLUTION,
+  PULL_IMAGE,
+  REMOVE_CONTAINER,
+  REMOVE_IMAGE,
+  REMOVE_VOLUME,
   RENAME_PATH,
   REPLACE_ACTIVE_DOCUMENT,
   REPLACE_DOCUMENT,
   RUN_ACTIVE_DOCUMENT,
+  RUN_API_COLLECTION,
   RUN_CONTAINER,
+  RUN_DATABASE_QUERY,
+  SAVE_DOCUMENT,
+  SAVE_RUN_CONFIGURATIONS,
+  SCRIPT_API_REQUEST,
   WRITE_BINARY_ASSEMBLY,
   WRITE_TERMINAL_INPUT,
 } from './ai-tool-surface';
@@ -182,7 +194,7 @@ export const AGENT_PERMISSIONS: readonly AgentPermission[] = [
     id: 'fileEdits',
     label: 'File Edits',
     description:
-      'Create, change and overwrite files. Allowed also changes an open document without showing the change first. Studio’s own tools for creating, renaming and changing files still ask unless this is Denied, which refuses them too.',
+      'Create, change and overwrite files. Allowed also changes an open document without showing the change first. Studio’s own tools for creating, renaming, saving and changing files, run configurations and merge results still ask unless this is Denied, which refuses them too. For Codex under Allow All, Denied is not enforced until Codex’s next update.',
     tools: EDIT_TOOLS,
     deniedAlso: [
       EDIT_ACTIVE_DOCUMENT,
@@ -199,6 +211,10 @@ export const AGENT_PERMISSIONS: readonly AgentPermission[] = [
       INSERT_BINARY_BYTES,
       DELETE_BINARY_BYTES,
       WRITE_BINARY_ASSEMBLY,
+      SAVE_DOCUMENT,
+      SAVE_RUN_CONFIGURATIONS,
+      DELETE_RUN_CONFIGURATIONS,
+      PROPOSE_MERGE_RESOLUTION,
     ],
     defaultLevel: 'allow',
     gate: 'edits',
@@ -216,9 +232,22 @@ export const AGENT_PERMISSIONS: readonly AgentPermission[] = [
     id: 'shell',
     label: 'Shell Commands',
     description:
-      'Run a shell command inside the OS sandbox. Studio’s own terminal, run and container tools still ask unless this is Denied, which refuses them too. For Codex, Allowed also lets Codex run a command again outside its sandbox without asking.',
+      'Run a shell command inside the OS sandbox. Studio’s own tools that run things (terminals, documents, containers and images, API collections and scripts, database queries) still ask unless this is Denied, which refuses them too. For Codex, Allowed also lets Codex run a command again outside its sandbox without asking, and under Allow All, Denied is not enforced until Codex’s next update.',
     tools: ['Bash'],
-    deniedAlso: [OPEN_TERMINAL, WRITE_TERMINAL_INPUT, RUN_ACTIVE_DOCUMENT, RUN_CONTAINER],
+    deniedAlso: [
+      OPEN_TERMINAL,
+      WRITE_TERMINAL_INPUT,
+      RUN_ACTIVE_DOCUMENT,
+      RUN_CONTAINER,
+      CONTROL_CONTAINER,
+      PULL_IMAGE,
+      REMOVE_CONTAINER,
+      REMOVE_IMAGE,
+      REMOVE_VOLUME,
+      RUN_API_COLLECTION,
+      SCRIPT_API_REQUEST,
+      RUN_DATABASE_QUERY,
+    ],
     defaultLevel: 'ask',
     gate: 'shell',
   },
@@ -371,8 +400,11 @@ export function runPermissions(
 ): RunPermissions {
   const read: AgentPosture = readPosture(posture);
   const toolPolicies: Record<string, AiToolPolicy> = {};
-  for (const tool of deniedTools) {
-    toolPolicies[tool] = 'deny';
+  // Why: the list comes from stored settings, which a hand edit can leave as anything at all.
+  for (const tool of Array.isArray(deniedTools) ? (deniedTools as readonly unknown[]) : []) {
+    if (typeof tool === 'string' && tool !== '') {
+      toolPolicies[tool] = 'deny';
+    }
   }
   for (const permission of AGENT_PERMISSIONS) {
     const sent: AiToolPolicy = sentPolicy(read, permission, levels[permission.id]);

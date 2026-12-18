@@ -20,3 +20,19 @@
     <td class="permission-levels__outcome">{{ outcome(row.data) }}</td>
   </ng-template>
 </app-table>
+
+@if (deniedTools().length) {
+  <ul class="permission-levels__denied" aria-label="Tools also denied">
+    @for (tool of deniedTools(); track tool) {
+      <li class="permission-levels__denied-item">
+        <span>Also denied, kept from an earlier version: {{ tool }}</span>
+        <app-button
+          size="small"
+          label="Remove"
+          [ariaLabel]="'Stop denying ' + tool"
+          (click)="removeDenied(tool)"
+        />
+      </li>
+    }
+  </ul>
+}

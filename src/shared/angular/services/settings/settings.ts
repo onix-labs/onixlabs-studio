@@ -1263,7 +1263,12 @@ export class Settings {
    * Gets the tools denied by an earlier version that no permission covers (#1168), kept so that no
    * Deny is lost in the migration.
    */
-  public readonly aiDeniedTools: Signal<readonly string[]> = this.value('ai.deniedTools');
+  public readonly aiDeniedTools: Signal<readonly string[]> = computed((): readonly string[] => {
+    const stored: unknown = this.read('ai.deniedTools');
+    return Array.isArray(stored)
+      ? stored.filter((tool: unknown): tool is string => typeof tool === 'string' && tool !== '')
+      : [];
+  });
 
   /**
    * Gets how much a remote peer may do on an agent exposed via Remote Control. An agent's own control
@@ -1762,6 +1767,16 @@ export class Settings {
   public setAiRemoteControlPosture(posture: AiRemoteControlPosture): void {
     this.set('ai.remoteControlPosture', posture);
     this.log.info('Settings', `Agent remote control posture set to '${posture}'`);
+  }
+
+  /**
+   * Replaces the tools denied outright that no permission covers (#1168); Settings lets the user remove
+   * them one by one.
+   * @param tools The tools.
+   */
+  public setAiDeniedTools(tools: readonly string[]): void {
+    this.set('ai.deniedTools', [...tools]);
+    this.log.info('Settings', `Agent denied tools set to ${tools.length}`);
   }
 
   /**
