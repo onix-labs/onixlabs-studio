@@ -388,6 +388,9 @@ describe('Table', () => {
      * @param clientX The pointer's x position.
      */
     function pointer(target: Element, type: string, clientX: number): void {
+      // The test DOM, like a browser, refuses to capture a pointer that never really went down, and
+      // a synthetic press has none; capture is stubbed out so the press reaches the resize itself.
+      target.setPointerCapture = (): void => undefined;
       target.dispatchEvent(new MouseEvent(type, { bubbles: true, clientX }));
     }
 

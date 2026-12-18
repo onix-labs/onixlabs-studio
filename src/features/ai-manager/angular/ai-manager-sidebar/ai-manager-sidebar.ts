@@ -112,7 +112,7 @@ export class AiManagerSidebar {
     (): AiManagerSidebarList | null => {
       const registered: { section: AiManagerSection; list: AiManagerSidebarList } | null =
         this.state.list();
-      return registered !== null && registered.section === this.open() ? registered.list : null;
+      return registered?.section === this.open() ? registered.list : null;
     },
   );
 

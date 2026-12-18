@@ -3259,7 +3259,7 @@ export class Agent {
     // renderer — felt as input lag everywhere in the application. Ordering is preserved: any other
     // transcript mutation flushes the buffer first.
     const pending: typeof this.pendingStream = this.pendingStream;
-    if (pending !== null && pending.kind === kind && pending.parentToolId === parentToolId) {
+    if (pending?.kind === kind && pending.parentToolId === parentToolId) {
       pending.text += delta;
       if (messageUuid !== undefined) {
         pending.messageUuid = messageUuid;

@@ -1251,16 +1251,14 @@ async function sendThrough(
     // collection file) that turns its server's check off must not turn off the check of the proxy
     // its password goes to.
     const verifyProxy: boolean =
-      route !== null && route.endpoint.scheme === 'https'
+      route?.endpoint.scheme === 'https'
         ? shouldVerify(
             { acceptSelfSigned: request.acceptSelfSigned },
             new URL(formatProxyAddress(route.endpoint)),
           )
         : true;
     const proxyTls: TlsConnectionOptions | null =
-      route !== null && route.endpoint.scheme === 'https'
-        ? await material.proxyOptions(verifyProxy)
-        : null;
+      route?.endpoint.scheme === 'https' ? await material.proxyOptions(verifyProxy) : null;
     const credentials: ProxyCredentials | null = await credentialsFor(route, proxies);
     try {
       return {
