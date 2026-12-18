@@ -1,7 +1,9 @@
 import { Crepe } from '@milkdown/crepe';
 import type { Ctx } from '@milkdown/ctx';
 import { defaultValueCtx, Editor, editorViewCtx, rootCtx } from '@milkdown/kit/core';
+import { history } from '@milkdown/kit/plugin/history';
 import { commonmark } from '@milkdown/kit/preset/commonmark';
+import { closeHistory } from '@milkdown/kit/prose/history';
 import { NodeSelection, TextSelection } from '@milkdown/kit/prose/state';
 import type { EditorView } from '@milkdown/kit/prose/view';
 import { drainMilkdownTimers } from '../testing/drain-milkdown-timers';
@@ -52,6 +54,7 @@ class FakePosition {
   public constructor(
     public readonly offset: number,
     public readonly lineNumber: number,
+    public readonly column: number = 1,
   ) {}
 }
 
@@ -79,11 +82,16 @@ class FakeModel {
   }
 
   public getPositionAt(offset: number): FakePosition {
-    return new FakePosition(offset, this.value.slice(0, offset).split('\n').length);
+    const lines: string[] = this.value.slice(0, offset).split('\n');
+    return new FakePosition(offset, lines.length, lines[lines.length - 1].length + 1);
   }
 
   public getOffsetAt(position: FakePosition): number {
     return position.offset;
+  }
+
+  public getLineMaxColumn(lineNumber: number): number {
+    return (this.value.split('\n')[lineNumber - 1] ?? '').length + 1;
   }
 
   public applyEdits(edits: readonly FakeEdit[]): void {
@@ -145,8 +153,33 @@ interface FakeKey {
   readonly keyCode: number;
   readonly ctrlKey: boolean;
   readonly metaKey: boolean;
+  readonly shiftKey: boolean;
+  readonly altKey: boolean;
+  readonly browserEvent: { readonly isComposing: boolean };
+  readonly equals: (keybinding: number) => boolean;
   readonly preventDefault: () => void;
   readonly stopPropagation: () => void;
+}
+
+/**
+ * The modifiers a chord is built from, as Monaco numbers them.
+ */
+const keyMods: Readonly<Record<string, number>> = {
+  CtrlCmd: 2048,
+  Shift: 1024,
+  Alt: 512,
+  WinCtrl: 256,
+};
+
+/**
+ * The modifiers held for a key press.
+ */
+interface FakeModifiers {
+  readonly ctrlKey?: boolean;
+  readonly metaKey?: boolean;
+  readonly shiftKey?: boolean;
+  readonly altKey?: boolean;
+  readonly isComposing?: boolean;
 }
 
 /**
@@ -160,6 +193,9 @@ const keyCodes: Readonly<Record<string, number>> = {
   Enter: 5,
   Backspace: 6,
   Escape: 7,
+  KeyZ: 8,
+  KeyY: 9,
+  KEY_IN_COMPOSITION: 10,
 };
 
 /**
@@ -177,6 +213,15 @@ class FakeEditor {
   public keyListener: ((event: FakeKey) => void) | null = null;
   public focusListener: (() => void) | null = null;
   public caretListener: (() => void) | null = null;
+  public readOnly: boolean = false;
+  /**
+   * How many rows each line wraps across, by line number; a line not named takes one row.
+   */
+  public rows: Record<number, number> = {};
+  /**
+   * How many characters fit in a wrapped row.
+   */
+  public rowWidth: number = 10;
   public readonly surface: HTMLTextAreaElement;
 
   public constructor(
@@ -207,6 +252,25 @@ class FakeEditor {
 
   public getContentHeight(): number {
     return this.contentHeight;
+  }
+
+  /**
+   * Gets how far down a position is drawn: 20 pixels a row, a line taking as many rows as
+   * {@link rows} names.
+   */
+  public getTopForPosition(lineNumber: number, column: number): number {
+    let row: number = 0;
+    for (let line: number = 1; line < lineNumber; line++) {
+      row += this.rows[line] ?? 1;
+    }
+    const rowsOfLine: number = this.rows[lineNumber] ?? 1;
+    return (row + Math.min(rowsOfLine - 1, Math.floor((column - 1) / this.rowWidth))) * 20;
+  }
+
+  public updateOptions(options: { readOnly?: boolean }): void {
+    if (options.readOnly !== undefined) {
+      this.readOnly = options.readOnly;
+    }
   }
 
   public getContainerDomNode(): HTMLElement {
@@ -271,19 +335,48 @@ class FakeEditor {
    * Types over a range, as Monaco reports it.
    */
   public type(offset: number, length: number, text: string): void {
-    this.model.applyEdits([{ range: { from: offset, to: offset + length }, text }]);
-    this.changeListener?.({ changes: [{ rangeOffset: offset, rangeLength: length, text }] });
+    this.typeAll([{ rangeOffset: offset, rangeLength: length, text }]);
+  }
+
+  /**
+   * Makes several changes in one event, each against the text as it was before any of them; they
+   * are applied from the highest offset down, and reported in the order given.
+   */
+  public typeAll(changes: FakeChange['changes']): void {
+    const applied: FakeChange['changes'] = [...changes].sort(
+      (a: FakeChange['changes'][number], b: FakeChange['changes'][number]): number =>
+        b.rangeOffset - a.rangeOffset,
+    );
+    for (const change of applied) {
+      this.model.applyEdits([
+        {
+          range: { from: change.rangeOffset, to: change.rangeOffset + change.rangeLength },
+          text: change.text,
+        },
+      ]);
+    }
+    this.changeListener?.({ changes });
   }
 
   /**
    * Presses a key, resolving whether the fence consumed it.
    */
-  public press(key: string, modifiers: { ctrlKey?: boolean; metaKey?: boolean } = {}): boolean {
+  public press(key: string, modifiers: FakeModifiers = {}): boolean {
     let consumed: boolean = false;
+    const keyCode: number = keyCodes[key] ?? 0;
+    const chord: number =
+      keyCode |
+      (modifiers.ctrlKey === true || modifiers.metaKey === true ? keyMods['CtrlCmd'] : 0) |
+      (modifiers.shiftKey === true ? keyMods['Shift'] : 0) |
+      (modifiers.altKey === true ? keyMods['Alt'] : 0);
     this.keyListener?.({
-      keyCode: keyCodes[key] ?? 0,
+      keyCode,
       ctrlKey: modifiers.ctrlKey === true,
       metaKey: modifiers.metaKey === true,
+      shiftKey: modifiers.shiftKey === true,
+      altKey: modifiers.altKey === true,
+      browserEvent: { isComposing: modifiers.isComposing === true },
+      equals: (keybinding: number): boolean => keybinding === chord,
       preventDefault: (): void => {
         consumed = true;
       },
@@ -309,8 +402,10 @@ interface FakeChange {
  */
 class FakeMonacoApi {
   public readonly KeyCode: Readonly<Record<string, number>> = keyCodes;
+  public readonly KeyMod: Readonly<Record<string, number>> = keyMods;
   public readonly models: FakeModel[] = [];
   public readonly editors: FakeEditor[] = [];
+  public readonly options: Record<string, unknown>[] = [];
   public createFails: boolean = false;
   public readonly Range: {
     fromPositions: (from: FakePosition, to: FakePosition) => FakeRange;
@@ -335,7 +430,9 @@ class FakeMonacoApi {
       if (this.createFails) {
         throw new Error('Monaco cannot host an editor here');
       }
+      this.options.push(options);
       const editor: FakeEditor = new FakeEditor(host, options.model);
+      editor.readOnly = (options as { readOnly?: boolean }).readOnly === true;
       this.editors.push(editor);
       return editor;
     },
@@ -389,6 +486,7 @@ describe('MonacoCodeBlock node view', () => {
         ctx.set(defaultValueCtx, markdown);
       })
       .use(commonmark)
+      .use(history)
       .use(createMonacoCodeBlockPlugin(deps))
       .create();
     view = editor.action((ctx: Ctx): EditorView => ctx.get(editorViewCtx));
@@ -678,7 +776,8 @@ describe('MonacoCodeBlock node view', () => {
     });
 
     it('mathFence_showsItsEquation_whenPreviewsAreOn', async () => {
-      await boot('```latex\nx^2\n```\n', liveDeps(api, { mathPreview: true }));
+      // A `$$` block is held as a fence whose language is exactly `LaTeX`.
+      await boot('```LaTeX\nx^2\n```\n', liveDeps(api, { mathPreview: true }));
 
       await vi.waitFor((): void => {
         expect(root.querySelector('.milkdown-monaco-code-block__equation .katex')).not.toBeNull();
@@ -686,9 +785,50 @@ describe('MonacoCodeBlock node view', () => {
     });
 
     it('mathFence_emptyOrWithPreviewsOff_showsItsSource', async () => {
-      await boot('```latex\nx^2\n```\n');
+      await boot('```LaTeX\nx^2\n```\n');
 
       expect(part('.milkdown-monaco-code-block__placeholder code').textContent).toBe('x^2');
+    });
+
+    it('latexListing_showsItsSource_evenWithPreviewsOn (#1606)', async () => {
+      // A fence the file wrote as ```latex is a listing of LaTeX, not a math block.
+      await boot('```latex\n\\begin{document}\n```\n', liveDeps(api, { mathPreview: true }));
+      await Promise.resolve();
+
+      expect(root.querySelector('.milkdown-monaco-code-block__equation')).toBeNull();
+      expect(part('.milkdown-monaco-code-block__placeholder code').textContent).toBe(
+        '\\begin{document}',
+      );
+    });
+
+    it('placeholder_wrapsWhereTheEditorWraps_withPlainSpacesForMonacosNoBreakSpaces (#1606)', async () => {
+      await boot(
+        '```ts\na b\n```\n',
+        liveDeps(api, {}, (): Promise<string> => Promise.resolve('<span>a\u00a0b</span><br/>')),
+      );
+
+      await vi.waitFor((): void => {
+        expect(part('.milkdown-monaco-code-block__placeholder code').innerHTML).toBe(
+          '<span>a b</span><br>',
+        );
+      });
+    });
+
+    it('placeholder_isNotDrawnAgain_whenTheFenceIsUpdatedUnchanged (#1606)', async () => {
+      let colourings: number = 0;
+      await boot(
+        'before\n\n```ts\ncode\n```\n',
+        liveDeps(api, {}, (): Promise<string> => {
+          colourings += 1;
+          return Promise.resolve('');
+        }),
+      );
+      const drawn: HTMLElement = part('.milkdown-monaco-code-block__placeholder');
+
+      view.dispatch(view.state.tr.insertText('!', 2));
+
+      expect(part('.milkdown-monaco-code-block__placeholder')).toBe(drawn);
+      expect(colourings).toBe(1);
     });
   });
 
@@ -926,18 +1066,25 @@ describe('MonacoCodeBlock node view', () => {
       expect(view.state.selection.to).toBe(fencePosition() + 4);
     });
 
-    it('fenceChosenWhole_keepsItsNodeSelection_asTheEditorTakesFocus', async () => {
+    it('fenceChosenWhole_mountsNoEditor_andShowsAsChosen (#1606)', async () => {
+      // Its block handle chooses it, and is pressed to drag it: an editor mounting then would take
+      // the keyboard mid-drag.
       await boot('Before\n\n```ts\nabcdef\n```\n');
 
       view.dispatch(
         view.state.tr.setSelection(NodeSelection.create(view.state.doc, fencePosition())),
       );
-      await vi.waitFor((): void => {
-        expect(document.activeElement).toBe(api.editors[0]?.surface);
-      });
+      await afterTeardownDelay();
 
+      expect(api.editors).toEqual([]);
       expect(view.state.selection).toBeInstanceOf(NodeSelection);
-      expect(view.state.selection.from).toBe(fencePosition());
+      expect(part('.milkdown-monaco-code-block').classList).toContain('ProseMirror-selectednode');
+
+      view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 2)));
+
+      expect(part('.milkdown-monaco-code-block').classList).not.toContain(
+        'ProseMirror-selectednode',
+      );
     });
 
     it('fenceChosenWhole_whileItsEditorIsMounted_keepsItsNodeSelection', async () => {
@@ -984,14 +1131,65 @@ describe('MonacoCodeBlock node view', () => {
       expect(view.state.doc.child(0).textContent).toBe('c');
     });
 
-    it('anEditWhileUnfocused_isNotAUserEdit', async () => {
-      await boot('```ts\nabc\n```\n');
+    it('anEditWhileUnfocused_stillReachesTheDocument_leavingItsSelectionAlone (#1606)', async () => {
+      // A completion accepted from its list, or a paste Monaco finishes a moment later, lands while
+      // the keyboard is elsewhere; dropped, the fence showed text the file never got.
+      await boot('Before\n\n```ts\nabc\n```\n');
       const live: FakeEditor = await enterFence();
       live.surface.blur();
+      view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 2)));
 
       live.type(0, 0, 'Z');
 
+      expect(view.state.doc.child(1).textContent).toBe('Zabc');
+      expect(view.state.selection.from).toBe(2);
+    });
+
+    it('severalChangesInOneEvent_reachTheDocument_inWhateverOrderTheyCome (#1606)', async () => {
+      await boot('```ts\nabcdef\n```\n');
+      const live: FakeEditor = await enterFence();
+
+      live.typeAll([
+        { rangeOffset: 1, rangeLength: 0, text: 'X' },
+        { rangeOffset: 4, rangeLength: 1, text: 'Y' },
+      ]);
+
+      expect(live.model.value).toBe('aXbcdYf');
+      expect(view.state.doc.child(0).textContent).toBe('aXbcdYf');
+    });
+
+    it('anEditAfterTheDocumentTurnsReadOnly_isNotKept_andTheEditorStopsTakingMore (#1606)', async () => {
+      await boot('```ts\nabc\n```\n');
+      const live: FakeEditor = await enterFence();
+      expect(live.readOnly).toBe(false);
+
+      view.setProps({ editable: (): boolean => false });
+      live.type(0, 0, 'Z');
+
       expect(view.state.doc.child(0).textContent).toBe('abc');
+      expect(live.model.value).toBe('abc');
+      expect(live.readOnly).toBe(true);
+    });
+
+    it('aKey_afterTheDocumentTurnsReadOnly_findsTheEditorReadOnly (#1606)', async () => {
+      await boot('```ts\nabc\n```\n');
+      const live: FakeEditor = await enterFence();
+
+      view.setProps({ editable: (): boolean => false });
+      live.press('Escape');
+
+      expect(live.readOnly).toBe(true);
+      expect(part('.milkdown-monaco-code-block__language')).toHaveProperty('readOnly', true);
+    });
+
+    it('theEditor_isMadeWithPasteAsOff_andReadOnlyAsTheDocumentIs (#1606, #1749)', async () => {
+      await boot('```ts\nabc\n```\n');
+
+      await enterFence();
+
+      expect(api.options[0]).toEqual(
+        expect.objectContaining({ readOnly: false, pasteAs: { enabled: false } }),
+      );
     });
 
     it('externalChange_reachesTheEditorAsAMinimalEdit_withoutEchoing', async () => {
@@ -1128,8 +1326,9 @@ describe('MonacoCodeBlock node view', () => {
       live.blurListener?.();
 
       view.dispatch(
-        view.state.tr.setSelection(NodeSelection.create(view.state.doc, fencePosition())),
+        view.state.tr.setSelection(TextSelection.create(view.state.doc, fencePosition() + 2)),
       );
+      view.focus();
       await afterTeardownDelay();
 
       expect(live.disposed).toBe(false);
@@ -1247,6 +1446,102 @@ describe('MonacoCodeBlock node view', () => {
 
       expect(live.press('Backspace')).toBe(false);
       expect(view.state.doc.child(0).type.name).toBe('code_block');
+    });
+
+    it('modifiedArrows_atTheEdges_belongToTheEditor (#1606)', async () => {
+      await boot('before\n\n```ts\nabc\n```\n\nafter\n');
+      const live: FakeEditor = await enterFence();
+
+      for (const modifiers of [
+        { shiftKey: true },
+        { altKey: true },
+        { ctrlKey: true },
+        { metaKey: true },
+      ]) {
+        live.selection = new FakeSelection(0, 0);
+        expect(live.press('UpArrow', modifiers)).toBe(false);
+        expect(live.press('LeftArrow', modifiers)).toBe(false);
+        live.selection = new FakeSelection(3, 3);
+        expect(live.press('DownArrow', modifiers)).toBe(false);
+        expect(live.press('RightArrow', modifiers)).toBe(false);
+      }
+      expect(view.state.selection.$from.parent.type.name).toBe('code_block');
+    });
+
+    it('arrowUp_onALaterRowOfAWrappedFirstLine_staysInTheFence (#1606)', async () => {
+      await boot('before\n\n```ts\nabcdefghijklmnopqrstuvwxy\nz\n```\n');
+      const live: FakeEditor = await enterFence();
+      live.rows = { 1: 3 };
+      live.selection = new FakeSelection(15, 15);
+
+      expect(live.press('UpArrow')).toBe(false);
+
+      live.selection = new FakeSelection(5, 5);
+      expect(live.press('UpArrow')).toBe(true);
+      expect(view.state.selection.$from.parent.textContent).toBe('before');
+    });
+
+    it('arrowDown_onAnEarlierRowOfAWrappedLastLine_staysInTheFence (#1606)', async () => {
+      await boot('```ts\na\nbcdefghijklmnopqrstuvwxyz\n```\n\nafter\n');
+      const live: FakeEditor = await enterFence();
+      live.rows = { 2: 3 };
+      live.selection = new FakeSelection(4, 4);
+
+      expect(live.press('DownArrow')).toBe(false);
+
+      live.selection = new FakeSelection(26, 26);
+      expect(live.press('DownArrow')).toBe(true);
+      expect(view.state.selection.$from.parent.textContent).toBe('after');
+    });
+
+    it('keys_whileComposing_belongToTheInputMethod (#1606)', async () => {
+      await boot('before\n\n```ts\n\n```\n');
+      const live: FakeEditor = await enterFence();
+
+      expect(live.press('UpArrow', { isComposing: true })).toBe(false);
+      expect(live.press('Backspace', { isComposing: true })).toBe(false);
+      expect(live.press('KEY_IN_COMPOSITION')).toBe(false);
+      expect(view.state.doc.child(1).type.name).toBe('code_block');
+    });
+
+    it('undo_inTheFence_undoesTheDocumentsLastStep_onEitherSide (#1606)', async () => {
+      await boot('before\n\n```ts\nabc\n```\n');
+      view.dispatch(view.state.tr.insertText('!', 7));
+      view.dispatch(closeHistory(view.state.tr));
+      const live: FakeEditor = await enterFence();
+      live.selection = new FakeSelection(3, 3);
+      live.type(3, 0, 'Z');
+      expect(view.state.doc.child(1).textContent).toBe('abcZ');
+
+      expect(live.press('KeyZ', { ctrlKey: true })).toBe(true);
+      expect(view.state.doc.child(1).textContent).toBe('abc');
+      expect(live.model.value).toBe('abc');
+
+      expect(live.press('KeyZ', { ctrlKey: true })).toBe(true);
+      expect(view.state.doc.child(0).textContent).toBe('before');
+
+      expect(live.press('KeyZ', { ctrlKey: true, shiftKey: true })).toBe(true);
+      expect(view.state.doc.child(0).textContent).toBe('before!');
+      expect(live.press('KeyY', { ctrlKey: true })).toBe(true);
+      expect(view.state.doc.child(1).textContent).toBe('abcZ');
+      expect(live.model.value).toBe('abcZ');
+    });
+
+    it('undoFromTheMenu_inTheFence_undoesTheDocument (#1606)', async () => {
+      await boot('```ts\nabc\n```\n');
+      const live: FakeEditor = await enterFence();
+      live.selection = new FakeSelection(3, 3);
+      live.type(3, 0, 'Z');
+
+      const undoing: InputEvent = new InputEvent('beforeinput', {
+        inputType: 'historyUndo',
+        bubbles: true,
+        cancelable: true,
+      });
+      live.surface.dispatchEvent(undoing);
+
+      expect(undoing.defaultPrevented).toBe(true);
+      expect(view.state.doc.child(0).textContent).toBe('abc');
     });
 
     it('otherKeys_passThrough', async () => {

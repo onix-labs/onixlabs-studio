@@ -374,8 +374,11 @@ app-markdown-editor .milkdown .ProseMirror {
 
     &__placeholder {
       margin: 0;
-      padding: 0.5rem 0.75rem;
-      overflow-x: auto;
+      // The mounted editor's own spacing, in its pixels: 8 above and below, 12 of decorations lane on
+      // the left, and on the right only the 2 Monaco keeps for a caret after the last character. The
+      // code wraps in the same width as the editor's, so entering a fence does not change its height.
+      padding: 8px 2px 8px 12px;
+      overflow-x: hidden;
       background: var(--crepe-color-surface);
       // The idle fence is a node view ProseMirror marks `contenteditable="false"`, so it does not get
       // the editable host's selection behaviour and instead inherits the application's `user-select:
@@ -394,11 +397,19 @@ app-markdown-editor .milkdown .ProseMirror {
         padding: 0;
         border: none;
         background: none;
-        white-space: pre;
+        // Wrapped where the editor wraps: after a space, the space kept at the end of its row and
+        // counted in its width, and anywhere in a run too long for a row.
+        white-space: break-spaces;
+        overflow-wrap: anywhere;
         font-family: inherit;
         font-size: inherit;
         line-height: inherit;
       }
+    }
+
+    // Numbered, the lines carry the editor's left spacing themselves (see the rule further down).
+    &__placeholder--numbered {
+      padding-inline-start: 0;
     }
 
     &__editor {
@@ -1314,21 +1325,23 @@ app-markdown-editor .milkdown {
   display: none;
 }
 
-// A numbered fence's lines: one element each, so that a line that wraps keeps one number.
+// A numbered fence's lines: one element each, so that a line that wraps keeps one number. Laid out as
+// the mounted editor lays out its numbers: three digits wide, then its 12px decorations lane, so the
+// code wraps in the same width either way.
 .milkdown-monaco-code-block__placeholder--numbered {
   counter-reset: fence-line;
 
   .milkdown-monaco-code-block__line {
     display: block;
     position: relative;
-    padding-inline-start: 2.5em;
+    padding-inline-start: calc(3ch + 12px);
     counter-increment: fence-line;
 
     &::before {
       content: counter(fence-line);
       position: absolute;
       inset-inline-start: 0;
-      inline-size: 1.75em;
+      inline-size: 3ch;
       text-align: end;
       opacity: 0.5;
     }
