@@ -59,6 +59,7 @@ describe('Agent', () => {
     workspaceRoot: string | null;
     model: string;
     permissionPosture: AiPermissionPosture;
+    toolPolicies: Readonly<Record<string, string>>;
     tokenCap: number;
     resumeSessionId: string | null;
     resumeSessionAt: string | null;
@@ -164,6 +165,7 @@ describe('Agent', () => {
           workspaceRoot: options.workspaceRoot ?? null,
           model: options.model ?? '',
           permissionPosture: options.permissionPosture ?? 'prompt',
+          toolPolicies: options.toolPolicies ?? {},
           tokenCap: options.tokenCap ?? 0,
           resumeSessionId: options.resumeSessionId ?? null,
           resumeSessionAt: options.resumeSessionAt ?? null,
@@ -1500,15 +1502,38 @@ describe('Agent', () => {
 
   it('send_whenPostureAndCapConfigured_forwardsThemFromSettings', () => {
     const settings: Settings = TestBed.inject(Settings);
-    settings.setAiPermissionPosture('auto-edits');
+    settings.setAiPermissionPosture('custom');
     settings.setAiTokenCap(8000);
 
     agent.send('hi');
 
+    // Custom with File Edits at its default, Allowed, is what Allow Edits was.
     expect(runCalls[0].permissionPosture).toBe('auto-edits');
     expect(runCalls[0].tokenCap).toBe(8000);
     // The default wall-clock budget (10 minutes) rides every run in milliseconds.
     expect(runCalls[0].runTimeoutMs).toBe(600_000);
+  });
+
+  it('send_underCustom_sendsEachLevelAsTheToolsPolicy', () => {
+    const settings: Settings = TestBed.inject(Settings);
+    settings.setAiPermissionLevel('shell', 'allow');
+    settings.setAiPermissionLevel('webSearch', 'deny');
+    settings.setAiPermissionPosture('custom');
+
+    agent.send('hi');
+
+    expect(runCalls[0].toolPolicies).toEqual({ Bash: 'allow', WebSearch: 'deny' });
+  });
+
+  it('send_underPromptAll_sendsTheDeniedLevelsButNotTheAllowedOnes', () => {
+    const settings: Settings = TestBed.inject(Settings);
+    settings.setAiPermissionLevel('shell', 'allow');
+    settings.setAiPermissionLevel('webSearch', 'deny');
+    settings.setAiPermissionPosture('prompt');
+
+    agent.send('hi');
+
+    expect(runCalls[0].toolPolicies).toEqual({ WebSearch: 'deny' });
   });
 
   it('send_whenTheRunTimeLimitIsChanged_forwardsItInMilliseconds', () => {

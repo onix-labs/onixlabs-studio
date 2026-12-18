@@ -281,7 +281,13 @@ export class TlsMaterial {
       createSecureContext({ ...withPassphrase });
     } catch (error: unknown) {
       const message: string = error instanceof Error ? error.message : String(error);
-      if (LOCKED_MESSAGE.test(message)) {
+      // Why: a wrong passphrase usually fails as "bad decrypt", but about one time in 256 the garbage
+      // it decrypts to passes the padding check and the key then fails to parse instead, with a message
+      // that names no passphrase at all. For a locked PEM key that a passphrase was tried on, any
+      // failure is that passphrase being wrong.
+      const triedOnLockedKey: boolean =
+        passphrase !== undefined && material.key !== undefined && isLockedPem(material.key);
+      if (LOCKED_MESSAGE.test(message) || triedOnLockedKey) {
         throw new PassphraseNeededError(secretPath, passphrase !== undefined, { cause: error });
       }
       throw new Error(`The client certificate for ${certificate.host} can't be used: ${message}`, {

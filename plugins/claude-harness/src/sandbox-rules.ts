@@ -473,7 +473,8 @@ export function withoutSandboxFlag(
 /**
  * Determines whether a run outside the sandbox goes ahead without asking. Prompt All always asks, even
  * for a permission set to Allowed (D4, #1158); Allow All always grants it, as it always has; between
- * the two the permission's own level decides. Allow Edits is an edit grant and does not reach it.
+ * the two (`auto-edits`, which Studio sends for Custom with File Edits Allowed) the permission's own
+ * level decides, so an Allowed is honoured there. Allow Edits does not grant it by itself.
  * @param policy The permission's level.
  * @param posture The run's posture.
  * @returns Returns true when it needs no prompt.

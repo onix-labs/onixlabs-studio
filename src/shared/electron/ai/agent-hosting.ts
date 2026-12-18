@@ -5,6 +5,7 @@ import {
   type HostingResponse,
 } from '@shared/api/hosting-protocol';
 import type { AiPermissionPosture, AiToolPolicy } from '@shared/api/ai-types';
+import { CODE_HOST_WRITES } from '@shared/api/ai-types';
 import type { HostingAgentAccess, RunHosting } from '../hosting/hosting-agent-access';
 import { describeHostingWrite, hostingOpToolName } from '../hosting/hosting-write-gate';
 import type { AuditGrantSource } from './agent-audit-log';
@@ -75,7 +76,11 @@ export function bindAgentHosting(
         scope.audit(
           tool,
           describeHostingWrite(run.provider, op, params),
-          coarseGrantSource(scope.toolPolicies[tool] ?? 'ask', scope.permissionPosture, false),
+          coarseGrantSource(
+            scope.toolPolicies[tool] ?? scope.toolPolicies[CODE_HOST_WRITES] ?? 'ask',
+            scope.permissionPosture,
+            false,
+          ),
         );
       }
       return response;
