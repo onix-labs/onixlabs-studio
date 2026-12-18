@@ -183,6 +183,41 @@ describe('ApiMockServers', () => {
     expect(answer.body).not.toContain('secret');
   });
 
+  it('sends every answer as from nowhere, and no CORS header unless started for browsers (SHOULD 5)', async () => {
+    const corsy: ApiRequest = withExample('/page', '<script>alert(1)</script>', {
+      examples: [
+        {
+          id: 'x',
+          name: 'Page',
+          savedAt: 0,
+          status: 200,
+          statusText: 'OK',
+          headers: {
+            'content-type': 'text/html',
+            'access-control-allow-origin': '*',
+            'access-control-allow-credentials': 'true',
+            'Content-Security-Policy': 'default-src *',
+          },
+          body: '<script>alert(1)</script>',
+        },
+      ],
+    });
+    started = await servers.start(mockRoutesOf([corsy]), null);
+
+    const plain: Answer = await ask(started.url, 'GET', '/page');
+    expect(plain.headers['x-content-type-options']).toBe('nosniff');
+    expect(plain.headers['content-security-policy']).toBe('sandbox');
+    expect(plain.headers['access-control-allow-origin']).toBeUndefined();
+    expect(plain.headers['access-control-allow-credentials']).toBeUndefined();
+
+    await servers.stop(started.id);
+    started = await servers.start(mockRoutesOf([corsy]), null, true);
+    const forBrowsers: Answer = await ask(started.url, 'GET', '/page');
+    expect(forBrowsers.headers['access-control-allow-origin']).toBe('*');
+    expect(forBrowsers.headers['access-control-allow-credentials']).toBeUndefined();
+    expect(forBrowsers.headers['content-security-policy']).toBe('sandbox');
+  });
+
   it('stops answering once stopped', async () => {
     const server: ApiMockServer = await servers.start([], null);
 

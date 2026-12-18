@@ -54,18 +54,56 @@ export function isOwnHost(host: string | undefined, port: number): boolean {
 }
 
 /**
+ * Headers the mock server sets itself, so an example's own are dropped.
+ */
+const OWN_HEADERS: ReadonlySet<string> = new Set<string>([
+  'content-security-policy',
+  'x-content-type-options',
+  'x-studio-mock',
+]);
+
+/**
+ * Picks the headers of an example a mock server answers with: never one it sets itself, never
+ * `Access-Control-Allow-Credentials`, and the other CORS headers only when the server was started
+ * to let pages in a browser read its answers.
+ * @param headers The example's headers.
+ * @param cors Whether CORS headers are kept.
+ * @returns Returns the headers.
+ */
+export function mockHeaders(
+  headers: Readonly<Record<string, string>>,
+  cors: boolean,
+): Record<string, string> {
+  const kept: Record<string, string> = {};
+  for (const [name, value] of Object.entries(headers)) {
+    const lower: string = name.toLowerCase();
+    if (
+      OWN_HEADERS.has(lower) ||
+      lower === 'access-control-allow-credentials' ||
+      (!cors && lower.startsWith('access-control-'))
+    ) {
+      continue;
+    }
+    kept[name] = value;
+  }
+  return kept;
+}
+
+/**
  * Answers one request from the routes: the first that matches its method and path, or a 404 that
  * says what was asked for.
  * @param routes The routes.
  * @param port The server's port.
  * @param request The request.
  * @param response The response.
+ * @param cors Whether the examples' CORS headers are sent, so a page in a browser can read them.
  */
 export function answerMock(
   routes: readonly ApiMockRoute[],
   port: number,
   request: IncomingMessage,
   response: ServerResponse,
+  cors: boolean = false,
 ): void {
   // The body isn't read: nothing a mock answers depends on it.
   request.resume();
@@ -90,9 +128,13 @@ export function answerMock(
       : Buffer.from(route.bodyBase64, 'base64');
   try {
     response.writeHead(route.status, {
-      ...route.headers,
+      ...mockHeaders(route.headers, cors),
       'content-length': String(body.byteLength),
       'x-studio-mock': encodeURIComponent(route.name),
+      // An example's body is whatever the API sent — HTML included — so a browser is told not to
+      // guess its type, and to treat it as from nowhere: no script runs, nothing is shared.
+      'x-content-type-options': 'nosniff',
+      'content-security-policy': 'sandbox',
     });
   } catch {
     // A header Node won't send: the body alone, rather than nothing.
@@ -130,8 +172,13 @@ export class ApiMockServers {
         if (routes === undefined) {
           throw new Error('Not a mock server’s routes');
         }
-        const started: ApiMockServer = await this.start(routes, event.sender);
-        context.log.info('Started a mock server', { url: started.url, routes: routes.length });
+        const cors: boolean = args[1] === true;
+        const started: ApiMockServer = await this.start(routes, event.sender, cors);
+        context.log.info('Started a mock server', {
+          url: started.url,
+          routes: routes.length,
+          cors,
+        });
         return started;
       },
     );
@@ -150,18 +197,20 @@ export class ApiMockServers {
    * Starts a mock server.
    * @param routes Its routes.
    * @param owner The window that started it, whose going stops it.
+   * @param cors Whether the examples' CORS headers are sent; off unless the user asked.
    * @returns Returns a promise resolving the server.
    */
   public async start(
     routes: readonly ApiMockRoute[],
     owner: WebContents | null,
+    cors: boolean = false,
   ): Promise<ApiMockServer> {
     if (this.running.size >= MAX_MOCK_SERVERS) {
       throw new Error('Too many mock servers are running');
     }
     let port: number = 0;
     const server: Server = createServer((request: IncomingMessage, response: ServerResponse) =>
-      answerMock(routes, port, request, response),
+      answerMock(routes, port, request, response, cors),
     );
     await new Promise<void>((resolve: () => void, reject: (error: Error) => void): void => {
       server.once('error', reject);

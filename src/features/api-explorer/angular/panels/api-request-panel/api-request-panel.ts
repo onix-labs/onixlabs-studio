@@ -28,6 +28,7 @@ import {
 } from '@shared/angular/components/forms/text-field/text-field';
 import { Textarea } from '@shared/angular/components/forms/textarea/textarea';
 import { MarkdownRenderer } from '@shared/angular/components/markdown-renderer/markdown-renderer';
+import { inertDocs } from '../../api-export/inert-docs';
 import { AppIcon } from '@shared/angular/components/icon/app-icon';
 import { PanelToolbar } from '@shared/angular/components/panel-toolbar/panel-toolbar';
 import {
@@ -487,6 +488,12 @@ export class ApiRequestPanel {
    * with no docs opens straight into writing them.
    */
   protected readonly editingDocs: WritableSignal<boolean> = signal<boolean>(false);
+
+  /**
+   * Makes docs inert for the Docs tab (#1675): they can come from a file anyone wrote, so an image
+   * is shown as a link rather than fetched, and raw HTML as text.
+   */
+  protected readonly inertDocs: (markdown: string) => string = inertDocs;
 
   /**
    * Holds whether the response pane shows the latest send's results rather than the response.

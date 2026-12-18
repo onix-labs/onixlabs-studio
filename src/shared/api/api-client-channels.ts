@@ -177,7 +177,8 @@ export enum ApiClientChannel {
 
   /**
    * Starts a mock server answering with a collection's saved examples on `127.0.0.1` (invoke). Takes
-   * a list of `ApiMockRoute`; resolves an `ApiMockServer`. It runs until stopped, or until the
+   * a list of `ApiMockRoute` and whether the examples' CORS headers are sent; resolves an
+   * `ApiMockServer`. It runs until stopped, or until the
    * window that started it closes or reloads.
    */
   MockStart = 'api-client:mock-start',

@@ -69,6 +69,7 @@ const ACTION_EXPORT_OPENAPI: string = 'export-openapi';
 const ACTION_EXPORT_POSTMAN: string = 'export-postman';
 const ACTION_EXPORT_HTML: string = 'export-html';
 const ACTION_MOCK: string = 'mock';
+const ACTION_MOCK_CORS: string = 'mock-cors';
 const ACTION_RENAME: string = 'rename';
 const ACTION_DUPLICATE: string = 'duplicate';
 const ACTION_DELETE: string = 'delete';
@@ -425,7 +426,8 @@ export class ApiExplorerPanel {
       | 'exportPostman'
       | 'exportHtml'
       | 'startMock'
-      | 'stopMock',
+      | 'stopMock'
+      | 'startMockCors',
       string
     >
   > = {
@@ -437,6 +439,7 @@ export class ApiExplorerPanel {
     exportHtml: $localize`:Context menu command that saves an API collection's documentation as one web page:Export Docs as HTML…`,
     startMock: $localize`:Context menu command that serves an API collection's saved examples from a server on this computer:Start Mock Server`,
     stopMock: $localize`:Context menu command that stops the server serving an API collection's saved examples:Stop Mock Server`,
+    startMockCors: $localize`:Context menu command that serves an API collection's saved examples so that web pages in a browser may read them too:Start Mock Server for Browsers`,
   };
 
   /**
@@ -700,6 +703,16 @@ export class ApiExplorerPanel {
             label: this.mocks.serving().has(treeRow.id) ? this.text.stopMock : this.text.startMock,
             icon: Icon.LIVE_SERVER,
           },
+          // Off by default (#1675): a page in a browser reads a mock's answers only when asked for.
+          ...(this.mocks.serving().has(treeRow.id)
+            ? []
+            : [
+                {
+                  id: ACTION_MOCK_CORS,
+                  label: this.text.startMockCors,
+                  icon: Icon.LIVE_SERVER,
+                },
+              ]),
           { id: 'api-menu.sep', label: '', separator: true },
           this.deleteItem(),
         ];
@@ -821,6 +834,9 @@ export class ApiExplorerPanel {
         } else {
           void this.mocks.start(selection.row.id);
         }
+        return;
+      case ACTION_MOCK_CORS:
+        void this.mocks.start(selection.row.id, true);
         return;
       case ACTION_RENAME:
         this.renameName.set(data.label);

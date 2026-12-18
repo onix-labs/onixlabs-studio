@@ -304,7 +304,65 @@ describe('collectionFiles', () => {
   });
 });
 
+describe('collectionFiles names', () => {
+  it('tells apart names a file system would take for the same file', () => {
+    const files: readonly CollectionFile[] = collectionFiles(
+      {
+        ...DOCUMENT,
+        folders: [{ id: 'c', parentId: null, name: 'C' }],
+        requests: [
+          request('a', 'c', 'Straße'),
+          request('b', 'c', 'STRASSE'),
+          request('k', 'c', 'Kelvin'),
+          request('l', 'c', 'Kelvin'),
+        ],
+      },
+      'Orders',
+    );
+
+    expect(
+      files
+        .map((file: CollectionFile): string => file.path)
+        .filter((path) => path.startsWith('C/') && !path.endsWith('folder.yml')),
+    ).toEqual(['C/Kelvin (2).yml', 'C/Kelvin.yml', 'C/STRASSE (2).yml', 'C/Straße.yml']);
+  });
+});
+
 describe('readCollectionFiles', () => {
+  it('ignores what studio keeps that has the wrong shape, and never unsets a field every request has', () => {
+    const read: ApiDocument | CollectionReadError = readCollectionFiles(
+      new Map<string, Untrusted>([
+        [
+          'opencollection.yml',
+          { extensions: { studio: { kind: 'onixlabs.studio.api', version: 2 } } },
+        ],
+        [
+          'Pets/a.yml',
+          {
+            info: { name: 'A', type: 'http', seq: 1 },
+            http: { method: 'GET', url: 'https://ok.test/' },
+            extensions: {
+              studio: {
+                id: 42,
+                url: { evil: true },
+                headers: 'nope',
+                timeoutSeconds: 'soon',
+                unset: ['name', 'url', 'tags'],
+              },
+            },
+          },
+        ],
+      ]),
+    );
+    const request: ApiRequest = (read as ApiDocument).requests[0];
+
+    expect(request.name).toBe('A');
+    expect(request.url).toBe('https://ok.test/');
+    expect(request.headers).toEqual([]);
+    expect(typeof request.id).toBe('string');
+    expect(request.timeoutSeconds).toBeUndefined();
+  });
+
   it('declines a folder that isn’t one of Studio’s, or one from a newer build', () => {
     expect(
       readCollectionFiles(
@@ -356,6 +414,9 @@ describe('fileNameOf', () => {
     expect(fileNameOf('Café 日本')).toBe('Café 日本');
     expect(fileNameOf('  ..  ')).toBe('Untitled');
     expect(fileNameOf('nul')).toBe('nul-');
+    expect(fileNameOf('COM¹')).toBe('COM¹-');
+    expect(fileNameOf('lpt³.txt')).toBe('lpt³.txt-');
+    expect(fileNameOf('con .x')).toBe('con .x-');
     expect(fileNameOf('x'.repeat(100))).toHaveLength(60);
   });
 

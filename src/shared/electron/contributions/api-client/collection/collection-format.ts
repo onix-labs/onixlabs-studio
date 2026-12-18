@@ -102,9 +102,12 @@ export const COLLECTION_FILE_EXTENSION: string = '.yml';
 const MAX_NAME_LENGTH: number = 60;
 
 /**
- * Names that Windows keeps for devices, which a file can't be called whatever its extension.
+ * Names that Windows keeps for devices, which a file can't be called whatever its extension — the
+ * superscript-digit ports included — once spaces before the extension are dropped, as Windows
+ * drops them.
  */
-const DEVICE_NAMES: RegExp = /^(?:con|prn|aux|nul|com\d|lpt\d)$/i;
+const DEVICE_NAMES: RegExp =
+  /^(?:con|prn|aux|nul|conin\$|conout\$|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3])$/i;
 
 /**
  * A body with nothing in it.
@@ -282,6 +285,82 @@ function studioPart(written: object, readBack: object): Record<string, unknown> 
 }
 
 /**
+ * The shape each field Studio keeps must have to be taken from `studio`: a file can come from
+ * anyone, so a field of the wrong type is ignored, and what the OpenCollection part says stands.
+ */
+const FIELD_TYPES: Readonly<Record<string, 'string' | 'number' | 'boolean' | 'object' | 'rows'>> = {
+  id: 'string',
+  name: 'string',
+  url: 'string',
+  method: 'string',
+  kind: 'string',
+  description: 'string',
+  baseId: 'string',
+  params: 'rows',
+  headers: 'rows',
+  variables: 'rows',
+  body: 'object',
+  auth: 'object',
+  graphql: 'object',
+  grpc: 'object',
+  soap: 'object',
+  tls: 'object',
+  proxy: 'object',
+  timeoutSeconds: 'number',
+  maxRedirects: 'number',
+  followRedirects: 'boolean',
+  verifyTls: 'boolean',
+  allowHttp2: 'boolean',
+};
+
+/**
+ * The fields every request, folder or environment has, which `unset` can never take away.
+ */
+const KEPT_FIELDS: ReadonlySet<string> = new Set<string>([
+  'id',
+  'parentId',
+  'name',
+  'method',
+  'url',
+  'params',
+  'headers',
+  'body',
+  'auth',
+  'description',
+  'variables',
+]);
+
+/**
+ * Determines whether a value kept under `studio` has the shape its field needs. A field this build
+ * doesn't name is kept as it is, for the document's own migration to read, as a newer build's would
+ * be.
+ * @param key The field.
+ * @param value The value.
+ * @returns Returns true when it may be taken.
+ */
+function fitsField(key: string, value: Untrusted | undefined): boolean {
+  switch (FIELD_TYPES[key]) {
+    case undefined:
+      return true;
+    case 'object':
+      return asObject(value ?? null) !== undefined;
+    case 'rows':
+      return (
+        Array.isArray(value) &&
+        asArray(value).every(
+          (row: Untrusted): boolean =>
+            typeof prop(row, 'id') === 'string' &&
+            typeof prop(row, 'name') === 'string' &&
+            typeof prop(row, 'value') === 'string' &&
+            typeof prop(row, 'enabled') === 'boolean',
+        )
+      );
+    default:
+      return typeof value === FIELD_TYPES[key];
+  }
+}
+
+/**
  * Puts what was kept under `studio` back over what was read from the OpenCollection part.
  * @param base What was read.
  * @param studio The `studio` object, or undefined.
@@ -294,17 +373,24 @@ function withStudioPart<T>(base: T, studio: Untrusted | undefined): T {
   }
   const out: Record<string, unknown> = { ...(base as Fields) };
   for (const key of keysOf(kept)) {
-    if (key !== 'unset' && key !== 'variableIds' && key !== 'authSecrets') {
-      out[key] = prop(kept, key);
+    const value: Untrusted | undefined = prop(kept, key);
+    if (
+      key !== 'unset' &&
+      key !== 'variableIds' &&
+      key !== 'authSecrets' &&
+      key !== 'parentId' &&
+      fitsField(key, value)
+    ) {
+      out[key] = value;
     }
   }
   const secrets: Untrusted | undefined = prop(kept, 'authSecrets');
   const auth: unknown = out['auth'];
-  if (secrets !== undefined && typeof auth === 'object' && auth !== null) {
+  if (Array.isArray(secrets) && typeof auth === 'object' && auth !== null) {
     out['auth'] = { ...(auth as Fields), secrets };
   }
   for (const key of asArray(prop(kept, 'unset'))) {
-    if (typeof key === 'string') {
+    if (typeof key === 'string' && !KEPT_FIELDS.has(key)) {
       delete out[key];
     }
   }
@@ -781,7 +867,18 @@ export function fileNameOf(name: string): string {
   const replaced: string = name.normalize('NFC').replace(/[^\p{L}\p{N} ._-]/gu, '-');
   const cut: string = trimEnds(Array.from(trimEnds(replaced)).slice(0, MAX_NAME_LENGTH).join(''));
   const safe: string = cut === '' ? 'Untitled' : cut;
-  return DEVICE_NAMES.test(safe.split('.')[0]) ? `${safe}-` : safe;
+  return DEVICE_NAMES.test(safe.split('.')[0].trimEnd()) ? `${safe}-` : safe;
+}
+
+/**
+ * Folds a name the way the file systems Studio runs on compare names: compatibility forms and case
+ * alike (`ß` and `SS`, the Kelvin sign and `K`), so two names one of them would take for the same
+ * file are told apart before either is written.
+ * @param name The name.
+ * @returns Returns it folded.
+ */
+function folded(name: string): string {
+  return name.normalize('NFKC').toUpperCase().toLowerCase().normalize('NFKC');
 }
 
 /**
@@ -790,7 +887,7 @@ export function fileNameOf(name: string): string {
  */
 class FolderNames {
   /**
-   * Holds the names taken, lower-cased.
+   * Holds the names taken, each as {@link folded}.
    */
   private readonly taken: Set<string> = new Set<string>([OPENCOLLECTION_ROOT_FILE, FOLDER_FILE]);
 
@@ -803,8 +900,8 @@ class FolderNames {
   public take(base: string, extension: string): string {
     for (let count: number = 1; ; count += 1) {
       const name: string = `${count === 1 ? base : `${base} (${count})`}${extension}`;
-      if (!this.taken.has(name.toLowerCase())) {
-        this.taken.add(name.toLowerCase());
+      if (!this.taken.has(folded(name))) {
+        this.taken.add(folded(name));
         return name;
       }
     }

@@ -336,6 +336,7 @@ describe('ApiExplorerPanel', () => {
         'export-postman',
         'export-html',
         'mock',
+        'mock-cors',
         'delete',
       ]);
     });

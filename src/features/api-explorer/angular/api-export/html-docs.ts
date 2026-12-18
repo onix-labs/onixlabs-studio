@@ -5,6 +5,7 @@ import {
   renderMarkdownBlocks,
 } from '@shared/angular/components/markdown-renderer/markdown-blocks';
 import { CollectionTree, foldersIn, named, requestsIn } from './collection-tree';
+import { inertDocs } from './inert-docs';
 
 /**
  * Writes a collection's documentation as one HTML page (#1675): a contents list, then each request
@@ -68,7 +69,7 @@ export function escapeHtml(text: string): string {
  * @returns Returns the HTML.
  */
 function docsHtml(markdown: string): string {
-  return renderMarkdownBlocks(markdown)
+  return renderMarkdownBlocks(inertDocs(markdown))
     .map((block: MarkdownBlock): string =>
       block.kind === 'html'
         ? block.html
@@ -78,7 +79,33 @@ function docsHtml(markdown: string): string {
 }
 
 /**
- * Renders name/value rows as a table, the disabled ones left out.
+ * What is shown in place of a value that looks like a credential.
+ */
+const HIDDEN: string = '(hidden)';
+
+/**
+ * Determines whether a row's name says its value is a credential: `Authorization`, a cookie, or a
+ * name that mentions a token, a secret, a password or a key.
+ * @param name The row's name.
+ * @returns Returns true when it does.
+ */
+export function isCredentialName(name: string): boolean {
+  const lower: string = name.toLowerCase();
+  return (
+    lower === 'authorization' ||
+    lower === 'proxy-authorization' ||
+    lower === 'cookie' ||
+    lower === 'set-cookie' ||
+    ['token', 'secret', 'password', 'passwd', 'api-key', 'apikey', 'api_key', 'session'].some(
+      (word: string): boolean => lower.includes(word),
+    )
+  );
+}
+
+/**
+ * Renders name/value rows as a table, the disabled ones left out, and the value of one whose name
+ * looks like a credential hidden: a page made to be shared never carries one, whether or not it was
+ * marked a secret. A value that is only a `{{variable}}` is shown, since it says nothing itself.
  * @param heading The table's heading.
  * @param rows The rows.
  * @returns Returns the HTML, or nothing when no row is on.
@@ -89,10 +116,14 @@ function rowsHtml(heading: string, rows: readonly HttpField[]): string {
     return '';
   }
   const body: string = shown
-    .map(
-      (row: HttpField): string =>
-        `<tr><td><code>${escapeHtml(row.name)}</code></td><td><code>${escapeHtml(row.value)}</code></td></tr>`,
-    )
+    .map((row: HttpField): string => {
+      const hidden: boolean =
+        isCredentialName(row.name) && !/^\{\{[^{}]*\}\}$/.test(row.value.trim());
+      const value: string = hidden
+        ? `<span class="muted">${HIDDEN}</span>`
+        : `<code>${escapeHtml(row.value)}</code>`;
+      return `<tr><td><code>${escapeHtml(row.name)}</code></td><td>${value}</td></tr>`;
+    })
     .join('');
   return `<h3>${escapeHtml(heading)}</h3><table><thead><tr><th>Name</th><th>Value</th></tr></thead><tbody>${body}</tbody></table>`;
 }
@@ -269,7 +300,7 @@ export function toHtmlDocs(tree: CollectionTree): string {
     '</head>',
     '<body>',
     `<h1>${escapeHtml(collection.name)}</h1>`,
-    `<p class="muted">${count === 1 ? '1 request' : `${count} requests`}</p>`,
+    `<p class="muted">${count === 1 ? '1 request' : `${count} requests`}. Values of headers and query parameters that look like credentials are hidden; images in the docs are shown as links.</p>`,
     nav === '' ? '' : `<nav>${nav}</nav>`,
     ...sections,
     '</body>',

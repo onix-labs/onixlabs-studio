@@ -75,9 +75,11 @@ export class ApiMocks {
   /**
    * Starts a mock server for a collection, or says why there is nothing to serve.
    * @param collectionId The collection's id.
+   * @param cors Whether the examples' CORS headers are sent, so pages in a browser can read the
+   * answers; off unless the user starts it for browsers.
    * @returns Returns a promise resolving the server, or null when none was started.
    */
-  public async start(collectionId: string): Promise<ApiMockServer | null> {
+  public async start(collectionId: string, cors: boolean = false): Promise<ApiMockServer | null> {
     const collection: ApiFolder | undefined = this.workspace
       .folders()
       .find((folder: ApiFolder): boolean => folder.id === collectionId && folder.parentId === null);
@@ -106,7 +108,7 @@ export class ApiMocks {
     }
     let server: ApiMockServer;
     try {
-      server = await this.http.startMock(routes);
+      server = await this.http.startMock(routes, cors);
     } catch (error: unknown) {
       this.log.warn('api-explorer.mocks', 'Could not start a mock server', error);
       this.notifications.notify({

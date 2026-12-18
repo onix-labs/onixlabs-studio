@@ -111,12 +111,13 @@ export class ApiHttp {
   /**
    * Starts a mock server answering with a collection's examples on 127.0.0.1 (#1675).
    * @param routes Its routes.
+   * @param cors Whether the examples' CORS headers are sent, so pages in a browser can read them.
    * @returns Returns a promise resolving the server; it rejects outside the desktop application,
    * where there is nothing to serve from.
    */
-  public startMock(routes: readonly ApiMockRoute[]): Promise<ApiMockServer> {
+  public startMock(routes: readonly ApiMockRoute[], cors: boolean = false): Promise<ApiMockServer> {
     return (
-      this.bridge?.invoke<ApiMockServer>(ApiClientChannel.MockStart, routes) ??
+      this.bridge?.invoke<ApiMockServer>(ApiClientChannel.MockStart, routes, cors) ??
       Promise.reject(new Error('Mock servers run only in the desktop application'))
     );
   }

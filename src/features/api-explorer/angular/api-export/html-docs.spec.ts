@@ -76,7 +76,7 @@ describe('toHtmlDocs', () => {
 
   it('lists every request of the collection, folders and all, and nothing outside it', () => {
     expect(page).toContain('<title>Shop &lt;API&gt;</title>');
-    expect(page).toContain('<p class="muted">3 requests</p>');
+    expect(page).toContain('<p class="muted">3 requests. Values of headers');
     expect(page).toContain('<li>Admin<ul><li><a href="#request-1">List users</a></li></ul></li>');
     expect(page).toContain('<a href="#request-2">Get basket</a>');
     expect(page).not.toContain('Not in this collection');
@@ -100,6 +100,40 @@ describe('toHtmlDocs', () => {
     expect(page).not.toContain('hunter2');
     expect(page).toContain('{&quot;sku&quot;: &quot;A1&quot;}');
     expect(page).toContain('Example: Full <span class="muted">200 OK</span>');
+  });
+
+  it('hides the value of a header that looks like a credential, unless it is only a variable', () => {
+    const tree: CollectionTree = {
+      ...TREE,
+      requests: [
+        request('creds', 'shop', {
+          headers: [
+            { id: '1', name: 'Authorization', value: 'Bearer abc123', enabled: true },
+            { id: '2', name: 'X-Api-Key', value: '{{key}}', enabled: true },
+            { id: '3', name: 'X-Session-Token', value: 'zzz', enabled: true },
+          ],
+          params: [{ id: '4', name: 'client_secret', value: 's3', enabled: true }],
+        }),
+      ],
+    };
+
+    const page: string = toHtmlDocs(tree);
+
+    expect(page).not.toContain('abc123');
+    expect(page).not.toContain('zzz');
+    expect(page).not.toContain('s3');
+    expect(page).toContain('<code>{{key}}</code>');
+    expect(page).toContain('(hidden)');
+  });
+
+  it('shows an image in the docs as a link, so opening the page fetches nothing', () => {
+    const page: string = toHtmlDocs({
+      ...TREE,
+      requests: [request('img', 'shop', { description: '![pixel](https://tracker.test/p.png)' })],
+    });
+
+    expect(page).not.toContain('<img');
+    expect(page).toContain('href="https://tracker.test/p.png"');
   });
 
   it('makes the same page for the same collection', () => {

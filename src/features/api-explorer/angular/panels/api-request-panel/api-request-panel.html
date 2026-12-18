@@ -420,7 +420,7 @@
                   <app-markdown-renderer
                     class="request__docs-view"
                     data-testid="request-docs-view"
-                    [text]="request.description"
+                    [text]="inertDocs(request.description)"
                     [codeFooters]="false"
                   />
                   <app-button
