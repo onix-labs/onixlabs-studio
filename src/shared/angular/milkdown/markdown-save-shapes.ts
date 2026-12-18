@@ -5,15 +5,22 @@
  *   ends with a space and no digit follows it — Crepe's guard turns anything else back into text,
  *   so prices such as `$5 and $10` stay prices. The serialiser writes one dollar whenever it can, so
  *   maths that starts with a line break (`$$\n***$$`) was saved as `$ ***$`, which reopened as text
- *   (#1722). The guard leaves maths with two dollars alone, so such maths is written with two.
+ *   (#1722). The guard leaves maths with two dollars alone, so such maths is written with two. Crepe
+ *   (7.23.1 on) writes a digit after inline maths as a character reference instead (`$x$&#x31;`);
+ *   after maths written with two dollars the digit needs no such thing, so it is written as it is
+ *   and a file's `$$x$$1` is saved as itself.
  * - Milkdown moves the spaces a link starts or ends with to outside it, as bold needs (`** a**` is not
  *   bold). A link of nothing but spaces was left empty — `[    ](x.png)` was saved as `[](x.png)`,
- *   which reopens as nothing at all, and the link was gone on the next save (#1723). Its spaces are
- *   put back inside it.
+ *   which reopens as nothing at all, and the link was gone on the next save (#1723). Since 7.23.1
+ *   Milkdown drops such a link, URL and all, unless the link wrote its text itself, so here a link
+ *   writes text of only spaces itself, and its spaces are then put back inside it.
  */
 
 import type { Ctx, MilkdownPlugin } from '@milkdown/ctx';
 import { remarkStringifyOptionsCtx } from '@milkdown/kit/core';
+import { linkSchema } from '@milkdown/kit/preset/commonmark';
+import type { Mark, Node as ProseMirrorNode } from '@milkdown/kit/prose/model';
+import type { MarkSchema, SerializerState } from '@milkdown/transformer';
 import type { Link, Nodes, Parents, Root, RootContent, Text } from 'mdast';
 import { type InlineMath, mathToMarkdown } from 'mdast-util-math';
 import { defaultHandlers, type Handle, type Info, type State } from 'mdast-util-to-markdown';
@@ -82,21 +89,63 @@ interface Place {
 const ONLY_WHITESPACE: RegExp = /^\s+$/u;
 
 /**
- * Builds the plugin that writes these shapes. The handlers it sets are its own: no other plugin sets
- * or wraps them.
+ * Matches a digit written as a character reference at the start of text, as Crepe writes one after
+ * inline maths.
  */
-export const markdownSaveShapesPlugin: MilkdownPlugin = (ctx: Ctx): (() => void) => {
+const DIGIT_REFERENCE: RegExp = /^&#x3([0-9]);/iu;
+
+/**
+ * Builds the handlers that write these shapes. The maths handler is its own: no other plugin sets or
+ * wraps it. The document's handler wraps the one already set, and the conventions plugin wraps it in
+ * turn.
+ */
+const saveShapeHandlers: MilkdownPlugin = (ctx: Ctx): (() => void) => {
   ctx.update(remarkStringifyOptionsCtx, (previous: StringifyOptions): StringifyOptions => ({
     ...previous,
     handlers: {
       ...previous.handlers,
       // The peek tells the text before the maths what character it starts with.
       inlineMath: Object.assign(inlineMathHandler, { peek: MATH_INLINE.peek }),
-      root: rootHandler,
+      root: shapedRoot(previous.handlers?.root ?? defaultHandlers.root),
     },
   }));
   return (): void => undefined;
 };
+
+/**
+ * Has a link whose text is only spaces write that text itself. Milkdown drops a link that holds
+ * nothing but spaces once it has moved them out, unless the link wrote its text itself. Text that
+ * inline code also marks is left to the code, which writes it.
+ */
+const spaceLinkSchema: MilkdownPlugin[] = linkSchema.extendSchema(
+  (previous: (ctx: Ctx) => MarkSchema): ((ctx: Ctx) => MarkSchema) =>
+    (ctx: Ctx): MarkSchema => {
+      const base: MarkSchema = previous(ctx);
+      return {
+        ...base,
+        toMarkdown: {
+          match: base.toMarkdown.match,
+          runner: (state: SerializerState, mark: Mark, node: ProseMirrorNode): void | boolean => {
+            const wrote: void | boolean = base.toMarkdown.runner(state, mark, node);
+            if (
+              wrote === true ||
+              !ONLY_WHITESPACE.test(node.text ?? '') ||
+              node.marks.some((each: Mark): boolean => each.type.spec.code === true)
+            ) {
+              return wrote;
+            }
+            state.addNode('text', undefined, node.text);
+            return true;
+          },
+        },
+      };
+    },
+);
+
+/**
+ * Builds the plugins that write these shapes.
+ */
+export const markdownSaveShapesPlugin: MilkdownPlugin[] = [saveShapeHandlers, ...spaceLinkSchema];
 
 /**
  * Gets the math extension's own handler for inline maths.
@@ -193,16 +242,40 @@ function markersAtStart(text: string, character: string): number {
 }
 
 /**
- * Writes the document, after putting each link of only spaces back together.
- * @param node The document.
- * @param parent The document's parent: none.
- * @param state The serialiser's state.
- * @param info The characters around the document.
- * @returns Returns the markdown.
+ * Wraps the document's handler so it writes the document after putting each link of only spaces back
+ * together, with a digit after inline maths written as it is.
+ * @param handle The document's handler.
+ * @returns Returns the wrapped handler.
  */
-function rootHandler(node: Root, parent: Parents | undefined, state: State, info: Info): string {
-  mendSpaceLinks(node, []);
-  return defaultHandlers.root(node, parent, state, info);
+function shapedRoot(handle: Handle): Handle {
+  return (node: Root, parent: Parents | undefined, state: State, info: Info): string => {
+    mendSpaceLinks(node, []);
+    // Wrapped here, as the document is written, so it wraps Crepe's text handler too, whatever order
+    // the plugins set theirs in.
+    state.handlers.text = plainDigitsAfterMaths(state.handlers.text);
+    return handle(node, parent, state, info);
+  };
+}
+
+/**
+ * Wraps the text handler so a digit straight after inline maths is written as it is, not as the
+ * character reference Crepe writes. Inline maths a digit follows is written with two dollars or
+ * more (see {@link inlineMathHandler}), which Crepe's guard reads as maths whatever follows.
+ * @param handle The text handler.
+ * @returns Returns the wrapped handler.
+ */
+function plainDigitsAfterMaths(handle: Handle): Handle {
+  return (node: Text, parent: Parents | undefined, state: State, info: Info): string => {
+    const written: string = handle(node, parent, state, info);
+    const siblings: readonly Nodes[] = parent?.children ?? [];
+    const before: Nodes | undefined = siblings[siblings.indexOf(node) - 1];
+    if (before?.type !== 'inlineMath') {
+      return written;
+    }
+    return written.replace(DIGIT_REFERENCE, (reference: string, digit: string): string =>
+      textOf(node).startsWith(digit) ? digit : reference,
+    );
+  };
 }
 
 /**

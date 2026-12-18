@@ -292,7 +292,7 @@ describe('SetupStepSummary', () => {
     await render();
 
     expect(row('Permission Posture')?.querySelector('.env__detail')?.textContent?.trim()).toBe(
-      'Ask every time',
+      'Prompt All',
     );
   });
 

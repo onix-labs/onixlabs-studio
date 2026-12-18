@@ -1,5 +1,7 @@
-import { ASK_USER, type AiToolPolicy } from '@shared/api/ai-types';
+import { ASK_USER, CODE_HOST_WRITES } from '@shared/api/ai-types';
+import { HOSTING_WRITE_OPS } from '@shared/api/hosting-protocol';
 import type { HarnessTool } from '@shared/api/agent-protocol';
+import { hostingOpToolName } from '@shared/electron/hosting/hosting-write-gate';
 import { logger } from '@shared/electron/logger';
 import type { AgentRunContext } from './agent-provider';
 import { promptForSurface, toolsForSurface } from './ai-sdk-stream';
@@ -107,8 +109,7 @@ export async function describeOffer(
     if (omit.includes(name)) {
       continue;
     }
-    const policy: AiToolPolicy | undefined = context.toolPolicies[name];
-    if (policy === 'deny') {
+    if (isDenied(context, name)) {
       continue;
     }
     described.push({
@@ -164,7 +165,7 @@ export async function invokeTool(
   }
   // ⛔ Checked again even though a denied tool was never described. Withholding it is what stops the
   // model reaching for it; this is what stops a harness reaching past the list it was given.
-  if (context.toolPolicies[name] === 'deny') {
+  if (isDenied(context, name)) {
     return { result: null, error: `The ${name} tool is set to Deny in your agent settings.` };
   }
   try {
@@ -173,4 +174,27 @@ export async function invokeTool(
   } catch (error: unknown) {
     return { result: null, error: error instanceof Error ? error.message : String(error) };
   }
+}
+
+/**
+ * The names the typed hosting writes are offered under, which Code-Host Writes covers.
+ */
+const HOSTING_WRITE_TOOLS: ReadonlySet<string> = new Set<string>(
+  HOSTING_WRITE_OPS.map((op: string): string => hostingOpToolName(op)),
+);
+
+/**
+ * Determines whether the user denied one of Studio's tools: by its own policy, or, for a write to the
+ * code host with no policy of its own, by Code-Host Writes (#1168) — the same rule the hosting write
+ * gate applies, so a denied write is withheld from the model rather than only refused when tried.
+ * @param context The run context.
+ * @param name The tool.
+ * @returns Returns true when it is denied.
+ */
+function isDenied(context: AgentRunContext, name: string): boolean {
+  const own: string | undefined = context.toolPolicies[name];
+  if (own !== undefined) {
+    return own === 'deny';
+  }
+  return HOSTING_WRITE_TOOLS.has(name) && context.toolPolicies[CODE_HOST_WRITES] === 'deny';
 }

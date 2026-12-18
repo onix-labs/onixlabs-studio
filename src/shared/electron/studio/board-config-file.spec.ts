@@ -1,9 +1,13 @@
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, rm, symlink, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BOARD_CONFIG_SIZE_LIMIT, type BoardConfigRead } from '@shared/api/board-config';
-import { cachedBoardConfigReader, readBoardConfigFile } from './board-config-file';
+import {
+  cachedBoardConfigReader,
+  readBoardConfigFile,
+  writeBoardProject,
+} from './board-config-file';
 
 /**
  * What a file that is not a plain one in the workspace reads as.
@@ -162,5 +166,65 @@ describe('cachedBoardConfigReader (#1680)', () => {
     await writeFile(join(root, '.studio', 'board.json'), '{ "maxAgents": 5 }');
 
     expect((await reader(root)).config.maxAgents).toBe(5);
+  });
+});
+
+describe('writeBoardProject (#1681)', () => {
+  let root: string;
+
+  /**
+   * Reads the file back as written.
+   * @returns Returns its parsed contents.
+   */
+  async function written(): Promise<unknown> {
+    return JSON.parse(await readFile(join(root, '.studio', 'board.json'), 'utf8')) as unknown;
+  }
+
+  beforeEach(async () => {
+    root = await mkdtemp(join(tmpdir(), 'board-project-'));
+  });
+
+  afterEach(async () => {
+    await rm(root, { recursive: true, force: true });
+  });
+
+  it('write_withNoFile_makesOne_linkingTheProject', async () => {
+    expect(await writeBoardProject(root, { owner: 'octo', number: 3 })).toBeNull();
+
+    expect(await written()).toEqual({ version: 1, project: { owner: 'octo', number: 3 } });
+    expect((await readBoardConfigFile(root)).config.project).toEqual({ owner: 'octo', number: 3 });
+  });
+
+  it('write_keepsTheRestOfTheFile_andUnlinkingTakesOnlyTheProjectOut', async () => {
+    await mkdir(join(root, '.studio'));
+    await writeFile(
+      join(root, '.studio', 'board.json'),
+      JSON.stringify({ version: 1, maxAgents: 4, project: { owner: 'octo', number: 1 } }),
+    );
+
+    await writeBoardProject(root, { owner: 'octo', number: 3 });
+    const linked: unknown = await written();
+    await writeBoardProject(root, null);
+
+    expect(linked).toEqual({ version: 1, maxAgents: 4, project: { owner: 'octo', number: 3 } });
+    expect(await written()).toEqual({ version: 1, maxAgents: 4 });
+  });
+
+  it('write_overAFileWithAProblem_isRefused_andLeavesItAlone', async () => {
+    await mkdir(join(root, '.studio'));
+    await writeFile(join(root, '.studio', 'board.json'), '{ "maxAgents": 0 }');
+
+    expect(await writeBoardProject(root, { owner: 'octo', number: 3 })).toContain(
+      "can't be changed until it is fixed",
+    );
+    expect(await readFile(join(root, '.studio', 'board.json'), 'utf8')).toBe('{ "maxAgents": 0 }');
+  });
+
+  it('write_throughAStudioFolderThatIsALink_isRefused', async () => {
+    const elsewhere: string = await mkdtemp(join(tmpdir(), 'board-elsewhere-'));
+    await symlink(elsewhere, join(root, '.studio'));
+
+    expect(await writeBoardProject(root, { owner: 'octo', number: 3 })).not.toBeNull();
+    await rm(elsewhere, { recursive: true, force: true });
   });
 });

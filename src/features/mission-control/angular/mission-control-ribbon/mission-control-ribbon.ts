@@ -7,7 +7,7 @@ import {
   Signal,
   WritableSignal,
 } from '@angular/core';
-import type { AiPermissionPosture } from '@shared/api/ai-types';
+import type { AgentPosture } from '@shared/api/ai-types';
 import { AgentHosts, WindowAgentHosts } from '@shared/angular/services/agent-hosts/agent-hosts';
 import { SHELL_WINDOW } from '@shared/angular/services/tabs/tabs';
 import { Icon } from '@shared/angular/icons/icon';
@@ -33,7 +33,7 @@ interface PostureChoice {
   /**
    * Gets the posture the button selects.
    */
-  readonly value: AiPermissionPosture;
+  readonly value: AgentPosture;
 
   /**
    * Gets the button's label.
@@ -47,11 +47,12 @@ interface PostureChoice {
 }
 
 /**
- * The permission postures in ribbon order, from the most careful to the most permissive.
+ * The permission postures in ribbon order, from the most careful to the most permissive. Custom, in the
+ * middle, uses each permission's own level, set in Settings (D1, #1168).
  */
 const POSTURES: readonly PostureChoice[] = [
   { value: 'prompt', label: 'Prompt All', icon: Icon.PERMISSION_PROMPT },
-  { value: 'auto-edits', label: 'Allow Edits', icon: Icon.PERMISSION_EDITS },
+  { value: 'custom', label: 'Custom', icon: Icon.PERMISSION_CUSTOM },
   { value: 'auto-all', label: 'Allow All', icon: Icon.PERMISSION_ALL },
 ];
 
@@ -135,8 +136,7 @@ export class MissionControlRibbon {
   /**
    * Gets the global permission posture, which decides which of the three buttons reads as pressed.
    */
-  protected readonly permissionPosture: Signal<AiPermissionPosture> =
-    this.settings.aiPermissionPosture;
+  protected readonly permissionPosture: Signal<AgentPosture> = this.settings.aiPermissionPosture;
 
   /**
    * Gets whether empty agent columns (no conversation) are hidden.
@@ -289,7 +289,7 @@ export class MissionControlRibbon {
    * is a no-op: these behave as radio buttons, so there is no "off" state to fall back to.
    * @param posture The posture the pressed button selects.
    */
-  protected onPosture(posture: AiPermissionPosture): void {
+  protected onPosture(posture: AgentPosture): void {
     if (this.settings.aiPermissionPosture() === posture) {
       return;
     }

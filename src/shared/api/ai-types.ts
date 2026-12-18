@@ -178,16 +178,35 @@ export type {
   AgentMode,
   AgentContextRef,
 } from './ai/ai-run-types';
-export type { GateableTool } from './ai/ai-tool-policy';
 export {
-  GATEABLE_TOOLS,
   DEFAULT_TOOL_POLICY,
   CERTIFICATE_CHECKS,
+  CODE_HOST_WRITES,
   DOCKER_SOCKET,
   LOCAL_NETWORK,
   NETWORK_PERMISSION,
   RUN_UNSANDBOXED,
 } from './ai/ai-tool-policy';
+export type {
+  AgentPermission,
+  AgentPermissionId,
+  AgentPosture,
+  OutcomeContext,
+  PermissionGate,
+  PermissionLevel,
+  PermissionLevels,
+  RunPermissions,
+  StoredPermissionLevels,
+} from './ai/agent-permissions';
+export {
+  AGENT_PERMISSIONS,
+  mergePermissionLevels,
+  permissionOutcome,
+  readPosture,
+  runPermissions,
+} from './ai/agent-permissions';
+export type { LegacyPermissions, MigratedPermissions } from './ai/agent-permission-migration';
+export { migratePermissions } from './ai/agent-permission-migration';
 export type {
   AiRunState,
   AiEventBase,

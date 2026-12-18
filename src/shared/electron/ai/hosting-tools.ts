@@ -211,6 +211,14 @@ export async function createHostingTools(context: AgentRunContext): Promise<Tool
     describeRepository: undefined,
     listAgentTools: undefined,
     invokeAgentTool: undefined,
+    // The project board is Studio's to keep in step with its own (#1681): agents report on the board
+    // through the board tools, never by writing the host's project themselves.
+    listProjects: undefined,
+    readProject: undefined,
+    createProject: undefined,
+    addProjectFields: undefined,
+    addProjectItem: undefined,
+    setProjectItemFields: undefined,
     listPullRequests: z.object({}),
     listIssues: z.object({}),
     listIssueComments: z.object({ issue }),
