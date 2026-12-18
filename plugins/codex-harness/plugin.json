@@ -4,7 +4,7 @@
   "description": "Runs OpenAI Codex as an app-server in its own process, over Studio's agent protocol.",
   "version": "0.9.0",
   "apiVersion": "1.12.0",
-  "detail": "Holds a Codex thread open across turns, so a conversation keeps its context. Streams replies, reasoning, shell commands, file changes and web searches into the transcript, and asks you through Studio's permission card before a command runs or a file changes, under your posture and per-tool settings. A command that asks to leave Codex's sandbox is decided under Run Outside the Sandbox, as for Claude. Two limits: Codex's network is one switch, not a list of hosts, so it cannot ask about one host; and an excluded command leaves the sandbox only when Codex asks to run it outside. Authenticates through your local Codex login, or through an API key configured against the connection.",
+  "detail": "Holds a Codex thread open across turns, so a conversation keeps its context. Streams replies, reasoning, shell commands, file changes and web searches into the transcript, and asks you through Studio's permission card before a command runs or a file changes, under your posture and per-tool settings. Authenticates through your local Codex login, or through an API key configured against the connection.",
   "provision": {
     "kind": "npm",
     "lockfileUrl": "https://raw.githubusercontent.com/onix-labs/onixlabs-studio/plugin-codex-harness-v0.9.0/src/shared/electron/contributions/plugins/lockfiles/onixlabs.codex-harness.lock.json",
