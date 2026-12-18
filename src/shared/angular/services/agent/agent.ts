@@ -37,7 +37,7 @@ import type {
   AiTurnStartedEvent,
   RunPermissions,
 } from '@shared/api/ai-types';
-import { API_KEY_AUTH, runPermissions } from '@shared/api/ai-types';
+import { API_KEY_AUTH, runPermissions, workspaceLevels } from '@shared/api/ai-types';
 import { isAlwaysDeniedHost, readRequestedHost } from '@shared/api/network-locations';
 import { AiRuntime } from '../ai-runtime/ai-runtime';
 import { AgentEngine } from '../agent-engine/agent-engine';
@@ -52,6 +52,7 @@ import { CoreNotificationType } from '@shared/angular/services/notifications/cor
 import { AgentTasks } from '@shared/angular/services/agent-tasks/agent-tasks';
 import { Persona } from '@shared/angular/services/persona/persona';
 import { Settings } from '@shared/angular/services/settings/settings';
+import { WorkspacePermissions } from '@shared/angular/services/workspace-permissions/workspace-permissions';
 import { Tab } from '@shared/angular/services/tabs/tab';
 import { Tabs } from '@shared/angular/services/tabs/tabs';
 import { Workspace } from '@shared/angular/services/workspace/workspace';
@@ -708,6 +709,11 @@ export class Agent {
    * Holds the settings service, the source of the run's permission posture and token cap.
    */
   private readonly settings: Settings = inject(Settings);
+
+  /**
+   * Holds each workspace's own agent permissions, merged into a run's (#1167).
+   */
+  private readonly workspacePermissions: WorkspacePermissions = inject(WorkspacePermissions);
 
   /**
    * Holds the user's persona, whose core is resolved against each run's surface and language (#1514).
@@ -1566,14 +1572,18 @@ export class Agent {
 
   /**
    * Works out the posture and per-tool policies a turn carries from the posture and the permission
-   * levels (#1168). The levels are the global ones; the workspace panel (#1167) merges a workspace's
-   * own over them with `mergePermissionLevels`.
+   * levels (#1168), with the run's workspace's own levels merged over the global ones (#1167): a level
+   * the workspace narrows always wins, and one it widens only once accepted on this computer. The main
+   * process narrows the run by the workspace's file again, so a workspace not read yet loses nothing.
    * @returns Returns the run's posture and policies.
    */
   private runPermissions(): RunPermissions {
     return runPermissions(
       this.settings.aiPermissionPosture(),
-      this.settings.aiPermissionLevels(),
+      workspaceLevels(
+        this.settings.aiPermissionLevels(),
+        this.workspacePermissions.layer(this.runWorkspaceRoot()),
+      ),
       this.settings.aiDeniedTools(),
     );
   }

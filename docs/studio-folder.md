@@ -6,7 +6,7 @@ the whole folder in `.gitignore`: ignore only the per-person files.
 
 | File                          | Whose        | Committed | What it holds                                                        |
 | ----------------------------- | ------------ | --------- | -------------------------------------------------------------------- |
-| `.studio/workspace.json`      | The team's   | Yes       | Run configurations, and the commands and files agents skip           |
+| `.studio/workspace.json`      | The team's   | Yes       | Run configurations, what agents may do, and what they skip           |
 | `.studio/workspace.user.json` | One person's | No        | Which run configuration, target and build were last chosen           |
 | `.studio/board.json`          | The team's   | Yes       | The agent work board's columns, and how many agents may work at once |
 | `.studio/worktrees/`          | One person's | No        | The worktrees Studio makes, each excluded in its own clone           |
@@ -22,6 +22,44 @@ by itself, and Studio forgets it a week later.
 Written by Studio as you add and change run configurations, and the commands and files agents are told
 to leave alone. It can be edited by hand, and Studio reads it again when it changes on disk. A field
 Studio can't read is dropped rather than failing the whole file.
+
+### Agent permissions
+
+The workspace's Security & Permissions panel (View › Panels) writes what agents may do in this
+workspace under `permissions`:
+
+```json
+{
+  "permissions": {
+    "levels": { "shell": "allow", "fileEdits": "ask" },
+    "allowedHosts": ["api.example.com"],
+    "deniedHosts": ["uploads.example.com"],
+    "allowedWritePaths": ["/opt/shared-cache"],
+    "deniedWritePaths": [".env", "src/generated"]
+  }
+}
+```
+
+- **`levels`**: a level (`allow`, `ask` or `deny`) for any of `fileEdits`, `deleteFiles`, `shell`,
+  `unsandboxed`, `webFetch`, `localNetwork`, `dockerSocket`, `certificateChecks`, `webSearch` and
+  `codeHostWrites`. A permission left out uses the level in Settings.
+- **`allowedHosts`** / **`deniedHosts`**: hosts sandboxed commands reach without asking, or never.
+- **`allowedWritePaths`**: folders outside the workspace agents may also write to, as full paths.
+- **`deniedWritePaths`**: paths agents may never write to: a full path, a path in the workspace, or a
+  name matched anywhere (`.env`).
+
+The file comes with the repository, so anyone who can commit to it can write it. Studio therefore never
+lets it widen anything by itself:
+
+- What makes agents **stricter** (a level stricter than the one in Settings, a denied host or path)
+  applies at once.
+- What lets agents **do more** (a level less strict than the one in Settings, an allowed host or path)
+  is ignored until you set it in the panel or choose **Use Here** beside it. That choice is kept in
+  Studio's own data folder for this folder on this computer, never in the repository, and only for the
+  exact value: a different level, host or path asks again. Nothing widens in a folder you haven't
+  trusted.
+
+Commands excluded from the sandbox stay in `excludedCommands`, as before.
 
 ## `board.json`
 
