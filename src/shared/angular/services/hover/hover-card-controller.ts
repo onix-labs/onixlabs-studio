@@ -382,10 +382,7 @@ export class HoverCardController {
       this.startGrace();
       return;
     }
-    if (
-      (this.pending !== null && this.pending.key === key) ||
-      (this.asking !== null && this.asking.key === key)
-    ) {
+    if (this.pending?.key === key || this.asking?.key === key) {
       return;
     }
     // The pointer has moved on from a spot whose card was being asked for: its answer is dropped.

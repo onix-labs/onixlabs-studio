@@ -133,7 +133,7 @@ export async function startGreeter(protoPath: string, reflection: boolean): Prom
   const encode: (type: Type) => (value: object) => Buffer =
     (type: Type) =>
     (value: object): Buffer =>
-      Buffer.from(type.encode(type.fromObject(value as Record<string, unknown>)).finish());
+      Buffer.from(type.encode(type.fromObject(value)).finish());
   const decode: (type: Type) => (bytes: Buffer) => Record<string, unknown> =
     (type: Type) =>
     (bytes: Buffer): Record<string, unknown> =>

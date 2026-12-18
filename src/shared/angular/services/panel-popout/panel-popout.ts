@@ -617,18 +617,17 @@ export class PanelPopout implements OnDestroy {
     const originStack: StackNode | null = found !== null && isStackNode(found) ? found : null;
     if (
       origin !== null &&
-      originStack !== null &&
-      originStack.role === 'document' &&
+      originStack?.role === 'document' &&
       originStack.panels.length === 0 &&
       role === 'tool'
     ) {
       this.dockState.occupyWell(origin.stackId, panelId);
       return;
     }
-    if (origin !== null && originStack !== null && originStack.role === role) {
+    if (origin !== null && originStack?.role === role) {
       this.dockState.tabInto(origin.stackId, panelId);
       const placed: DockNode | null = findNode(this.dockState.layout(), origin.stackId);
-      if (placed !== null && placed.kind === 'stack') {
+      if (placed?.kind === 'stack') {
         const from: number = placed.panels.indexOf(panelId);
         const to: number = Math.min(origin.index, placed.panels.length - 1);
         if (from !== -1 && from !== to) {

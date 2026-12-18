@@ -122,6 +122,6 @@ describe('parseHarnessMessage', () => {
     });
 
     expect(parsed?.type).toBe('turn.failed');
-    expect(parsed !== null && parsed.type === 'turn.failed' ? parsed.error : null).toBe('boom');
+    expect(parsed?.type === 'turn.failed' ? parsed.error : null).toBe('boom');
   });
 });

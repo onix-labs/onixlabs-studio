@@ -379,8 +379,7 @@ export class ConfigureDialogPanel {
   protected readonly hasBuildStep: Signal<boolean> = computed((): boolean => {
     const configuration: RunConfiguration | null = this.selected();
     return (
-      configuration !== null &&
-      configuration.mode === 'run' &&
+      configuration?.mode === 'run' &&
       configuration.program === undefined &&
       BUILD_STEP_KINDS.has(configuration.providerKind)
     );
