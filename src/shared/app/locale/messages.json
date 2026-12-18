@@ -907,6 +907,7 @@
     "8207257899208191425": "None of these are part of the document, and the document chose where they go, so only allow a host you expect.",
     "8213615643709696959": "Open in File System",
     "8215577681697043748": "This request is opened from its tab, not sent.",
+    "8221905880567011308": "Export Docs as HTML…",
     "8232107334309477001": "Reaches these hosts directly, not through a proxy: {$hosts}",
     "8232645263563778560": "Zoom",
     "823342829855091517": "Open in Browser",

@@ -907,6 +907,7 @@
     "8207257899208191425": "Aucune de ces valeurs ne fait partie du document, et c'est le document qui a choisi leur destination : n'autorisez donc qu'un hôte que vous attendez.",
     "8213615643709696959": "Ouvrir dans le système de fichiers",
     "8215577681697043748": "Cette requête s'ouvre depuis son onglet ; elle ne s'envoie pas.",
+    "8221905880567011308": "Exporter la documentation en HTML…",
     "8232107334309477001": "Joint ces hôtes directement, sans proxy : {$hosts}",
     "8232645263563778560": "Zoom",
     "823342829855091517": "Ouvrir dans le navigateur",

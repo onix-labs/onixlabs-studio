@@ -66,6 +66,7 @@ const ACTION_FORGET_SECRETS: string = 'forget-secrets';
  */
 const ACTION_EXPORT_OPENAPI: string = 'export-openapi';
 const ACTION_EXPORT_POSTMAN: string = 'export-postman';
+const ACTION_EXPORT_HTML: string = 'export-html';
 const ACTION_RENAME: string = 'rename';
 const ACTION_DUPLICATE: string = 'duplicate';
 const ACTION_DELETE: string = 'delete';
@@ -409,13 +410,22 @@ export class ApiExplorerPanel {
    * Gets the texts of the new commands, marked here because a binding can't be.
    */
   protected readonly text: Readonly<
-    Record<'newFolder' | 'editVariables' | 'importFile' | 'exportOpenApi' | 'exportPostman', string>
+    Record<
+      | 'newFolder'
+      | 'editVariables'
+      | 'importFile'
+      | 'exportOpenApi'
+      | 'exportPostman'
+      | 'exportHtml',
+      string
+    >
   > = {
     newFolder: $localize`:Command that names and adds a folder inside an API collection or folder:New Folder`,
     editVariables: $localize`:Context menu command that opens an environment's variables without making it active:Edit Variables`,
     importFile: $localize`:Menu command that imports a Postman, Insomnia, OpenAPI, HAR or OpenCollection file into the API Explorer:Import from File…`,
     exportOpenApi: $localize`:Context menu command that saves an API collection as an OpenAPI description:Export as OpenAPI…`,
     exportPostman: $localize`:Context menu command that saves an API collection as a Postman collection:Export as Postman Collection…`,
+    exportHtml: $localize`:Context menu command that saves an API collection's documentation as one web page:Export Docs as HTML…`,
   };
 
   /**
@@ -673,6 +683,7 @@ export class ApiExplorerPanel {
           { id: 'api-menu.export-sep', label: '', separator: true },
           { id: ACTION_EXPORT_OPENAPI, label: this.text.exportOpenApi, icon: Icon.UPLOAD_SIMPLE },
           { id: ACTION_EXPORT_POSTMAN, label: this.text.exportPostman, icon: Icon.UPLOAD_SIMPLE },
+          { id: ACTION_EXPORT_HTML, label: this.text.exportHtml, icon: Icon.UPLOAD_SIMPLE },
           { id: 'api-menu.sep', label: '', separator: true },
           this.deleteItem(),
         ];
@@ -784,6 +795,9 @@ export class ApiExplorerPanel {
         return;
       case ACTION_EXPORT_POSTMAN:
         void this.imports.exportCollection(selection.row.id, 'postman');
+        return;
+      case ACTION_EXPORT_HTML:
+        void this.imports.exportCollection(selection.row.id, 'html');
         return;
       case ACTION_RENAME:
         this.renameName.set(data.label);
