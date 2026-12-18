@@ -33,6 +33,21 @@ function numberFirstItem(view: EditorView): void {
 }
 
 /**
+ * A numbered list whose items are labelled in order.
+ */
+const NUMBERED: string = '1. one\n2. two\n';
+
+/**
+ * Marks the first item of the document's numbered list as bulleted, keeping its label: the label is
+ * right, but the item is not marked as numbered.
+ * @param view The editor's view.
+ */
+function unnumberFirstItem(view: EditorView): void {
+  const item: ProseMirrorNode = view.state.doc.child(0).child(0);
+  view.dispatch(view.state.tr.setNodeMarkup(1, undefined, { ...item.attrs, listType: 'bullet' }));
+}
+
+/**
  * Marks some of the first list's items as numbered, labelled from a number, as one change.
  * @param view The editor's view.
  * @param indexes The items' places in the list, from zero.
@@ -369,23 +384,36 @@ describe('listOrderPlugin (#1749)', () => {
     );
   });
 
-  // A canary: once Milkdown's own plugin finds its items where they are, ours can go.
-  it('milkdownsOwnPlugin_stillChangesTheListsItemsAtTheWrongPlace', async () => {
+  it('anItemOfANumberedListLabelledRight_isMarkedAsNumbered', async () => {
+    editor = await bootStudioCrepe(NUMBERED);
+    const { view }: BootedCrepe = editor;
+
+    unnumberFirstItem(view);
+
+    expect(view.state.doc.child(0).child(0).attrs['listType']).toBe('ordered');
+  });
+
+  // A canary. Milkdown 7.25 finds the items where they are, which was the crash (#1749), but its plugin
+  // still lets an item's label decide whether the item is marked as numbered. Once it marks them, and
+  // takes in what other plugins append as this one does, ours can go.
+  it('milkdownsOwnPlugin_stillLeavesAnItemLabelledRightUnnumbered', async () => {
     const root: HTMLDivElement = document.body.appendChild(document.createElement('div'));
     const plain: Editor = await Editor.make()
       .config((ctx: Ctx): void => {
         ctx.set(rootCtx, root);
-        ctx.set(defaultValueCtx, DOCUMENT);
+        ctx.set(defaultValueCtx, NUMBERED);
       })
       .use(commonmark)
       .create();
     try {
       const view: EditorView = plain.action((ctx: Ctx): EditorView => ctx.get(editorViewCtx));
 
+      unnumberFirstItem(view);
+
       expect(
-        () => numberFirstItem(view),
-        'Milkdown fixed syncListOrderPlugin: drop listOrderPlugin and use theirs again',
-      ).toThrow("NodeType.create can't construct text nodes");
+        view.state.doc.child(0).child(0).attrs['listType'],
+        'Milkdown fixed syncListOrderPlugin: consider dropping listOrderPlugin and using theirs again',
+      ).toBe('bullet');
     } finally {
       await plain.destroy();
       root.remove();

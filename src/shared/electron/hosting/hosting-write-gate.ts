@@ -132,6 +132,14 @@ export function describeHostingWrite(provider: string, op: HostingOp, params: un
       return `${provider}: re-run CI run ${text('runId')}${where}`;
     case 'cancelCiRun':
       return `${provider}: cancel CI run ${text('runId')}${where}`;
+    case 'createProject':
+      return `${provider}: create the project “${text('title')}”${where}`;
+    case 'addProjectFields':
+      return `${provider}: add fields to a project${where}`;
+    case 'addProjectItem':
+      return `${provider}: add #${text('issue')} to a project${where}`;
+    case 'setProjectItemFields':
+      return `${provider}: change a project card${where}`;
     default:
       return `${provider}: ${op}${where}`;
   }

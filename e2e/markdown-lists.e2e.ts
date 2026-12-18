@@ -48,10 +48,10 @@ test.describe('markdown lists', () => {
       if (round < ROUNDS) {
         await page.keyboard.press('Enter');
       }
-      // A file with no bullets of its own saves them as the editor's default, `*`.
+      // Milkdown 7.25 keeps the bullet a list was typed with, here `-`.
       expected.push(
         `1. alpha${round}\n2. beta${round}`,
-        `* one${round}\n* two${round}`,
+        `- one${round}\n- two${round}`,
         `end${round}`,
       );
     }

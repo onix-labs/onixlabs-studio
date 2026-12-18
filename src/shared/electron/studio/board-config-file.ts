@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { Stats } from 'node:fs';
 import { constants } from 'node:fs';
 import * as fs from 'node:fs/promises';
@@ -5,6 +6,7 @@ import * as path from 'node:path';
 import {
   BOARD_CONFIG_SIZE_LIMIT,
   type BoardConfigRead,
+  type BoardProjectConfig,
   DEFAULT_BOARD_CONFIG_READ,
   parseBoardConfig,
   STUDIO_BOARD_FILE,
@@ -56,6 +58,62 @@ export async function readBoardConfigFile(root: string): Promise<BoardConfigRead
     }
     logger.warn('board-config', `Could not read ${file}`, error);
     return { config: {}, problem: 'It could not be read.' };
+  }
+}
+
+/**
+ * Links a workspace's board to a project on the host, or unlinks it (#1681), in its committed
+ * `.studio/board.json`: the file's `project` setting is set, or removed, and the rest of it kept as it
+ * was. A file that is missing is made; one that cannot be used as it stands is left alone, since writing
+ * it would mean guessing what the team meant. The folder and file are checked as a read checks them,
+ * and the file is written whole through a temporary file beside it, so a crash never leaves half of it.
+ * @param root The workspace's root folder, already known to be one the caller may write.
+ * @param project The project, or null to unlink the board.
+ * @returns Returns null once written, or what kept it from being written, in a sentence.
+ */
+export async function writeBoardProject(
+  root: string,
+  project: BoardProjectConfig | null,
+): Promise<string | null> {
+  const folder: string = path.join(root, STUDIO_DIR);
+  const file: string = path.join(folder, STUDIO_BOARD_FILE);
+  try {
+    const current: BoardConfigRead = await readBoardConfigFile(root);
+    if (current.problem !== undefined) {
+      return `.studio/board.json can't be changed until it is fixed: ${current.problem}`;
+    }
+    await fs.mkdir(folder, { recursive: true });
+    if (!(await fs.lstat(folder)).isDirectory()) {
+      return NOT_A_PLAIN_FILE.problem ?? null;
+    }
+    const text: string | null = await fs.readFile(file, 'utf8').catch((error: unknown) => {
+      if (isMissing(error)) {
+        return null;
+      }
+      throw error;
+    });
+    const settings: Record<string, unknown> =
+      text === null ? { version: 1 } : (JSON.parse(text) as Record<string, unknown>);
+    if (project === null) {
+      delete settings['project'];
+    } else {
+      settings['project'] = {
+        owner: project.owner,
+        number: project.number,
+        ...(project.statuses === undefined ? {} : { statuses: project.statuses }),
+      };
+    }
+    // Made afresh (never through something already there, such as a planted link), then moved over.
+    const temporary: string = `${file}.${randomUUID()}.tmp`;
+    await fs.writeFile(temporary, `${JSON.stringify(settings, null, 2)}\n`, {
+      encoding: 'utf8',
+      flag: 'wx',
+    });
+    await fs.rename(temporary, file);
+    return null;
+  } catch (error: unknown) {
+    logger.warn('board-config', `Could not write ${file}`, error);
+    return '.studio/board.json could not be written.';
   }
 }
 
