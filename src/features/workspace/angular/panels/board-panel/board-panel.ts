@@ -74,6 +74,12 @@ const PROJECT_NONE: string = 'board.project.none';
 const PROJECT_OPEN: string = 'board.project.open';
 
 /**
+ * Identifies the Use This Project command on the menu of where the board is kept: this computer's
+ * say-so for a project the committed settings link.
+ */
+const PROJECT_ACCEPT: string = 'board.project.accept';
+
+/**
  * Identifies the Unlink command on the menu of where the board is kept.
  */
 const PROJECT_UNLINK: string = 'board.project.unlink';
@@ -172,6 +178,24 @@ export class BoardPanel {
       }
       const busy: boolean = project.busy();
       const status: BoardProjectStatus = project.status();
+      if (status.state === 'awaiting') {
+        return [
+          {
+            id: PROJECT_ACCEPT,
+            label:
+              status.awaiting?.public === true
+                ? $localize`:Menu command on the agent work board that sends a private repository's work to a public GitHub project, after a warning:Use this public project anyway`
+                : $localize`:Menu command on the agent work board that lets Studio send this repository's work to the GitHub project its settings link:Use this project here`,
+            icon: Icon.GITHUB,
+            disabled: busy,
+          },
+          {
+            id: PROJECT_UNLINK,
+            label: $localize`:Menu command on the agent work board that stops keeping a GitHub project in step with it:Unlink from GitHub`,
+            disabled: busy,
+          },
+        ];
+      }
       if (status.state !== 'unlinked') {
         return [
           ...(status.url === undefined
@@ -273,6 +297,8 @@ export class BoardPanel {
     }
     if (id === PROJECT_CREATE) {
       void project.create();
+    } else if (id === PROJECT_ACCEPT) {
+      void project.accept();
     } else if (id === PROJECT_UNLINK) {
       void project.link(null);
     } else if (id === PROJECT_OPEN) {

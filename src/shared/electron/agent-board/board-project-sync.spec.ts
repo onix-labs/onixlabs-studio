@@ -5,6 +5,7 @@ import type { BoardProjectStatus } from '@shared/api/agent-board-channels';
 import type { BoardConfigRead } from '@shared/api/board-config';
 import type {
   HostedIssue,
+  HostedProjectBoard,
   HostedProjectField,
   HostedProjectFieldValue,
   HostedProjectItem,
@@ -15,8 +16,10 @@ import type {
   HostingResponse,
 } from '@shared/api/hosting-protocol';
 import { AgentBoardStore } from './agent-board-store';
+import type { BoardProjectConsent, BoardProjectConsentSource } from './board-project-consents';
 import {
   BoardProjectSync,
+  PROJECT_BACKOFF_MS,
   PROJECT_WRITES_PER_SYNC,
   type ProjectRequest,
 } from './board-project-sync';
@@ -109,6 +112,26 @@ class FakeProject {
   public failWrites: string | null = null;
 
   /**
+   * Gets or sets whether the project is public.
+   */
+  public isPublic: boolean = false;
+
+  /**
+   * Gets or sets whether the repository is private.
+   */
+  public repositoryPrivate: boolean = false;
+
+  /**
+   * Gets or sets how many more requests are answered as too fast, and when to try again.
+   */
+  public slowDown: { count: number; retryAt?: string } = { count: 0 };
+
+  /**
+   * Gets or sets the items the project holds beyond those read, so a read sees only part of it.
+   */
+  public hidden: HostedProjectItem[] = [];
+
+  /**
    * Answers one request.
    */
   public readonly request: ProjectRequest = <Op extends HostingOp>(
@@ -179,6 +202,16 @@ class FakeProject {
   private answer(op: HostingOp, params: Record<string, unknown>): HostingResponse {
     const ok: (result: unknown) => HostingResponse = (result: unknown): HostingResponse =>
       ({ id: 1, ok: true, result }) as HostingResponse;
+    if (this.slowDown.count > 0) {
+      this.slowDown.count -= 1;
+      return {
+        id: 1,
+        ok: false,
+        error: 'Too fast.',
+        code: 'rate-limited',
+        ...(this.slowDown.retryAt === undefined ? {} : { retryAt: this.slowDown.retryAt }),
+      };
+    }
     if (this.failWrites !== null && op !== 'readProject' && !op.startsWith('list')) {
       return { id: 1, ok: false, error: this.failWrites };
     }
@@ -192,7 +225,10 @@ class FakeProject {
             title: 'App board',
             url: 'https://p',
             closed: false,
+            public: this.isPublic,
           },
+          repositoryPrivate: this.repositoryPrivate,
+          ...(this.hidden.length > 0 ? { complete: false } : {}),
           fields: this.fields,
           statusField: 'status',
           items: this.items.map((item: HostedProjectItem) => ({
@@ -210,6 +246,13 @@ class FakeProject {
         }
         return ok(this.fields);
       case 'addProjectItem': {
+        // GitHub answers an issue already on the project with its item, as it is.
+        const existing: HostedProjectItem | undefined = [...this.items, ...this.hidden].find(
+          (item: HostedProjectItem): boolean => item.issue === params['issue'],
+        );
+        if (existing !== undefined) {
+          return ok({ ...existing, values: { ...existing.values } });
+        }
         const added: HostedProjectItem = {
           id: `item:${String(params['issue'])}`,
           issue: params['issue'] as number,
@@ -247,26 +290,92 @@ class FakeProject {
   }
 }
 
+/**
+ * Stands in for what this computer's user accepted: nothing, until told.
+ */
+class FakeConsents implements BoardProjectConsentSource {
+  /**
+   * Holds what was accepted, by root and repository.
+   */
+  public readonly accepted: Map<string, BoardProjectConsent> = new Map<
+    string,
+    BoardProjectConsent
+  >();
+
+  /**
+   * Reads what was accepted.
+   * @param root The root.
+   * @param repository The repository's key.
+   * @returns Returns it.
+   */
+  public get(root: string, repository: string): Promise<BoardProjectConsent | undefined> {
+    return Promise.resolve(this.accepted.get(`${root} ${repository}`));
+  }
+
+  /**
+   * Accepts a project.
+   * @param root The root.
+   * @param repository The repository's key.
+   * @param consent What is accepted.
+   * @returns Returns a promise that settles at once.
+   */
+  public accept(root: string, repository: string, consent: BoardProjectConsent): Promise<void> {
+    this.accepted.set(`${root} ${repository}`, consent);
+    return Promise.resolve();
+  }
+
+  /**
+   * Forgets a project.
+   * @param root The root.
+   * @param repository The repository's key.
+   * @returns Returns a promise that settles at once.
+   */
+  public forget(root: string, repository: string): Promise<void> {
+    this.accepted.delete(`${root} ${repository}`);
+    return Promise.resolve();
+  }
+}
+
 describe('BoardProjectSync (#1681)', () => {
   let folder: string;
   let store: AgentBoardStore;
   let github: FakeProject;
   let settings: BoardConfigRead;
+  let trusted: boolean;
+  let clock: number;
+  let consents: FakeConsents;
   let sync: BoardProjectSync;
+
+  /**
+   * Builds a sync over a store, as one computer's Studio.
+   * @param boards Its store of boards.
+   * @param accepted Its user's accepted projects.
+   * @returns Returns the sync.
+   */
+  function studio(boards: AgentBoardStore, accepted: FakeConsents): BoardProjectSync {
+    return new BoardProjectSync({
+      request: github.request,
+      boards: (): AgentBoardStore => boards,
+      readSettings: (): Promise<BoardConfigRead> => Promise.resolve(settings),
+      resolveRepository: (): Promise<HostedRepositoryRef | null> => Promise.resolve(REPOSITORY),
+      trusted: (): boolean => trusted,
+      consents: accepted,
+      now: (): number => clock,
+      every: (): (() => void) => (): void => undefined,
+      after: (): (() => void) => (): void => undefined,
+    });
+  }
 
   beforeEach(async () => {
     folder = await mkdtemp(join(tmpdir(), 'board-project-'));
     store = new AgentBoardStore(join(folder, 'agent-boards.json'), (): number => 1_000);
     github = new FakeProject();
     settings = { config: { project: { owner: 'octo', number: 3 } } };
-    sync = new BoardProjectSync({
-      request: github.request,
-      boards: (): AgentBoardStore => store,
-      readSettings: (): Promise<BoardConfigRead> => Promise.resolve(settings),
-      now: (): number => 5_000,
-      every: (): (() => void) => (): void => undefined,
-      after: (): (() => void) => (): void => undefined,
-    });
+    trusted = true;
+    clock = 5_000;
+    consents = new FakeConsents();
+    await consents.accept(ROOT, KEY, { owner: 'octo', number: 3, publicAllowed: false });
+    sync = studio(store, consents);
   });
 
   afterEach(async () => {
@@ -279,7 +388,7 @@ describe('BoardProjectSync (#1681)', () => {
    * @returns Returns how it then stands.
    */
   async function follow(): Promise<BoardProjectStatus> {
-    sync.follow(ROOT, REPOSITORY);
+    sync.follow(ROOT);
     return sync.sync(ROOT);
   }
 
@@ -385,7 +494,7 @@ describe('BoardProjectSync (#1681)', () => {
     expect(github.valueOf(2, 'Note')).toBe('Written');
   });
 
-  it('rule2_aCardReleasedBeforeItIsMoved_isLeftWhereItWasPut', async () => {
+  it('rule2_aCardReleasedBeforeItIsMoved_isLeftWhereItWasPut_andLosesWhatThisStudioWrote', async () => {
     await store.update(KEY, 2, { worker: 'Agent 2' });
     await follow();
 
@@ -395,9 +504,10 @@ describe('BoardProjectSync (#1681)', () => {
     await sync.sync(ROOT);
 
     expect(github.columnOf(2)).toBe('Closed');
+    expect(github.valueOf(2, 'Agent')).toBeUndefined();
   });
 
-  it('sync_aLinkToAnotherAccountsProject_isRefused_withoutWriting', async () => {
+  it('sync_aLinkToAnotherAccountsProject_isRefused_withoutAskingTheHost', async () => {
     settings = { config: { project: { owner: 'mallory', number: 1 } } };
 
     const status: BoardProjectStatus = await follow();
@@ -405,6 +515,190 @@ describe('BoardProjectSync (#1681)', () => {
     expect(status.state).toBe('problem');
     expect(status.problem).toContain('only a project of octo');
     expect(github.asked).toEqual([]);
+  });
+
+  describe('consent and trust', () => {
+    it('sync_aCommittedLinkNobodyHereAccepted_awaitsTheUser_andAsksTheHostNothing', async () => {
+      await consents.forget(ROOT, KEY);
+
+      const status: BoardProjectStatus = await follow();
+
+      expect(status).toMatchObject({
+        state: 'awaiting',
+        awaiting: { owner: 'octo', number: 3, public: false },
+      });
+      expect(github.asked).toEqual([]);
+    });
+
+    it('sync_aLinkChangedToAnotherProject_awaitsTheUserAgain', async () => {
+      settings = { config: { project: { owner: 'octo', number: 4 } } };
+
+      expect((await follow()).state).toBe('awaiting');
+      expect(github.asked).toEqual([]);
+    });
+
+    it('accept_startsTheSync', async () => {
+      await consents.forget(ROOT, KEY);
+      await follow();
+
+      const status: BoardProjectStatus | string = await sync.accept(ROOT);
+
+      expect(status).toMatchObject({ state: 'synced' });
+      expect(github.columnOf(1)).toBe('Open');
+    });
+
+    it('sync_anUntrustedFolder_asksTheHostNothing', async () => {
+      trusted = false;
+
+      const status: BoardProjectStatus = await follow();
+
+      expect(status.state).toBe('problem');
+      expect(status.problem).toContain('not trusted');
+      expect(github.asked).toEqual([]);
+    });
+
+    it('sync_aPrivateRepositoryOnAPublicProject_awaitsTheUser_andWritesNothing', async () => {
+      github.repositoryPrivate = true;
+      github.isPublic = true;
+
+      const status: BoardProjectStatus = await follow();
+
+      expect(status).toMatchObject({ state: 'awaiting', awaiting: { public: true } });
+      expect(github.asked.filter((op: HostingOp): boolean => op !== 'readProject')).toEqual([]);
+    });
+
+    it('accept_ofAPublicProject_saysSo_andThenSyncs', async () => {
+      github.repositoryPrivate = true;
+      github.isPublic = true;
+      await follow();
+
+      await sync.accept(ROOT);
+
+      expect(consents.accepted.get(`${ROOT} ${KEY}`)?.publicAllowed).toBe(true);
+      expect(github.columnOf(1)).toBe('Open');
+    });
+
+    it('sync_aPublicRepositoryOnAPublicProject_needsNoMoreSayingSo', async () => {
+      github.isPublic = true;
+
+      expect((await follow()).state).toBe('synced');
+    });
+  });
+
+  describe('two Studios on one project', () => {
+    it('sync_neitherUndoesTheOther_overManyPolls', async () => {
+      const otherFolder: string = await mkdtemp(join(tmpdir(), 'board-project-b-'));
+      const otherStore: AgentBoardStore = new AgentBoardStore(
+        join(otherFolder, 'agent-boards.json'),
+        (): number => 1_000,
+      );
+      const otherConsents: FakeConsents = new FakeConsents();
+      await otherConsents.accept(ROOT, KEY, { owner: 'octo', number: 3, publicAllowed: false });
+      const other: BoardProjectSync = studio(otherStore, otherConsents);
+      // Machine A's agent works #2; machine B's works #1.
+      await store.update(KEY, 2, { worker: 'Agent A', stage: 'testing', note: 'A testing' });
+      await otherStore.update(KEY, 1, { worker: 'Agent B', note: 'B writing' });
+
+      await follow();
+      other.follow(ROOT);
+      for (let poll: number = 0; poll < 3; poll++) {
+        await sync.sync(ROOT);
+        await other.sync(ROOT);
+      }
+      const writes: number = github.count('setProjectItemFields');
+      await sync.sync(ROOT);
+      await other.sync(ROOT);
+
+      expect(github.columnOf(2)).toBe('Testing');
+      expect(github.valueOf(2, 'Agent')).toBe('Agent A');
+      expect(github.columnOf(1)).toBe('In Progress');
+      expect(github.valueOf(1, 'Note')).toBe('B writing');
+      // Settled: once each has put its own cards right, a poll writes nothing.
+      expect(github.count('setProjectItemFields')).toBe(writes);
+      await otherStore.flush();
+      await rm(otherFolder, { recursive: true, force: true });
+    });
+  });
+
+  describe('a project read only in part', () => {
+    it('sync_addsNothing_whenSomeCardsWereNotRead', async () => {
+      github.hidden = [{ id: 'item:1', issue: 1, values: { Status: 'Review' } }];
+
+      await follow();
+
+      expect(github.count('addProjectItem')).toBe(0);
+    });
+
+    it('sync_anIssueAlreadyOnTheProject_keepsItsColumnWhenAdded', async () => {
+      github.items.push({ id: 'item:1', issue: 1, values: { Status: 'Review' } });
+      github.issues = [issue(1), issue(2)];
+      // The read misses #1's item, as when its repository was renamed: adding it finds it.
+      github.hidden = [];
+      const read: ProjectRequest = github.request;
+      const missing: ProjectRequest = <Op extends HostingOp>(
+        op: Op,
+        params: HostingParams<Op>,
+      ): Promise<HostingResponse<Op>> =>
+        read(op, params).then((response: HostingResponse<Op>): HostingResponse<Op> => {
+          if (op === 'readProject' && response.ok) {
+            const board: HostedProjectBoard = response.result as HostedProjectBoard;
+            return {
+              ...response,
+              result: {
+                ...board,
+                items: board.items.filter((item: HostedProjectItem): boolean => item.issue !== 1),
+              },
+            };
+          }
+          return response;
+        });
+      sync = new BoardProjectSync({
+        request: missing,
+        boards: (): AgentBoardStore => store,
+        readSettings: (): Promise<BoardConfigRead> => Promise.resolve(settings),
+        resolveRepository: (): Promise<HostedRepositoryRef | null> => Promise.resolve(REPOSITORY),
+        trusted: (): boolean => true,
+        consents,
+        now: (): number => clock,
+        every: (): (() => void) => (): void => undefined,
+        after: (): (() => void) => (): void => undefined,
+      });
+
+      await follow();
+
+      expect(github.columnOf(1)).toBe('Review');
+      expect(
+        github.items.filter((item: HostedProjectItem): boolean => item.issue === 1),
+      ).toHaveLength(1);
+    });
+  });
+
+  describe('slowing down', () => {
+    it('sync_toldToSlowDown_sendsNothingUntilTheTimeGiven_thenCarriesOn', async () => {
+      github.slowDown = { count: 1, retryAt: new Date(65_000).toISOString() };
+
+      const paused: BoardProjectStatus = await follow();
+      const asked: number = github.asked.length;
+      clock = 30_000;
+      await sync.sync(ROOT);
+
+      expect(paused.problem).toContain('slow down');
+      expect(github.asked.length).toBe(asked);
+
+      clock = 70_000;
+      expect((await sync.sync(ROOT)).state).toBe('synced');
+    });
+
+    it('sync_toldToSlowDownWithoutATime_waitsItsOwnWhile', async () => {
+      github.slowDown = { count: 1 };
+
+      await follow();
+      const asked: number = github.asked.length;
+      clock = 5_000 + PROJECT_BACKOFF_MS - 1;
+      await sync.sync(ROOT);
+
+      expect(github.asked.length).toBe(asked);
+    });
   });
 
   it('sync_aHostThatRefuses_saysWhy', async () => {
@@ -431,6 +725,19 @@ describe('BoardProjectSync (#1681)', () => {
     expect(github.columnOf(1)).toBe('In Progress');
   });
 
+  it('sync_askedForWhileOneRuns_runsOnceMoreAfter_seeingTheChange', async () => {
+    sync.follow(ROOT);
+    const first: Promise<BoardProjectStatus> = sync.sync(ROOT);
+    await store.update(KEY, 2, { worker: 'Agent 2' });
+    const second: Promise<BoardProjectStatus> = sync.sync(ROOT);
+    const third: Promise<BoardProjectStatus> = sync.sync(ROOT);
+
+    await Promise.all([first, second, third]);
+
+    expect(second).toBe(third);
+    expect(github.columnOf(2)).toBe('In Progress');
+  });
+
   it('sync_aLargeRepository_isSpreadOverSeveralSyncs', async () => {
     github.issues = Array.from(
       { length: 2 * PROJECT_WRITES_PER_SYNC + 10 },
@@ -452,8 +759,8 @@ describe('BoardProjectSync (#1681)', () => {
   });
 
   it('follow_bySecondWindow_isOneSync_untilBothLeave', async () => {
-    sync.follow(ROOT, REPOSITORY);
-    sync.follow(ROOT, REPOSITORY);
+    sync.follow(ROOT);
+    sync.follow(ROOT);
     await sync.sync(ROOT);
 
     sync.unfollow(ROOT);

@@ -4,6 +4,7 @@ import {
   EMPTY_PROJECT_SYNC_MEMORY,
   missingProjectFields,
   type ProjectCard,
+  type ProjectCardMemory,
   projectAdditions,
   projectCardsOf,
   projectStatusesOf,
@@ -98,15 +99,19 @@ function tracked(
 /**
  * Remembers the cards as placed in the columns given.
  * @param placed Each issue's column.
+ * @param kept Whether this Studio keeps them.
  * @returns Returns the memory.
  */
-function remembered(placed: Readonly<Record<number, string>>): ProjectSyncMemory {
-  return {
-    placed: new Map<number, string>(
-      Object.entries(placed).map(([issue, column]: [string, string]) => [Number(issue), column]),
-    ),
-    movedBack: new Map(),
-  };
+function remembered(
+  placed: Readonly<Record<number, string>>,
+  kept: boolean = false,
+): ProjectSyncMemory {
+  return new Map<number, ProjectCardMemory>(
+    Object.entries(placed).map(([issue, column]: [string, string]) => [
+      Number(issue),
+      { placed: column, ...(kept ? { kept } : {}) },
+    ]),
+  );
 }
 
 /**
@@ -328,6 +333,9 @@ describe('the project cards (#1681)', () => {
 });
 
 describe('planning a sync against a fake project (#1681)', () => {
+  const NOTE: string =
+    "Moved back to Testing: Agent 2 is working this. To stop an agent, tell it; moving its card doesn't.";
+
   it('plan_aNewItemInNoColumn_isPutWhereStudiosBoardHasIt_withItsFields', () => {
     const plan: ProjectSyncPlan = planProjectSync(
       [tracked(1, 'testing', { branch: 'fix/1', note: 'Running the specs' })],
@@ -340,8 +348,24 @@ describe('planning a sync against a fake project (#1681)', () => {
     expect(textSet(plan, 1, 'agent')).toBe('Agent 2');
     expect(textSet(plan, 1, 'branch')).toBe('fix/1');
     expect(textSet(plan, 1, 'note')).toBe('Running the specs');
-    expect(plan.memory.placed.get(1)).toBe('Testing');
+    expect(plan.memory.get(1)).toEqual({
+      placed: 'Testing',
+      kept: true,
+      written: { Agent: 'Agent 2', Branch: 'fix/1', Note: 'Running the specs' },
+    });
     expect(plan.problems).toEqual([]);
+  });
+
+  it('plan_anUntrackedCardInNoColumn_isPlacedToo_butGetsNoFields', () => {
+    const plan: ProjectSyncPlan = planProjectSync(
+      [card(1, 'open', { pullRequest: '#9' })],
+      project({ 1: undefined }),
+      {},
+      EMPTY_PROJECT_SYNC_MEMORY,
+    );
+
+    expect(columnSet(plan, 1)).toBe('option:Open');
+    expect(textSet(plan, 1, 'pr')).toBeUndefined();
   });
 
   it('plan_aCardAlreadyWhereItBelongs_withItsFields_changesNothing', () => {
@@ -360,12 +384,24 @@ describe('planning a sync against a fake project (#1681)', () => {
       [tracked(1, 'review')],
       project({ 1: 'Testing' }, { 1: { Agent: 'Agent 2' } }),
       {},
-      remembered({ 1: 'Testing' }),
+      remembered({ 1: 'Testing' }, true),
     );
 
     expect(columnSet(plan, 1)).toBe('option:Review');
     expect(plan.changes[0].movedBack).toBe(false);
-    expect(plan.memory.placed.get(1)).toBe('Review');
+    expect(plan.memory.get(1)?.placed).toBe('Review');
+  });
+
+  it('plan_finishedWorkThisStudioKept_goesToItsLastColumnOnce_thenIsLetGo', () => {
+    const first: ProjectSyncPlan = planProjectSync(
+      [card(1, 'merged')],
+      project({ 1: 'Review' }, { 1: { Agent: 'Agent 2' } }),
+      {},
+      remembered({ 1: 'Review' }, true),
+    );
+
+    expect(columnSet(first, 1)).toBe('option:Merged');
+    expect(first.memory.get(1)?.kept).toBeUndefined();
   });
 
   it('plan_aTeamsColumnsAndNames_mapTheStageOntoTheProjectsColumn', () => {
@@ -422,7 +458,7 @@ describe('planning a sync against a fake project (#1681)', () => {
       [tracked(1, 'review')],
       board,
       {},
-      remembered({ 1: 'Todo' }),
+      remembered({ 1: 'Todo' }, true),
     );
 
     expect(columnSet(plan, 1)).toBeUndefined();
@@ -452,7 +488,7 @@ describe('planning a sync against a fake project (#1681)', () => {
       );
 
       expect(plan.changes).toEqual([]);
-      expect(plan.memory.placed.get(1)).toBe('Open');
+      expect(plan.memory.get(1)?.placed).toBe('Open');
     });
 
     it('plan_staysLeft_onTheNextSync', () => {
@@ -473,7 +509,7 @@ describe('planning a sync against a fake project (#1681)', () => {
       expect(second.changes).toEqual([]);
     });
 
-    it('plan_isMovedAgain_onceStudiosOwnBoardMovesIt', () => {
+    it('plan_staysLeft_evenWhenItsFactsMove_sinceNoAgentHereWorksIt', () => {
       const plan: ProjectSyncPlan = planProjectSync(
         [card(1, 'pull-request', { pullRequest: '#9' })],
         project({ 1: 'Review' }),
@@ -481,7 +517,7 @@ describe('planning a sync against a fake project (#1681)', () => {
         remembered({ 1: 'Open' }),
       );
 
-      expect(columnSet(plan, 1)).toBe('option:Pull Request');
+      expect(plan.changes).toEqual([]);
     });
 
     it('plan_foundElsewhereOnAFreshStart_isLeftWhereItIs', () => {
@@ -493,7 +529,7 @@ describe('planning a sync against a fake project (#1681)', () => {
       );
 
       expect(plan.changes).toEqual([]);
-      expect(plan.memory.placed.get(1)).toBe('Open');
+      expect(plan.memory.get(1)?.placed).toBe('Open');
     });
   });
 
@@ -503,28 +539,24 @@ describe('planning a sync against a fake project (#1681)', () => {
         [tracked(1, 'testing', { note: 'Running the specs' })],
         project({ 1: 'Closed' }, { 1: { Agent: 'Agent 2', Note: 'Running the specs' } }),
         {},
-        remembered({ 1: 'Testing' }),
+        remembered({ 1: 'Testing' }, true),
       );
 
       expect(columnSet(plan, 1)).toBe('option:Testing');
       expect(plan.changes[0].movedBack).toBe(true);
-      expect(textSet(plan, 1, 'note')).toBe(
-        "Moved back to Testing: Agent 2 is working this. To stop an agent, tell it; moving its card doesn't.",
-      );
+      expect(textSet(plan, 1, 'note')).toBe(NOTE);
     });
 
     it('plan_keepsTheNote_untilTheAgentSaysSomethingNew', () => {
-      const note: string =
-        "Moved back to Testing: Agent 2 is working this. To stop an agent, tell it; moving its card doesn't.";
       const first: ProjectSyncPlan = planProjectSync(
         [tracked(1, 'testing', { note: 'Running the specs' })],
         project({ 1: 'Closed' }),
         {},
-        remembered({ 1: 'Testing' }),
+        remembered({ 1: 'Testing' }, true),
       );
       const settled: HostedProjectBoard = project(
         { 1: 'Testing' },
-        { 1: { Agent: 'Agent 2', Note: note } },
+        { 1: { Agent: 'Agent 2', Note: NOTE } },
       );
 
       const unchanged: ProjectSyncPlan = planProjectSync(
@@ -542,10 +574,10 @@ describe('planning a sync against a fake project (#1681)', () => {
 
       expect(unchanged.changes).toEqual([]);
       expect(textSet(said, 1, 'note')).toBe('Specs pass');
-      expect(said.memory.movedBack.has(1)).toBe(false);
+      expect(said.memory.get(1)?.movedBack).toBeUndefined();
     });
 
-    it('plan_foundElsewhereOnAFreshStart_isPutBackToo', () => {
+    it('plan_foundElsewhereOnAFreshStart_isPutRight_withoutANote', () => {
       const plan: ProjectSyncPlan = planProjectSync(
         [tracked(1, 'in-progress')],
         project({ 1: 'Open' }, { 1: { Agent: 'Agent 2' } }),
@@ -554,7 +586,7 @@ describe('planning a sync against a fake project (#1681)', () => {
       );
 
       expect(columnSet(plan, 1)).toBe('option:In Progress');
-      expect(plan.changes[0].movedBack).toBe(true);
+      expect(plan.changes[0].movedBack).toBe(false);
     });
 
     it('plan_onceItsWorkFinishes_isNoLongerPutBack', () => {
@@ -569,16 +601,82 @@ describe('planning a sync against a fake project (#1681)', () => {
     });
   });
 
-  it('plan_clearsTheFieldsOfACardNobodyWorksAnyMore', () => {
-    const plan: ProjectSyncPlan = planProjectSync(
-      [card(1, 'open')],
-      project({ 1: 'Open' }, { 1: { Agent: 'Agent 2', Note: 'Half done' } }),
-      {},
-      remembered({ 1: 'Open' }),
-    );
+  describe('two Studios on one project', () => {
+    it('plan_anotherStudiosCard_isNeitherMovedNorHasItsFieldsCleared', () => {
+      // Machine A's agent works #1; machine B knows nothing of it.
+      const board: HostedProjectBoard = project(
+        { 1: 'Testing' },
+        { 1: { Agent: 'Agent 7', Note: 'On machine A' } },
+      );
 
-    expect(textSet(plan, 1, 'agent')).toBeNull();
-    expect(textSet(plan, 1, 'note')).toBeNull();
+      const onB: ProjectSyncPlan = planProjectSync(
+        [card(1, 'open')],
+        board,
+        {},
+        EMPTY_PROJECT_SYNC_MEMORY,
+      );
+      const onBAgain: ProjectSyncPlan = planProjectSync([card(1, 'open')], board, {}, onB.memory);
+
+      expect(onB.changes).toEqual([]);
+      expect(onBAgain.changes).toEqual([]);
+    });
+
+    it('plan_aCardThisStudioLetGo_clearsOnlyWhatItWrote_whereItStillShows', () => {
+      const memory: ProjectSyncMemory = new Map([
+        [1, { placed: 'Testing', kept: true, written: { Agent: 'Agent 2', Note: 'Mine' } }],
+      ]);
+
+      const plan: ProjectSyncPlan = planProjectSync(
+        [card(1, 'open')],
+        project({ 1: 'Testing' }, { 1: { Agent: 'Agent 2', Note: 'Someone else’s' } }),
+        {},
+        memory,
+      );
+
+      expect(textSet(plan, 1, 'agent')).toBeNull();
+      expect(textSet(plan, 1, 'note')).toBeUndefined();
+      expect(columnSet(plan, 1)).toBeUndefined();
+      expect(plan.memory.get(1)?.written).toBeUndefined();
+    });
+
+    it('plan_aKeptCardsEmptyField_isClearedOnlyWhenItShowsWhatThisStudioWrote', () => {
+      const memory: ProjectSyncMemory = new Map([
+        [1, { placed: 'Testing', kept: true, written: { 'Needs you': 'A key' } }],
+      ]);
+
+      const plan: ProjectSyncPlan = planProjectSync(
+        [tracked(1, 'testing')],
+        project(
+          { 1: 'Testing' },
+          { 1: { Agent: 'Agent 2', 'Needs you': 'A key', Branch: 'theirs' } },
+        ),
+        {},
+        memory,
+      );
+
+      expect(textSet(plan, 1, 'needs')).toBeNull();
+      expect(textSet(plan, 1, 'branch')).toBeUndefined();
+    });
+
+    it('plan_aCardThatLeftTheBoard_clearsWhatThisStudioWrote_andIsForgotten', () => {
+      const memory: ProjectSyncMemory = new Map([
+        [1, { placed: 'Testing', kept: true, written: { Agent: 'Agent 2' } }],
+      ]);
+
+      const plan: ProjectSyncPlan = planProjectSync(
+        [],
+        project({ 1: 'Testing' }, { 1: { Agent: 'Agent 2' } }),
+        {},
+        memory,
+      );
+
+      expect(textSet(plan, 1, 'agent')).toBeNull();
+      expect(plan.memory.has(1)).toBe(false);
+    });
+  });
+
+  it('additions_ofAProjectReadOnlyInPart_areNone', () => {
+    expect(projectAdditions([card(1, 'open')], { ...project({}), complete: false })).toEqual([]);
   });
 
   it('plan_leavesItemsOfIssuesNotOnTheBoard', () => {

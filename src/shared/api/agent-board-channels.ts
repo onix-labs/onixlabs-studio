@@ -15,8 +15,9 @@ export enum AgentBoardChannel {
 
   /**
    * Keeps an open workspace's board in step with the project its `.studio/board.json` names (#1681),
-   * while the window asking shows the workspace: given the root and its repository, answers the
-   * {@link BoardProjectStatus} (invoke).
+   * while the window asking shows the workspace: given the root, answers the
+   * {@link BoardProjectStatus} (invoke). The main process works out the repository from the folder's
+   * own remotes; the window names none.
    */
   ProjectFollow = 'agent-board:project-follow',
 
@@ -47,13 +48,42 @@ export enum AgentBoardChannel {
    * (invoke): a {@link BoardProjectResult} of the status.
    */
   ProjectCreate = 'agent-board:project-create',
+
+  /**
+   * Accepts, on this computer, the project a workspace's committed `.studio/board.json` links — and,
+   * where the status said so, that it is public while the repository is private — so Studio starts
+   * sending the work to it (invoke): a {@link BoardProjectResult} of the status.
+   */
+  ProjectAccept = 'agent-board:project-accept',
 }
 
 /**
- * Names how a board's project sync stands: no project linked, or one linked and last synced, or last
- * kept from matching by a problem.
+ * Names how a board's project sync stands: no project linked; one linked that this computer has not
+ * accepted, so nothing is sent to it; one linked and last synced; or one last kept from matching by a
+ * problem.
  */
-export type BoardProjectState = 'unlinked' | 'synced' | 'problem';
+export type BoardProjectState = 'unlinked' | 'awaiting' | 'synced' | 'problem';
+
+/**
+ * Describes a project linked in a workspace's committed settings that waits on this computer's say-so
+ * before anything is sent to it.
+ */
+export interface BoardProjectAwaiting {
+  /**
+   * Gets the login of the account that owns it.
+   */
+  readonly owner: string;
+
+  /**
+   * Gets its number within that account.
+   */
+  readonly number: number;
+
+  /**
+   * Gets whether it is public while the repository is private, which accepting it accepts too.
+   */
+  readonly public: boolean;
+}
 
 /**
  * Describes how a workspace's board stands with the project it is kept in step with (#1681).
@@ -83,6 +113,11 @@ export interface BoardProjectStatus {
    * Gets when it was last synced, as milliseconds since the epoch.
    */
   readonly syncedAt?: number;
+
+  /**
+   * Gets the project waiting on this computer's say-so, while the state is `awaiting`.
+   */
+  readonly awaiting?: BoardProjectAwaiting;
 }
 
 /**

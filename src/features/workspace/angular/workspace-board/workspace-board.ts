@@ -237,7 +237,8 @@ export class WorkspaceBoard {
   private projectOf(): Pick<Board, 'project' | 'projectProblem'> {
     const status: BoardProjectStatus | undefined = this.project?.status();
     const problem: string | undefined =
-      this.project?.error() ?? (status?.state === 'problem' ? status.problem : undefined);
+      this.project?.error() ??
+      (status?.state === 'problem' || status?.state === 'awaiting' ? status.problem : undefined);
     return {
       ...(status !== undefined && status.state !== 'unlinked'
         ? {

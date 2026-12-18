@@ -829,6 +829,12 @@ export interface HostedProject extends HostedProjectRef {
    * Gets whether it is closed.
    */
   readonly closed: boolean;
+
+  /**
+   * Gets whether anyone may see it, or undefined when the host does not say. Studio will not show a
+   * private repository's work on a public project unless the user says so.
+   */
+  readonly public?: boolean;
 }
 
 /**
@@ -923,6 +929,18 @@ export interface HostedProjectBoard {
    * Gets its items, as many as the plugin read.
    */
   readonly items: readonly HostedProjectItem[];
+
+  /**
+   * Gets false when the board holds more items than the plugin read, so an issue missing from
+   * {@link items} may only be beyond them; absent when every item was read.
+   */
+  readonly complete?: boolean;
+
+  /**
+   * Gets whether the repository the board was read for is private, or undefined when the host does not
+   * say.
+   */
+  readonly repositoryPrivate?: boolean;
 }
 
 /**

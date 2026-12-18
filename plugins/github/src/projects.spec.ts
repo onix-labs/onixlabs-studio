@@ -249,6 +249,98 @@ describe('GitHubProjects (#1681)', () => {
     expect(sent[1].variables).toEqual({ project: 'PVT_1', content: 'ISSUE_12' });
   });
 
+  it('addItem_anIssueAlreadyOnTheProject_comesBackWithItsValues', async () => {
+    const { projects } = setup([
+      data({ repository: { issue: { id: 'ISSUE_12' } } }),
+      data({
+        addProjectV2ItemById: {
+          item: {
+            id: 'I_12',
+            fieldValues: { nodes: [{ name: 'Review', field: { name: 'Status' } }] },
+          },
+        },
+      }),
+    ]);
+
+    expect(await projects.addItem(REPOSITORY, 'PVT_1', 12)).toEqual({
+      ok: true,
+      result: { id: 'I_12', issue: 12, values: { Status: 'Review' } },
+    });
+  });
+
+  /**
+   * Builds one page of a project's items.
+   * @param ids The items' identifiers.
+   * @param more Whether another page follows.
+   * @param repository The repository the items' issues are in.
+   * @returns Returns the answer.
+   */
+  function page(
+    ids: readonly string[],
+    more: boolean,
+    repository: Readonly<Record<string, unknown>> = { id: 'R_1', nameWithOwner: 'octo/old-name' },
+  ): Outcome<unknown> {
+    return data({
+      repository: { id: 'R_1', isPrivate: true },
+      repositoryOwner: {
+        projectV2: {
+          ...RAW_PROJECT,
+          public: true,
+          fields: { nodes: [] },
+          items: {
+            pageInfo: { hasNextPage: more, endCursor: more ? `C${ids[0]}` : null },
+            nodes: ids.map((id: string, index: number) => ({
+              id,
+              content: { number: index + 1, repository },
+              fieldValues: { nodes: [] },
+            })),
+          },
+        },
+      },
+    });
+  }
+
+  it('read_matchesIssuesByTheRepositorysIdentifier_soARenamedOneIsStillItsOwn', async () => {
+    const { projects } = setup([page(['I_1'], false)]);
+
+    const read: Outcome<HostedProjectBoard> = await projects.read(REPOSITORY, {
+      owner: 'octo',
+      number: 3,
+    });
+
+    expect(read.ok && read.result.items).toEqual([{ id: 'I_1', issue: 1, values: {} }]);
+    expect(read.ok && read.result.repositoryPrivate).toBe(true);
+    expect(read.ok && read.result.project.public).toBe(true);
+    expect(read.ok && read.result.complete).toBeUndefined();
+  });
+
+  it('read_anotherRepositorysIssueOfTheSameName_isNotOurs', async () => {
+    const { projects } = setup([page(['I_1'], false, { id: 'R_2', nameWithOwner: 'octo/app' })]);
+
+    const read: Outcome<HostedProjectBoard> = await projects.read(REPOSITORY, {
+      owner: 'octo',
+      number: 3,
+    });
+
+    expect(read.ok && read.result.items).toEqual([{ id: 'I_1', values: {} }]);
+  });
+
+  it('read_pastAThousandItems_readsOn_andSaysWhenItStoppedShort', async () => {
+    const pages: Outcome<unknown>[] = Array.from({ length: 50 }, (_: unknown, index: number) =>
+      page([`I_${index}`], true),
+    );
+    const { projects, sent } = setup(pages);
+
+    const read: Outcome<HostedProjectBoard> = await projects.read(REPOSITORY, {
+      owner: 'octo',
+      number: 3,
+    });
+
+    expect(sent).toHaveLength(50);
+    expect(read.ok && read.result.items).toHaveLength(50);
+    expect(read.ok && read.result.complete).toBe(false);
+  });
+
   it('setFields_sendsEveryChangeInOneRequest_valuesAsVariables', async () => {
     const { projects, sent } = setup([data({})]);
 

@@ -161,11 +161,13 @@ import {
   type ProjectRequest,
 } from '@shared/electron/agent-board/board-project-sync';
 import { BoardProjectManager } from '@shared/electron/agent-board/board-project-manager';
+import { BoardProjectConsents } from '@shared/electron/agent-board/board-project-consents';
+import type { HostedRepositoryRef } from '@shared/api/hosting-protocol';
 import { CloneManager } from '@shared/electron/clone/clone-manager';
 import { NewProjectManager } from '@shared/electron/new-project/new-project-manager';
 import { TerminalManager } from '@shared/electron/terminal-manager';
 import { TrustedPaths } from './trusted-paths';
-import { RepositoryTrust } from './repository-trust';
+import { mayRunIn, RepositoryTrust } from './repository-trust';
 import { Launcher, launcherForFolder, RunTokens } from './process/launch';
 import { ProjectItemsCache } from './project-system/project-items-cache';
 import { TrustManager } from './trust/trust-manager';
@@ -790,11 +792,31 @@ class Program {
     const request: ProjectRequest = (op, params) =>
       this.hostingHost.request(op, params, { kind: 'user' });
     const readSettings: (root: string) => Promise<BoardConfigRead> = cachedBoardConfigReader();
+    // The repository is worked out here from the folder's own remotes, never taken from a window.
+    const access: HostingAgentAccess = new HostingAgentAccess(
+      this.hostingHost,
+      this.versionControlHost,
+    );
+    const resolveRepository: (root: string) => Promise<HostedRepositoryRef | null> = async (
+      root: string,
+    ): Promise<HostedRepositoryRef | null> => (await access.resolve(root))?.repository ?? null;
+    const consents: BoardProjectConsents = new BoardProjectConsents(
+      path.join(app.getPath('userData'), 'board-project-consents.json'),
+    );
     return new BoardProjectManager({
-      sync: new BoardProjectSync({ request, boards: agentBoards, readSettings }),
+      sync: new BoardProjectSync({
+        request,
+        boards: agentBoards,
+        readSettings,
+        resolveRepository,
+        trusted: (root: string): boolean => mayRunIn(this.repositoryTrust, root),
+        consents,
+      }),
       workspace: this.workspaceContext,
       request,
       readSettings,
+      resolveRepository,
+      consents,
       writeProject: writeBoardProject,
     });
   })();

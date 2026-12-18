@@ -3,12 +3,13 @@
  * work board (#1681): which column each card goes to, which fields it carries, and what changes a sync
  * makes. Pure, so it is specified against a fake project, and platform-neutral.
  *
- * The host's board is a window onto Studio's (ruled 2026-12-02). Studio puts every card where its own
- * board has it as the card moves. Someone moving a card on the host is then:
- * - for a card no agent is working (untracked): left where they put it, until Studio's own board next
- *   moves it;
- * - for a card an agent is working (tracked): put back where the agent has it, with a note saying why.
- *   An agent is stopped by telling it, not by moving its card.
+ * The host's board is a window onto Studio's (ruled 2026-12-02). Several Studios may keep one project,
+ * each knowing only its own agents' work, so each keeps only the cards its own agents work: it puts them
+ * where its board has them as they move, and gives them their fields. Every other card it places only
+ * when the card is in no column, and otherwise leaves alone. Someone moving a card on the host is then:
+ * - for a card no agent is working (untracked): left where they put it;
+ * - for a card an agent is working (tracked): put back where the agent has it, by that agent's Studio,
+ *   with a note saying why. An agent is stopped by telling it, not by moving its card.
  *
  * Only an issue's own card is kept on the host: the parts of an issue (#1756) share its one item there,
  * since the host holds each issue once.
@@ -261,7 +262,8 @@ export function missingProjectFields(fields: readonly HostedProjectField[]): rea
 
 /**
  * Lists the issues whose cards the project lacks and should have: every card but those whose work
- * finished, which would only crowd the project's last columns with work it never saw.
+ * finished, which would only crowd the project's last columns with work it never saw. Nothing is added
+ * to a project read only in part: an issue missing from what was read may only lie beyond it.
  * @param cards The cards.
  * @param board The project, as read.
  * @returns Returns the issues to add, in order.
@@ -270,6 +272,9 @@ export function projectAdditions(
   cards: readonly ProjectCard[],
   board: HostedProjectBoard,
 ): readonly number[] {
+  if (board.complete === false) {
+    return [];
+  }
   const held: ReadonlySet<number> = new Set<number>(
     board.items
       .map((item: HostedProjectItem): number | undefined => item.issue)
@@ -300,28 +305,43 @@ export interface ProjectMoveBack {
 }
 
 /**
- * Describes what a sync remembers between runs, for one project.
+ * Describes what a sync remembers of one card between runs.
  */
-export interface ProjectSyncMemory {
+export interface ProjectCardMemory {
   /**
-   * Gets, by issue, the column Studio last put the card in, or found it in and left it. A card in
-   * another column since was moved on the host; Studio's own board moving it changes what it should be.
+   * Gets the column Studio last put the card in, or found it in and left it. A card in another column
+   * since was moved on the host; Studio's own board moving it changes what it should be.
    */
-  readonly placed: ReadonlyMap<number, string>;
+  readonly placed?: string;
 
   /**
-   * Gets, by issue, the cards put back and the note left on each.
+   * Gets the note left when the card was last put back, if it was.
    */
-  readonly movedBack: ReadonlyMap<number, ProjectMoveBack>;
+  readonly movedBack?: ProjectMoveBack;
+
+  /**
+   * Gets whether this Studio keeps the card: one of its agents was working it at the last sync. Only a
+   * card this Studio keeps has its column and fields kept by it; another's are left to the Studio whose
+   * agent works it, or to the people moving it, so teammates' Studios never undo each other.
+   */
+  readonly kept?: boolean;
+
+  /**
+   * Gets the text this Studio last wrote to each of the card's fields, by field name. Only what it wrote
+   * is ever cleared, and only while the card still shows it.
+   */
+  readonly written?: Readonly<Record<string, string>>;
 }
+
+/**
+ * Describes what a sync remembers between runs, for one project: each card's memory, by issue.
+ */
+export type ProjectSyncMemory = ReadonlyMap<number, ProjectCardMemory>;
 
 /**
  * What a sync remembers before its first run.
  */
-export const EMPTY_PROJECT_SYNC_MEMORY: ProjectSyncMemory = {
-  placed: new Map<number, string>(),
-  movedBack: new Map<number, ProjectMoveBack>(),
-};
+export const EMPTY_PROJECT_SYNC_MEMORY: ProjectSyncMemory = new Map<number, ProjectCardMemory>();
 
 /**
  * Describes the change one card on the project needs.
@@ -358,7 +378,7 @@ export interface ProjectSyncPlan {
   readonly changes: readonly ProjectItemChange[];
 
   /**
-   * Gets what to remember once they are made.
+   * Gets what to remember once they are made. A change not made leaves its card's memory as it was.
    */
   readonly memory: ProjectSyncMemory;
 
@@ -370,12 +390,17 @@ export interface ProjectSyncPlan {
 
 /**
  * Plans a sync: for each card on the project, which column it goes to by the two rules, and which of
- * its text fields need changing.
+ * its fields need changing.
  *
- * A card's column is Studio's to set when Studio's own board moved it since the last sync, or when it is
- * new to the project or to this sync. A card in another column than Studio put it in was moved on the
- * host: one an agent is working is put back, with a note saying why; any other stays where it was put,
- * and is remembered as left there.
+ * Several Studios may keep one project, each knowing only its own agents' work. So a Studio keeps a card
+ * — its column and fields — only while one of its own agents works it, and for the one sync after that
+ * work finishes, to put it in its last column. Any other card it places only when it is in no column,
+ * and otherwise leaves; and of a card it no longer keeps it clears only the text it wrote itself, where
+ * the card still shows it.
+ *
+ * Of a card it keeps, the column is Studio's to set when Studio's own board moved it since the last
+ * sync, or when it is new to this sync. A card in another column than Studio put it in was moved on the
+ * host: one an agent is working is put back, with a note saying why.
  * @param cards The cards, as Studio's board has them.
  * @param board The project, as read.
  * @param config The team's board settings, which say which column each stage goes to.
@@ -391,90 +416,72 @@ export function planProjectSync(
   const status: HostedProjectField | undefined = board.fields.find(
     (field: HostedProjectField): boolean => field.id === board.statusField,
   );
-  const items: ReadonlyMap<number, HostedProjectItem> = new Map<number, HostedProjectItem>(
-    board.items
-      .filter((item: HostedProjectItem): boolean => item.issue !== undefined)
-      .map((item: HostedProjectItem): [number, HostedProjectItem] => [item.issue!, item]),
-  );
   const problems: Set<string> = new Set<string>();
   if (status === undefined) {
     problems.add(`The project “${board.project.title}” has no Status field to keep columns in.`);
   }
-  const placed: Map<number, string> = new Map<number, string>(memory.placed);
-  const movedBack: Map<number, ProjectMoveBack> = new Map<number, ProjectMoveBack>(
-    memory.movedBack,
+  const byIssue: ReadonlyMap<number, ProjectCard> = new Map<number, ProjectCard>(
+    cards.map((card: ProjectCard): [number, ProjectCard] => [card.issue, card]),
   );
+  const next: Map<number, ProjectCardMemory> = new Map<number, ProjectCardMemory>();
   const changes: ProjectItemChange[] = [];
-  for (const card of cards) {
-    const item: HostedProjectItem | undefined = items.get(card.issue);
-    if (item === undefined) {
+  for (const item of board.items) {
+    if (item.issue === undefined) {
       continue;
     }
-    const column: ColumnDecision = decideColumn({
-      card,
-      item,
-      status,
-      config,
-      placed: memory.placed.get(card.issue),
-      movedBack: movedBack.get(card.issue),
-    });
-    if (column.problem !== undefined) {
-      problems.add(column.problem);
+    const before: ProjectCardMemory = memory.get(item.issue) ?? {};
+    const card: ProjectCard | undefined = byIssue.get(item.issue);
+    const planned: CardPlan =
+      card === undefined
+        ? planLeft(item, before, board.fields)
+        : planCard({ card, item, status, config, before, fields: board.fields });
+    if (planned.problem !== undefined) {
+      problems.add(planned.problem);
     }
-    if (column.placed !== undefined) {
-      placed.set(card.issue, column.placed);
+    if (planned.memory !== null) {
+      next.set(item.issue, planned.memory);
     }
-    if (column.note === null) {
-      movedBack.delete(card.issue);
-    } else if (column.note !== undefined) {
-      movedBack.set(card.issue, { note: column.note, cardNote: card.note });
-    }
-    const note: string | undefined = movedBack.get(card.issue)?.note ?? card.note;
-    const values: readonly HostedProjectFieldValue[] = [
-      ...(column.value === undefined ? [] : [column.value]),
-      ...textChanges(card, note, item, board.fields),
-    ];
-    if (values.length > 0) {
+    if (planned.values.length > 0) {
       changes.push({
         item: item.id,
-        issue: card.issue,
-        values,
-        movedBack: column.note !== undefined && column.note !== null,
+        issue: item.issue,
+        values: planned.values,
+        movedBack: planned.movedBack,
       });
     }
   }
-  return { changes, memory: { placed, movedBack }, problems: [...problems] };
+  return { changes, memory: next, problems: [...problems] };
 }
 
 /**
- * Describes what a sync decides about a card's column.
+ * Describes what a sync plans for one card.
  */
-interface ColumnDecision {
+interface CardPlan {
   /**
-   * Gets the column to set, or undefined to leave it.
+   * Gets the values to set.
    */
-  readonly value?: HostedProjectFieldValue;
+  readonly values: readonly HostedProjectFieldValue[];
 
   /**
-   * Gets the column to remember the card in, or undefined to remember what was remembered.
+   * Gets what to remember of the card, or null for nothing.
    */
-  readonly placed?: string;
+  readonly memory: ProjectCardMemory | null;
 
   /**
-   * Gets the note to leave on a card put back, null to drop one left before, or undefined to keep any.
+   * Gets whether the card is being put back where its agent has it.
    */
-  readonly note?: string | null;
+  readonly movedBack: boolean;
 
   /**
-   * Gets what kept the card from its column, or undefined when nothing did.
+   * Gets what kept the card from its column, if anything did.
    */
   readonly problem?: string;
 }
 
 /**
- * Describes what a sync decides a card's column from.
+ * Describes what a sync plans one card from.
  */
-interface ColumnFacts {
+interface CardFacts {
   /**
    * Gets the card, as Studio's board has it.
    */
@@ -496,23 +503,100 @@ interface ColumnFacts {
   readonly config: BoardConfig;
 
   /**
-   * Gets the column the last sync remembered the card in, or undefined when it remembers none.
+   * Gets what the last sync remembered of it.
    */
-  readonly placed: string | undefined;
+  readonly before: ProjectCardMemory;
 
   /**
-   * Gets the note left when the card was last put back, or undefined when it was not.
+   * Gets the project's fields.
    */
-  readonly movedBack: ProjectMoveBack | undefined;
+  readonly fields: readonly HostedProjectField[];
+}
+
+/**
+ * Plans a card that is on Studio's board.
+ * @param facts What it is planned from.
+ * @returns Returns the plan.
+ */
+function planCard(facts: CardFacts): CardPlan {
+  const { card, item, before, fields } = facts;
+  const finished: boolean = card.stage === 'merged' || card.stage === 'closed';
+  // Kept while an agent here works it, and for the sync that puts its finished work in its last column.
+  const keeps: boolean = card.tracked || (before.kept === true && finished);
+  const column: ColumnDecision = decideColumn(facts, keeps);
+  const movedBack: ProjectMoveBack | undefined =
+    column.note === null
+      ? undefined
+      : column.note !== undefined
+        ? { note: column.note, cardNote: card.note }
+        : before.movedBack;
+  const text: TextPlan = keeps
+    ? keptText(card, movedBack?.note ?? card.note, item, fields, before.written ?? {})
+    : releasedText(item, fields, before.written ?? {});
+  const memory: ProjectCardMemory = {
+    ...(column.placed === undefined ? {} : { placed: column.placed }),
+    ...(keeps && movedBack !== undefined ? { movedBack } : {}),
+    ...(card.tracked ? { kept: true } : {}),
+    ...(Object.keys(text.written).length === 0 ? {} : { written: text.written }),
+  };
+  return {
+    values: [...(column.value === undefined ? [] : [column.value]), ...text.values],
+    memory,
+    movedBack: column.note !== undefined && column.note !== null,
+    ...(column.problem === undefined ? {} : { problem: column.problem }),
+  };
+}
+
+/**
+ * Plans a card no longer on Studio's board: what this Studio wrote on it is cleared, where it still
+ * shows, and it is forgotten.
+ * @param item Its item on the project.
+ * @param before What the last sync remembered of it.
+ * @param fields The project's fields.
+ * @returns Returns the plan.
+ */
+function planLeft(
+  item: HostedProjectItem,
+  before: ProjectCardMemory,
+  fields: readonly HostedProjectField[],
+): CardPlan {
+  const text: TextPlan = releasedText(item, fields, before.written ?? {});
+  return { values: text.values, memory: null, movedBack: false };
+}
+
+/**
+ * Describes what a sync decides about a card's column.
+ */
+interface ColumnDecision {
+  /**
+   * Gets the column to set, or undefined to leave it.
+   */
+  readonly value?: HostedProjectFieldValue;
+
+  /**
+   * Gets the column to remember the card in, or undefined for none.
+   */
+  readonly placed?: string;
+
+  /**
+   * Gets the note to leave on a card put back, null to drop one left before, or undefined to keep any.
+   */
+  readonly note?: string | null;
+
+  /**
+   * Gets what kept the card from its column, or undefined when nothing did.
+   */
+  readonly problem?: string;
 }
 
 /**
  * Decides a card's column by the two rules.
  * @param facts What it is decided from.
+ * @param keeps Whether this Studio keeps the card.
  * @returns Returns the decision.
  */
-function decideColumn(facts: ColumnFacts): ColumnDecision {
-  const { card, item, status, config, placed, movedBack } = facts;
+function decideColumn(facts: CardFacts, keeps: boolean): ColumnDecision {
+  const { card, item, status, config, before } = facts;
   if (status === undefined) {
     return {};
   }
@@ -525,30 +609,33 @@ function decideColumn(facts: ColumnFacts): ColumnDecision {
       problem: `The project's Status has no “${wanted}” column. Add it on GitHub, or name another for it in .studio/board.json.`,
     };
   }
-  const current: string | undefined = item.values[status.name];
+  const current: string | undefined = valueNamed(item, status.name);
   // The card's own note moved on since it was put back, so the note about putting it back goes.
-  const stale: boolean = movedBack !== undefined && movedBack.cardNote !== card.note;
-  const forget: { readonly note?: null } =
-    stale || (movedBack !== undefined && !card.tracked) ? { note: null } : {};
+  const stale: { readonly note?: null } =
+    before.movedBack !== undefined && before.movedBack.cardNote !== card.note ? { note: null } : {};
   const set: HostedProjectFieldValue = { field: status.id, option: option.id };
   if (current !== undefined && sameName(current, wanted)) {
-    return { placed: wanted, ...forget };
+    return { placed: wanted, ...stale };
   }
-  if (current === undefined || placed === undefined || !sameName(placed, wanted)) {
-    // New to the project, or Studio's own board moved it: Studio puts it where its board has it. What
-    // a sync starting afresh finds a tracked card elsewhere is a move on the host all the same.
-    const firstSight: boolean = current !== undefined && placed === undefined;
-    if (firstSight && !card.tracked) {
-      return { placed: wanted, ...forget };
-    }
-    return firstSight
-      ? { value: set, placed: wanted, note: moveBackNote(card, wanted) }
-      : { value: set, placed: wanted, note: null };
+  // A card in no column is placed by whichever Studio finds it first: there is nothing to undo.
+  if (current === undefined) {
+    return { value: set, placed: wanted, note: null };
   }
-  // Moved on the host since Studio put it there.
+  // Another Studio's card, or nobody's: left where it is.
+  if (!keeps) {
+    return { placed: wanted, note: null };
+  }
+  const placed: string | undefined = before.placed;
+  if (placed === undefined || !sameName(placed, wanted)) {
+    // Studio's own board moved it, or this Studio has only now come to keep it (its agent just claimed
+    // it, or Studio started afresh): put where it belongs, with no talk of anyone having moved it.
+    return { value: set, placed: wanted, note: null };
+  }
+  // Moved on the host since Studio put it there: an agent here is working it, so it goes back; finished
+  // work this Studio kept is left where someone put it.
   return card.tracked
     ? { value: set, placed: wanted, note: moveBackNote(card, wanted) }
-    : { placed: wanted, ...forget };
+    : { placed: wanted, ...stale };
 }
 
 /**
@@ -562,19 +649,37 @@ function moveBackNote(card: ProjectCard, column: string): string {
 }
 
 /**
- * Works out which of a card's text fields need changing.
+ * Describes the text changes planned for a card, and what this Studio has then written on it.
+ */
+interface TextPlan {
+  /**
+   * Gets the values to set.
+   */
+  readonly values: readonly HostedProjectFieldValue[];
+
+  /**
+   * Gets the text this Studio has written on the card once they are set, by field name.
+   */
+  readonly written: Readonly<Record<string, string>>;
+}
+
+/**
+ * Works out the text fields of a card this Studio keeps: each set to what the card says, and one the
+ * card says nothing for cleared only where it still shows what this Studio wrote.
  * @param card The card.
  * @param note The note to show: one left on putting it back, or its own.
  * @param item Its item on the project.
  * @param fields The project's fields.
- * @returns Returns the values to set.
+ * @param written What this Studio wrote on it before, by field name.
+ * @returns Returns the plan.
  */
-function textChanges(
+function keptText(
   card: ProjectCard,
   note: string | undefined,
   item: HostedProjectItem,
   fields: readonly HostedProjectField[],
-): readonly HostedProjectFieldValue[] {
+  written: Readonly<Record<string, string>>,
+): TextPlan {
   const wanted: Readonly<Record<ProjectTextField, string | undefined>> = {
     agent: card.agent,
     branch: card.branch,
@@ -583,6 +688,7 @@ function textChanges(
     needsYou: card.needsYou,
   };
   const values: HostedProjectFieldValue[] = [];
+  const now: Record<string, string> = {};
   for (const key of TEXT_FIELDS) {
     const field: HostedProjectField | undefined = fieldNamed(
       fields,
@@ -592,13 +698,55 @@ function textChanges(
     if (field === undefined) {
       continue;
     }
-    const text: string | undefined = wanted[key]?.slice(0, TEXT_LIMIT);
-    const current: string | undefined = item.values[field.name];
-    if ((text ?? '') !== (current ?? '')) {
-      values.push({ field: field.id, text: text === undefined || text === '' ? null : text });
+    const text: string = wanted[key]?.slice(0, TEXT_LIMIT) ?? '';
+    const current: string = valueNamed(item, field.name) ?? '';
+    const mine: string | undefined = written[field.name];
+    if (text !== '') {
+      now[field.name] = text;
+      if (text !== current) {
+        values.push({ field: field.id, text });
+      }
+    } else if (mine !== undefined && current === mine) {
+      values.push({ field: field.id, text: null });
     }
   }
-  return values;
+  return { values, written: now };
+}
+
+/**
+ * Works out the text fields of a card this Studio no longer keeps: what it wrote is cleared where the
+ * card still shows it, and anything else is left as someone else wrote it.
+ * @param item Its item on the project.
+ * @param fields The project's fields.
+ * @param written What this Studio wrote on it before, by field name.
+ * @returns Returns the plan, with nothing left written.
+ */
+function releasedText(
+  item: HostedProjectItem,
+  fields: readonly HostedProjectField[],
+  written: Readonly<Record<string, string>>,
+): TextPlan {
+  const values: HostedProjectFieldValue[] = [];
+  for (const [name, text] of Object.entries(written)) {
+    const field: HostedProjectField | undefined = fieldNamed(fields, name, 'text');
+    if (field !== undefined && valueNamed(item, field.name) === text) {
+      values.push({ field: field.id, text: null });
+    }
+  }
+  return { values, written: {} };
+}
+
+/**
+ * Reads an item's value of a field by the field's name, in any case.
+ * @param item The item.
+ * @param name The field's name.
+ * @returns Returns the value, or undefined when it has none.
+ */
+function valueNamed(item: HostedProjectItem, name: string): string | undefined {
+  const key: string | undefined = Object.keys(item.values).find((candidate: string): boolean =>
+    sameName(candidate, name),
+  );
+  return key === undefined ? undefined : item.values[key];
 }
 
 /**

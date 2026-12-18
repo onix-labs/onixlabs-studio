@@ -298,6 +298,7 @@ describe('BoardPanel: the GitHub project (#1681)', () => {
       error: signal<string | null>(null),
       listProjects: (): Promise<void> => Promise.resolve(void calls.push('list')),
       create: (): Promise<void> => Promise.resolve(void calls.push('create')),
+      accept: (): Promise<void> => Promise.resolve(void calls.push('accept')),
       link: (choice: BoardProjectChoice | null): Promise<void> =>
         Promise.resolve(void calls.push(`link ${choice === null ? 'none' : choice.number}`)),
     };
@@ -359,5 +360,26 @@ describe('BoardPanel: the GitHub project (#1681)', () => {
     choose('Unlink from GitHub');
 
     expect(calls).toEqual(['https://github.com/orgs/octo/projects/3', 'link none']);
+  });
+
+  it('menu_awaiting_offersToUseTheCommittedProjectHere', () => {
+    status.set({
+      state: 'awaiting',
+      awaiting: { owner: 'octo', number: 3, public: false },
+      problem: 'Studio sends nothing to it from this computer until you choose to use it.',
+    });
+    fixture.detectChanges();
+
+    expect(openMenu()).toEqual(['Use this project here', 'Unlink from GitHub']);
+    choose('Use this project here');
+
+    expect(calls).toEqual(['accept']);
+  });
+
+  it('menu_awaitingAPublicProject_saysItIsPublic', () => {
+    status.set({ state: 'awaiting', awaiting: { owner: 'octo', number: 3, public: true } });
+    fixture.detectChanges();
+
+    expect(openMenu()[0]).toBe('Use this public project anyway');
   });
 });

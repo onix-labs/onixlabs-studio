@@ -1650,6 +1650,9 @@ export class GitHubHosting {
     if (Array.isArray(answer.errors) && answer.errors.length > 0) {
       const first: { readonly message?: unknown; readonly type?: unknown } =
         (answer.errors[0] as { readonly message?: unknown; readonly type?: unknown } | null) ?? {};
+      if (asString(first.type) === 'RATE_LIMITED') {
+        return rateLimited(null);
+      }
       return {
         ok: false,
         error: asString(first.message, 'GitHub refused the change.'),
@@ -1695,7 +1698,12 @@ export class GitHubHosting {
       return { ok: false, error: messageOf(error) };
     }
     if (!response.ok) {
-      return failure(response.status, credential.mode);
+      // A write refused for going too fast (a secondary limit) says when to try again; GitHub asks that
+      // nothing more is sent until then (#1681).
+      const until: number | null = retryAfter(response, this.now());
+      return until !== null && (response.status === 429 || response.status === 403)
+        ? rateLimited(until)
+        : failure(response.status, credential.mode);
     }
     try {
       return { ok: true, result: response.status === 204 ? null : await response.json() };
@@ -2183,11 +2191,32 @@ function notSignedIn(host: string, choice: HostingAuthMode | undefined): Outcome
 }
 
 /**
+ * Reads when GitHub says to try again after refusing a request for going too fast: its Retry-After
+ * header, in seconds, or failing that the time its rate limit resets, when none of it is left.
+ * @param response The response.
+ * @param now The time now, in epoch milliseconds.
+ * @returns Returns when to try again, in epoch milliseconds, or null when it does not say.
+ */
+function retryAfter(response: HttpResponse, now: number): number | null {
+  const seconds: number = Number.parseInt(response.header('retry-after') ?? '', 10);
+  if (Number.isFinite(seconds) && seconds >= 0) {
+    return now + seconds * 1000;
+  }
+  const reset: number = Number.parseInt(response.header('x-ratelimit-reset') ?? '', 10);
+  return response.header('x-ratelimit-remaining') === '0' && Number.isFinite(reset)
+    ? reset * 1000
+    : null;
+}
+
+/**
  * Builds the failure for an exhausted budget.
- * @param until When it resets, in epoch milliseconds.
+ * @param until When it resets, in epoch milliseconds, or null when GitHub did not say.
  * @returns Returns the failure.
  */
-function rateLimited(until: number): Outcome<never> {
+function rateLimited(until: number | null): Outcome<never> {
+  if (until === null) {
+    return { ok: false, error: 'GitHub’s rate limit is exhausted.', code: 'rate-limited' };
+  }
   return {
     ok: false,
     error: 'GitHub’s rate limit is exhausted.',

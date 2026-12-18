@@ -2106,6 +2106,39 @@ describe('editing (#1156)', () => {
     expect(http.urls.some((url) => url.includes('graphql'))).toBe(false);
   });
 
+  it('aWriteRefusedForGoingTooFast_isRateLimited_untilTheTimeGitHubGives', async () => {
+    // GitHub's secondary limits answer a write with 403 or 429 and Retry-After, in seconds (#1681).
+    const { github } = setup(
+      [{ match: '/graphql', status: 403, body: {}, headers: { 'retry-after': '60' } }],
+      'ghp_test',
+      () => 1_000_000,
+    );
+
+    expect(
+      await github.projects.setFields('github.com', 'P', 'I', [{ field: 'F', text: 'x' }]),
+    ).toEqual({
+      ok: false,
+      error: 'GitHub’s rate limit is exhausted.',
+      code: 'rate-limited',
+      retryAt: new Date(1_060_000).toISOString(),
+    });
+  });
+
+  it('aGraphQLRateLimit_isRateLimited', async () => {
+    const { github } = setup([
+      {
+        match: '/graphql',
+        status: 200,
+        body: { errors: [{ type: 'RATE_LIMITED', message: 'API rate limit exceeded' }] },
+      },
+    ]);
+
+    expect(await github.projects.list(REPOSITORY)).toMatchObject({
+      ok: false,
+      code: 'rate-limited',
+    });
+  });
+
   it('projects_aSignInWithoutTheProjectScope_isForbidden_andToldHowToGiveIt', async () => {
     // GraphQL answers a token without a scope the request needs with a 200 and an errors list (#1681).
     const { github } = setup([

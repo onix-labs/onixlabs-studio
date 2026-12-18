@@ -92,14 +92,26 @@ existing projects. Either writes the link into `board.json`, to be committed lik
   columns are named differently. A stage left out goes to the column named like the board's own column
   holding it. Several stages may share one column.
 
-While the workspace is open, Studio puts every card where the board has it, a moment after an agent
-moves it, and gives each card the fields **Agent**, **Branch**, **Pull request**, **Note** and **Needs
-you** (adding them to the project if it lacks them). Each open issue gets a card; parts of an issue share
-their issue's card. Once a minute it reads the project for moves made on GitHub:
+**A committed link does nothing on its own.** Anyone who can push can change `board.json`, so Studio
+sends nothing to a project until you agree to it on your own computer: creating or linking the project
+from the board does that, and a link that arrived with the repository shows as a warning, with **Use
+this project here** in the board's GitHub button. That choice is kept in Studio's own data folder, for
+that folder, repository and project; a different project asks again. Studio also sends nothing from a
+folder you haven't trusted, and if the project is public while the repository is private it says so and
+waits for **Use this public project anyway**.
 
-- a card no agent is working is left where it was put, until the board itself moves it;
-- a card an agent is working is moved back, with a note saying why. An agent is stopped by telling it,
-  not by moving its card.
+Once agreed, while the workspace is open, Studio keeps the cards its own agents are working: it puts
+each where the board has it, a moment after an agent moves it, and gives it the fields **Agent**,
+**Branch**, **Pull request**, **Note** and **Needs you** (adding them to the project if it lacks them).
+Each open issue gets a card, placed in its column if it has none; parts of an issue share their issue's
+card. Several people's Studios can keep one project: each keeps only its own agents' cards, and clears
+only what it wrote itself. Once a minute Studio reads the project for moves made on GitHub:
+
+- a card no agent of yours is working is left where it was put;
+- a card one of your agents is working is moved back, with a note saying why. An agent is stopped by
+  telling it, not by moving its card.
+
+If GitHub asks Studio to slow down, it waits as long as GitHub says (five minutes when it doesn't say).
 
 GitHub Projects needs the `project` permission on your GitHub sign-in. If it is missing, the board says
 so: for the GitHub CLI's login, run `gh auth refresh -s project`; for a token, give it the `project`

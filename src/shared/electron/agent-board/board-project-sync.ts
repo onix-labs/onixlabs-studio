@@ -8,10 +8,10 @@ import {
   EMPTY_PROJECT_SYNC_MEMORY,
   missingProjectFields,
   type ProjectCard,
+  type ProjectCardMemory,
   projectAdditions,
   projectCardsOf,
   type ProjectItemChange,
-  type ProjectMoveBack,
   planProjectSync,
   type ProjectSyncMemory,
   type ProjectSyncPlan,
@@ -28,9 +28,10 @@ import type {
 } from '@shared/api/hosting-protocol';
 import { logger } from '../logger';
 import type { AgentBoardStore } from './agent-board-store';
+import type { BoardProjectConsent, BoardProjectConsentSource } from './board-project-consents';
 
 /**
- * Sends one hosting request as the user: the sync acts on the project the user linked.
+ * Sends one hosting request as the user: the sync acts on a project the user accepted on this computer.
  */
 export type ProjectRequest = <Op extends HostingOp>(
   op: Op,
@@ -57,9 +58,21 @@ export const PROJECT_SETTLE_MS: number = 2_000;
 export const PROJECT_WRITES_PER_SYNC: number = 30;
 
 /**
+ * How long the sync waits after the host says to slow down without saying for how long, in
+ * milliseconds.
+ */
+export const PROJECT_BACKOFF_MS: number = 5 * 60_000;
+
+/**
  * How many of the repository's issues and pull requests each sync reads: one page of each.
  */
 const READ_LIMIT: number = 100;
+
+/**
+ * What a sync says of a folder the user has not trusted.
+ */
+const UNTRUSTED: string =
+  'This folder is not trusted, so Studio sends nothing to the GitHub project from it. Trust it from the status bar first.';
 
 /**
  * Describes what the sync needs from its surroundings.
@@ -79,6 +92,21 @@ export interface BoardProjectSyncOptions {
    * Reads a workspace's board settings.
    */
   readonly readSettings: (root: string) => Promise<BoardConfigRead>;
+
+  /**
+   * Works out a workspace's repository on the host from its own remotes, or null when it is in none.
+   */
+  readonly resolveRepository: (root: string) => Promise<HostedRepositoryRef | null>;
+
+  /**
+   * Determines whether the user trusted a folder.
+   */
+  readonly trusted: (root: string) => boolean;
+
+  /**
+   * Keeps which project the user accepted for each workspace on this computer.
+   */
+  readonly consents: BoardProjectConsentSource;
 
   /**
    * Reads the time, in milliseconds since the epoch.
@@ -101,9 +129,9 @@ export interface BoardProjectSyncOptions {
  */
 interface Followed {
   /**
-   * Gets its repository on the host.
+   * Gets or sets its repository on the host, once worked out.
    */
-  readonly repository: HostedRepositoryRef;
+  repository: HostedRepositoryRef | null;
 
   /**
    * Gets or sets how many windows follow it.
@@ -137,6 +165,11 @@ interface Followed {
   queued: Promise<BoardProjectStatus> | null;
 
   /**
+   * Gets or sets when the host said the sync may next send anything, in milliseconds since the epoch.
+   */
+  pausedUntil: number;
+
+  /**
    * Gets or sets the function that stops the poll.
    */
   stopPoll: () => void;
@@ -145,6 +178,19 @@ interface Followed {
    * Gets or sets the function that cancels a sync waiting for the board to settle.
    */
   stopSettle: () => void;
+}
+
+/**
+ * Thrown inside a sync when the host says to slow down: the sync stops there, and the workspace waits.
+ */
+class SlowDown extends Error {
+  /**
+   * Initialises a new instance of the {@link SlowDown} class.
+   * @param until When to try again, in milliseconds since the epoch.
+   */
+  public constructor(public readonly until: number) {
+    super('GitHub asked Studio to slow down.');
+  }
 }
 
 /**
@@ -161,10 +207,13 @@ const UNLINKED: BoardProjectStatus = { state: 'unlinked' };
  * Keeps each followed workspace's agent work board in step with the project its `.studio/board.json`
  * names (#1681): when an agent moves a card, a little after, and once a minute for what was moved on the
  * host. Each sync works out every card's stage the way the window's board does — from the host's issues
- * and pull requests and the agents' reports — and applies {@link planProjectSync}'s two rules.
+ * and pull requests and the agents' reports — and applies {@link planProjectSync}'s rules.
  *
- * It runs only while a window has the workspace open: the window follows it, and stops when it goes.
- * Only a project of the account that owns the repository is kept in step.
+ * It sends nothing until every guard passes, in this order: the folder is trusted; it is in a repository
+ * on the host, worked out here from its own remotes; the project belongs to the repository's owner; the
+ * user on this computer accepted that project for this folder and repository (the link is committed, so
+ * anyone who can push sets it); the host has not asked it to slow down; and a public project for a
+ * private repository was accepted as such. It runs only while a window has the workspace open.
  */
 export class BoardProjectSync {
   /**
@@ -201,28 +250,27 @@ export class BoardProjectSync {
   }
 
   /**
-   * Follows a workspace for one more window, syncing it now and on the poll.
+   * Follows a workspace for one more window, syncing it now and on the poll. One workspace is one
+   * repository, worked out from its remotes, however many windows follow it.
    * @param root The workspace's root.
-   * @param repository Its repository on the host.
-   * @returns Returns how its sync stood before this.
+   * @returns Returns how its sync stands now.
    */
-  public follow(root: string, repository: HostedRepositoryRef): BoardProjectStatus {
+  public follow(root: string): BoardProjectStatus {
     const current: Followed | undefined = this.followed.get(root);
-    if (current !== undefined && sameRepository(current.repository, repository)) {
+    if (current !== undefined) {
       current.followers += 1;
       return current.status;
     }
-    current?.stopPoll();
-    current?.stopSettle();
     const every: (callback: () => void, ms: number) => () => void = this.options.every ?? repeating;
     const followed: Followed = {
-      repository,
-      followers: (current?.followers ?? 0) + 1,
+      repository: null,
+      followers: 1,
       memory: EMPTY_PROJECT_SYNC_MEMORY,
       linked: null,
       status: UNLINKED,
       running: null,
       queued: null,
+      pausedUntil: 0,
       stopPoll: (): void => undefined,
       stopSettle: (): void => undefined,
     };
@@ -275,6 +323,36 @@ export class BoardProjectSync {
   }
 
   /**
+   * Accepts, for this computer, the project a followed workspace's settings link — and, where its
+   * status said so, that it is public while the repository is private — then syncs.
+   * @param root The workspace's root.
+   * @returns Returns how it then stands, or why nothing was accepted.
+   */
+  public async accept(root: string): Promise<BoardProjectStatus | string> {
+    const followed: Followed | undefined = this.followed.get(root);
+    const awaiting: BoardProjectStatus['awaiting'] = followed?.status.awaiting;
+    const repository: HostedRepositoryRef | null =
+      followed?.repository ?? (await this.options.resolveRepository(root));
+    const link: BoardProjectConfig | undefined = (await this.options.readSettings(root)).config
+      .project;
+    if (followed === undefined || repository === null || link === undefined) {
+      return 'There is no GitHub project to use here.';
+    }
+    if (
+      awaiting?.owner.toLowerCase() !== link.owner.toLowerCase() ||
+      awaiting.number !== link.number
+    ) {
+      return 'The project linked here changed. Look at it again before using it.';
+    }
+    await this.options.consents.accept(root, keyOf(repository), {
+      owner: link.owner,
+      number: link.number,
+      publicAllowed: awaiting.public,
+    });
+    return this.sync(root);
+  }
+
+  /**
    * Syncs a followed workspace now, or once more after the sync in flight.
    * @param root The workspace's root.
    * @returns Returns how it then stands.
@@ -322,23 +400,29 @@ export class BoardProjectSync {
     try {
       status = await this.pass(root, followed);
     } catch (error: unknown) {
-      logger.error('BoardProjectSync', `Could not sync the project of ${root}`, error);
-      status = {
-        ...followed.status,
-        state: 'problem',
-        problem: 'The project could not be synced.',
-      };
+      if (error instanceof SlowDown) {
+        followed.pausedUntil = error.until;
+        status = { ...followed.status, state: 'problem', problem: pausedProblem(error.until) };
+      } else {
+        logger.error('BoardProjectSync', `Could not sync the project of ${root}`, error);
+        status = {
+          ...followed.status,
+          state: 'problem',
+          problem: 'The project could not be synced.',
+        };
+      }
     }
     this.report(root, followed, status);
     return status;
   }
 
   /**
-   * Makes one sync: reads the project and the repository, adds what the project lacks, and changes
-   * the cards the rules say to.
+   * Makes one sync: checks every guard, then reads the project and the repository, adds what the
+   * project lacks, and changes the cards the rules say to.
    * @param root The workspace's root.
    * @param followed The workspace.
    * @returns Returns how it then stands.
+   * @throws {@link SlowDown} When the host says to slow down.
    */
   private async pass(root: string, followed: Followed): Promise<BoardProjectStatus> {
     const config: BoardConfig = (await this.options.readSettings(root)).config;
@@ -348,24 +432,45 @@ export class BoardProjectSync {
       followed.memory = EMPTY_PROJECT_SYNC_MEMORY;
       return UNLINKED;
     }
-    const linked: string = `${link.owner.toLowerCase()}/${link.number}`;
-    if (followed.linked !== linked) {
-      followed.linked = linked;
-      followed.memory = EMPTY_PROJECT_SYNC_MEMORY;
+    if (!this.options.trusted(root)) {
+      return { state: 'problem', problem: UNTRUSTED };
     }
-    const repository: HostedRepositoryRef = followed.repository;
-    // The link is committed with the repository, so one naming someone else's project is refused: the
-    // repository's work would be written there on the user's behalf.
+    followed.repository ??= await this.options.resolveRepository(root);
+    const repository: HostedRepositoryRef | null = followed.repository;
+    if (repository === null) {
+      return {
+        state: 'problem',
+        problem: 'This folder is in no repository on GitHub that Studio can see.',
+      };
+    }
+    // Only a project of the repository's owner: its work must not go to someone else's.
     if (link.owner.toLowerCase() !== repository.owner.toLowerCase()) {
       return {
         state: 'problem',
         problem: `.studio/board.json links a project of ${link.owner}, but only a project of ${repository.owner}, who owns the repository, is kept in step.`,
       };
     }
-    const read: HostingResponse<'readProject'> = await this.options.request('readProject', {
-      repository,
-      project: { owner: link.owner, number: link.number },
-    });
+    const consent: BoardProjectConsent | undefined = await this.options.consents.get(
+      root,
+      keyOf(repository),
+    );
+    if (!accepts(consent, link)) {
+      return awaitingConsent(link, false);
+    }
+    const linked: string = `${link.owner.toLowerCase()}/${link.number}`;
+    if (followed.linked !== linked) {
+      followed.linked = linked;
+      followed.memory = EMPTY_PROJECT_SYNC_MEMORY;
+    }
+    if (followed.pausedUntil > this.now()) {
+      return { ...followed.status, state: 'problem', problem: pausedProblem(followed.pausedUntil) };
+    }
+    const read: HostingResponse<'readProject'> = this.checked(
+      await this.options.request('readProject', {
+        repository,
+        project: { owner: link.owner, number: link.number },
+      }),
+    );
     if (!read.ok) {
       return { state: 'problem', problem: read.error };
     }
@@ -373,19 +478,41 @@ export class BoardProjectSync {
       title: read.result.project.title,
       url: read.result.project.url,
     };
+    // A private repository's work on a public project shows to anyone: only if the user said so here.
+    if (
+      read.result.repositoryPrivate === true &&
+      read.result.project.public === true &&
+      consent?.publicAllowed !== true
+    ) {
+      return { ...named, ...awaitingConsent(link, true) };
+    }
+    return this.write(followed, repository, config, read.result, named);
+  }
+
+  /**
+   * Makes a sync's writes, once every guard has passed.
+   * @param followed The workspace.
+   * @param repository Its repository.
+   * @param config The team's board settings.
+   * @param read The project, as read.
+   * @param named The project's title and address.
+   * @returns Returns how the sync then stands.
+   * @throws {@link SlowDown} When the host says to slow down.
+   */
+  private async write(
+    followed: Followed,
+    repository: HostedRepositoryRef,
+    config: BoardConfig,
+    read: HostedProjectBoard,
+    named: Pick<BoardProjectStatus, 'title' | 'url'>,
+  ): Promise<BoardProjectStatus> {
     const cards: readonly ProjectCard[] | string = await this.cardsOf(repository);
     if (typeof cards === 'string') {
       return { ...named, state: 'problem', problem: cards };
     }
     const budget: { left: number } = { left: PROJECT_WRITES_PER_SYNC };
     const problems: string[] = [];
-    const board: HostedProjectBoard = await this.prepare(
-      repository,
-      read.result,
-      cards,
-      budget,
-      problems,
-    );
+    const board: HostedProjectBoard = await this.prepare(repository, read, cards, budget, problems);
     const plan: ProjectSyncPlan = planProjectSync(cards, board, config, followed.memory);
     followed.memory = await this.apply(repository, board, plan, followed.memory, budget, problems);
     problems.push(...plan.problems);
@@ -398,6 +525,7 @@ export class BoardProjectSync {
    * Works out the cards from the repository and the agents' reports.
    * @param repository The repository.
    * @returns Returns the cards, or why the repository could not be read.
+   * @throws {@link SlowDown} When the host says to slow down.
    */
   private async cardsOf(repository: HostedRepositoryRef): Promise<readonly ProjectCard[] | string> {
     const [open, recent, pulls, snapshot]: [
@@ -424,13 +552,13 @@ export class BoardProjectSync {
         brief: true,
         limit: READ_LIMIT,
       }),
-      this.options.boards().read(agentBoardKey(repository.host, repository.owner, repository.name)),
+      this.options.boards().read(keyOf(repository)),
     ]);
-    const failed: HostingResponse | undefined = [open, recent, pulls].find(
-      (response: HostingResponse): boolean => !response.ok,
-    );
-    if (failed !== undefined && !failed.ok) {
-      return failed.error;
+    for (const response of [open, recent, pulls] as readonly HostingResponse[]) {
+      this.checked(response);
+      if (!response.ok) {
+        return response.error;
+      }
     }
     return projectCardsOf({
       issues: open.ok
@@ -451,6 +579,7 @@ export class BoardProjectSync {
    * @param budget The writes the sync has left, spent here.
    * @param problems Collects what went wrong.
    * @returns Returns the project with what was added.
+   * @throws {@link SlowDown} When the host says to slow down.
    */
   private async prepare(
     repository: HostedRepositoryRef,
@@ -463,9 +592,12 @@ export class BoardProjectSync {
     const missing: readonly string[] = missingProjectFields(fields);
     if (missing.length > 0) {
       budget.left -= missing.length;
-      const added: HostingResponse<'addProjectFields'> = await this.options.request(
-        'addProjectFields',
-        { repository, projectId: board.project.id, names: missing },
+      const added: HostingResponse<'addProjectFields'> = this.checked(
+        await this.options.request('addProjectFields', {
+          repository,
+          projectId: board.project.id,
+          names: missing,
+        }),
       );
       if (added.ok) {
         fields = added.result;
@@ -479,15 +611,26 @@ export class BoardProjectSync {
         break;
       }
       budget.left -= 1;
-      const added: HostingResponse<'addProjectItem'> = await this.options.request(
-        'addProjectItem',
-        { repository, projectId: board.project.id, issue },
+      const added: HostingResponse<'addProjectItem'> = this.checked(
+        await this.options.request('addProjectItem', {
+          repository,
+          projectId: board.project.id,
+          issue,
+        }),
       );
       if (!added.ok) {
         problems.push(added.error);
         break;
       }
-      items.push(added.result);
+      // An issue already on the project comes back as its item, with its values: kept, not doubled.
+      const at: number = items.findIndex(
+        (item: HostedProjectItem): boolean => item.id === added.result.id,
+      );
+      if (at >= 0) {
+        items[at] = added.result;
+      } else {
+        items.push(added.result);
+      }
     }
     return { ...board, fields, items };
   }
@@ -503,6 +646,7 @@ export class BoardProjectSync {
    * @param budget The writes the sync has left.
    * @param problems Collects what went wrong.
    * @returns Returns what to remember.
+   * @throws {@link SlowDown} When the host says to slow down; what was made by then is kept.
    */
   private async apply(
     repository: HostedRepositoryRef,
@@ -512,22 +656,35 @@ export class BoardProjectSync {
     budget: { left: number },
     problems: string[],
   ): Promise<ProjectSyncMemory> {
-    const placed: Map<number, string> = new Map<number, string>(plan.memory.placed);
-    const movedBack: Map<number, ProjectMoveBack> = new Map<number, ProjectMoveBack>(
-      plan.memory.movedBack,
-    );
-    for (const change of plan.changes) {
-      const done: boolean =
-        budget.left > 0 && (await this.change(repository, board, change, problems));
-      budget.left -= 1;
-      if (!done) {
-        restore(placed, before.placed, change.issue);
-        restore(movedBack, before.movedBack, change.issue);
-      } else if (change.movedBack) {
-        logger.info('BoardProjectSync', `Put #${change.issue} back where its agent has it`);
+    const memory: Map<number, ProjectCardMemory> = new Map<number, ProjectCardMemory>(plan.memory);
+    const done: Set<ProjectItemChange> = new Set<ProjectItemChange>();
+    try {
+      for (const change of plan.changes) {
+        if (budget.left <= 0) {
+          break;
+        }
+        budget.left -= 1;
+        if (await this.change(repository, board, change, problems)) {
+          done.add(change);
+          if (change.movedBack) {
+            logger.info('BoardProjectSync', `Put #${change.issue} back where its agent has it`);
+          }
+        }
+      }
+    } finally {
+      const undone: readonly ProjectItemChange[] = plan.changes.filter(
+        (change: ProjectItemChange): boolean => !done.has(change),
+      );
+      for (const change of undone) {
+        const previous: ProjectCardMemory | undefined = before.get(change.issue);
+        if (previous === undefined) {
+          memory.delete(change.issue);
+        } else {
+          memory.set(change.issue, previous);
+        }
       }
     }
-    return { placed, movedBack };
+    return memory;
   }
 
   /**
@@ -537,6 +694,7 @@ export class BoardProjectSync {
    * @param change The change.
    * @param problems Collects what went wrong.
    * @returns Returns true when it was made.
+   * @throws {@link SlowDown} When the host says to slow down.
    */
   private async change(
     repository: HostedRepositoryRef,
@@ -544,14 +702,34 @@ export class BoardProjectSync {
     change: ProjectItemChange,
     problems: string[],
   ): Promise<boolean> {
-    const set: HostingResponse<'setProjectItemFields'> = await this.options.request(
-      'setProjectItemFields',
-      { repository, projectId: board.project.id, item: change.item, values: change.values },
+    const set: HostingResponse<'setProjectItemFields'> = this.checked(
+      await this.options.request('setProjectItemFields', {
+        repository,
+        projectId: board.project.id,
+        item: change.item,
+        values: change.values,
+      }),
     );
     if (!set.ok) {
       problems.push(set.error);
     }
     return set.ok;
+  }
+
+  /**
+   * Passes on a response, unless the host said in it to slow down.
+   * @param response The response.
+   * @returns Returns the response.
+   * @throws {@link SlowDown} When the host said to slow down.
+   */
+  private checked<T extends HostingResponse>(response: T): T {
+    if (!response.ok && response.code === 'rate-limited') {
+      const at: number = response.retryAt === undefined ? Number.NaN : Date.parse(response.retryAt);
+      throw new SlowDown(
+        Number.isFinite(at) && at > this.now() ? at : this.now() + PROJECT_BACKOFF_MS,
+      );
+    }
+    return response;
   }
 
   /**
@@ -561,8 +739,11 @@ export class BoardProjectSync {
   private boardChanged(key: string): void {
     const after: (callback: () => void, ms: number) => () => void = this.options.after ?? once;
     for (const [root, followed] of this.followed) {
-      const { host, owner, name } = followed.repository;
-      if (agentBoardKey(host, owner, name) === key && followed.linked !== null) {
+      if (
+        followed.repository !== null &&
+        keyOf(followed.repository) === key &&
+        followed.linked !== null
+      ) {
         followed.stopSettle();
         followed.stopSettle = after((): void => void this.sync(root), PROJECT_SETTLE_MS);
       }
@@ -576,11 +757,7 @@ export class BoardProjectSync {
    * @param status How it stands.
    */
   private report(root: string, followed: Followed, status: BoardProjectStatus): void {
-    const changed: boolean =
-      followed.status.state !== status.state ||
-      followed.status.problem !== status.problem ||
-      followed.status.title !== status.title ||
-      followed.status.syncedAt !== status.syncedAt;
+    const changed: boolean = JSON.stringify(followed.status) !== JSON.stringify(status);
     followed.status = status;
     if (changed && this.followed.get(root) === followed) {
       for (const listener of this.listeners) {
@@ -599,31 +776,49 @@ export class BoardProjectSync {
 }
 
 /**
- * Puts one issue's entry of a memory back as it was before.
- * @param target The memory being built.
- * @param before The memory before.
- * @param issue The issue.
+ * Builds a repository's board key.
+ * @param repository The repository.
+ * @returns Returns the key.
  */
-function restore<T>(target: Map<number, T>, before: ReadonlyMap<number, T>, issue: number): void {
-  const previous: T | undefined = before.get(issue);
-  if (previous === undefined) {
-    target.delete(issue);
-  } else {
-    target.set(issue, previous);
-  }
+function keyOf(repository: HostedRepositoryRef): string {
+  return agentBoardKey(repository.host, repository.owner, repository.name);
 }
 
 /**
- * Determines whether two repositories are the same one.
- * @param left One repository.
- * @param right The other.
- * @returns Returns true when they are.
+ * Determines whether what the user accepted here covers the project the settings link.
+ * @param consent What was accepted, if anything.
+ * @param link The project linked.
+ * @returns Returns true when it does.
  */
-function sameRepository(left: HostedRepositoryRef, right: HostedRepositoryRef): boolean {
+function accepts(consent: BoardProjectConsent | undefined, link: BoardProjectConfig): boolean {
   return (
-    agentBoardKey(left.host, left.owner, left.name) ===
-    agentBoardKey(right.host, right.owner, right.name)
+    consent?.owner.toLowerCase() === link.owner.toLowerCase() && consent.number === link.number
   );
+}
+
+/**
+ * Builds the status of a project waiting on this computer's say-so.
+ * @param link The project.
+ * @param isPublic Whether what waits is its being public while the repository is private.
+ * @returns Returns the status.
+ */
+function awaitingConsent(link: BoardProjectConfig, isPublic: boolean): BoardProjectStatus {
+  return {
+    state: 'awaiting',
+    awaiting: { owner: link.owner, number: link.number, public: isPublic },
+    problem: isPublic
+      ? `Project ${link.number} of ${link.owner} is public, and this repository is private: its agents' names, branches and notes would show to anyone. Studio sends nothing to it until you choose to use it anyway.`
+      : `.studio/board.json links project ${link.number} of ${link.owner}. Studio sends nothing to it from this computer until you choose to use it.`,
+  };
+}
+
+/**
+ * Says the sync is waiting because the host asked it to slow down.
+ * @param until When it tries again, in milliseconds since the epoch.
+ * @returns Returns the problem.
+ */
+function pausedProblem(until: number): string {
+  return `GitHub asked Studio to slow down; it tries again after ${new Date(until).toLocaleTimeString()}.`;
 }
 
 /**

@@ -130,7 +130,8 @@ describe('WorkspaceBoardProject (#1681)', () => {
     expect(bridge.calls).toEqual([
       {
         channel: AgentBoardChannel.ProjectFollow,
-        args: ['/work/app', { host: 'github.com', owner: 'octo', name: 'app' }],
+        // Only the folder: the main process works the repository out from its remotes.
+        args: ['/work/app'],
       },
     ]);
     expect(project.status()).toEqual({ state: 'synced', title: 'App board' });

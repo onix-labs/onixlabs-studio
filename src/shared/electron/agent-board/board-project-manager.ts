@@ -1,6 +1,7 @@
 import { BrowserWindow, ipcMain, IpcMainInvokeEvent, WebContents } from 'electron';
 import {
   AgentBoardChannel,
+  agentBoardKey,
   type BoardProjectChoice,
   type BoardProjectResult,
   type BoardProjectStatus,
@@ -13,9 +14,9 @@ import type {
   HostedRepositoryRef,
   HostingResponse,
 } from '@shared/api/hosting-protocol';
-import { asRepository } from '../hosting/hosting-manager';
 import { logger } from '../logger';
 import { WorkspaceContext } from '../workspace-context';
+import type { BoardProjectConsentSource } from './board-project-consents';
 import type { BoardProjectSync, ProjectRequest } from './board-project-sync';
 
 /**
@@ -48,6 +49,16 @@ export interface BoardProjectManagerOptions {
   readonly readSettings: (root: string) => Promise<BoardConfigRead>;
 
   /**
+   * Works out a workspace's repository on the host from its own remotes, or null when it is in none.
+   */
+  readonly resolveRepository: (root: string) => Promise<HostedRepositoryRef | null>;
+
+  /**
+   * Keeps which project the user accepted for each workspace on this computer.
+   */
+  readonly consents: BoardProjectConsentSource;
+
+  /**
    * Links a workspace's board to a project, or unlinks it, answering what kept it from being written.
    */
   readonly writeProject: (
@@ -58,13 +69,17 @@ export interface BoardProjectManagerOptions {
 
 /**
  * Serves the windows the sync between a workspace's agent work board and a project on the host (#1681):
- * following a workspace while a window shows it, listing the projects it could be linked to, linking or
- * unlinking one, and creating one with the board's columns. Every request is confined to an open
- * workspace, and every repository a window names is checked before a request is made for it.
+ * following a workspace while a window shows it, listing the projects it could be linked to, linking,
+ * unlinking or creating one, and accepting on this computer one the committed settings link.
  *
- * A project is linked only when it belongs to the account that owns the repository: the link is
- * committed with the repository, and Studio writes the repository's work to it on the user's behalf, so
- * a link someone else committed must not send that work to a project of theirs.
+ * A window names only the workspace: its repository is worked out here, from the folder's own remotes,
+ * so a window cannot point a request at another repository. Creating or linking a project here is this
+ * computer's user choosing it, so it is accepted for this folder as it is written; a link that arrived
+ * with the repository waits for {@link accept}.
+ *
+ * The writes go to the host as the user's (`{ kind: 'user' }`), as every write from Studio's own
+ * controls does: the hosting write gate asks about agents' writes, and these are not an agent's. What
+ * stands in its place is the acceptance above, without which the sync sends nothing.
  */
 export class BoardProjectManager {
   /**
@@ -84,8 +99,8 @@ export class BoardProjectManager {
   public register(): void {
     ipcMain.handle(
       AgentBoardChannel.ProjectFollow,
-      (event: IpcMainInvokeEvent, root: unknown, repository: unknown): BoardProjectStatus | null =>
-        this.follow(event.sender, root, repository),
+      (event: IpcMainInvokeEvent, root: unknown): BoardProjectStatus | null =>
+        this.follow(event.sender, root),
     );
     ipcMain.handle(
       AgentBoardChannel.ProjectUnfollow,
@@ -96,25 +111,29 @@ export class BoardProjectManager {
       (
         _event: IpcMainInvokeEvent,
         root: unknown,
-        repository: unknown,
-      ): Promise<BoardProjectResult<readonly BoardProjectChoice[]>> => this.list(root, repository),
+      ): Promise<BoardProjectResult<readonly BoardProjectChoice[]>> => this.list(root),
     );
     ipcMain.handle(
       AgentBoardChannel.ProjectLink,
       (
         _event: IpcMainInvokeEvent,
         root: unknown,
-        repository: unknown,
         project: unknown,
-      ): Promise<BoardProjectResult<BoardProjectStatus>> => this.link(root, repository, project),
+      ): Promise<BoardProjectResult<BoardProjectStatus>> => this.link(root, project),
     );
     ipcMain.handle(
       AgentBoardChannel.ProjectCreate,
       (
         _event: IpcMainInvokeEvent,
         root: unknown,
-        repository: unknown,
-      ): Promise<BoardProjectResult<BoardProjectStatus>> => this.create(root, repository),
+      ): Promise<BoardProjectResult<BoardProjectStatus>> => this.create(root),
+    );
+    ipcMain.handle(
+      AgentBoardChannel.ProjectAccept,
+      (
+        _event: IpcMainInvokeEvent,
+        root: unknown,
+      ): Promise<BoardProjectResult<BoardProjectStatus>> => this.accept(root),
     );
     this.options.sync.onStatus((root: string, status: BoardProjectStatus): void => {
       const change: BoardProjectStatusChange = { root, status };
@@ -131,25 +150,19 @@ export class BoardProjectManager {
    * Follows a workspace for a window, until it unfollows or closes.
    * @param sender The window.
    * @param root The workspace's root, untrusted.
-   * @param repository Its repository, untrusted.
-   * @returns Returns how its sync stands, or null when the request is refused.
+   * @returns Returns how its sync stands, or null when the root is not an open workspace.
    */
-  public follow(
-    sender: WebContents,
-    root: unknown,
-    repository: unknown,
-  ): BoardProjectStatus | null {
-    const target: Target | null = this.target(root, repository);
-    if (target === null) {
+  public follow(sender: WebContents, root: unknown): BoardProjectStatus | null {
+    if (!this.isOpen(root)) {
       return null;
     }
-    const key: string = `${sender.id}\u0000${target.root}`;
+    const key: string = `${sender.id}\u0000${root}`;
     if (this.following.has(key)) {
-      return this.options.sync.statusOf(target.root);
+      return this.options.sync.statusOf(root);
     }
     this.following.add(key);
-    sender.once('destroyed', (): void => this.unfollow(sender.id, target.root));
-    return this.options.sync.follow(target.root, target.repository);
+    sender.once('destroyed', (): void => this.unfollow(sender.id, root));
+    return this.options.sync.follow(root);
   }
 
   /**
@@ -167,16 +180,12 @@ export class BoardProjectManager {
   /**
    * Lists the open projects a workspace's board could be linked to: the repository owner's.
    * @param root The workspace's root, untrusted.
-   * @param repository Its repository, untrusted.
    * @returns Returns the projects, or why they could not be listed.
    */
-  public async list(
-    root: unknown,
-    repository: unknown,
-  ): Promise<BoardProjectResult<readonly BoardProjectChoice[]>> {
-    const target: Target | null = this.target(root, repository);
-    if (target === null) {
-      return refused();
+  public async list(root: unknown): Promise<BoardProjectResult<readonly BoardProjectChoice[]>> {
+    const target: Target | string = await this.target(root);
+    if (typeof target === 'string') {
+      return { ok: false, error: target };
     }
     const listed: HostingResponse<'listProjects'> = await this.options.request('listProjects', {
       repository: target.repository,
@@ -197,20 +206,19 @@ export class BoardProjectManager {
   }
 
   /**
-   * Links a workspace's board to a project once it is known to be readable, or unlinks it, and syncs.
+   * Links a workspace's board to a project once it is known to be readable, accepting it on this
+   * computer, or unlinks it, and syncs.
    * @param root The workspace's root, untrusted.
-   * @param repository Its repository, untrusted.
    * @param project The project, untrusted, or null to unlink.
    * @returns Returns how the sync then stands, or why it could not be linked.
    */
   public async link(
     root: unknown,
-    repository: unknown,
     project: unknown,
   ): Promise<BoardProjectResult<BoardProjectStatus>> {
-    const target: Target | null = this.target(root, repository);
-    if (target === null) {
-      return refused();
+    const target: Target | string = await this.target(root);
+    if (typeof target === 'string') {
+      return { ok: false, error: target };
     }
     if (project === null) {
       return this.write(target, null);
@@ -231,18 +239,14 @@ export class BoardProjectManager {
 
   /**
    * Creates a project for a workspace's repository, under its owner, whose columns are the board's,
-   * then links the board to it and syncs.
+   * then links the board to it, accepting it on this computer, and syncs.
    * @param root The workspace's root, untrusted.
-   * @param repository Its repository, untrusted.
    * @returns Returns how the sync then stands, or why the project could not be made.
    */
-  public async create(
-    root: unknown,
-    repository: unknown,
-  ): Promise<BoardProjectResult<BoardProjectStatus>> {
-    const target: Target | null = this.target(root, repository);
-    if (target === null) {
-      return refused();
+  public async create(root: unknown): Promise<BoardProjectResult<BoardProjectStatus>> {
+    const target: Target | string = await this.target(root);
+    if (typeof target === 'string') {
+      return { ok: false, error: target };
     }
     const settings: BoardConfigRead = await this.options.readSettings(target.root);
     if (settings.problem !== undefined) {
@@ -264,7 +268,24 @@ export class BoardProjectManager {
   }
 
   /**
-   * Writes a workspace's link and syncs it.
+   * Accepts on this computer the project a workspace's committed settings link, as its status
+   * described it, and syncs.
+   * @param root The workspace's root, untrusted.
+   * @returns Returns how the sync then stands, or why nothing was accepted.
+   */
+  public async accept(root: unknown): Promise<BoardProjectResult<BoardProjectStatus>> {
+    if (!this.isOpen(root)) {
+      return refused();
+    }
+    const accepted: BoardProjectStatus | string = await this.options.sync.accept(root);
+    return typeof accepted === 'string'
+      ? { ok: false, error: accepted }
+      : { ok: true, value: accepted };
+  }
+
+  /**
+   * Writes a workspace's link, accepting it on this computer (or forgetting what was accepted, when
+   * unlinking), and syncs it.
    * @param target The workspace and its repository.
    * @param project The project, or null to unlink.
    * @returns Returns how the sync then stands, or why the link could not be written.
@@ -277,22 +298,49 @@ export class BoardProjectManager {
     if (problem !== null) {
       return { ok: false, error: problem };
     }
+    const key: string = agentBoardKey(
+      target.repository.host,
+      target.repository.owner,
+      target.repository.name,
+    );
+    if (project === null) {
+      await this.options.consents.forget(target.root, key);
+    } else {
+      await this.options.consents.accept(target.root, key, {
+        owner: project.owner,
+        number: project.number,
+        publicAllowed: false,
+      });
+    }
     return { ok: true, value: await this.options.sync.sync(target.root) };
   }
 
   /**
-   * Checks what a window named: an open workspace, and a repository.
-   * @param root The workspace's root, untrusted.
-   * @param repository Its repository, untrusted.
-   * @returns Returns them, or null when either is not one.
+   * Determines whether a window named an open workspace.
+   * @param root The root, untrusted.
+   * @returns Returns true when it did.
    */
-  private target(root: unknown, repository: unknown): Target | null {
-    const reference: HostedRepositoryRef | null = asRepository(repository);
-    if (typeof root !== 'string' || !this.options.workspace.isRoot(root) || reference === null) {
-      logger.warn('BoardProjectManager', `Refused a project request for ${String(root)}`);
-      return null;
+  private isOpen(root: unknown): root is string {
+    if (typeof root === 'string' && this.options.workspace.isRoot(root)) {
+      return true;
     }
-    return { root, repository: reference };
+    logger.warn('BoardProjectManager', `Refused a project request for ${String(root)}`);
+    return false;
+  }
+
+  /**
+   * Checks what a window named is an open workspace, and works out its repository from its remotes.
+   * @param root The workspace's root, untrusted.
+   * @returns Returns the workspace and its repository, or why there is none.
+   */
+  private async target(root: unknown): Promise<Target | string> {
+    if (!this.isOpen(root)) {
+      return 'That workspace is not open here.';
+    }
+    const repository: HostedRepositoryRef | null = await this.options.resolveRepository(root);
+    return repository === null
+      ? 'This folder is in no repository on GitHub that Studio can see.'
+      : { root, repository };
   }
 }
 
@@ -306,7 +354,7 @@ interface Target {
   readonly root: string;
 
   /**
-   * Gets its repository.
+   * Gets its repository, as its remotes name it.
    */
   readonly repository: HostedRepositoryRef;
 }
@@ -341,7 +389,7 @@ function ownsRepository(owner: string, target: Target): boolean {
 }
 
 /**
- * Builds the answer to a request for a workspace that is not open, or a repository that is not one.
+ * Builds the answer to a request for a workspace that is not open.
  * @returns Returns the failure.
  */
 function refused<T>(): BoardProjectResult<T> {

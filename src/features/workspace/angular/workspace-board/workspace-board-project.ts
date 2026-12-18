@@ -17,7 +17,6 @@ import {
 } from '@shared/api/agent-board-channels';
 import type { Bridge } from '@shared/api/bridge';
 import type { ForgeRepositoryRef } from '@shared/api/forge-types';
-import type { HostedRepositoryRef } from '@shared/api/hosting-protocol';
 import { ForgeRepository } from '@shared/angular/services/forge-repository/forge-repository';
 import { Log } from '@shared/angular/services/log/log';
 import { Workspace } from '@shared/angular/services/workspace/workspace';
@@ -28,7 +27,8 @@ import { Workspace } from '@shared/angular/services/workspace/workspace';
 const UNLINKED: BoardProjectStatus = { state: 'unlinked' };
 
 /**
- * Describes the workspace being followed: its root, and its repository on the host.
+ * Describes the workspace being followed. The main process works out its repository from the folder's
+ * own remotes; this only waits until the window knows there is one, so a folder in none costs nothing.
  */
 interface FollowedWorkspace {
   /**
@@ -37,9 +37,10 @@ interface FollowedWorkspace {
   readonly root: string;
 
   /**
-   * Gets its repository on the host.
+   * Gets the repository the window sees it in, as `host/owner/name`, so a change of remote follows
+   * afresh.
    */
-  readonly repository: HostedRepositoryRef;
+  readonly repository: string;
 }
 
 /**
@@ -158,7 +159,6 @@ export class WorkspaceBoardProject {
     const listed: BoardProjectResult<readonly BoardProjectChoice[]> | null = await this.ask(
       AgentBoardChannel.ProjectList,
       followed.root,
-      followed.repository,
     );
     if (listed?.ok === true) {
       this.listed.set(listed.value);
@@ -188,6 +188,15 @@ export class WorkspaceBoardProject {
   }
 
   /**
+   * Uses, on this computer, the project the workspace's committed settings link, as the status
+   * described it: until then Studio sends nothing to it.
+   * @returns Returns a promise that settles once it is done, or the failure is known.
+   */
+  public accept(): Promise<void> {
+    return this.change(AgentBoardChannel.ProjectAccept);
+  }
+
+  /**
    * Asks the main process to link, unlink or create, and shows what it answers.
    * @param channel The request.
    * @param extra What it is sent beyond the workspace and its repository.
@@ -203,7 +212,6 @@ export class WorkspaceBoardProject {
       const answer: BoardProjectResult<BoardProjectStatus> | null = await this.ask(
         channel,
         followed.root,
-        followed.repository,
         ...extra,
       );
       if (answer?.ok === true && this.followed === followed) {
@@ -246,10 +254,7 @@ export class WorkspaceBoardProject {
     const next: FollowedWorkspace | null =
       root === null || reference === null
         ? null
-        : {
-            root,
-            repository: { host: reference.host, owner: reference.owner, name: reference.name },
-          };
+        : { root, repository: `${reference.host}/${reference.owner}/${reference.name}` };
     if (sameWorkspace(this.followed, next)) {
       return;
     }
@@ -264,11 +269,7 @@ export class WorkspaceBoardProject {
       return;
     }
     void this.bridge
-      ?.invoke<BoardProjectStatus | null>(
-        AgentBoardChannel.ProjectFollow,
-        next.root,
-        next.repository,
-      )
+      ?.invoke<BoardProjectStatus | null>(AgentBoardChannel.ProjectFollow, next.root)
       .then((status: BoardProjectStatus | null): void => {
         if (status !== null && this.followed === next) {
           this.current.set(status);
@@ -290,12 +291,7 @@ function sameWorkspace(left: FollowedWorkspace | null, right: FollowedWorkspace 
   if (left === null || right === null) {
     return left === right;
   }
-  return (
-    left.root === right.root &&
-    left.repository.host === right.repository.host &&
-    left.repository.owner === right.repository.owner &&
-    left.repository.name === right.repository.name
-  );
+  return left.root === right.root && left.repository === right.repository;
 }
 
 /**

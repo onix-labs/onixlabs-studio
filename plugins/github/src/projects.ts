@@ -34,9 +34,11 @@ export const STATUS_FIELD: string = 'Status';
 const ITEM_PAGE_SIZE: number = 100;
 
 /**
- * How many pages of items are read at most, so a vast project cannot hold a read for ever.
+ * How many pages of items are read at most, so a vast project cannot hold a read for ever: 5,000 items.
+ * A project with more is read as incomplete, and nothing is added to it, since a card not read may only
+ * be beyond the pages read.
  */
-const ITEM_PAGE_LIMIT: number = 10;
+const ITEM_PAGE_LIMIT: number = 50;
 
 /**
  * How many projects are listed, of the repository's and of its owner's each.
@@ -100,9 +102,19 @@ const FIELDS_FRAGMENT: string = `fields(first: 50) {
 }`;
 
 /**
+ * The values of an item's single-select and text fields, as they are read.
+ */
+const VALUES_FRAGMENT: string = `fieldValues(first: 30) {
+  nodes {
+    ... on ProjectV2ItemFieldSingleSelectValue { name field { ... on ProjectV2FieldCommon { name } } }
+    ... on ProjectV2ItemFieldTextValue { text field { ... on ProjectV2FieldCommon { name } } }
+  }
+}`;
+
+/**
  * The fields a project is described with.
  */
-const PROJECT_FRAGMENT: string = `id number title url closed
+const PROJECT_FRAGMENT: string = `id number title url closed public
 owner { ... on Organization { login } ... on User { login } }`;
 
 /**
@@ -114,6 +126,7 @@ interface RawProject {
   readonly title?: unknown;
   readonly url?: unknown;
   readonly closed?: unknown;
+  readonly public?: unknown;
   readonly owner?: { readonly login?: unknown } | null;
   readonly fields?: { readonly nodes?: unknown } | null;
   readonly items?: RawItemPage | null;
@@ -144,9 +157,34 @@ interface RawItem {
   readonly id?: unknown;
   readonly content?: {
     readonly number?: unknown;
-    readonly repository?: { readonly nameWithOwner?: unknown } | null;
+    readonly repository?: { readonly id?: unknown; readonly nameWithOwner?: unknown } | null;
   } | null;
   readonly fieldValues?: { readonly nodes?: unknown } | null;
+}
+
+/**
+ * The raw shape of the repository a project is read for: its identifier, which its issues on the
+ * project are matched by, so a renamed or transferred repository's cards are still its own; and whether
+ * it is private.
+ */
+interface RawRepository {
+  readonly id?: unknown;
+  readonly isPrivate?: unknown;
+}
+
+/**
+ * Describes one page of a project as read, and the repository it was read for.
+ */
+interface ProjectPage {
+  /**
+   * Gets the project as the page read it.
+   */
+  readonly project: RawProject;
+
+  /**
+   * Gets the repository, or null when GitHub did not describe it.
+   */
+  readonly repository: RawRepository | null;
 }
 
 /**
@@ -213,7 +251,8 @@ export class GitHubProjects {
   /**
    * Reads a project: its fields, and its items with their single-select and text values, a page at a
    * time up to {@link ITEM_PAGE_LIMIT} pages. An item names its issue only when the issue is the
-   * repository's.
+   * repository's, matched by the repository's identifier rather than its name. Says whether the project
+   * is public and the repository private, and whether every item was read.
    * @param repository The repository the board is read for.
    * @param reference The project.
    * @returns Returns the board.
@@ -224,29 +263,32 @@ export class GitHubProjects {
   ): Promise<Outcome<HostedProjectBoard>> {
     const items: HostedProjectItem[] = [];
     let cursor: string | null = null;
-    let first: RawProject | null = null;
+    let first: ProjectPage | null = null;
+    let complete: boolean = false;
     for (let page: number = 0; page < ITEM_PAGE_LIMIT; page++) {
-      const read: Outcome<RawProject> = await this.readPage(repository.host, reference, cursor);
+      const read: Outcome<ProjectPage> = await this.readPage(repository, reference, cursor);
       if (!read.ok) {
         return read;
       }
       first ??= read.result;
-      items.push(...itemsOf(read.result.items, repository));
-      const info: RawItemPage['pageInfo'] = read.result.items?.pageInfo;
+      items.push(...itemsOf(read.result.project.items, repository, first.repository));
+      const info: RawItemPage['pageInfo'] = read.result.project.items?.pageInfo;
       if (info?.hasNextPage !== true || typeof info.endCursor !== 'string') {
+        complete = true;
         break;
       }
       cursor = info.endCursor;
     }
-    const project: HostedProject | null = first === null ? null : projectOf(first);
+    const project: HostedProject | null = first === null ? null : projectOf(first.project);
     if (first === null || project === null) {
       return notFound(`GitHub did not describe project ${reference.number}.`);
     }
-    const fields: readonly HostedProjectField[] = fieldsOf(first.fields);
+    const fields: readonly HostedProjectField[] = fieldsOf(first.project.fields);
     const status: HostedProjectField | undefined = fields.find(
       (field: HostedProjectField): boolean =>
-        field.kind === 'singleSelect' && field.name === STATUS_FIELD,
+        field.kind === 'singleSelect' && field.name.toLowerCase() === STATUS_FIELD.toLowerCase(),
     );
+    const isPrivate: unknown = first.repository?.isPrivate;
     return {
       ok: true,
       result: {
@@ -254,6 +296,8 @@ export class GitHubProjects {
         fields,
         ...(status === undefined ? {} : { statusField: status.id }),
         items,
+        ...(typeof isPrivate === 'boolean' ? { repositoryPrivate: isPrivate } : {}),
+        ...(complete ? {} : { complete: false }),
       },
     };
   }
@@ -380,11 +424,12 @@ export class GitHubProjects {
 
   /**
    * Adds one of the repository's issues to a project. GitHub answers an issue already on it with its
-   * existing item.
+   * existing item, so the item's values are read back with it: one already on the project keeps its
+   * column rather than being taken for a new card in none.
    * @param repository The repository.
    * @param projectId The project.
    * @param issue The issue's number.
-   * @returns Returns the item, with no values read.
+   * @returns Returns the item, with its values.
    */
   public async addItem(
     repository: HostedRepositoryRef,
@@ -410,17 +455,17 @@ export class GitHubProjects {
     }
     const added: Outcome<unknown> = await this.ask(
       repository.host,
-      'mutation($project: ID!, $content: ID!) { addProjectV2ItemById(input: { projectId: $project, contentId: $content }) { item { id } } }',
+      `mutation($project: ID!, $content: ID!) { addProjectV2ItemById(input: { projectId: $project, contentId: $content }) { item { id ${VALUES_FRAGMENT} } } }`,
       { project: projectId, content },
     );
     if (!added.ok) {
       return added;
     }
-    const id: unknown = record(record(record(added.result)?.['addProjectV2ItemById'])?.['item'])?.[
-      'id'
-    ];
-    return typeof id === 'string'
-      ? { ok: true, result: { id, issue, values: {} } }
+    const item: RawItem | null = record<RawItem>(
+      record(record(added.result)?.['addProjectV2ItemById'])?.['item'],
+    );
+    return typeof item?.id === 'string'
+      ? { ok: true, result: { id: item.id, issue, values: valuesOf(item) } }
       : { ok: false, error: `GitHub did not say which card it made for #${issue}.` };
   }
 
@@ -478,20 +523,21 @@ export class GitHubProjects {
   }
 
   /**
-   * Reads one page of a project's items, with its fields.
-   * @param host The host.
+   * Reads one page of a project's items, with its fields, and the repository it is read for.
+   * @param repository The repository.
    * @param reference The project.
    * @param cursor Where the page starts, or null for the first.
    * @returns Returns the project as that page read it.
    */
   private async readPage(
-    host: string,
+    repository: HostedRepositoryRef,
     reference: HostedProjectRef,
     cursor: string | null,
-  ): Promise<Outcome<RawProject>> {
+  ): Promise<Outcome<ProjectPage>> {
     const read: Outcome<unknown> = await this.ask(
-      host,
-      `query($owner: String!, $number: Int!, $cursor: String) {
+      repository.host,
+      `query($owner: String!, $number: Int!, $cursor: String, $repositoryOwner: String!, $repositoryName: String!) {
+  repository(owner: $repositoryOwner, name: $repositoryName) { id isPrivate }
   repositoryOwner(login: $owner) {
     ... on ProjectV2Owner {
       projectV2(number: $number) {
@@ -501,20 +547,21 @@ export class GitHubProjects {
           pageInfo { hasNextPage endCursor }
           nodes {
             id
-            content { ... on Issue { number repository { nameWithOwner } } }
-            fieldValues(first: 30) {
-              nodes {
-                ... on ProjectV2ItemFieldSingleSelectValue { name field { ... on ProjectV2FieldCommon { name } } }
-                ... on ProjectV2ItemFieldTextValue { text field { ... on ProjectV2FieldCommon { name } } }
-              }
-            }
+            content { ... on Issue { number repository { id nameWithOwner } } }
+            ${VALUES_FRAGMENT}
           }
         }
       }
     }
   }
 }`,
-      { owner: reference.owner, number: reference.number, cursor },
+      {
+        owner: reference.owner,
+        number: reference.number,
+        cursor,
+        repositoryOwner: repository.owner,
+        repositoryName: repository.name,
+      },
     );
     if (!read.ok) {
       return read;
@@ -524,7 +571,13 @@ export class GitHubProjects {
     );
     return project === null
       ? notFound(`${reference.owner} has no project number ${reference.number} you can see.`)
-      : { ok: true, result: project };
+      : {
+          ok: true,
+          result: {
+            project,
+            repository: record<RawRepository>(record(read.result)?.['repository']),
+          },
+        };
   }
 
   /**
@@ -611,6 +664,7 @@ function projectOf(raw: RawProject | null): HostedProject | null {
     title: typeof raw.title === 'string' ? raw.title : `Project ${raw.number}`,
     url: typeof raw.url === 'string' ? raw.url : '',
     closed: raw.closed === true,
+    ...(typeof raw.public === 'boolean' ? { public: raw.public } : {}),
   };
 }
 
@@ -663,13 +717,17 @@ function fieldsOf(
  * Reads a page of a project's items.
  * @param page The page.
  * @param repository The repository whose issues are named.
+ * @param home The repository as GitHub described it, whose identifier its issues are matched by; or null
+ * when it was not described, and they are matched by name.
  * @returns Returns the items.
  */
 function itemsOf(
   page: RawItemPage | null | undefined,
   repository: HostedRepositoryRef,
+  home: RawRepository | null,
 ): HostedProjectItem[] {
-  const home: string = `${repository.owner}/${repository.name}`.toLowerCase();
+  const homeId: unknown = home?.id;
+  const homeName: string = `${repository.owner}/${repository.name}`.toLowerCase();
   const items: HostedProjectItem[] = [];
   for (const node of nodes(page)) {
     const raw: RawItem | null = record<RawItem>(node);
@@ -677,25 +735,34 @@ function itemsOf(
       continue;
     }
     const content: RawItem['content'] = raw.content;
-    const where: unknown = content?.repository?.nameWithOwner;
+    // By identifier where it is known: a renamed or transferred repository keeps it, not its name.
+    const ours: boolean =
+      typeof homeId === 'string'
+        ? content?.repository?.id === homeId
+        : String(content?.repository?.nameWithOwner).toLowerCase() === homeName;
     const issue: number | undefined =
-      typeof content?.number === 'number' &&
-      typeof where === 'string' &&
-      where.toLowerCase() === home
-        ? content.number
-        : undefined;
-    const values: Record<string, string> = {};
-    for (const value of nodes(raw.fieldValues)) {
-      const read: RawFieldValue | null = record<RawFieldValue>(value);
-      const field: unknown = read?.field?.name;
-      const text: unknown = read?.name ?? read?.text;
-      if (typeof field === 'string' && typeof text === 'string') {
-        values[field] = text;
-      }
-    }
-    items.push({ id: raw.id, ...(issue === undefined ? {} : { issue }), values });
+      typeof content?.number === 'number' && ours ? content.number : undefined;
+    items.push({ id: raw.id, ...(issue === undefined ? {} : { issue }), values: valuesOf(raw) });
   }
   return items;
+}
+
+/**
+ * Reads an item's values of its single-select and text fields, by field name.
+ * @param raw The item.
+ * @returns Returns the values.
+ */
+function valuesOf(raw: RawItem): Record<string, string> {
+  const values: Record<string, string> = {};
+  for (const value of nodes(raw.fieldValues)) {
+    const read: RawFieldValue | null = record<RawFieldValue>(value);
+    const field: unknown = read?.field?.name;
+    const text: unknown = read?.name ?? read?.text;
+    if (typeof field === 'string' && typeof text === 'string') {
+      values[field] = text;
+    }
+  }
+  return values;
 }
 
 /**
