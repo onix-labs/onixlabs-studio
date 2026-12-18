@@ -213,6 +213,16 @@ describe('blockReorderPlugin', () => {
   // Milkdown's timer watchdogs cannot be cancelled; let them fire before the environment goes.
   afterAll(drainMilkdownTimers);
 
+  describe('the dragging mark', () => {
+    it('anEditor_isMarkedAsNotDragging_fromTheStart', async () => {
+      await boot('one\n');
+
+      // Crepe's handle writes this on every key press; already there, the first press restyles
+      // nothing (#1747).
+      expect(view.dom.dataset['dragging']).toBe('false');
+    });
+  });
+
   describe('previewing', () => {
     it('dragOver_withoutAGripDrag_leavesTheBlocksAlone', async () => {
       await boot('one\n\ntwo\n');
