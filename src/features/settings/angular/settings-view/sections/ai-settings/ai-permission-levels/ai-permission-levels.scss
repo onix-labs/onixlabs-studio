@@ -1,11 +1,15 @@
 // The permission table sits in the Security page's flow, so it grows with its rows rather than
 // scrolling inside the page. A permission's description wraps under its name: it says what the
-// permission lets an agent do, which is the point of reading the table at all.
+// permission lets an agent do and where it stops, which is the point of reading the table at all.
 .permission-levels {
   display: block;
   margin-block-end: 12px;
 
-  &__permission {
+  // Why: the shared table keeps every cell to one ellipsed line (`.table-row td`), which cut each
+  // description off; the extra class outranks it for this one cell without restyling the table.
+  & td.permission-levels__permission {
+    overflow: visible;
+    text-overflow: clip;
     white-space: normal;
   }
 
