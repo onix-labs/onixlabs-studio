@@ -59,9 +59,16 @@ export const CHANGE_FILES: string = `${PERMISSION_PREFIX}change files`;
 export const DELETE_FILES: string = `${PERMISSION_PREFIX}delete files`;
 
 /**
- * The Studio tools a file change stands for, whose policies decide it together.
+ * The Studio tools a file change stands for — the File Edits permission's tools — whose policies decide
+ * it together.
  */
-const FILE_CHANGE_TOOLS: readonly string[] = ['Write', 'Edit', 'MultiEdit'];
+const FILE_CHANGE_TOOLS: readonly string[] = ['Write', 'Edit', 'MultiEdit', 'NotebookEdit'];
+
+/**
+ * The tool the Delete Files permission (P2) is sent under, so its level decides an agent's deletion as
+ * it decides Studio's own. Kept in step with Studio's `DELETE_PATH`.
+ */
+const DELETE_TOOL: string = 'delete_path';
 
 /**
  * The hosts a cloud machine answers its own metadata on, credentials included. No agent fetch reaches
@@ -237,7 +244,9 @@ export function decideCommand(turn: TurnRequest, command: string | null): Decisi
       return { kind: 'decline', reason: `Blocked: ${tool} is set to Deny in your agent settings.` };
     }
   }
-  if (turn.toolPolicies[RUN_UNSANDBOXED] === 'allow') {
+  // As Studio's gate counts it: an Allowed level for running outside the sandbox stands only off Prompt
+  // All, which asks for everything not Denied.
+  if (turn.toolPolicies[RUN_UNSANDBOXED] === 'allow' && turn.permissionPosture !== 'prompt') {
     return { kind: 'accept', source: 'policy' };
   }
   if (turn.permissionPosture === 'auto-all') {
@@ -285,6 +294,9 @@ export function decideChange(turn: TurnRequest, paths: readonly string[], tool: 
       return { kind: 'decline', reason: outside };
     }
   }
+  if (tool === DELETE_FILES) {
+    return decideDeletion(turn, paths);
+  }
   const denied: string | undefined = FILE_CHANGE_TOOLS.find(
     (name: string): boolean => turn.toolPolicies[name] === 'deny',
   );
@@ -301,6 +313,28 @@ export function decideChange(turn: TurnRequest, paths: readonly string[], tool: 
     return { kind: 'accept', source: 'policy' };
   }
   return { kind: 'ask', tool, detail: paths.join(', ') };
+}
+
+/**
+ * Decides a deletion, whose files are already known to be inside the write area, under the Delete Files
+ * permission: its level, then Allow All. Allow Edits does not cover it — losing a file is not the same
+ * decision as editing one.
+ * @param turn The turn.
+ * @param paths The files.
+ * @returns Returns the decision.
+ */
+function decideDeletion(turn: TurnRequest, paths: readonly string[]): Decision {
+  const policy: 'allow' | 'ask' | 'deny' = turn.toolPolicies[DELETE_TOOL] ?? 'ask';
+  if (policy === 'deny') {
+    return { kind: 'decline', reason: 'Blocked: Delete Files is set to Denied in your agent settings.' };
+  }
+  if (policy === 'allow') {
+    return { kind: 'accept', source: 'policy' };
+  }
+  if (turn.permissionPosture === 'auto-all') {
+    return { kind: 'accept', source: 'posture' };
+  }
+  return { kind: 'ask', tool: DELETE_FILES, detail: paths.join(', ') };
 }
 
 /**

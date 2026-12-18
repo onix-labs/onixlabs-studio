@@ -172,11 +172,15 @@ describe('connect', () => {
 
   it('endsTheConnection_whenTheAgentSendsALineLongerThanItTakes', async () => {
     const agent: FakeAgent = fakeAgent((): Promise<unknown> => Promise.resolve(null), 32);
-    const waiting: Promise<unknown> = agent.connection.request('session/prompt', {});
+    // The expectation is attached before the line arrives: the request rejects the moment the line
+    // passes the limit, and a rejection with nothing waiting on it fails the whole run.
+    const rejected: Promise<void> = expect(
+      agent.connection.request('session/prompt', {}),
+    ).rejects.toBeInstanceOf(LineTooLongError);
     agent.raw('x'.repeat(40));
+    await rejected;
     await agent.flush();
 
-    await expect(waiting).rejects.toBeInstanceOf(LineTooLongError);
     expect(agent.closes[0]).toBeInstanceOf(LineTooLongError);
   });
 });

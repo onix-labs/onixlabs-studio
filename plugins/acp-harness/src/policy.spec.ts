@@ -149,8 +149,15 @@ describe('decideCommand', () => {
       kind: 'ask',
     });
     expect(
-      decideCommand(turn({ toolPolicies: { [RUN_UNSANDBOXED]: 'allow' } }), 'npm test'),
+      decideCommand(
+        turn({ permissionPosture: 'auto-edits', toolPolicies: { [RUN_UNSANDBOXED]: 'allow' } }),
+        'npm test',
+      ),
     ).toEqual({ kind: 'accept', source: 'policy' });
+    // Prompt All asks for everything not Denied, an Allowed level included, as Studio's gate does.
+    expect(
+      decideCommand(turn({ toolPolicies: { [RUN_UNSANDBOXED]: 'allow' } }), 'npm test'),
+    ).toMatchObject({ kind: 'ask' });
   });
 
   it('refusesWhenEitherShellPermissionIsDenied_evenUnderAllowAll', () => {
@@ -215,7 +222,14 @@ describe('decideChange', () => {
     ).toEqual({ kind: 'accept', source: 'posture' });
     expect(
       decideChange(
-        turn({ toolPolicies: { Write: 'allow', Edit: 'allow', MultiEdit: 'allow' } }),
+        turn({
+          toolPolicies: {
+            Write: 'allow',
+            Edit: 'allow',
+            MultiEdit: 'allow',
+            NotebookEdit: 'allow',
+          },
+        }),
         ['/ws/a'],
         CHANGE_FILES,
       ),
@@ -225,6 +239,34 @@ describe('decideChange', () => {
       tool: DELETE_FILES,
       detail: '/ws/a, /ws/b',
     });
+  });
+});
+
+describe('a deletion', () => {
+  it('isDecidedByTheDeleteFilesPermission_notByAllowEdits', () => {
+    expect(
+      decideChange(turn({ permissionPosture: 'auto-edits' }), ['/ws/a'], DELETE_FILES),
+    ).toEqual({ kind: 'ask', tool: DELETE_FILES, detail: '/ws/a' });
+    expect(
+      decideChange(turn({ toolPolicies: { delete_path: 'allow' } }), ['/ws/a'], DELETE_FILES),
+    ).toEqual({ kind: 'accept', source: 'policy' });
+    expect(
+      decideChange(
+        turn({ permissionPosture: 'auto-all', toolPolicies: { delete_path: 'deny' } }),
+        ['/ws/a'],
+        DELETE_FILES,
+      ),
+    ).toMatchObject({ kind: 'decline' });
+    expect(decideChange(turn({ permissionPosture: 'auto-all' }), ['/ws/a'], DELETE_FILES)).toEqual({
+      kind: 'accept',
+      source: 'posture',
+    });
+  });
+
+  it('isStillHeldToTheWriteArea', () => {
+    expect(
+      decideChange(turn({ toolPolicies: { delete_path: 'allow' } }), ['/etc/hosts'], DELETE_FILES),
+    ).toMatchObject({ kind: 'decline' });
   });
 });
 
