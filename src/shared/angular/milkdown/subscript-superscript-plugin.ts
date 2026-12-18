@@ -82,6 +82,8 @@ const SAME_SPAN_MARKS: ReadonlySet<string> = new Set<string>([
   'delete',
   'link',
   'linkReference',
+  'subscript',
+  'superscript',
 ]);
 
 /**
@@ -177,23 +179,8 @@ function transformInlineHtml(
   while (i < children.length) {
     const node: RootContent = children[i];
 
-    // Check for opening tag in html node
+    // Check for opening tag in html node. A whole `<sub>text</sub>` in one node is the first pass's.
     if (node.type === 'html' && openTag.test(node.value)) {
-      // Check if opening tag contains content too (e.g., <sub>text</sub>)
-      const fullMatch: RegExpMatchArray | null = new RegExp(
-        `${openTag.source}(.+?)${closeTag.source}`,
-        'i',
-      ).exec(node.value);
-      if (fullMatch) {
-        const newNode: SubSupNode = {
-          type: nodeType,
-          children: [{ type: 'text', value: fullMatch[1] }],
-        };
-        result.push(newNode as unknown as RootContent);
-        i++;
-        continue;
-      }
-
       const close: number | undefined = closingTagOf(children, i, openTag, closeTag);
       if (close !== undefined && makesAMark(children.slice(i + NEXT_NODE_OFFSET, close))) {
         const newNode: SubSupNode = {
@@ -216,9 +203,10 @@ function transformInlineHtml(
 /**
  * Gets whether what stands between a pair of tags makes a subscript or superscript. A pair with
  * nothing between stays the raw HTML it is. So does a pair around nothing but one run of bold, italic,
- * strikethrough or a link, such as `<sub>*b*</sub>`: the editor holds a mark that covers just what
- * another covers without saying which is outside, and writes the other outside (`*<sub>b</sub>*`), so
- * a file that saved unchanged would not. Code or maths alone (`<sub>`x`</sub>`) is held inside, as
+ * strikethrough, a link, or the other of subscript and superscript, such as `<sub>*b*</sub>` or
+ * `<sup><sub>x</sub></sup>`: the editor holds a mark that covers just what another covers without
+ * saying which is outside, and writes them in its own order (`*<sub>b</sub>*`,
+ * `<sub><sup>x</sup></sub>`), so a file that saved unchanged would not. Code or maths alone (`<sub>`x`</sub>`) is held inside, as
  * the editor writes it.
  * @param between The nodes between the tags.
  * @returns Returns true when they make one.

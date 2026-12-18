@@ -1,7 +1,7 @@
 import * as fs from 'node:fs';
 import { ConsoleMessage, ElectronApplication, Locator, Page } from '@playwright/test';
 import { expect, test } from './fixtures';
-import { documentTab, explorerRow, MOD } from './helpers';
+import { answerMessageBoxWith, documentTab, explorerRow, messageBoxesAsked, MOD } from './helpers';
 import { CaretKind, steadyCaretsIn } from './markdown-caret';
 import {
   caretPlace,
@@ -230,6 +230,9 @@ async function soak(
   const file: string = opened.file;
   let editor: Locator = opened.editor;
   await editor.click();
+  // Closing a document with unsaved changes asks in a native box the page cannot see. Each reopen
+  // saves first, so none should ask; one that does is cancelled and reported, not left hanging.
+  await answerMessageBoxWith(app, 'Cancel');
 
   const random: () => number = seeded(SOAK_SEED);
   const pick: (below: number) => number = (below: number): number => Math.floor(random() * below);
@@ -365,7 +368,15 @@ async function soak(
     // Kept for the report: what the editor showed, and what it wrote, should the two disagree.
     const shown: string = await editor.evaluate((root: Element): string => root.outerHTML);
     const saved: string = fs.readFileSync(file, 'utf8');
-    await closeDocument(page, NAME);
+    try {
+      await closeDocument(page, NAME);
+    } catch (error: unknown) {
+      const asked: readonly string[] = await messageBoxesAsked(app);
+      throw new Error(
+        `${(error as Error).message}\nNative prompts asked: ${JSON.stringify(asked)}`,
+        { cause: error },
+      );
+    }
     await explorerRow(page, file).dblclick();
     const again: Locator = markdownEditor(page);
     await expect(again).toBeVisible();

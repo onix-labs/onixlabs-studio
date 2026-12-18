@@ -186,6 +186,8 @@ describe('subscript and superscript', () => {
       ['Water is H<sub>2</sub>O.\n\nE = mc<sup>2</sup>.\n'],
       ['a<sub>$x$</sub>\n'],
       ['<sub>b</sub>c<sub>d</sub>\n'],
+      ['a<sup><sub>x</sub></sup>\n'],
+      ['a<sub><sup>x</sup></sub>\n'],
     ])('save_%j_isWrittenAsItWas', async (source: string) => {
       const saved: string = await openAndSave(source);
 
