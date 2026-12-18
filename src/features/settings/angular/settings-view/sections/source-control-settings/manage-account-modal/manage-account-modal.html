@@ -6,14 +6,26 @@
         {{ host.provider }} · {{ host.host }}
       </p>
 
-      <!-- What the host says now, before anything is changed: the reason to have opened this. -->
-      <app-alert
-        class="manage-account__status"
-        data-testid="manage-account-status"
-        [tone]="host.status.authenticated ? 'success' : 'warning'"
-      >
-        {{ host.status.detail }}
-      </app-alert>
+      <!-- What the host says now, before anything is changed: the reason to have opened this. A change
+           that failed outright says why here instead, until the next one. -->
+      @if (failure(); as reason) {
+        <app-alert
+          class="manage-account__status"
+          data-testid="manage-account-status"
+          tone="danger"
+          role="alert"
+        >
+          {{ reason }}
+        </app-alert>
+      } @else {
+        <app-alert
+          class="manage-account__status"
+          data-testid="manage-account-status"
+          [tone]="host.status.authenticated ? 'success' : 'warning'"
+        >
+          {{ host.status.detail }}
+        </app-alert>
+      }
 
       @if (offersChoice()) {
         <app-dropdown

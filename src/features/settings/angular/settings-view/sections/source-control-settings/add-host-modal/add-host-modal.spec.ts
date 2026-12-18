@@ -1,5 +1,5 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { ForgeHostAccount } from '@shared/api/forge-types';
+import { AddHostResult, ForgeHostAccount } from '@shared/api/forge-types';
 import { DropdownOption } from '@shared/angular/components/forms/dropdown/dropdown';
 import { Forge } from '@shared/angular/services/forge/forge';
 import { ModalWindows } from '@shared/angular/services/modal-windows/modal-windows';
@@ -36,11 +36,23 @@ function added(host: string, pluginId: string = 'onixlabs.github'): ForgeHostAcc
  */
 class FakeForge {
   public readonly calls: unknown[][] = [];
-  public refuse: boolean = false;
+  public refusal: AddHostResult | null = null;
+  public failure: Error | null = null;
+  public pending: (() => void) | null = null;
+  public hold: boolean = false;
 
-  public addHost(pluginId: string, host: string): Promise<ForgeHostAccount | null> {
+  public addHost(pluginId: string, host: string): Promise<AddHostResult> {
     this.calls.push(['addHost', pluginId, host]);
-    return Promise.resolve(this.refuse ? null : added(host, pluginId));
+    if (this.failure !== null) {
+      return Promise.reject(this.failure);
+    }
+    const result: AddHostResult = this.refusal ?? { ok: true, account: added(host, pluginId) };
+    if (this.hold) {
+      return new Promise<AddHostResult>((resolve: (value: AddHostResult) => void): void => {
+        this.pending = (): void => resolve(result);
+      });
+    }
+    return Promise.resolve(result);
   }
 }
 
@@ -162,18 +174,113 @@ describe('AddHostModal', () => {
     ]);
   });
 
-  it('add_saysWhy_whenTheAddressIsRefused', async (): Promise<void> => {
+  /**
+   * Adds the address typed, refused for a reason, and reads what the dialog says.
+   * @param typed The address.
+   * @param refusal The refusal the main process answers with.
+   * @returns Returns the text of the dialog's error.
+   */
+  async function refusedWith(typed: string, refusal: AddHostResult): Promise<string> {
     await open([{ value: 'onixlabs.github', label: 'GitHub' }]);
-    forge.refuse = true;
-    await typeAddress('not a host');
+    forge.refusal = refusal;
+    await typeAddress(typed);
+
+    button('add-host-confirm')?.click();
+    await fixture.whenStable();
+
+    return inDialog('add-host-error')?.textContent?.trim() ?? '';
+  }
+
+  it('add_saysWhatIsWrong_whenTheAddressIsNotAHost', async (): Promise<void> => {
+    const said: string = await refusedWith('not a host', { ok: false, reason: 'not-a-host' });
+
+    expect(hosts).toEqual([]);
+    expect(said).toContain("not a host isn't a server address");
+  });
+
+  it('add_asksForHttps_whenTheAddressIsHttp', async (): Promise<void> => {
+    expect(
+      await refusedWith('http://git.example.com', { ok: false, reason: 'insecure' }),
+    ).toContain('Use an https:// address');
+  });
+
+  it('add_asksForPunycode_whenTheNameIsNotAscii', async (): Promise<void> => {
+    expect(await refusedWith('bücher.example.com', { ok: false, reason: 'unicode' })).toContain(
+      'punycode',
+    );
+  });
+
+  it('add_namesThePort_whenItIsOutOfRange', async (): Promise<void> => {
+    expect(await refusedWith('git.example.com:0', { ok: false, reason: 'port' })).toContain(
+      '1 to 65535',
+    );
+  });
+
+  it('add_namesThePlugin_whenAnotherAlreadyServesTheHost', async (): Promise<void> => {
+    expect(
+      await refusedWith('git.example.com', {
+        ok: false,
+        reason: 'served-elsewhere',
+        servedBy: 'Forgejo',
+      }),
+    ).toBe('git.example.com is already served by Forgejo.');
+  });
+
+  it('add_saysWhy_whenTheCallFailsOutright', async (): Promise<void> => {
+    await open([{ value: 'onixlabs.github', label: 'GitHub' }]);
+    forge.failure = new Error(
+      "Error invoking remote method 'forge:add-host': Error: The hosts file could not be written.",
+    );
+    await typeAddress('git.example.com');
 
     button('add-host-confirm')?.click();
     await fixture.whenStable();
 
     expect(hosts).toEqual([]);
-    expect(inDialog('add-host-error')?.textContent).toContain(
-      'not a host is not a server address Studio can use.',
+    expect(inDialog('add-host-error')?.textContent?.trim()).toBe(
+      "That didn't work: The hosts file could not be written.",
     );
+    expect(button('add-host-confirm')?.disabled).toBe(false);
+  });
+
+  it('escape_whileAnAddIsInFlight_isIgnored_andTheAddFinishes', async (): Promise<void> => {
+    // Escape mid-Add must not leave the host added with no way into signing in to it.
+    await open([{ value: 'onixlabs.github', label: 'GitHub' }]);
+    forge.hold = true;
+    await typeAddress('git.example.com');
+    button('add-host-confirm')?.click();
+    await fixture.whenStable();
+
+    inDialog('add-host-address')
+      ?.querySelector('input')
+      ?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await fixture.whenStable();
+    expect(closed).toBe(0);
+
+    forge.pending?.();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    expect(hosts.map((account: ForgeHostAccount): string => account.host)).toEqual([
+      'git.example.com',
+    ]);
+  });
+
+  it('windowClosedWhileAnAddIsInFlight_stillHandsTheHostBack', async (): Promise<void> => {
+    await open([{ value: 'onixlabs.github', label: 'GitHub' }]);
+    forge.hold = true;
+    await typeAddress('git.example.com');
+    button('add-host-confirm')?.click();
+    await fixture.whenStable();
+
+    windows.notifyClosed();
+    forge.pending?.();
+    await fixture.whenStable();
+
+    expect(hosts.map((account: ForgeHostAccount): string => account.host)).toEqual([
+      'git.example.com',
+    ]);
   });
 
   it('cancel_closesWithoutAdding', async (): Promise<void> => {

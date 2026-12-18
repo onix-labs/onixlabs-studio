@@ -22,6 +22,7 @@ import { PasswordField } from '@shared/angular/components/forms/password-field/p
 import { Modal } from '@shared/angular/components/modal/modal';
 import { ModalContent } from '@shared/angular/components/modal/modal-content';
 import { Forge } from '@shared/angular/services/forge/forge';
+import { failureReason } from '../failure-reason';
 
 /**
  * Names a choice in Sign In With: one of the protocol's modes, or `automatic`, the dropdown value
@@ -158,6 +159,17 @@ export class ManageAccountModal {
   });
 
   /**
+   * Holds why the last change failed outright, shown in the status alert in place of the host's own
+   * status; null otherwise, and again whenever the dialog opens.
+   */
+  protected readonly failure: WritableSignal<string | null> = linkedSignal<string | null>(
+    (): string | null => {
+      this.account();
+      return null;
+    },
+  );
+
+  /**
    * Holds whether a change is in flight, so nothing is pressed twice.
    */
   protected readonly busy: WritableSignal<boolean> = signal<boolean>(false);
@@ -240,9 +252,14 @@ export class ManageAccountModal {
     const chosen: HostingAuthMode | null = this.modeOf(this.choice());
     const token: string = this.offersToken() ? this.draft().trim() : '';
     let result: ForgeHostAccount | null = account;
-    await this.run(async (): Promise<ForgeHostAccount | null> => {
+    const saved: boolean = await this.run(async (): Promise<ForgeHostAccount | null> => {
       if (chosen !== account.authMode) {
         result = await this.forge.setAuthMode(account.pluginId, account.host, chosen);
+        // Shown at once, so a token that then fails to store does not hide the choice that stuck.
+        if (result !== null) {
+          this.current.set(result);
+          this.changed.emit(result);
+        }
       }
       if (result !== null && token.length > 0) {
         result = await this.forge.setToken(account.pluginId, account.host, token);
@@ -250,7 +267,7 @@ export class ManageAccountModal {
       return result;
     });
     this.draft.set('');
-    if (this.current()?.status.authenticated === true) {
+    if (saved && this.current()?.status.authenticated === true) {
       this.close();
     }
   }
@@ -297,19 +314,26 @@ export class ManageAccountModal {
   /**
    * Runs one change, showing and announcing the host as the main process answers with it. A host the
    * plugin no longer serves (uninstalled, or removed elsewhere) has nothing left to manage, so the
-   * dialog closes.
+   * dialog closes. A call that fails outright, such as storing a token where the system's secure
+   * storage is unavailable, is said in the status alert instead.
    * @param change Makes the change.
+   * @returns Returns true when the change went through.
    */
-  private async run(change: () => Promise<ForgeHostAccount | null>): Promise<void> {
+  private async run(change: () => Promise<ForgeHostAccount | null>): Promise<boolean> {
     this.busy.set(true);
+    this.failure.set(null);
     try {
       const next: ForgeHostAccount | null = await change();
       if (next === null) {
         this.close();
-        return;
+        return false;
       }
       this.current.set(next);
       this.changed.emit(next);
+      return true;
+    } catch (error: unknown) {
+      this.failure.set(failureReason(error));
+      return false;
     } finally {
       this.busy.set(false);
     }

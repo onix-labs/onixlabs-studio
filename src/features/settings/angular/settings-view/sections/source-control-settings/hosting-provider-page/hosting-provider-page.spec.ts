@@ -1,6 +1,6 @@
 import { signal, WritableSignal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { ForgeHostAccount } from '@shared/api/forge-types';
+import { AddHostResult, ForgeHostAccount } from '@shared/api/forge-types';
 import { PluginSummary } from '@shared/api/plugin-channels';
 import { Forge } from '@shared/angular/services/forge/forge';
 import { ModalWindows } from '@shared/angular/services/modal-windows/modal-windows';
@@ -46,11 +46,11 @@ class FakeForge {
     return Promise.resolve([...this.listed]);
   }
 
-  public addHost(pluginId: string, host: string): Promise<ForgeHostAccount | null> {
+  public addHost(pluginId: string, host: string): Promise<AddHostResult> {
     this.calls.push(['addHost', pluginId, host]);
     const added: ForgeHostAccount = account(host, { custom: true });
     this.listed.push(added);
-    return Promise.resolve(added);
+    return Promise.resolve({ ok: true, account: added });
   }
 
   public removeHost(pluginId: string, host: string): Promise<boolean> {
@@ -190,6 +190,51 @@ describe('HostingProviderPage', () => {
     expect(page().querySelector('[data-testid="hosting-host-github.example.com"]')).not.toBeNull();
     expect(windows.contentHost?.textContent).toContain('Manage Account');
     expect(windows.contentHost?.textContent).toContain('GitHub · github.example.com');
+  });
+
+  it('putsRemoveBeforeManage_soManageLinesUpAtTheEdge', async (): Promise<void> => {
+    forge.listed = [account('github.com'), account('github.example.com', { custom: true })];
+
+    await open();
+
+    const buttons: readonly string[] = [
+      ...page().querySelectorAll('[data-testid="hosting-host-github.example.com"] button'),
+    ].map((element: Element): string => element.textContent?.trim() ?? '');
+    expect(buttons).toEqual(['Remove', 'Manage']);
+  });
+
+  it('addHost_keepsWhatWasTyped_whenTheHostsAreReadAgainWhileItIsOpen', async (): Promise<void> => {
+    // The dialog's fields start afresh when it is handed a new list of plugins; a re-read of the
+    // hosts (a plugin installed elsewhere) must not hand it one.
+    await open();
+    await press('[data-testid="add-host"]');
+    const field: HTMLInputElement | null =
+      windows.contentHost?.querySelector<HTMLInputElement>(
+        '[data-testid="add-host-address"] input',
+      ) ?? null;
+    field!.value = 'github.example.com';
+    field!.dispatchEvent(new Event('input'));
+    await fixture.whenStable();
+
+    installedPlugins.set([
+      {
+        id: 'onixlabs.github',
+        name: 'GitHub',
+        description: '',
+        state: 'installed',
+        version: '0.1.0',
+        contributions: [{ slot: 'hosting', id: 'onixlabs.github' }],
+      } as unknown as PluginSummary,
+    ]);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    expect(forge.hostsReads).toBe(2);
+    expect(
+      windows.contentHost?.querySelector<HTMLInputElement>('[data-testid="add-host-address"] input')
+        ?.value,
+    ).toBe('github.example.com');
   });
 
   it('readsAgain_whenAHostingPluginIsInstalledWhileOpen', async (): Promise<void> => {

@@ -86,11 +86,6 @@ export class HostingProviderPage {
     signal<ForgeHostAccount | null>(null);
 
   /**
-   * Holds whether Add Host is open.
-   */
-  protected readonly adding: WritableSignal<boolean> = signal<boolean>(false);
-
-  /**
    * Gets whether the plugin accepts hosts the user adds, which every host it serves reports.
    */
   protected readonly acceptsHosts: Signal<boolean> = computed((): boolean =>
@@ -98,17 +93,14 @@ export class HostingProviderPage {
   );
 
   /**
-   * Gets the plugins Add Host offers while it is open: this page's plugin, so a host added here is
-   * listed here. Empty while the dialog is closed.
+   * Holds the plugins Add Host offers while it is open (this page's plugin, so a host added here is
+   * listed here), or none while it is closed. Set once as the dialog opens rather than worked out from
+   * the hosts: a re-read of the hosts while the dialog is open would otherwise hand it a new list and
+   * empty what was typed.
    */
-  protected readonly addHostPlugins: Signal<readonly DropdownOption[]> = computed(
-    (): readonly DropdownOption[] => {
-      const first: ForgeHostAccount | undefined = this.hosts()[0];
-      return this.adding() && first !== undefined
-        ? [{ value: first.pluginId, label: first.provider }]
-        : [];
-    },
-  );
+  protected readonly addHostPlugins: WritableSignal<readonly DropdownOption[]> = signal<
+    readonly DropdownOption[]
+  >([]);
 
   /**
    * Gets the Manage button's label.
@@ -187,18 +179,37 @@ export class HostingProviderPage {
   }
 
   /**
-   * Lists a host just added, then carries straight on into signing in to it, which a new host always
-   * needs.
+   * Opens Add Host for this page's plugin.
+   */
+  protected openAddHost(): void {
+    const first: ForgeHostAccount | undefined = this.hosts()[0];
+    if (first !== undefined) {
+      this.addHostPlugins.set([{ value: first.pluginId, label: first.provider }]);
+    }
+  }
+
+  /**
+   * Closes Add Host.
+   */
+  protected closeAddHost(): void {
+    this.addHostPlugins.set([]);
+  }
+
+  /**
+   * Carries straight on from a host just added into signing in to it, which a new host always needs,
+   * and lists it: the row is shown at once and the list read again behind the dialog, so signing in
+   * does not wait on every host being asked how it is signed in.
    * @param account The host added.
    */
-  protected async onAdded(account: ForgeHostAccount): Promise<void> {
-    this.adding.set(false);
-    await this.refresh();
-    this.managing.set(
-      this.hosts().find(
-        (candidate: ForgeHostAccount): boolean => candidate.host === account.host,
-      ) ?? account,
+  protected onAdded(account: ForgeHostAccount): void {
+    this.closeAddHost();
+    this.managing.set(account);
+    this.hosts.update((hosts: readonly ForgeHostAccount[]): readonly ForgeHostAccount[] =>
+      hosts.some((candidate: ForgeHostAccount): boolean => candidate.host === account.host)
+        ? hosts
+        : [...hosts, account],
     );
+    void this.refresh();
   }
 
   /**

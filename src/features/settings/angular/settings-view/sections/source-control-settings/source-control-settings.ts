@@ -80,5 +80,5 @@ export class SourceControlSettingsSection {
   /**
    * Gets the description of the row saying no hosting plugin is installed.
    */
-  protected readonly noHostingDescription: string = $localize`:Settings row description shown when no code-hosting plugin is installed:No code-hosting plugin is installed, so pull requests, issues and workflow runs are unavailable. Install GitHub from the Plugin Manager.`;
+  protected readonly noHostingDescription: string = $localize`:Settings row description shown when no code-hosting plugin is installed:No code-hosting plugin is installed, so pull requests, issues and workflow runs are unavailable. Install one from the Plugin Manager.`;
 }

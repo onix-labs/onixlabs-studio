@@ -1,18 +1,12 @@
-<!-- One row per host the plugin serves: the host, what it says about signing in, and Manage. -->
+<!-- One row per host the plugin serves: the host, what it says about signing in, and Manage. Remove
+     comes before Manage, so every row's Manage lines up at the trailing edge. -->
 @for (account of hosts(); track account.host) {
   <app-setting-row
     [label]="account.host"
     [description]="account.status.detail"
     [attr.data-testid]="'hosting-host-' + account.host"
   >
-    <app-button-row align="start">
-      <app-button
-        variant="ghost"
-        data-testid="hosting-manage"
-        [label]="manageLabel"
-        [ariaLabel]="manageAriaLabel(account)"
-        (click)="manage(account)"
-      />
+    <app-button-row align="end">
       @if (account.custom === true) {
         <app-button
           variant="none"
@@ -23,6 +17,13 @@
           (click)="remove(account)"
         />
       }
+      <app-button
+        variant="ghost"
+        data-testid="hosting-manage"
+        [label]="manageLabel"
+        [ariaLabel]="manageAriaLabel(account)"
+        (click)="manage(account)"
+      />
     </app-button-row>
   </app-setting-row>
 }
@@ -33,7 +34,7 @@
       variant="ghost"
       data-testid="add-host"
       [label]="addHostLabel"
-      (click)="adding.set(true)"
+      (click)="openAddHost()"
     />
   </app-setting-row>
 }
@@ -41,7 +42,7 @@
 <app-add-host-modal
   [plugins]="addHostPlugins()"
   (added)="onAdded($event)"
-  (closed)="adding.set(false)"
+  (closed)="closeAddHost()"
 />
 <app-manage-account-modal
   [account]="managing()"

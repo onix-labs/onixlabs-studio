@@ -57,9 +57,11 @@ class FakeForge {
     return Promise.resolve(this.next);
   }
 
+  public failure: Error | null = null;
+
   public setToken(pluginId: string, host: string, token: string): Promise<ForgeHostAccount | null> {
     this.calls.push(['setToken', pluginId, host, token]);
-    return Promise.resolve(this.next);
+    return this.failure === null ? Promise.resolve(this.next) : Promise.reject(this.failure);
   }
 
   public clearToken(pluginId: string, host: string): Promise<ForgeHostAccount | null> {
@@ -326,5 +328,49 @@ describe('ManageAccountModal', () => {
 
     expect(forge.calls).toEqual([]);
     expect(closed).toBe(1);
+  });
+
+  it('reopeningAfterCancel_showsAnEmptyTokenField', async (): Promise<void> => {
+    const host: ForgeHostAccount = account();
+    await open(host);
+    await typeToken('ghp_token');
+    await press('manage-account-cancel');
+    fixture.componentRef.setInput('account', null);
+    await fixture.whenStable();
+
+    await open(host);
+
+    expect(inDialog('manage-account-token')?.querySelector('input')!.value).toBe('');
+  });
+
+  it('save_whenTheCallFailsOutright_saysWhy_andEmptiesTheToken', async (): Promise<void> => {
+    // Secure storage can be unavailable (a Linux desktop without a keyring): say so where the token
+    // was typed, rather than nothing happening.
+    await open(account());
+    forge.failure = new Error(
+      "Error invoking remote method 'forge:set-token': Error: Secure storage is not available.",
+    );
+    await typeToken('ghp_token');
+
+    await press('manage-account-save');
+
+    expect(inDialog('manage-account-status')?.textContent?.trim()).toBe(
+      "That didn't work: Secure storage is not available.",
+    );
+    expect(inDialog('manage-account-token')?.querySelector('input')!.value).toBe('');
+    expect(closed).toBe(0);
+    expect(button('manage-account-save')?.disabled).toBe(true);
+  });
+
+  it('recheck_afterAFailure_showsTheHostsOwnStatusAgain', async (): Promise<void> => {
+    await open(account());
+    forge.failure = new Error('Secure storage is not available.');
+    await typeToken('ghp_token');
+    await press('manage-account-save');
+    forge.listed = [account({ authenticated: true, detail: 'Signed in as matthew.' })];
+
+    await press('manage-account-recheck');
+
+    expect(inDialog('manage-account-status')?.textContent).toContain('Signed in as matthew.');
   });
 });
