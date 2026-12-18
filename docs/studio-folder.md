@@ -48,16 +48,30 @@ workspace under `permissions`:
 - **`deniedWritePaths`**: paths agents may never write to: a full path, a path in the workspace, or a
   name matched anywhere (`.env`).
 
-The file comes with the repository, so anyone who can commit to it can write it. Studio therefore never
-lets it widen anything by itself:
+The file comes with the repository, so anyone who can commit to it can write it, and so can an agent
+working in the folder. Studio therefore never lets it widen anything by itself:
 
 - What makes agents **stricter** (a level stricter than the one in Settings, a denied host or path)
-  applies at once.
+  applies at once. It also applies to agents working in a folder or worktree inside the workspace.
 - What lets agents **do more** (a level less strict than the one in Settings, an allowed host or path)
   is ignored until you set it in the panel or choose **Use Here** beside it. That choice is kept in
-  Studio's own data folder for this folder on this computer, never in the repository, and only for the
-  exact value: a different level, host or path asks again. Nothing widens in a folder you haven't
-  trusted.
+  Studio's own data folder, never in the repository. It holds only:
+  - for the exact value: a different level, host or path asks again;
+  - while the value stays in the file: once it leaves, whoever removed it (you, a pull, a branch
+    switch or an agent), Studio forgets the choice, and writing the value back asks again;
+  - in this folder: the same place on disk, the same folder there and, for a Git checkout, the same
+    repository. A different checkout made at the same path inherits nothing;
+  - while the folder is trusted.
+- Some values are too wide for any workspace to allow, so they never apply from this file, even with
+  Use Here. If you mean one, set it in Settings instead:
+  - a folder that is `/`, your home folder or one holding it, or a hidden or configuration folder in
+    your home folder (`~/.ssh`, `~/.config`, `~/.zshrc`, `~/Library`) or anything in one;
+  - a host pattern covering hosts anyone can set up: a public suffix such as `*.co.uk`, or a cloud,
+    hosting or tunnelling domain such as `*.amazonaws.com`, `*.vercel.app` or `*.ngrok-free.app`.
+- Paths are read as they resolve (`..` taken out). A path or host holding an invisible or
+  direction-changing character is dropped.
+- Studio reads the file only if it is a plain file of at most 1 MB in a plain `.studio` folder, not a
+  link. It won't save through a `.studio` that is a link.
 
 Commands excluded from the sandbox stay in `excludedCommands`, as before.
 

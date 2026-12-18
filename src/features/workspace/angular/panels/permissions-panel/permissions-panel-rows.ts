@@ -29,8 +29,10 @@ export type RowAction =
  * - `allowed`: it applies, letting agents do more.
  * - `denied`: it applies, stopping agents.
  * - `waiting`: the workspace's file widens with it, and it is ignored until accepted here.
+ * - `refused`: the workspace's file widens with it, but no workspace may: it is too wide, so it is
+ *   ignored, and only Settings can allow it.
  */
-export type RowStatus = 'allowed' | 'denied' | 'waiting';
+export type RowStatus = 'allowed' | 'denied' | 'waiting' | 'refused';
 
 /**
  * Specifies where a row's value comes from, which decides what can be done with it.
@@ -108,6 +110,11 @@ export interface HostSources {
   readonly applying: readonly string[];
 
   /**
+   * Gets the widening values no workspace may allow.
+   */
+  readonly refused: readonly string[];
+
+  /**
    * Gets the permissions remembered for this workspace.
    */
   readonly grants: readonly AiPermissionGrant[];
@@ -136,6 +143,11 @@ export interface PathSources {
    * Gets the widening values that apply here.
    */
   readonly applying: readonly string[];
+
+  /**
+   * Gets the widening values no workspace may allow.
+   */
+  readonly refused: readonly string[];
 }
 
 /**
@@ -226,7 +238,7 @@ export function hostRows(sources: HostSources): readonly ListRow[] {
   const shown: ReadonlySet<string> = new Set<string>([...sources.development, ...sources.allowed]);
   return [
     ...global,
-    ...widening('host', sources.settings.allowedHosts ?? [], hostEntry, sources.applying),
+    ...widening('host', sources.settings.allowedHosts ?? [], hostEntry, sources),
     ...(sources.settings.deniedHosts ?? [])
       .filter((host: string): boolean => !shown.has(host))
       .map((host: string): ListRow => row('host', host, 'denied', 'workspace', ['remove'])),
@@ -248,7 +260,7 @@ export function hostRows(sources: HostSources): readonly ListRow[] {
 export function pathRows(sources: PathSources): readonly ListRow[] {
   return [
     ...sources.allowed.map((path: string): ListRow => row('path', path, 'allowed', 'settings', [])),
-    ...widening('path', sources.settings.allowedWritePaths ?? [], writePathEntry, sources.applying),
+    ...widening('path', sources.settings.allowedWritePaths ?? [], writePathEntry, sources),
     ...sources.denied.map((path: string): ListRow => row('path', path, 'denied', 'settings', [])),
     ...(sources.settings.deniedWritePaths ?? []).map((path: string): ListRow =>
       row('path', path, 'denied', 'workspace', ['remove']),
@@ -273,21 +285,25 @@ export function workspaceGrants(
 }
 
 /**
- * Builds the rows for values the workspace's file allows, each waiting until accepted here.
+ * Builds the rows for values the workspace's file allows: each waiting until accepted here, or refused
+ * outright when no workspace may allow it.
  * @param kind The list the rows are in.
  * @param values The values.
  * @param entry Names a value's acceptance.
- * @param applying The widening values that apply here.
+ * @param state Which widening values apply here, and which no workspace may allow.
  * @returns Returns the rows.
  */
 function widening(
   kind: string,
   values: readonly string[],
   entry: (value: string) => string,
-  applying: readonly string[],
+  state: Pick<HostSources, 'applying' | 'refused'>,
 ): readonly ListRow[] {
   return values.map((value: string): ListRow => {
-    const accepted: boolean = applying.includes(entry(value));
+    if (state.refused.includes(entry(value))) {
+      return row(kind, value, 'refused', 'workspace', ['remove']);
+    }
+    const accepted: boolean = state.applying.includes(entry(value));
     return row(
       kind,
       value,

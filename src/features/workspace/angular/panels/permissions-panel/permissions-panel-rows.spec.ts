@@ -35,6 +35,7 @@ function hosts(sources: Partial<HostSources>): HostSources {
     denied: [],
     settings: {},
     applying: [],
+    refused: [],
     grants: [],
     ...sources,
   };
@@ -175,6 +176,7 @@ describe('pathRows', () => {
           denied: ['.git'],
           settings: { allowedWritePaths: ['/opt/shared'], deniedWritePaths: ['.env'] },
           applying: [],
+          refused: [],
         }),
       ),
     ).toEqual([
@@ -193,9 +195,33 @@ describe('pathRows', () => {
           denied: [],
           settings: { allowedWritePaths: ['/opt/shared'] },
           applying: [writePathEntry('/opt/shared')],
+          refused: [],
         }),
       ),
     ).toEqual(['/opt/shared allowed workspace [remove]']);
+  });
+});
+
+describe('refused values (review of #1803)', () => {
+  it('rows_aValueNoWorkspaceMayAllow_isRefused_andCanOnlyBeRemoved', () => {
+    expect(
+      summary(
+        pathRows({
+          allowed: [],
+          denied: [],
+          settings: { allowedWritePaths: ['/Users/me'] },
+          applying: [writePathEntry('/Users/me')],
+          refused: [writePathEntry('/Users/me')],
+        }),
+      ),
+    ).toEqual(['/Users/me refused workspace [remove]']);
+    expect(
+      summary(
+        hostRows(
+          hosts({ settings: { allowedHosts: ['*.co.uk'] }, refused: [hostEntry('*.co.uk')] }),
+        ),
+      ),
+    ).toEqual(['*.co.uk refused workspace [remove]']);
   });
 });
 

@@ -18,6 +18,7 @@ describe('WorkspacePermissions', () => {
   let described: AiWorkspacePermissions;
   let calls: string[];
   let loaded: WritableSignal<string | null>;
+  let writes: boolean;
 
   /**
    * Builds the service over a fake main process and a fake `.studio` store, recording the order things
@@ -25,11 +26,23 @@ describe('WorkspacePermissions', () => {
    * @returns Returns the service.
    */
   function service(): WorkspacePermissions {
-    described = { workspaceRoot: ROOT, trusted: true, settings: {}, accepted: [], applying: [] };
+    described = {
+      workspaceRoot: ROOT,
+      trusted: true,
+      settings: {},
+      accepted: [],
+      applying: [],
+      refused: [],
+      homeFolder: '/Users/me',
+    };
     calls = [];
+    writes = true;
     loaded = signal<string | null>(ROOT);
     const client: Partial<AiClient> = {
-      getWorkspacePermissions: (): Promise<AiWorkspacePermissions> => Promise.resolve(described),
+      getWorkspacePermissions: (): Promise<AiWorkspacePermissions> => {
+        calls.push('read');
+        return Promise.resolve(described);
+      },
       setWorkspacePermissionConsent: (
         request: AiWorkspacePermissionConsent,
       ): Promise<AiWorkspacePermissions> => {
@@ -47,10 +60,12 @@ describe('WorkspacePermissions', () => {
           useValue: {
             loadedRoot: loaded,
             workspacePermissions: signal<WorkspacePermissionSettings | undefined>(undefined),
-            saveWorkspacePermissions: (settings: WorkspacePermissionSettings): Promise<void> => {
+            saveWorkspacePermissions: (settings: WorkspacePermissionSettings): Promise<boolean> => {
               calls.push(`write ${JSON.stringify(settings)}`);
-              described = { ...described, settings };
-              return Promise.resolve();
+              if (writes) {
+                described = { ...described, settings };
+              }
+              return Promise.resolve(writes);
             },
           },
         },
@@ -78,33 +93,66 @@ describe('WorkspacePermissions', () => {
     });
   });
 
-  it('change_writesTheFileFirst_thenAcceptsWhatTheUserSet', async () => {
+  it('change_readsTheFileAfresh_writesIt_thenAcceptsWhatTheUserSet', async () => {
     // Accepting before the write would be refused: the main process accepts only what the file holds.
     const permissions: WorkspacePermissions = service();
 
-    const made: boolean = await permissions.change(ROOT, {
+    const made: boolean = await permissions.change(ROOT, () => ({
       settings: { levels: { shell: 'allow' } },
       accept: ['level:shell:allow'],
       forget: ['level:shell:ask'],
-    });
+    }));
 
     expect(made).toBe(true);
     expect(calls).toEqual([
+      'read',
       'write {"levels":{"shell":"allow"}}',
       'consent +level:shell:allow -level:shell:ask',
     ]);
     expect(permissions.of(ROOT)?.applying).toEqual(['level:shell:allow']);
   });
 
+  it('change_isMadeToWhatTheFileHoldsNow_soANewerDenyIsNotWrittenOver', async () => {
+    // Review of #1803: a teammate's deny pulled in after the panel last read the file survives.
+    const permissions: WorkspacePermissions = service();
+    await permissions.refresh(ROOT);
+    described = { ...described, settings: { deniedHosts: ['evil.example.com'] } };
+
+    await permissions.change(ROOT, (current: WorkspacePermissionSettings) => ({
+      settings: { ...current, levels: { shell: 'ask' } },
+      accept: [],
+      forget: [],
+    }));
+
+    expect(described.settings).toEqual({
+      deniedHosts: ['evil.example.com'],
+      levels: { shell: 'ask' },
+    });
+  });
+
+  it('change_whenTheWriteFails_acceptsNothing', async () => {
+    const permissions: WorkspacePermissions = service();
+    writes = false;
+
+    const made: boolean = await permissions.change(ROOT, () => ({
+      settings: { levels: { shell: 'allow' } },
+      accept: ['level:shell:allow'],
+      forget: [],
+    }));
+
+    expect(made).toBe(false);
+    expect(calls.some((call: string): boolean => call.startsWith('consent'))).toBe(false);
+  });
+
   it('change_forAWorkspaceWhoseFileIsNotLoaded_isRefused', async () => {
     const permissions: WorkspacePermissions = service();
     loaded.set('/work/other');
 
-    const made: boolean = await permissions.change(ROOT, {
+    const made: boolean = await permissions.change(ROOT, () => ({
       settings: { levels: { shell: 'allow' } },
       accept: ['level:shell:allow'],
       forget: [],
-    });
+    }));
 
     expect([made, calls]).toEqual([false, []]);
   });

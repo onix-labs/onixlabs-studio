@@ -218,6 +218,18 @@ export interface AiWorkspacePermissions {
    * Gets the widening values that apply: those accepted, while the folder is trusted.
    */
   readonly applying: readonly string[];
+
+  /**
+   * Gets the widening values in the file that a workspace may never allow, accepted or not: a write
+   * path as wide as the home folder or into a configuration folder, or a host pattern covering
+   * strangers' hosts. A user who means one sets it in Settings.
+   */
+  readonly refused: readonly string[];
+
+  /**
+   * Gets the user's home folder, which decides which write paths are refused.
+   */
+  readonly homeFolder: string;
 }
 
 /**

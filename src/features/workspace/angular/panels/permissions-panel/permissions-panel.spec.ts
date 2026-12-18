@@ -7,7 +7,6 @@ import { AgentExclusions } from '@shared/angular/services/agent-exclusions/agent
 import { AgentHost, AgentHosts } from '@shared/angular/services/agent-hosts/agent-hosts';
 import { AgentRequests } from '@shared/angular/services/agent-requests/agent-requests';
 import { Settings } from '@shared/angular/services/settings/settings';
-import { StudioConfig } from '@shared/angular/services/studio/studio-config';
 import { Workspace } from '@shared/angular/services/workspace/workspace';
 import {
   WorkspacePermissionChange,
@@ -23,10 +22,11 @@ import { PermissionsPanel } from './permissions-panel';
 
 const ROOT: string = '/work/studio';
 
+const HOME: string = '/Users/me';
+
 describe('PermissionsPanel (#1167)', () => {
   let fixture: ComponentFixture<PermissionsPanel>;
   let settings: Settings;
-  let file: WritableSignal<WorkspacePermissionSettings | undefined>;
   let applied: WritableSignal<ReadonlyMap<string, AiWorkspacePermissions>>;
   let exclusions: WritableSignal<ReadonlyMap<string, AiWorkspaceExclusions>>;
   let changes: { root: string; change: WorkspacePermissionChange }[];
@@ -39,13 +39,14 @@ describe('PermissionsPanel (#1167)', () => {
    * @param settingsInFile The file's permissions.
    * @param applying The values accepted here.
    * @param trusted Whether the folder is trusted.
+   * @param refused The values no workspace may allow.
    */
   function workspaceFile(
     settingsInFile: WorkspacePermissionSettings,
     applying: readonly string[] = [],
     trusted: boolean = true,
+    refused: readonly string[] = [],
   ): void {
-    file.set(settingsInFile);
     applied.set(
       new Map<string, AiWorkspacePermissions>([
         [
@@ -56,6 +57,8 @@ describe('PermissionsPanel (#1167)', () => {
             settings: settingsInFile,
             accepted: applying,
             applying: trusted ? applying : [],
+            refused,
+            homeFolder: HOME,
           },
         ],
       ]),
@@ -140,7 +143,6 @@ describe('PermissionsPanel (#1167)', () => {
 
   beforeEach((): void => {
     localStorage.clear();
-    file = signal<WorkspacePermissionSettings | undefined>(undefined);
     applied = signal<ReadonlyMap<string, AiWorkspacePermissions>>(new Map());
     exclusions = signal<ReadonlyMap<string, AiWorkspaceExclusions>>(new Map());
     changes = [];
@@ -157,16 +159,16 @@ describe('PermissionsPanel (#1167)', () => {
       providers: [
         { provide: Workspace, useValue: { root: signal({ path: ROOT }) } },
         {
-          provide: StudioConfig,
-          useValue: { loadedRoot: signal<string | null>(ROOT), workspacePermissions: file },
-        },
-        {
           provide: WorkspacePermissions,
           useValue: {
             all: applied,
+            of: (root: string): AiWorkspacePermissions | undefined => applied().get(root),
             refresh: (): Promise<void> => Promise.resolve(),
-            change: (root: string, change: WorkspacePermissionChange): Promise<boolean> => {
-              changes.push({ root, change });
+            change: (
+              root: string,
+              edit: (current: WorkspacePermissionSettings) => WorkspacePermissionChange,
+            ): Promise<boolean> => {
+              changes.push({ root, change: edit(applied().get(root)?.settings ?? {}) });
               return Promise.resolve(true);
             },
             decide: (root: string, accept: readonly string[]): Promise<boolean> => {
@@ -339,6 +341,68 @@ describe('PermissionsPanel (#1167)', () => {
 
     expect(changes).toEqual([]);
     expect(element().querySelector('.permissions__error')?.textContent).toContain('full path');
+  });
+
+  it('network_aWideHostInTheFile_isShownAsTooWide_withNoUseHere', () => {
+    // Review of #1803: a host pattern covering strangers' hosts is never one click away.
+    workspaceFile({ allowedHosts: ['*.ngrok-free.app'] }, [], true, ['host:*.ngrok-free.app']);
+
+    expect(cells('*.ngrok-free.app').slice(1)).toEqual([
+      'Too wide: set it in Settings',
+      'This workspace (shared)',
+      'Remove',
+    ]);
+  });
+
+  it('network_allowingAWideHostHere_isRefusedWithAReason', async () => {
+    workspaceFile({});
+    type('Host for this workspace', '*.amazonaws.com');
+
+    Array.from(element().querySelectorAll<HTMLButtonElement>('button'))
+      .find((button: HTMLButtonElement): boolean => button.textContent?.trim() === 'Allow Here')
+      ?.click();
+    await settle();
+
+    expect(changes).toEqual([]);
+    expect(element().querySelector('.permissions__error')?.textContent).toContain('Settings');
+  });
+
+  it('writePaths_allowingYourSshFolderHere_isRefusedWithAReason', async () => {
+    workspaceFile({});
+    type('Write path for this workspace', '/Users/me/projects/../.ssh');
+    const allow: HTMLButtonElement[] = Array.from(
+      element().querySelectorAll<HTMLButtonElement>('button'),
+    ).filter((button: HTMLButtonElement): boolean => button.textContent?.trim() === 'Allow Here');
+
+    allow[1].click();
+    await settle();
+
+    expect(changes).toEqual([]);
+    expect(element().querySelector('.permissions__error')?.textContent).toContain('home folder');
+  });
+
+  it('writePaths_aPathIsNormalisedBeforeItIsWritten', async () => {
+    workspaceFile({});
+    type('Write path for this workspace', '/opt/cache/../shared/');
+    const allow: HTMLButtonElement[] = Array.from(
+      element().querySelectorAll<HTMLButtonElement>('button'),
+    ).filter((button: HTMLButtonElement): boolean => button.textContent?.trim() === 'Allow Here');
+
+    allow[1].click();
+    await settle();
+
+    expect(changes[0].change.accept).toEqual(['write:/opt/shared']);
+  });
+
+  it('edits_areMadeToWhatTheFileHoldsNow', () => {
+    workspaceFile({ deniedHosts: ['evil.example.com'] });
+
+    click('Shell Commands', 'Denied');
+
+    expect(changes[0].change.settings).toEqual({
+      deniedHosts: ['evil.example.com'],
+      levels: { shell: 'deny' },
+    });
   });
 
   it('remembered_listsThisWorkspacesGrants_andRevokes', async () => {

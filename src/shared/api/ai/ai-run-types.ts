@@ -141,6 +141,13 @@ export interface AiRunRequest {
   readonly toolPolicies?: Readonly<Record<string, AiToolPolicy>>;
 
   /**
+   * Gets the posture and global levels the run's permissions were worked out from (#1167), so the main
+   * process can work them out again with the workspace's permissions as it reads them, and hold the run
+   * to the stricter of the two. Omitted by callers that set the policies directly.
+   */
+  readonly permissionModel?: AiPermissionModel;
+
+  /**
    * Gets whether the agent is kept off the code host's own command-line tool while a hosting plugin
    * serves the run's repository (#853). Main resolves which commands that means — the plugin's
    * manifest names them — so the renderer sends only the choice.
@@ -331,4 +338,25 @@ export interface AiRunRequest {
    * when none are attached.
    */
   readonly images?: readonly AiImageRef[];
+}
+
+/**
+ * Defines what a run's permissions were worked out from in the window (#1167): the posture and the
+ * global levels, before any workspace's own were merged, and the tools denied outright.
+ */
+export interface AiPermissionModel {
+  /**
+   * Gets the posture: `prompt`, `custom` or `auto-all`. Anything else is read as Prompt All.
+   */
+  readonly posture: string;
+
+  /**
+   * Gets the global level of each permission, as Settings holds them.
+   */
+  readonly levels: Readonly<Record<string, string>>;
+
+  /**
+   * Gets the tools denied outright that are not part of any permission.
+   */
+  readonly deniedTools: readonly string[];
 }

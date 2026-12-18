@@ -1004,10 +1004,24 @@ describe('AiManager', () => {
       ).toBeNull();
     });
 
+    it('workspacePermissions_aWindowSendingAWideningNotAcceptedHere_isHeldBack', async () => {
+      // Review of #1803: main works the run out again, so a stale window cannot widen it.
+      commitPermissions({ levels: { shell: 'allow' } });
+
+      const context: AgentRunContext = await contextOf({
+        permissionPosture: 'auto-edits',
+        toolPolicies: { Bash: 'allow' },
+        permissionModel: { posture: 'custom', levels: {}, deniedTools: [] },
+      });
+
+      expect(context.permissionPosture).toBe('auto-edits');
+      expect(context.toolPolicies['Bash']).toBeUndefined();
+    });
+
     it('workspacePermissions_describe_saysWhatAppliesHere', async () => {
       commitPermissions({ levels: { shell: 'allow' } });
 
-      expect(await invoke(AiChannel.GetWorkspacePermissions, root)).toEqual({
+      expect(await invoke(AiChannel.GetWorkspacePermissions, root)).toMatchObject({
         workspaceRoot: root,
         trusted: true,
         settings: { levels: { shell: 'allow' } },

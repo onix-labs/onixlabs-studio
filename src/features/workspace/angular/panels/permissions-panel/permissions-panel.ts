@@ -31,7 +31,6 @@ import { DockPanel } from '@shared/angular/services/dock-layout/dock-panel';
 import { Log } from '@shared/angular/services/log/log';
 import { Notifications } from '@shared/angular/services/notifications/notifications';
 import { Settings } from '@shared/angular/services/settings/settings';
-import { StudioConfig } from '@shared/angular/services/studio/studio-config';
 import { Workspace } from '@shared/angular/services/workspace/workspace';
 import { WorkspacePermissions } from '@shared/angular/services/workspace-permissions/workspace-permissions';
 import type {
@@ -178,11 +177,6 @@ export class PermissionsPanel {
   private readonly settings: Settings = inject(Settings);
 
   /**
-   * Holds the focused workspace's shared configuration, whose permissions are the ones edited.
-   */
-  private readonly studio: StudioConfig = inject(StudioConfig);
-
-  /**
    * Holds each workspace's own permissions as the main process applies them.
    */
   private readonly permissions: WorkspacePermissions = inject(WorkspacePermissions);
@@ -246,14 +240,6 @@ export class PermissionsPanel {
   );
 
   /**
-   * Gets a value indicating whether the panel can change this workspace's file: only while it is the
-   * workspace whose `.studio` folder is loaded.
-   */
-  protected readonly editable: Signal<boolean> = computed(
-    (): boolean => this.root() !== null && this.studio.loadedRoot() === this.root(),
-  );
-
-  /**
    * Gets the workspace's permissions as the main process applies them.
    */
   protected readonly applied: Signal<AiWorkspacePermissions | undefined> = computed(
@@ -264,11 +250,10 @@ export class PermissionsPanel {
   );
 
   /**
-   * Gets the workspace's own settings, as its file holds them.
+   * Gets the workspace's own settings, as the main process last read them from its file.
    */
   private readonly fileSettings: Signal<WorkspacePermissionSettings> = computed(
-    (): WorkspacePermissionSettings =>
-      (this.editable() ? this.studio.workspacePermissions() : this.applied()?.settings) ?? {},
+    (): WorkspacePermissionSettings => this.applied()?.settings ?? {},
   );
 
   /**
@@ -353,6 +338,7 @@ export class PermissionsPanel {
         denied: this.settings.aiDeniedNetworkLocations(),
         settings: this.fileSettings(),
         applying: this.layer().applying,
+        refused: this.applied()?.refused ?? [],
         grants: this.workspaceGrants(true),
       }),
     ),
@@ -368,6 +354,7 @@ export class PermissionsPanel {
         denied: this.settings.aiDeniedWritePaths(),
         settings: this.fileSettings(),
         applying: this.layer().applying,
+        refused: this.applied()?.refused ?? [],
       }),
     ),
   );
@@ -479,7 +466,6 @@ export class PermissionsPanel {
   protected setLevel(level: WorkspaceLevel, value: string): Promise<void> {
     return this.edits.setLevel(
       this.root(),
-      this.fileSettings(),
       level,
       value === DEFAULT_LEVEL ? undefined : (value as PermissionLevel),
     );
@@ -508,7 +494,7 @@ export class PermissionsPanel {
       await this.revoke(row.grant);
       return;
     }
-    await this.edits.act(this.root(), this.fileSettings(), list, row, action);
+    await this.edits.act(this.root(), list, row, action);
   }
 
   /**
@@ -519,7 +505,7 @@ export class PermissionsPanel {
    */
   protected async add(list: PanelList, as: 'allow' | 'deny'): Promise<void> {
     const draft: WritableSignal<string> = this.drafts[list];
-    if (await this.edits.add(this.root(), this.fileSettings(), list, draft(), as)) {
+    if (await this.edits.add(this.root(), list, draft(), as)) {
       draft.set('');
     }
   }

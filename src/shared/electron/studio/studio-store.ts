@@ -185,6 +185,10 @@ export class StudioStore {
   private async write(root: string, file: string, contents: string): Promise<void> {
     const directory: string = path.join(root, STUDIO_DIR);
     await fs.mkdir(directory, { recursive: true });
+    // Why: a `.studio` that is a link would put the write wherever the repository points it (#1167).
+    if (!(await fs.lstat(directory)).isDirectory()) {
+      throw new Error(`${directory} is not a folder of the workspace's own`);
+    }
     if (this.addsUserFileToGitignore()) {
       // A courtesy to the repository, and not worth the user's configuration when it cannot be paid.
       await this.seedGitignore(root).catch((error: unknown): void => {

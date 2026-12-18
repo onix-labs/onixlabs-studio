@@ -25,6 +25,7 @@ import {
   RunPermissions,
   StoredPermissionLevels,
 } from './agent-permissions';
+import { hasHiddenCharacter, normaliseWritePath } from './workspace-permission-safety';
 
 /**
  * Defines the agent permissions a workspace sets for itself, as `.studio/workspace.json` holds them
@@ -195,8 +196,8 @@ export function parseWorkspacePermissions(raw: unknown): WorkspacePermissionSett
   const levels: StoredPermissionLevels = parseLevels(record['levels']);
   const settings: WorkspacePermissionSettings = compactWorkspacePermissions({
     levels,
-    allowedHosts: bounded(sanitizeNetworkLocations(record['allowedHosts'])),
-    deniedHosts: bounded(sanitizeNetworkLocations(record['deniedHosts'])),
+    allowedHosts: sanitizeHosts(record['allowedHosts']),
+    deniedHosts: sanitizeHosts(record['deniedHosts']),
     allowedWritePaths: sanitizePaths(record['allowedWritePaths'], true),
     deniedWritePaths: sanitizePaths(record['deniedWritePaths'], false),
   });
@@ -356,9 +357,10 @@ function parseLevels(value: unknown): StoredPermissionLevels {
   }
   const levels: Partial<Record<AgentPermissionId, PermissionLevel>> = {};
   for (const permission of AGENT_PERMISSIONS) {
-    const level: PermissionLevel | undefined = readLevel(
-      (value as Record<string, unknown>)[permission.id],
-    );
+    // Why: only the object's own fields, so `__proto__` or `constructor` in the file means nothing.
+    const level: PermissionLevel | undefined = Object.hasOwn(value, permission.id)
+      ? readLevel((value as Record<string, unknown>)[permission.id])
+      : undefined;
     if (level !== undefined) {
       levels[permission.id] = level;
     }
@@ -367,8 +369,10 @@ function parseLevels(value: unknown): StoredPermissionLevels {
 }
 
 /**
- * Cleans a list of write paths: trimmed strings of a sane length with no control characters, each once;
- * for allowed paths, only absolute ones, since a directory outside the workspace has no other meaning.
+ * Cleans a list of write paths: strings of a sane length with no hidden characters, normalised (`.` and
+ * `..` resolved, so a path is what it reads as), each once; for allowed paths, only absolute ones, since
+ * a directory outside the workspace has no other meaning. A relative path that climbs out of the
+ * workspace is dropped.
  * @param value The stored value, never trusted.
  * @param requireAbsolute Whether only absolute paths are kept.
  * @returns Returns the paths.
@@ -378,16 +382,33 @@ function sanitizePaths(value: unknown, requireAbsolute: boolean): readonly strin
     return [];
   }
   const paths: string[] = value
-    .filter((entry: unknown): entry is string => typeof entry === 'string')
-    .map((entry: string): string => entry.trim())
     .filter(
-      (entry: string): boolean =>
-        entry !== '' &&
-        entry.length <= MAX_PATH_LENGTH &&
-        ![...entry].some((character: string): boolean => character.charCodeAt(0) < 0x20) &&
-        (!requireAbsolute || isAbsoluteAnywhere(entry)),
+      (entry: unknown): entry is string =>
+        typeof entry === 'string' && entry.length <= MAX_PATH_LENGTH,
+    )
+    .map((entry: string): string | undefined => normaliseWritePath(entry))
+    .filter(
+      (entry: string | undefined): entry is string =>
+        entry !== undefined && (!requireAbsolute || isAbsoluteAnywhere(entry)),
     );
   return bounded([...new Set<string>(paths)]);
+}
+
+/**
+ * Cleans a list of hosts: the patterns the sandbox accepts, none holding a hidden character, each once.
+ * @param value The stored value, never trusted.
+ * @returns Returns the hosts.
+ */
+function sanitizeHosts(value: unknown): readonly string[] {
+  return bounded(
+    sanitizeNetworkLocations(
+      Array.isArray(value)
+        ? value.filter(
+            (entry: unknown): boolean => typeof entry !== 'string' || !hasHiddenCharacter(entry),
+          )
+        : value,
+    ),
+  );
 }
 
 /**

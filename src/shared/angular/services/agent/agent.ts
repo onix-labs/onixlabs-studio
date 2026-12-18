@@ -1653,6 +1653,13 @@ export class Agent {
       workspaceRoot: this.runWorkspaceRoot(),
       model: this.model(),
       ...this.runPermissions(),
+      // What they were worked out from, so the main process works them out again with the workspace
+      // as it reads it, and a stale view of the workspace here cannot widen the run (#1167).
+      permissionModel: {
+        posture: this.settings.aiPermissionPosture(),
+        levels: this.settings.aiPermissionLevels(),
+        deniedTools: this.settings.aiDeniedTools(),
+      },
       blockHostCommandLine: this.settings.aiBlockHostCommandLine(),
       allowedWritePaths: this.settings.aiAllowedWritePaths(),
       deniedWritePaths: this.settings.aiDeniedWritePaths(),

@@ -185,9 +185,11 @@ export class StudioConfig {
    * Replaces the focused workspace's agent permissions, preserving the rest of the shared
    * configuration, and persists to `workspace.json`.
    * @param permissions The new permissions; empty ones remove the field.
-   * @returns Returns a promise that resolves once the write is issued.
+   * @returns Returns a promise resolving to whether the file was written.
    */
-  public saveWorkspacePermissions(permissions: WorkspacePermissionSettings): Promise<void> {
+  public async saveWorkspacePermissions(
+    permissions: WorkspacePermissionSettings,
+  ): Promise<boolean> {
     const compact: WorkspacePermissionSettings = compactWorkspacePermissions(permissions);
     const next: { -readonly [K in keyof StudioWorkspace]: StudioWorkspace[K] } = {
       ...this.current().workspace,
@@ -197,7 +199,9 @@ export class StudioConfig {
     } else {
       next.permissions = compact;
     }
-    return this.saveWorkspace(next);
+    this.current.set({ workspace: next, user: this.current().user });
+    this.log.info('StudioConfig', 'Saved workspace permissions');
+    return this.persist(StudioChannel.SaveWorkspace, next);
   }
 
   /**
@@ -392,20 +396,22 @@ export class StudioConfig {
    * write does not trigger a reload of what we just wrote.
    * @param channel The save channel.
    * @param payload The shared or user configuration to write.
+   * @returns Returns a promise resolving to whether the file was written.
    */
   private async persist(
     channel: StudioChannel,
     payload: StudioWorkspace | StudioUser,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const root: string | null = this.activeWorkspace.rootPath();
     if (this.bridge === undefined || root === null) {
-      return;
+      return false;
     }
     this.suppressReloadUntil = Date.now() + SELF_WRITE_GUARD_MS;
     const saved: boolean = await this.bridge.invoke<boolean>(channel, root, payload);
     if (!saved) {
       this.log.error('StudioConfig', `Could not save the configuration in '${root}'`);
     }
+    return saved;
   }
 
   /**

@@ -40,12 +40,7 @@ import type {
   AiSignInRequest,
   AiSignInStatus,
 } from '@shared/api/ai-types';
-import {
-  isAgentSurface,
-  narrowRunPermissions,
-  NETWORK_PERMISSION,
-  SEED_CONNECTIONS,
-} from '@shared/api/ai-types';
+import { isAgentSurface, NETWORK_PERMISSION, SEED_CONNECTIONS } from '@shared/api/ai-types';
 
 /**
  * The permission postures accepted from the renderer, used to validate the untrusted run request.
@@ -107,7 +102,8 @@ import { sanitizeLanguage, sanitizePromptExtra } from './prompt-guard';
 import { retirementFor, type Retirement } from './live-session-retirement';
 import { checkRunRoot, type OpenRoots, type RunRootCheck } from './run-root-guard';
 import { ExcludedCommandStore } from './excluded-command-store';
-import { WorkspacePermissionStore, WorkspaceRunLists } from './workspace-permission-store';
+import { WorkspacePermissionStore } from './workspace-permission-store';
+import { WorkspaceRunPermissions, workspaceRunPermissions } from './workspace-run-permissions';
 import { sanitizeExcludedCommands } from '@shared/api/excluded-commands';
 import type { SkillOfferer } from './skills/skill-library';
 import { bindPersona, type PersonaQuestionSource } from './persona/persona-access';
@@ -162,29 +158,6 @@ interface BuiltProviders {
    */
   readonly connections: Map<string, AiConnection>;
 }
-
-/**
- * Defines what a run's workspace adds to it of its own permissions (#1167).
- */
-interface RunWorkspaceLayer {
-  /**
-   * Gets the levels the workspace sets, which narrow the run whatever the window sent.
-   */
-  readonly levels: unknown;
-
-  /**
-   * Gets the hosts and write paths the workspace adds.
-   */
-  readonly lists: WorkspaceRunLists;
-}
-
-/**
- * What a run with no workspace, or one whose permissions could not be read, gets from it: nothing.
- */
-const EMPTY_WORKSPACE_LAYER: RunWorkspaceLayer = {
-  levels: undefined,
-  lists: { deniedHosts: [], allowedHosts: [], deniedWritePaths: [], allowedWritePaths: [] },
-};
 
 /**
  * Caps a run's wall-clock budget at two hours, bounding an untrusted request.
@@ -1200,21 +1173,20 @@ export class AiManager {
       request.workspaceRoot !== null && mayRunIn(this.trust, request.workspaceRoot);
     // The workspace's own permissions (#1167), read here for the run's root whatever the window sent:
     // what the repository's file narrows always holds, and what it widens only once accepted here.
-    const workspace: RunWorkspaceLayer = this.workspaceLayerFor(
-      request.workspaceRoot ?? null,
-      workspaceTrusted,
-    );
     // Validate the posture and clamp the token cap; the request comes from the renderer.
-    const requested: RunPermissions = {
-      permissionPosture: PERMISSION_POSTURES.includes(request.permissionPosture)
-        ? request.permissionPosture
-        : 'prompt',
-      toolPolicies: sanitizeToolPolicies(request.toolPolicies),
-    };
-    const { permissionPosture, toolPolicies }: RunPermissions = narrowRunPermissions(
-      requested,
-      workspace.levels,
-    );
+    const workspace: WorkspaceRunPermissions = workspaceRunPermissions(this.workspacePermissions, {
+      requested: {
+        permissionPosture: PERMISSION_POSTURES.includes(request.permissionPosture)
+          ? request.permissionPosture
+          : 'prompt',
+        toolPolicies: sanitizeToolPolicies(request.toolPolicies),
+      },
+      model: request.permissionModel,
+      root: request.workspaceRoot ?? null,
+      trusted: workspaceTrusted,
+      isOpen: (path: string): boolean => this.openRoots.isWithin(path),
+    });
+    const { permissionPosture, toolPolicies }: RunPermissions = workspace.run;
     const allowedWritePaths: readonly string[] = sanitizeWritePaths(
       [
         ...sanitizeWritePaths(request.allowedWritePaths, true),
@@ -2597,28 +2569,6 @@ export class AiManager {
       typeof record['text'] === 'string' &&
       record['text'].length > 0
     );
-  }
-
-  /**
-   * Reads a run's workspace's own permissions (#1167). A failure to read them costs the run nothing the
-   * workspace would widen, and nothing it would narrow is lost silently: it is logged.
-   * @param root The run's workspace root, or null for none.
-   * @param trusted Whether the user trusts the folder.
-   * @returns Returns the workspace's levels and lists, empty for none.
-   */
-  private workspaceLayerFor(root: string | null, trusted: boolean): RunWorkspaceLayer {
-    if (root === null) {
-      return EMPTY_WORKSPACE_LAYER;
-    }
-    try {
-      return {
-        levels: this.workspacePermissions.layer(root, trusted).settings.levels,
-        lists: this.workspacePermissions.runLists(root, trusted),
-      };
-    } catch (error: unknown) {
-      logger.error('AiManager.run', "Could not read the workspace's own permissions", error);
-      return EMPTY_WORKSPACE_LAYER;
-    }
   }
 
   /**

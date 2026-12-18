@@ -172,6 +172,16 @@ describe('StudioStore', () => {
     await expect(invoke(StudioChannel.SaveWorkspace, root, {})).resolves.toBe(false);
   });
 
+  it('save_throughAStudioFolderThatIsALink_isRefused (#1167)', async () => {
+    // A repository could point `.studio` anywhere; a save must never land outside the workspace.
+    const elsewhere: string = path.join(sandbox, 'elsewhere');
+    fs.mkdirSync(elsewhere);
+    fs.symlinkSync(elsewhere, path.join(root, STUDIO_DIR));
+
+    await expect(invoke(StudioChannel.SaveWorkspace, root, {})).resolves.toBe(false);
+    expect(fs.readdirSync(elsewhere)).toEqual([]);
+  });
+
   it('gitignore_isCreatedWithThePattern', async () => {
     await invoke(StudioChannel.SaveUser, root, {});
 

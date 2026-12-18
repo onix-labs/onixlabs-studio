@@ -119,20 +119,30 @@ export class WorkspacePermissions {
   }
 
   /**
-   * Changes the focused workspace's permissions: writes its file, then accepts the widening values the
-   * user set and stops accepting those they took back. Refused for a workspace that is not the one whose
-   * file is loaded, so a change never lands in another workspace's file.
+   * Changes the focused workspace's permissions. The file is read afresh first and the change made to
+   * what it holds now, so a newer edit (a teammate's deny pulled in a moment ago) is not written over.
+   * Then the file is written, and only once that has succeeded are the widening values the user set
+   * accepted and those they took back no longer accepted. Refused for a workspace that is not the one
+   * whose file is loaded, so a change never lands in another workspace's file.
    * @param root The workspace root the change is for.
-   * @param change The change.
+   * @param edit Makes the change from the settings the file holds now.
    * @returns Returns a promise resolving to whether the change was made.
    */
-  public async change(root: string, change: WorkspacePermissionChange): Promise<boolean> {
+  public async change(
+    root: string,
+    edit: (current: WorkspacePermissionSettings) => WorkspacePermissionChange,
+  ): Promise<boolean> {
     if (this.studio.loadedRoot() !== root) {
       this.log.warn('WorkspacePermissions', 'Refused a change for a workspace not loaded', root);
       return false;
     }
+    await this.refresh(root);
+    const change: WorkspacePermissionChange = edit(this.of(root)?.settings ?? {});
     this.log.info('WorkspacePermissions', 'Changed workspace permissions', root);
-    await this.studio.saveWorkspacePermissions(change.settings);
+    if (!(await this.studio.saveWorkspacePermissions(change.settings))) {
+      await this.refresh(root);
+      return false;
+    }
     return this.decide(root, change.accept, change.forget);
   }
 

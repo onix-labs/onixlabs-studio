@@ -173,6 +173,7 @@ export {
 export type {
   AiPermissionPosture,
   AiToolPolicy,
+  AiPermissionModel,
   AiRunRequest,
   AiImageRef,
   AgentMode,
@@ -224,6 +225,13 @@ export {
   workspaceLevels,
   writePathEntry,
 } from './ai/workspace-permissions';
+export {
+  hasHiddenCharacter,
+  isBroadHost,
+  isSensitiveWritePath,
+  normaliseWritePath,
+  strictestRun,
+} from './ai/workspace-permission-safety';
 export type { LegacyPermissions, MigratedPermissions } from './ai/agent-permission-migration';
 export { migratePermissions } from './ai/agent-permission-migration';
 export type {
