@@ -267,6 +267,15 @@ describe('buildBoard (#1683)', () => {
       ).toBe('merged');
     });
 
+    it('aClaimStudioFoundFinished_thatTheHostSaysIsOpen_isAtItsReportedStage (#1773)', () => {
+      expect(
+        cardOf(1, {
+          issues: [issueOf(1)],
+          entries: [entryOf(1, { stage: 'testing', finished: 'closed' })],
+        })?.stage,
+      ).toBe('testing');
+    });
+
     it('thePartsOfAnIssueStudioFoundFinished_finishWithIt (#1773)', () => {
       const board: Board = buildBoard({
         repository: 'onix-labs/studio',

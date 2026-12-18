@@ -420,7 +420,8 @@ function stageOf(
   }
   // Studio found the work finished when the host's facts reached back to it (#1773), and kept that
   // for when they no longer do: otherwise the card would go back to the stage its worker last reported.
-  if (entry?.finished !== undefined) {
+  // An issue the host says is open again is not finished, whatever was kept.
+  if (entry?.finished !== undefined && issue?.state !== 'open') {
     return entry.finished;
   }
   if (pullRequest !== undefined && !merged && pullRequest.state !== 'closed') {

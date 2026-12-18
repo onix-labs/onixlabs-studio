@@ -79,14 +79,17 @@ describe('AgentBoardContribution (#1683)', () => {
       (): number => clock,
     );
     const asked: string[] = [];
-    // The claimed issue closed long ago: the host's recent issues no longer reach it, and it is
-    // among none of the open ones.
+    // The host's recent issues say the claimed issue closed.
     const request: BoardHostRequest = <Op extends BoardHostOp>(
       op: Op,
       params: HostingParams<Op>,
     ): Promise<HostingResponse<Op>> => {
       asked.push(`${params.repository.owner}/${params.repository.name} ${op}`);
-      return Promise.resolve({ id: 1, ok: true, result: [] } as unknown as HostingResponse<Op>);
+      const result: unknown[] =
+        op === 'listIssues' && params.state === 'all'
+          ? [{ number: 4, state: 'closed', updatedAt: '1970-01-01T00:00:00Z' }]
+          : [];
+      return Promise.resolve({ id: 1, ok: true, result } as unknown as HostingResponse<Op>);
     };
     contribution.activate(context as ContributionContext);
     const read: (key: unknown) => unknown = (key: unknown): unknown =>

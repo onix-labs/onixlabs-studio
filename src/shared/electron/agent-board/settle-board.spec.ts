@@ -145,19 +145,104 @@ describe('settleBoard (#1773)', () => {
     expect(await board()).toEqual(['12 - review merged']);
   });
 
-  it('aClaimClosedLongAgo_missingFromAllTheOpenIssues_isClosed_andAnOldOneForgotten', async () => {
-    // Stored before the fix: last reported two weeks ago, and closed since.
+  it('aClaimMissingFromEverythingOpen_atTwoSettlingsRunning_isClosed_datedThen', async () => {
+    // Stored before the fix: last reported weeks ago, and closed since, beyond the recent issues.
     clock = DAY;
     await store.update(KEY, 12, { stage: 'review', note: 'PR open, waiting for CI.' });
-    clock = 10 * DAY;
     await store.update(KEY, 13, { stage: 'testing' });
     clock = 20 * DAY;
     host.recent = [];
     host.open = [13, 14];
 
-    expect(await settle()).toBe(2);
+    // Once is not enough: the read may have skipped it.
+    expect(await settle()).toBe(0);
+    clock = 20 * DAY + 60_000;
+    expect(await settle()).toBe(1);
 
-    expect(await board()).toEqual(['13 - testing -']);
+    expect(await board()).toEqual(['12 - review closed', '13 - testing -']);
+    // Dated when it was found closed, not by its last report: kept for its week, not forgotten at once.
+    const entry: AgentBoardEntry | undefined = (await store.read(KEY)).entries.find(
+      (candidate: AgentBoardEntry): boolean => candidate.issue === 12,
+    );
+    expect(entry?.updatedAt).toBe(20 * DAY + 60_000);
+  });
+
+  it('aClaimMissedByOneRead_butBackInTheNext_isNotClosed', async () => {
+    await store.update(KEY, 12, { stage: 'review' });
+    host.recent = [];
+    // A read paged by most recently updated skipped issue 12 while it was being updated.
+    host.open = [13];
+    await settle();
+
+    host.open = [12, 13];
+    await settle();
+    host.open = [13];
+    await settle();
+
+    expect(await board()).toEqual(['12 - review -']);
+  });
+
+  it('aClaimOnAPullRequestsNumber_followsThatPullRequest_andIsNeverTakenForMissing', async () => {
+    await store.update(KEY, 40, { stage: 'review' });
+    await store.update(KEY, 41, { stage: 'review' });
+    // Neither is an issue, so neither is among the issues, open or recent.
+    host.recent = [];
+    host.open = [];
+    host.pullRequests = [
+      { number: 40, state: 'open', headRef: 'feat/a' },
+      { number: 41, state: 'merged', headRef: 'feat/b' },
+    ];
+
+    await settle();
+    clock += 60_000;
+    await settle();
+
+    expect(await board()).toEqual(['40 - review -', '41 - review merged']);
+  });
+
+  it('anIssueFinished_thatTheHostSaysIsOpenAgain_isPutBackToWork', async () => {
+    await store.update(KEY, 12, { stage: 'review', worker: 'Agent 1' });
+    host.recent = [{ number: 12, state: 'closed', updatedAt: '1970-01-10T00:00:00Z' }];
+    await settle();
+    expect(await board()).toEqual(['12 - review closed']);
+
+    host.recent = [{ number: 12, state: 'open', updatedAt: '1970-01-11T00:00:00Z' }];
+    expect(await settle()).toBe(1);
+
+    expect(await board()).toEqual(['12 - review -']);
+  });
+
+  it('workReportedWhileTheHostIsRead_isLeftForTheNextSettling', async () => {
+    clock = 9 * DAY;
+    await store.update(KEY, 12, { stage: 'review' });
+    host.recent = [{ number: 12, state: 'closed', updatedAt: '1970-01-10T00:00:00Z' }];
+    const reading: BoardHostRequest = request;
+    const racing: BoardHostRequest = async <Op extends BoardHostOp>(
+      op: Op,
+      params: HostingParams<Op>,
+    ): Promise<HostingResponse<Op>> => {
+      // The issue is claimed again, reopened say, while the host is being read.
+      clock += 1;
+      await store.update(KEY, 12, { stage: 'in-progress', worker: 'Agent 2' });
+      return reading(op, params);
+    };
+
+    await settleBoard(racing, REPOSITORY, store, KEY);
+
+    expect(await board()).toEqual(['12 - in-progress -']);
+  });
+
+  it('forgetsWorkFinishedOverAWeekAgo_evenWithNothingToAskTheHost', async () => {
+    await store.update(KEY, 12, {});
+    host.recent = [{ number: 12, state: 'closed', updatedAt: '1970-01-10T00:00:00Z' }];
+    await settle();
+    host.asked.length = 0;
+    clock = 30 * DAY;
+
+    host.recent = null;
+    expect(await settle()).toBe(1);
+
+    expect(await board()).toEqual([]);
   });
 
   it('aClaimMissingFromTheOpenIssues_isLeft_whenTheyCouldNotAllBeRead', async () => {
@@ -180,15 +265,34 @@ describe('settleBoard (#1773)', () => {
     expect(await settle()).toBe(0);
   });
 
-  it('theWorkOnABranchWhosePullRequestMerged_isFinishedMerged_thoughTheIssueStaysOpen', async () => {
+  it('aBranchWhosePullRequestMerged_doesNotFinishAnIssueStillOpen_norItsParts', async () => {
     await store.update(KEY, 12, { stage: 'review', branch: 'feat/12' });
     await store.update(KEY, 12, { stage: 'testing' }, 'Spike');
+    // A pull request that only refers to the issue merged; the issue goes on.
     host.recent = [{ number: 12, state: 'open', updatedAt: '1970-01-10T00:00:00Z' }];
-    host.pullRequests = [{ number: 40, state: 'merged', headRef: 'feat/12' }];
+    host.pullRequests = [{ number: 40, state: 'merged', headRef: 'feat/12', fromFork: false }];
+
+    expect(await settle()).toBe(0);
+
+    expect(await board()).toEqual(['12 - review -', '12 Spike testing -']);
+  });
+
+  it('aClosedIssueWhoseBranchMerged_isMerged_butOnlyWhereTheHostSaysItIsNotAFork', async () => {
+    await store.update(KEY, 12, { branch: 'feat/12' });
+    await store.update(KEY, 13, { branch: 'feat/13' });
+    host.recent = [
+      { number: 12, state: 'closed', updatedAt: '1970-01-10T00:00:00Z' },
+      { number: 13, state: 'closed', updatedAt: '1970-01-10T00:00:00Z' },
+    ];
+    // A host from before fork reporting says nothing of #41's origin.
+    host.pullRequests = [
+      { number: 40, state: 'merged', headRef: 'feat/12', fromFork: false },
+      { number: 41, state: 'merged', headRef: 'feat/13' },
+    ];
 
     await settle();
 
-    expect(await board()).toEqual(['12 - review merged', '12 Spike testing -']);
+    expect(await board()).toEqual(['12 - in-progress merged', '13 - in-progress closed']);
   });
 
   it('aBranchWithAPullRequestStillOpen_orOneFromAFork_isNotFinished', async () => {

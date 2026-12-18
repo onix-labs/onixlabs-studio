@@ -559,6 +559,41 @@ describe('AgentBoardStore', () => {
       expect((await store.read('k')).entries[0]?.finished).toBeUndefined();
     });
 
+    it('settle_putsAFinishedIssueTheHostSaysIsOpenBackToWork', async () => {
+      const store: AgentBoardStore = open();
+      await store.update('k', 7, { stage: 'review', note: 'Under review.' });
+      await store.settle('k', [{ issue: 7, finished: 'closed', closed: true }]);
+
+      expect(await store.settle('k', [], [7])).toBe(1);
+
+      expect((await store.read('k')).entries).toEqual([
+        { issue: 7, stage: 'review', worker: 'Agent', note: 'Under review.', updatedAt: 1_000 },
+      ]);
+    });
+
+    it('settle_leavesWorkReportedSinceTheHostWasRead', async () => {
+      const store: AgentBoardStore = open();
+      await store.update('k', 7, {});
+      const since: number = store.time();
+      clock = 2_000;
+      await store.update('k', 7, { stage: 'testing' });
+
+      expect(
+        await store.settle('k', [{ issue: 7, finished: 'closed', closed: true }], [], since),
+      ).toBe(0);
+      expect((await store.read('k')).entries[0]?.finished).toBeUndefined();
+    });
+
+    it('waitingOnTheUser_putsAFinishedIssueBackToWork', async () => {
+      const store: AgentBoardStore = open();
+      await store.update('k', 7, {});
+      await store.settle('k', [{ issue: 7, finished: 'merged', closed: true }]);
+
+      await store.update('k', 7, { needsYou: 'Should I reopen it?' });
+
+      expect((await store.read('k')).entries[0]?.finished).toBeUndefined();
+    });
+
     it('issuesFinished_doNotCountTowardsAFullBoard', async () => {
       const store: AgentBoardStore = open();
       for (let issue: number = 1; issue <= BOARD_ENTRY_LIMIT; issue += 1) {

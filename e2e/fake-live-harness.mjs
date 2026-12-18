@@ -102,13 +102,17 @@ async function runTurn(turn) {
   }
   const tool = /^tool (\S+)(?: (.+))?$/.exec(prompt);
   if (tool !== null) {
+    let input = {};
+    try {
+      input = tool[2] === undefined ? {} : JSON.parse(tool[2]);
+    } catch {
+      // A suite's typing mistake fails the turn at once, rather than leaving it running for good.
+      send({ type: 'turn.failed', requestId, error: `the tool input is not JSON: ${tool[2]}` });
+      return;
+    }
     const listed = await ask(requestId, { kind: 'tools' });
     const offered = listed.tools.some((t) => t.name === tool[1]);
-    const ran = await ask(requestId, {
-      kind: 'tool',
-      name: tool[1],
-      input: tool[2] === undefined ? {} : JSON.parse(tool[2]),
-    });
+    const ran = await ask(requestId, { kind: 'tool', name: tool[1], input });
     say(`offered: ${offered} | ran: ${ran.error ?? ran.result}`);
     send({ type: 'turn.completed', requestId, sessionId: 'fake-live-session' });
     return;

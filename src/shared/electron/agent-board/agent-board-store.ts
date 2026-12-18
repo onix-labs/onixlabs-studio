@@ -176,6 +176,14 @@ export class AgentBoardStore {
   }
 
   /**
+   * Reads the store's time, which its entries are dated by: what {@link settle} compares to.
+   * @returns Returns the time, in milliseconds since the epoch.
+   */
+  public time(): number {
+    return this.now();
+  }
+
+  /**
    * Reads a repository's board.
    * @param key The repository's key.
    * @returns Returns the board, with no entries when nothing has been said about it.
@@ -235,12 +243,21 @@ export class AgentBoardStore {
    * Finishes the work the host says is finished, as its card already shows: each part of a closed issue
    * not yet done becomes done (#1756), and each issue's own entry not yet finished is marked merged or
    * closed (#1773). Neither counts towards {@link BOARD_ENTRY_LIMIT} any more, and an issue's own entry
-   * is forgotten once it has been finished for {@link BOARD_FINISHED_KEEP_MS}.
+   * is forgotten once it has been finished for {@link BOARD_FINISHED_KEEP_MS}. An issue's own entry
+   * finished whose issue the host says is open again is put back to work.
    * @param key The repository's key.
    * @param issues The issues whose work finished.
-   * @returns Returns how many entries it finished or forgot.
+   * @param reopened The issues the host says are open.
+   * @param since When the host began to be read, from {@link time}, or undefined to change every entry:
+   * an entry reported on since then is left as its worker last put it, for the next settling.
+   * @returns Returns how many entries it finished, put back to work or forgot.
    */
-  public async settle(key: string, issues: readonly FinishedIssue[]): Promise<number> {
+  public async settle(
+    key: string,
+    issues: readonly FinishedIssue[],
+    reopened: readonly number[] = [],
+    since?: number,
+  ): Promise<number> {
     const boards: Map<string, Map<string, AgentBoardEntry>> = await this.load();
     const board: Map<string, AgentBoardEntry> | undefined = boards.get(key);
     if (board === undefined) {
@@ -249,10 +266,22 @@ export class AgentBoardStore {
     const finished: ReadonlyMap<number, FinishedIssue> = new Map<number, FinishedIssue>(
       issues.map((issue: FinishedIssue): [number, FinishedIssue] => [issue.issue, issue]),
     );
+    const open: ReadonlySet<number> = new Set<number>(reopened);
     let settled: number = 0;
     for (const [work, entry] of board) {
+      if (entry.part === undefined && entry.finished !== undefined && open.has(entry.issue)) {
+        const working: { -readonly [K in keyof AgentBoardEntry]: AgentBoardEntry[K] } = {
+          ...entry,
+          updatedAt: this.now(),
+        };
+        delete working.finished;
+        board.set(work, working);
+        settled += 1;
+        continue;
+      }
       const finish: FinishedIssue | undefined = finished.get(entry.issue);
-      if (finish === undefined) {
+      // Reported on while the host was read: what the host said may be older than the report.
+      if (finish === undefined || (since !== undefined && entry.updatedAt > since)) {
         continue;
       }
       if (entry.part !== undefined) {
@@ -444,6 +473,8 @@ function applyPatch(entry: AgentBoardEntry, patch: AgentBoardPatch, now: number)
     delete next.needsYou;
   } else if (patch.needsYou !== undefined) {
     next.needsYou = clip(patch.needsYou);
+    // Waiting on the user is work on the issue too, which a card already finished would hide.
+    delete next.finished;
   }
   if (patch.blockedBy === null) {
     delete next.blockedBy;

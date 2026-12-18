@@ -322,16 +322,30 @@ describe('board tools (#1683)', () => {
       expect(await finishes()).toEqual(['12 closed', '13 -']);
     });
 
-    it('read_takesAClaimedIssueMissingFromAllTheOpenOnes_forClosed', async () => {
+    it('read_doesNotCloseAClaimMissingFromTheOpenOnes_onOneReadAlone', async () => {
       const tools: ToolSet = await createBoardTools(contextOf(true), (): AgentBoardStore => store);
       await run(tools, BOARD_CLAIM, { issue: 12, worker: 'Agent 1' });
       await run(tools, BOARD_CLAIM, { issue: 13, worker: 'Agent 2' });
-      // Closed long ago: beyond the recent issues read, and not among the open ones.
+      // Beyond the recent issues read, and not among the open ones: closed, or skipped by the read.
       closedOnHost = [];
       openOnHost = [13];
 
-      expect(await run(tools, BOARD_READ, {})).not.toContain('#12');
-      expect(await finishes()).toEqual(['12 closed', '13 -']);
+      expect(await run(tools, BOARD_READ, {})).toContain('#12: in-progress, Agent 1');
+      expect(await finishes()).toEqual(['12 -', '13 -']);
+    });
+
+    it('read_soonAfterAnother_doesNotAskTheHostAgain', async () => {
+      const tools: ToolSet = await createBoardTools(contextOf(true), (): AgentBoardStore => store);
+      await run(tools, BOARD_CLAIM, { issue: 12, worker: 'Agent 1' });
+      closedOnHost = [];
+      openOnHost = [12];
+      await run(tools, BOARD_READ, {});
+      const asked: number = hostReads;
+
+      await run(tools, BOARD_READ, {});
+
+      expect(asked).toBeGreaterThan(0);
+      expect(hostReads).toBe(asked);
     });
 
     it('read_whereTheOpenIssuesCannotBeRead_leavesAClaimItCannotPlace', async () => {

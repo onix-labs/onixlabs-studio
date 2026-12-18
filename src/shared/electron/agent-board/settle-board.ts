@@ -43,20 +43,32 @@ const RECENT_READ_LIMIT: number = 100;
 const OPEN_READ_LIMIT: number = 1_000;
 
 /**
- * Finishes the work on a repository's board that its host says has finished (#1756, #1773): the parts of
- * issues that closed become done, and the issues' own entries are marked merged or closed, as their
- * cards show them, then forgotten a week on. Without it, a claimed issue that closed before the host's
- * recent lists reach back to it went back to the stage its worker last reported, and stayed there.
+ * Holds, for each store and board, the claimed numbers the last settling found missing from everything
+ * open but could not place otherwise. Missing once may be a read that skipped it — a list paged by most
+ * recently updated skips an issue updated while it is read — so only one missing twice running is closed.
+ */
+const missingBefore: WeakMap<AgentBoardStore, Map<string, ReadonlySet<number>>> = new WeakMap<
+  AgentBoardStore,
+  Map<string, ReadonlySet<number>>
+>();
+
+/**
+ * Settles the work on a repository's board against what its host says (#1756, #1773): the parts of
+ * issues that closed become done, the issues' own entries are marked merged or closed, as their cards
+ * show them, and then forgotten a week on; an issue finished that the host says is open again is put
+ * back to work. Without it, a claimed issue that closed before the host's recent lists reach back to it
+ * went back to the stage its worker last reported, and stayed there.
  *
- * An issue is known closed when the host's recently updated issues say so, or when it is missing from
- * the repository's open issues read in full. An issue's own entry is also finished when the pull request
- * for the branch its worker named merged, and none for it is still open. The host is asked only while
- * some entry is unsettled; a host that cannot answer leaves the board as it was.
+ * A claimed number is closed when the host's recent issues or pull requests say so — a claim may name a
+ * pull request rather than an issue — or when it is missing from every open issue and open pull request,
+ * read in full, at two settlings running. It is open when any of those says so. An issue closed by a
+ * merged pull request, or whose worker's branch merged, is merged. Work reported while the host was being
+ * read is left for the next settling, and the finished work past its week is forgotten either way.
  * @param request Sends a read to the repository's host.
  * @param repository The repository.
  * @param store The store of boards.
  * @param key The repository's board key.
- * @returns Returns how many entries were finished or forgotten.
+ * @returns Returns how many entries were finished, put back to work, or forgotten.
  */
 export async function settleBoard(
   request: BoardHostRequest,
@@ -64,12 +76,24 @@ export async function settleBoard(
   store: AgentBoardStore,
   key: string,
 ): Promise<number> {
-  const unsettled: readonly AgentBoardEntry[] = (await store.read(key)).entries.filter(
-    (entry: AgentBoardEntry): boolean =>
-      entry.part === undefined ? entry.finished === undefined : entry.stage !== 'done',
-  );
-  if (unsettled.length === 0) {
-    return 0;
+  const startedAt: number = store.time();
+  const entries: readonly AgentBoardEntry[] = (await store.read(key)).entries;
+  // Every claimed number whose state may matter: work not yet settled, and issues finished, which the
+  // host may say are open again.
+  const claimed: readonly number[] = [
+    ...new Set<number>(
+      entries
+        .filter((entry: AgentBoardEntry): boolean =>
+          entry.part === undefined ? true : entry.stage !== 'done',
+        )
+        .map((entry: AgentBoardEntry): number => entry.issue),
+    ),
+  ];
+  // Forgetting what finished long ago needs nothing from the host.
+  const forgetOnly: () => Promise<number> = (): Promise<number> =>
+    store.settle(key, [], [], startedAt);
+  if (claimed.length === 0) {
+    return forgetOnly();
   }
   try {
     const recent: readonly HostedIssue[] | null = await listed(
@@ -78,16 +102,8 @@ export async function settleBoard(
     );
     // A host that cannot list the issues, not signed in say, is asked nothing more.
     if (recent === null) {
-      return 0;
+      return await forgetOnly();
     }
-    const known: ReadonlyMap<number, HostedIssue> = new Map<number, HostedIssue>(
-      recent.map((issue: HostedIssue): [number, HostedIssue] => [issue.number, issue]),
-    );
-    const open: ReadonlySet<number> | null = unsettled.some(
-      (entry: AgentBoardEntry): boolean => !known.has(entry.issue),
-    )
-      ? await openIssues(request, repository)
-      : null;
     const pullRequests: readonly HostedPullRequest[] =
       (await listed(
         'pull requests',
@@ -98,14 +114,44 @@ export async function settleBoard(
           limit: RECENT_READ_LIMIT,
         }),
       )) ?? [];
-    const finished: readonly FinishedIssue[] = [
-      ...new Set<number>(unsettled.map((entry: AgentBoardEntry): number => entry.issue)),
-    ]
-      .map((issue: number): FinishedIssue | null =>
-        finishOf(issue, known.get(issue), open, unsettled, pullRequests),
-      )
-      .filter((finish: FinishedIssue | null): finish is FinishedIssue => finish !== null);
-    return await store.settle(key, finished);
+    const issues: ReadonlyMap<number, HostedIssue> = new Map<number, HostedIssue>(
+      recent.map((issue: HostedIssue): [number, HostedIssue] => [issue.number, issue]),
+    );
+    const pulls: ReadonlyMap<number, HostedPullRequest> = new Map<number, HostedPullRequest>(
+      pullRequests.map((pull: HostedPullRequest): [number, HostedPullRequest] => [
+        pull.number,
+        pull,
+      ]),
+    );
+    const open: ReadonlySet<number> | null = claimed.some(
+      (number: number): boolean => !issues.has(number) && !pulls.has(number),
+    )
+      ? await openWork(request, repository)
+      : null;
+    const missedBefore: ReadonlySet<number> = boardMemory(store).get(key) ?? new Set<number>();
+    const missing: Set<number> = new Set<number>();
+    const finished: FinishedIssue[] = [];
+    const reopened: number[] = [];
+    for (const number of claimed) {
+      const state: ClaimState = stateOf(number, issues.get(number), pulls.get(number), open);
+      if (state.kind === 'open') {
+        reopened.push(number);
+      } else if (state.kind === 'closed') {
+        // Where the host did not say when, dated now, so it shows as finished for its week.
+        finished.push(
+          finishOf(number, state.at ?? startedAt, entries, pullRequests, pulls.get(number)),
+        );
+      } else if (state.kind === 'missing') {
+        if (missedBefore.has(number)) {
+          // When it closed is not known: dated now, so it shows as Closed for its week.
+          finished.push(finishOf(number, startedAt, entries, pullRequests, undefined));
+        } else {
+          missing.add(number);
+        }
+      }
+    }
+    boardMemory(store).set(key, missing);
+    return await store.settle(key, finished, reopened, startedAt);
   } catch (error: unknown) {
     logger.error('settle-board', 'Could not read which issues finished', error);
     return 0;
@@ -131,47 +177,84 @@ export function repositoryOfBoardKey(key: string): HostedRepositoryRef | null {
 }
 
 /**
- * Works out whether, and how, an issue's work on the board finished.
- * @param issue The issue's number.
- * @param read The issue as the host's recent issues hold it, or undefined when they do not.
- * @param open The repository's open issues, read in full, or null when they could not be.
- * @param entries The board's unsettled entries.
+ * Describes what the host says of a claimed number: open; closed, and when where it says; missing from
+ * everything open read in full; or unknown.
+ */
+type ClaimState =
+  | { readonly kind: 'open' }
+  | { readonly kind: 'closed'; readonly at: number | undefined }
+  | { readonly kind: 'missing' }
+  | { readonly kind: 'unknown' };
+
+/**
+ * Works out what the host says of a claimed number, the recent lists first: an issue, or a pull request
+ * claimed by its own number.
+ * @param number The claimed number.
+ * @param issue The issue of that number among the recent ones, or undefined.
+ * @param pull The pull request of that number among the recent ones, or undefined.
+ * @param open Every open issue's and pull request's number, read in full, or null when they could not be.
+ * @returns Returns its state.
+ */
+function stateOf(
+  number: number,
+  issue: HostedIssue | undefined,
+  pull: HostedPullRequest | undefined,
+  open: ReadonlySet<number> | null,
+): ClaimState {
+  if (issue !== undefined) {
+    return issue.state === 'open'
+      ? { kind: 'open' }
+      : { kind: 'closed', at: timeOf(issue.closedAt ?? issue.updatedAt) };
+  }
+  if (pull !== undefined) {
+    // A pull request says when it was updated nowhere in a brief list: dated when it was settled.
+    return (pull.state ?? 'open') === 'open' ? { kind: 'open' } : { kind: 'closed', at: undefined };
+  }
+  if (open === null) {
+    return { kind: 'unknown' };
+  }
+  return open.has(number) ? { kind: 'open' } : { kind: 'missing' };
+}
+
+/**
+ * Works out how a closed claim finished: merged when a merged pull request closes the issue, its worker's
+ * branch merged from this repository, or the claim is itself a merged pull request; else closed.
+ * @param issue The claimed number.
+ * @param at When it finished, or undefined when that is not known.
+ * @param entries The board's entries.
  * @param pullRequests The repository's recently updated pull requests.
- * @returns Returns how it finished, or null while it is still being worked.
+ * @param pull The claim's own pull request, where the claim names one.
+ * @returns Returns how it finished.
  */
 function finishOf(
   issue: number,
-  read: HostedIssue | undefined,
-  open: ReadonlySet<number> | null,
+  at: number | undefined,
   entries: readonly AgentBoardEntry[],
   pullRequests: readonly HostedPullRequest[],
-): FinishedIssue | null {
-  // An issue missing from the open ones read in full is closed: one deleted or moved away is as gone.
-  const closed: boolean =
-    read === undefined ? open !== null && !open.has(issue) : read.state === 'closed';
-  const own: AgentBoardEntry | undefined = entries.find(
+  pull: HostedPullRequest | undefined,
+): FinishedIssue {
+  const branch: string | undefined = entries.find(
     (entry: AgentBoardEntry): boolean => entry.issue === issue && entry.part === undefined,
-  );
-  const branchMerged: boolean = own?.branch !== undefined && hasMerged(own.branch, pullRequests);
-  if (!closed && !branchMerged) {
-    return null;
-  }
-  const mergedClosing: boolean = pullRequests.some(
-    (pullRequest: HostedPullRequest): boolean =>
-      pullRequest.state === 'merged' && pullRequest.closesIssues?.includes(issue) === true,
-  );
-  const at: number = read === undefined ? NaN : Date.parse(read.closedAt ?? read.updatedAt);
+  )?.branch;
+  const merged: boolean =
+    pull?.state === 'merged' ||
+    (branch !== undefined && hasMerged(branch, pullRequests)) ||
+    pullRequests.some(
+      (pullRequest: HostedPullRequest): boolean =>
+        pullRequest.state === 'merged' && pullRequest.closesIssues?.includes(issue) === true,
+    );
   return {
     issue,
-    finished: branchMerged || (closed && mergedClosing) ? 'merged' : 'closed',
-    closed,
-    ...(Number.isNaN(at) || !closed ? {} : { at }),
+    finished: merged ? 'merged' : 'closed',
+    closed: true,
+    ...(at === undefined ? {} : { at }),
   };
 }
 
 /**
  * Determines whether the work on a branch merged: a pull request proposing it from this repository
- * merged, and none for it is still open — the same pull request the board's card follows.
+ * merged, and none for it is still open. A host that does not say which pull requests come from forks
+ * is not taken at its branch name here: a fork's branch of the same name is someone else's work.
  * @param branch The branch.
  * @param pullRequests The repository's recently updated pull requests.
  * @returns Returns true when it merged.
@@ -179,7 +262,7 @@ function finishOf(
 function hasMerged(branch: string, pullRequests: readonly HostedPullRequest[]): boolean {
   const proposing: readonly HostedPullRequest[] = pullRequests.filter(
     (pullRequest: HostedPullRequest): boolean =>
-      pullRequest.headRef === branch && pullRequest.fromFork !== true,
+      pullRequest.headRef === branch && pullRequest.fromFork === false,
   );
   return (
     proposing.some((pullRequest: HostedPullRequest): boolean => pullRequest.state === 'merged') &&
@@ -190,15 +273,15 @@ function hasMerged(branch: string, pullRequests: readonly HostedPullRequest[]): 
 }
 
 /**
- * Reads the numbers of all the repository's open issues, or learns that it cannot. A host may count
- * pull requests among the issues it pages through, as GitHub does, so a list of open issues cut short by
- * its limit can come back shorter than the limit: the list counts as whole only when its open issues and
- * open pull requests together fall short of it.
+ * Reads the numbers of all the repository's open issues and open pull requests, or learns that it cannot.
+ * A host may count pull requests among the issues it pages through, as GitHub does, so a list of open
+ * issues cut short by its limit can come back shorter than the limit: the lists count as whole only when
+ * together they fall short of it.
  * @param request Sends a read to the repository's host.
  * @param repository The repository.
- * @returns Returns the open issues' numbers, or null when they could not all be read.
+ * @returns Returns the open numbers, or null when they could not all be read.
  */
-async function openIssues(
+async function openWork(
   request: BoardHostRequest,
   repository: HostedRepositoryRef,
 ): Promise<ReadonlySet<number> | null> {
@@ -226,7 +309,34 @@ async function openIssues(
   if (issues.length + pullRequests.length >= OPEN_READ_LIMIT) {
     return null;
   }
-  return new Set<number>(issues.map((issue: HostedIssue): number => issue.number));
+  return new Set<number>([
+    ...issues.map((issue: HostedIssue): number => issue.number),
+    ...pullRequests.map((pull: HostedPullRequest): number => pull.number),
+  ]);
+}
+
+/**
+ * Gets what the last settlings of a store's boards found missing.
+ * @param store The store.
+ * @returns Returns the numbers missing, by board key.
+ */
+function boardMemory(store: AgentBoardStore): Map<string, ReadonlySet<number>> {
+  let memory: Map<string, ReadonlySet<number>> | undefined = missingBefore.get(store);
+  if (memory === undefined) {
+    memory = new Map<string, ReadonlySet<number>>();
+    missingBefore.set(store, memory);
+  }
+  return memory;
+}
+
+/**
+ * Reads a time the host gave.
+ * @param text The time, as ISO 8601.
+ * @returns Returns it in milliseconds since the epoch, or undefined when it is not one.
+ */
+function timeOf(text: string): number | undefined {
+  const time: number = Date.parse(text);
+  return Number.isNaN(time) ? undefined : time;
 }
 
 /**

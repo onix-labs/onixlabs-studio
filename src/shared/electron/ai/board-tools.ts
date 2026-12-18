@@ -48,6 +48,16 @@ export const BOARD_RELEASE: string = 'board_release';
 const PART_INPUT_LIMIT: number = 1_000;
 
 /**
+ * How long, in milliseconds, a settling a board read started stands for the reads after it (#1773).
+ */
+const READ_SETTLE_FRESH_MS: number = 90_000;
+
+/**
+ * The longest, in milliseconds, a board read waits for its settling before describing the board.
+ */
+const READ_SETTLE_WAIT_MS: number = 3_000;
+
+/**
  * What precedes the board when it is read: the notes on it are other agents' words.
  */
 const BOARD_PREAMBLE: string =
@@ -174,7 +184,7 @@ export async function createBoardTools(
       inputSchema: z.object({}),
       execute: async (): Promise<string> => {
         const limit: number | undefined = await agentLimitOf(context, readSettings);
-        await settleFinished(hosting, store, key);
+        await settleForRead(hosting, store, key);
         return [describeLimit(limit), describeBoard(await store.read(key))].join('\n');
       },
     }),
@@ -343,6 +353,65 @@ function settleFinished(
     store,
     key,
   );
+}
+
+/**
+ * Describes the last settling a read of a board started.
+ */
+interface ReadSettle {
+  /**
+   * Gets when it started, in milliseconds since the epoch.
+   */
+  readonly at: number;
+
+  /**
+   * Gets the settling, settled once it has.
+   */
+  readonly running: Promise<unknown>;
+}
+
+/**
+ * Holds, for each store and board, the last settling a read started, so agents reading the board often
+ * do not each ask the host again.
+ */
+const readSettles: WeakMap<AgentBoardStore, Map<string, ReadSettle>> = new WeakMap<
+  AgentBoardStore,
+  Map<string, ReadSettle>
+>();
+
+/**
+ * Settles a board before a read describes it, at most once every {@link READ_SETTLE_FRESH_MS}, waiting
+ * for it no longer than {@link READ_SETTLE_WAIT_MS}: a slow host leaves the read to describe the board
+ * as it stands, and the settling finishes behind it.
+ * @param hosting The run's hosting.
+ * @param store The store of boards.
+ * @param key The repository's key.
+ * @returns Returns a promise that resolves once settled, or once the wait is over.
+ */
+async function settleForRead(
+  hosting: AgentHosting,
+  store: AgentBoardStore,
+  key: string,
+): Promise<void> {
+  let settles: Map<string, ReadSettle> | undefined = readSettles.get(store);
+  if (settles === undefined) {
+    settles = new Map<string, ReadSettle>();
+    readSettles.set(store, settles);
+  }
+  const now: number = Date.now();
+  let last: ReadSettle | undefined = settles.get(key);
+  if (last === undefined || now - last.at >= READ_SETTLE_FRESH_MS) {
+    last = { at: now, running: settleFinished(hosting, store, key) };
+    settles.set(key, last);
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    last.running,
+    new Promise<void>((resolve: () => void): void => {
+      timer = setTimeout(resolve, READ_SETTLE_WAIT_MS);
+    }),
+  ]);
+  clearTimeout(timer);
 }
 
 /**
