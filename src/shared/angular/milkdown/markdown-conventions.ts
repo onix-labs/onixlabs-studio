@@ -31,8 +31,9 @@
  * - a bare URL is written as an autolink (`<https://…>`);
  * - runs of blank lines collapse to one, leading spaces of a paragraph go, and the file ends with
  *   exactly one line ending;
- * - each convention is one per file, taken from its first use: a file mixing `-` and `*` lists, or
- *   backtick and tilde fences, is written with the first one throughout;
+ * - each convention is one per file, taken from its first use: a file mixing backtick and tilde
+ *   fences is written with the first one throughout (lists are the exception: since Milkdown 7.25
+ *   each list the file has keeps its own bullet or delimiter, and only new lists take the convention);
  * - a setext heading's underline is as long as its text;
  * - an alert whose body starts with a list or other block gains a blank quote line after its marker;
  * - conventions are read once, as the editor is built: a change on disk loaded into an open editor
@@ -48,8 +49,6 @@
  *   ``` ``a ` b`` ```; `torture__code-variants`);
  * - an emoji shortcode is written as its emoji when emoji conversion is on (`:smile:` becomes 😄;
  *   `torture__unicode`);
- * - a list straight after another list of the same kind switches marker (`+` becomes `*`), so the
- *   two do not merge into one (`torture__list-markers-and-spacing`);
  * - a line break straight before inline HTML is written as a space, because some tags opening a
  *   line would start an HTML block;
  * - spaces at the end of a line are dropped, as the parser drops them;

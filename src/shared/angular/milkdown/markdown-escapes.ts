@@ -1,3 +1,25 @@
+// Portions of this file (containerPhrasing) are derived from mdast-util-to-markdown 2.1.2
+// (https://github.com/syntax-tree/mdast-util-to-markdown), under the following licence:
+//
+// The MIT License (MIT)
+//
+// Copyright (c) Titus Wormer <tituswormer@gmail.com>
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy of this software and
+// associated documentation files (the 'Software'), to deal in the Software without restriction,
+// including without limitation the rights to use, copy, modify, merge, publish, distribute,
+// sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all copies or
+// substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT
+// NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+// NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
+// DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
 /**
  * Keeps the escapes and character references a saved document needs to read back as itself (#1660).
  *
@@ -17,12 +39,28 @@
  * And one escape rule is mended: the math extension marks every `$` in text as needing an escape,
  * but in a form the serialiser drops whenever the next character is escaped too, so `$~$` was saved
  * as `$\~\$`, which reopens as inline math (a backslash escapes nothing inside it).
+ *
+ * mdast-util-to-markdown 2.2 (Milkdown 7.25) rewrote how a paragraph's runs are written: it pairs
+ * every run of `*`, `_` and `~` itself, judging each run's markers on their own, and swaps a run's
+ * marker where its pairing fails. Files that saved unchanged on 2.1 then changed: `foo***bar***baz`
+ * gained references either side, `**a***b*` became `**a**_b_` (an underscore in a file of stars), and
+ * a run ending a paragraph before a letter lost a marker's partner. Its `attentionEncodeSurroundingInfo`
+ * hook, which the bold and italic handlers here set, is gone too. So the serialiser's own way of
+ * writing phrasing is replaced, per save, with 2.1's ({@link containerPhrasing}), which honours the
+ * hook; everything else, its escape rules included, is 2.2's.
  */
 
 import type { Ctx, MilkdownPlugin } from '@milkdown/ctx';
 import { remarkStringifyOptionsCtx } from '@milkdown/kit/core';
-import type { Parents, PhrasingContent, Text } from 'mdast';
-import type { ConstructName, Handle, Info, State, Unsafe } from 'mdast-util-to-markdown';
+import type { Parents, PhrasingContent, Root, Text } from 'mdast';
+import {
+  type ConstructName,
+  defaultHandlers,
+  type Handle,
+  type Info,
+  type State,
+  type Unsafe,
+} from 'mdast-util-to-markdown';
 import type { Options as StringifyOptions } from 'remark-stringify';
 
 /**
@@ -154,6 +192,38 @@ interface ClosedRun {
 const closedRuns: WeakMap<State, ClosedRun> = new WeakMap<State, ClosedRun>();
 
 /**
+ * Describes which characters beside the node just written must be written as character references:
+ * the one before it and the one after.
+ */
+interface SurroundingEncoding {
+  /**
+   * Gets whether the character before the node is encoded.
+   */
+  readonly before: boolean;
+
+  /**
+   * Gets whether the character after the node is encoded.
+   */
+  readonly after: boolean;
+}
+
+/**
+ * Describes the serialiser's state with the note a bold, italic or struck-through run leaves for the
+ * phrasing around it, as mdast-util-to-markdown 2.1 had it.
+ */
+type AttentionState = State & {
+  /**
+   * Gets or sets which characters beside the run just written to encode, if any.
+   */
+  attentionEncodeSurroundingInfo?: SurroundingEncoding;
+};
+
+/**
+ * Describes a handler with the peek the serialiser asks for the first character it writes.
+ */
+type PeekableHandle = Handle & { readonly peek?: Handle };
+
+/**
  * Builds the plugin that keeps a save's escapes. Use it before the conventions plugin, which wraps the
  * bold, italic and text handlers this sets.
  */
@@ -176,10 +246,118 @@ export const markdownEscapesPlugin: MilkdownPlugin = (ctx: Ctx): (() => void) =>
         // Inside other strikethrough a single tilde is enough, as the GFM extension writes it.
         sequence: (state.stack as readonly string[]).includes('strikethrough') ? '~' : '~~',
       })),
+      root: withPhrasingOf21(previous.handlers?.root ?? defaultHandlers.root),
     },
   }));
   return (): void => undefined;
 };
+
+/**
+ * Wraps the document's handler so the document's phrasing is written as mdast-util-to-markdown 2.1
+ * wrote it (see the file comment).
+ * @param handle The document's handler.
+ * @returns Returns the wrapped handler.
+ */
+function withPhrasingOf21(handle: Handle): Handle {
+  return (node: Root, parent: Parents | undefined, state: State, info: Info): string => {
+    state.containerPhrasing = (phrasingParent: Parents, phrasingInfo: Info): string =>
+      containerPhrasing(phrasingParent, state, phrasingInfo);
+    return handle(node, parent, state, info);
+  };
+}
+
+/**
+ * Writes the children of a node that holds phrasing, joined flush together: a port of
+ * mdast-util-to-markdown 2.1.2's `containerPhrasing` (MIT licence, © Titus Wormer). Each child is
+ * written by its own handler, told the character before it and the first character the next child
+ * writes. A bold, italic or struck-through run that needs a neighbour written as a character
+ * reference to open or close says so in `attentionEncodeSurroundingInfo`, and the neighbour is encoded
+ * here: the end of the text already written before it, or the start of the next child.
+ * @param parent The node whose children to write.
+ * @param state The serialiser's state.
+ * @param info The characters around the node.
+ * @returns Returns the markdown.
+ */
+function containerPhrasing(parent: Parents, state: AttentionState, info: Info): string {
+  const indexStack: number[] = state.indexStack;
+  const children: readonly PhrasingContent[] = (parent.children ?? []) as PhrasingContent[];
+  const results: string[] = [];
+  let before: string = info.before;
+  let encodeAfter: string | undefined;
+  indexStack.push(-1);
+  let tracker: ReturnType<State['createTracker']> = state.createTracker(info);
+  children.forEach((child: PhrasingContent, index: number): void => {
+    indexStack[indexStack.length - 1] = index;
+    const after: string =
+      index + 1 < children.length
+        ? peekAt(children[index + 1], parent, state, tracker)
+        : info.after;
+    // Inline HTML straight after a line ending could be read as an HTML block, and nothing escapes
+    // it, so the line ending is written as a space.
+    if (results.length > 0 && (before === '\r' || before === '\n') && child.type === 'html') {
+      results[results.length - 1] = results[results.length - 1].replace(/(\r?\n|\r)$/, ' ');
+      before = ' ';
+      tracker = state.createTracker(info);
+      tracker.move(results.join(''));
+    }
+    let value: string = state.handle(child, parent, state, {
+      ...tracker.current(),
+      after,
+      before,
+    });
+    // The run before asked for the character after it to be encoded, and this starts with it still.
+    if (encodeAfter !== undefined && encodeAfter === value.slice(0, 1)) {
+      value = referenceOf(encodeAfter) + value.slice(1);
+    }
+    const encoding: SurroundingEncoding | undefined = state.attentionEncodeSurroundingInfo;
+    state.attentionEncodeSurroundingInfo = undefined;
+    encodeAfter = undefined;
+    if (encoding !== undefined) {
+      // This run asks for the character before it to be encoded, and the text before ends with it.
+      if (
+        results.length > 0 &&
+        encoding.before &&
+        before === results[results.length - 1].slice(-1)
+      ) {
+        results[results.length - 1] =
+          results[results.length - 1].slice(0, -1) + referenceOf(before);
+      }
+      if (encoding.after) {
+        encodeAfter = after;
+      }
+    }
+    tracker.move(value);
+    results.push(value);
+    before = value.slice(-1);
+  });
+  indexStack.pop();
+  return results.join('');
+}
+
+/**
+ * Gets the first character a node writes, from its handler's peek where it has one.
+ * @param node The node.
+ * @param parent The node's parent.
+ * @param state The serialiser's state.
+ * @param tracker The tracker of where the phrasing has reached.
+ * @returns Returns the character, or the empty string for a node no handler writes.
+ */
+function peekAt(
+  node: PhrasingContent,
+  parent: Parents,
+  state: State,
+  tracker: ReturnType<State['createTracker']>,
+): string {
+  const handlers: Record<string, PeekableHandle | undefined> = state.handlers as Record<
+    string,
+    PeekableHandle | undefined
+  >;
+  const handle: PeekableHandle | undefined = handlers[node.type];
+  const peek: Handle | undefined = handle?.peek ?? handle;
+  return peek === undefined
+    ? ''
+    : peek(node, parent, state, { before: '', after: '', ...tracker.current() }).charAt(0);
+}
 
 /**
  * Writes text with the characters markdown would read as syntax escaped, and the whitespace it ends
@@ -311,7 +489,7 @@ function attentionHandler(runOf: (node: AttentionNode, state: State) => Attentio
         ),
       });
     }
-    state.attentionEncodeSurroundingInfo = {
+    (state as AttentionState).attentionEncodeSurroundingInfo = {
       before: open.outside && isSingleUnit(lastCharacterOf(info.before)),
       after: close.outside && isSingleUnit(firstCharacterOf(info.after)),
     };

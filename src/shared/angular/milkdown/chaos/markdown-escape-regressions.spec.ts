@@ -149,6 +149,68 @@ describe('markdown kept by a save (#1722, #1723)', () => {
     await expectTextToSurviveASave('[    ](x.png)\n');
   });
 
+  // Since Milkdown 7.23.1 the serialiser drops a link that holds nothing but spaces, URL and all, so
+  // the save must be checked as written, not only as read (#1758).
+  it.each([['[    ](x.png)\n'], ['a [ ](x) b\n'], ['**[  ](x)b**\n'], ['[`  `](x)\n']])(
+    'save_%j_keepsTheLinkAsWritten (#1758)',
+    async (source: string) => {
+      const booted: BootedCrepe = await bootStudioCrepe(source);
+      const saved: string = booted.crepe.getMarkdown();
+      await booted.dispose();
+
+      expect(saved).toBe(source);
+    },
+  );
+
+  // mdast-util-to-markdown 2.2 (Milkdown 7.25) pairs runs its own way, and changed files that saved
+  // unchanged before; Studio writes phrasing as 2.1 did (#1770). References in maths, front matter,
+  // code and tables are the file's own text and stay as they are.
+  it.each([
+    ['only maths $a&#x6F;**b$ here\n'],
+    ['$$\nx&#x6F;**y\n$$\n'],
+    ['---\ntitle: a&#x6F;**b\n---\n\ntext\n'],
+    ['foo***bar***baz and `a&#x6F;**b`\n'],
+    ['foo***bar***baz\n'],
+    ['***bar***baz\n'],
+    ['foo***bar***b\n'],
+    ['a***bar***\n'],
+    ['**a *b***c\n'],
+    ['**a***b*\n'],
+    ['***a** b*c\n'],
+    ['*a **b***\n'],
+    ['| foo***bar***baz |\n| --------------- |\n| x               |\n'],
+  ])('save_%j_isWrittenAsItWas (#1770)', async (source: string) => {
+    const booted: BootedCrepe = await bootStudioCrepe(source);
+    const saved: string = booted.crepe.getMarkdown();
+    await booted.dispose();
+
+    expect(saved).toBe(source);
+  });
+
+  // A text after a hard break that starts with a line ending: 2.2 writes the line ending as a
+  // reference, so the break is not followed by a blank line, which would end the paragraph.
+  it('save_aLineEndingAfterAHardBreak_keepsTheBreak (#1770)', async () => {
+    const booted: BootedCrepe = await bootStudioCrepe('');
+    const schema: Schema = booted.view.state.schema;
+    const paragraph: ProseMirrorNode = schema.nodes['paragraph'].create(null, [
+      schema.text('a'),
+      schema.nodes['hardbreak'].create(),
+      schema.text('\nb'),
+    ]);
+    booted.view.dispatch(
+      booted.view.state.tr.replaceWith(0, booted.view.state.doc.content.size, paragraph),
+    );
+    const saved: string = booted.crepe.getMarkdown();
+    await booted.dispose();
+
+    expect(saved).toBe('a\\\n&#xA;b\n');
+    const reopened: BootedCrepe = await bootStudioCrepe(saved);
+    const doc: ProseMirrorNode = reopened.view.state.doc;
+    await reopened.dispose();
+    expect(doc.childCount).toBe(1);
+    expect(doc.firstChild?.child(1).type.name).toBe('hardbreak');
+  });
+
   it('save_aLinkOfOneSpaceBetweenWords_isStable (#1723)', async () => {
     await expectTextToSurviveASave('a[ ](x)b\n');
   });
