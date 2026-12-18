@@ -24,14 +24,17 @@ import { resolveCodexExecutable } from './codex-executable';
 import { CodexModels, readCodexModels } from './codex-models';
 import {
   auditSource,
+  type CommandApproval,
   COMMAND_TOOL,
-  decideCommand,
+  decideCommandApproval,
   decideFileChange,
   decidePermissions,
   type Decision,
   EDIT_TOOL,
+  type PermissionsApproval,
   policyFor,
   type TurnPolicy,
+  withSandboxGuidance,
 } from './policy';
 import {
   type Answer,
@@ -39,8 +42,10 @@ import {
   type HostMessage,
   PROTOCOL_VERSION,
   type Request,
+  speaksAtLeast,
   type StudioTool,
   type TurnRequest,
+  UNSANDBOXED_CARD_PROTOCOL,
 } from './protocol';
 import { startStudioMcpServer } from './studio-mcp';
 
@@ -94,6 +99,25 @@ let running: {
  * Holds, per Codex item, why its action was allowed, for the audit record written when it completes.
  */
 const allowed: Map<string, string> = new Map<string, string>();
+
+/**
+ * Holds the Codex items whose command was allowed to run outside the sandbox, so the audit record says
+ * it did not run inside it (#1169).
+ */
+const ranOutside: Set<string> = new Set<string>();
+
+/**
+ * Holds the protocol version Studio declared at the handshake, which says which cards it draws.
+ */
+let studioProtocol: string = '';
+
+/**
+ * Determines whether Studio draws the card for a run outside the sandbox (protocol 1.18.0).
+ * @returns Returns true when it does.
+ */
+function drawsUnsandboxedCard(): boolean {
+  return speaksAtLeast(studioProtocol, UNSANDBOXED_CARD_PROTOCOL);
+}
 
 /**
  * Asks Studio a blocking question and resolves with its answer.
@@ -289,7 +313,10 @@ async function runTurn(turn: TurnRequest): Promise<void> {
     // Asked every turn, so an edit to a prompt profile or a skill applies from the next message
     // rather than the next restart (#955): the client reloads the thread when the text has changed.
     const offer: Answer = await ask(turn.requestId, { kind: 'tools' });
-    const instructions: string = offer.kind === 'tools' ? offer.systemPrompt : '';
+    const instructions: string = withSandboxGuidance(
+      offer.kind === 'tools' ? offer.systemPrompt : '',
+      turn,
+    );
     const thread: string = await codex.ensureThread(turn, policy, instructions);
     // The thread may have been reloaded into a fresh app-server, so the turn goes to whichever runs now.
     const current: AppServerProcess | null = codex.server;
@@ -335,6 +362,7 @@ async function runTurn(turn: TurnRequest): Promise<void> {
   } finally {
     running = null;
     allowed.clear();
+    ranOutside.clear();
   }
 }
 
@@ -436,13 +464,23 @@ function audit(itemId: string, name: string, detail: string, status: string): vo
     return;
   }
   // An action that reached completion without ever asking ran inside the sandbox on Codex's own
-  // judgement: under `never` because the posture allows everything, otherwise because Codex deems it
-  // a safe read.
+  // judgement, because Codex deems it a safe read.
   const source: string =
     allowed.get(itemId) ??
     (running.turn.permissionPosture === 'auto-all' ? 'posture' : 'gated-or-auto');
   allowed.delete(itemId);
-  send({ type: 'audit', requestId: running.turn.requestId, name, detail, source });
+  // Whether a command ran inside the sandbox, as the Claude harness reports it (#1159): Studio counts
+  // and marks the ones that did not. A file change is not a command, so it says nothing.
+  const outside: boolean = ranOutside.delete(itemId);
+  send({
+    type: 'audit',
+    requestId: running.turn.requestId,
+    name,
+    detail,
+    source,
+    ...(name === COMMAND_TOOL ? { sandboxed: !outside } : {}),
+    toolId: itemId,
+  });
 }
 
 /**
@@ -520,10 +558,23 @@ async function onRequest(method: string, params: unknown): Promise<unknown> {
   const body: Record<string, unknown> = record(params);
   switch (method) {
     case 'item/commandExecution/requestApproval': {
-      const decision: Decision =
-        running === null ? refusedAfterTurn() : decideCommand(running.turn);
-      const detail: string = text(body, 'command') || text(body, 'reason', 'a command');
-      return { decision: await settleApproval(text(body, 'itemId'), decision, detail) };
+      const itemId: string = text(body, 'itemId');
+      const approval: CommandApproval =
+        running === null
+          ? { decision: refusedAfterTurn(), detail: '', outside: false, excluded: false }
+          : decideCommandApproval(running.turn, body, allowed.has(itemId), drawsUnsandboxedCard());
+      const answer: 'accept' | 'decline' = await settleApproval(
+        itemId,
+        approval.decision,
+        approval.detail,
+      );
+      if (answer === 'accept' && approval.outside) {
+        ranOutside.add(itemId);
+        if (approval.excluded) {
+          allowed.set(itemId, 'excluded');
+        }
+      }
+      return { decision: answer };
     }
     case 'item/fileChange/requestApproval': {
       const decision: Decision =
@@ -532,10 +583,14 @@ async function onRequest(method: string, params: unknown): Promise<unknown> {
       return { decision: await settleApproval(text(body, 'itemId'), decision, detail) };
     }
     case 'item/permissions/requestApproval': {
-      const decision: Decision = decidePermissions();
-      note(`declined a permissions request: ${decision.kind === 'decline' ? decision.reason : ''}`);
-      // Grants nothing: an empty profile for this turn only.
-      return { permissions: {}, scope: 'turn' };
+      const approval: PermissionsApproval =
+        running === null
+          ? { decision: refusedAfterTurn(), detail: '', grant: {} }
+          : decidePermissions(running.turn, running.policy, body, drawsUnsandboxedCard());
+      const granted: boolean = await resolveDecision(approval.decision, approval.detail);
+      // For this turn only, whatever the user chose: a session grant is Studio's to remember, for the
+      // exact request, so the next one is answered there rather than widened here for good.
+      return { permissions: granted ? approval.grant : {}, scope: 'turn' };
     }
     case 'item/tool/requestUserInput':
       return answerQuestions(body);
@@ -566,27 +621,36 @@ async function settleApproval(
   decision: Decision,
   detail: string,
 ): Promise<'accept' | 'decline'> {
+  const granted: boolean = await resolveDecision(decision, detail);
+  if (granted) {
+    allowed.set(itemId, auditSource(decision));
+  }
+  return granted ? 'accept' : 'decline';
+}
+
+/**
+ * Carries a decision out to a yes or a no: accepts, declines, or puts it to the user.
+ * @param decision The decision.
+ * @param detail What the user is shown.
+ * @returns Returns true when the action is allowed.
+ */
+async function resolveDecision(decision: Decision, detail: string): Promise<boolean> {
   if (decision.kind === 'decline') {
     note(`declined: ${decision.reason}`);
-    return 'decline';
+    return false;
   }
   if (decision.kind === 'accept') {
-    allowed.set(itemId, auditSource(decision));
-    return 'accept';
+    return true;
   }
   if (running === null) {
-    return 'decline';
+    return false;
   }
   const answer: Answer = await ask(running.turn.requestId, {
     kind: 'permission',
     name: decision.tool,
     detail,
   });
-  const granted: boolean = answer.kind === 'permission' && answer.granted;
-  if (granted) {
-    allowed.set(itemId, auditSource(decision));
-  }
-  return granted ? 'accept' : 'decline';
+  return answer.kind === 'permission' && answer.granted;
 }
 
 /**
@@ -629,6 +693,7 @@ async function answerQuestions(body: Record<string, unknown>): Promise<unknown> 
 function receive(message: HostMessage): void {
   switch (message.type) {
     case 'initialize':
+      studioProtocol = typeof message.protocolVersion === 'string' ? message.protocolVersion : '';
       send({
         type: 'ready',
         capabilities: {
