@@ -257,6 +257,19 @@ export class Modal implements OnDestroy {
   public readonly dismiss: OutputEmitterRef<void> = output<void>();
 
   /**
+   * Emitted once the modal's window has gone, whatever closed it. A caller that opens another modal
+   * straight after this one waits for it: the main process places a new modal over the modal window
+   * the user is in, so one opened while this window is still closing sits over it and closes with it.
+   */
+  public readonly closed: OutputEmitterRef<void> = output<void>();
+
+  /**
+   * Holds whether the modal has been destroyed, after which its window may still report closing but
+   * nothing is left to tell.
+   */
+  private destroyed: boolean = false;
+
+  /**
    * Initializes a new instance of the {@link Modal} class, presenting and retiring its window as the
    * open state changes.
    */
@@ -440,6 +453,9 @@ export class Modal implements OnDestroy {
       // the modal has already had its state cleared, and re-emitting there would be noise.
       if (this.open()) {
         this.dismiss.emit();
+      }
+      if (!this.destroyed) {
+        this.closed.emit();
       }
     });
 
@@ -767,6 +783,7 @@ export class Modal implements OnDestroy {
    * that raised it.
    */
   public ngOnDestroy(): void {
+    this.destroyed = true;
     this.presented?.window.close();
     this.presented = null;
   }

@@ -154,6 +154,58 @@ export interface ForgeHostAccount {
 }
 
 /**
+ * Names why an address typed into Add Host was refused, so the dialog can say what is wrong with it
+ * (#1320):
+ * - `insecure`: it starts with `http://`; Studio sends tokens only over HTTPS.
+ * - `unicode`: the name has letters outside ASCII; its punycode (`xn--…`) form is needed.
+ * - `port`: the port is outside 1–65535.
+ * - `not-a-host`: it is not a server name at all.
+ * - `served-elsewhere`: another installed plugin already serves it.
+ * - `already-listed`: the plugin serves it already, without being told.
+ * - `not-accepted`: the plugin does not take hosts the user adds (or is not installed).
+ */
+export type AddHostRefusal =
+  | 'insecure'
+  | 'unicode'
+  | 'port'
+  | 'not-a-host'
+  | 'served-elsewhere'
+  | 'already-listed'
+  | 'not-accepted';
+
+/**
+ * Describes how Add Host went: the new host's account, or why it was refused.
+ */
+export type AddHostResult =
+  | {
+      /**
+       * Gets a value indicating the host was added.
+       */
+      readonly ok: true;
+
+      /**
+       * Gets the new host's account.
+       */
+      readonly account: ForgeHostAccount;
+    }
+  | {
+      /**
+       * Gets a value indicating the host was refused.
+       */
+      readonly ok: false;
+
+      /**
+       * Gets why.
+       */
+      readonly reason: AddHostRefusal;
+
+      /**
+       * Gets the name of the plugin already serving the host, for `served-elsewhere`.
+       */
+      readonly servedBy?: string;
+    };
+
+/**
  * Describes the combined state of a pull request's checks.
  */
 export type ForgeCheckStatus = HostedCheckStatus;

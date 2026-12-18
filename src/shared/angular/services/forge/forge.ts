@@ -5,6 +5,7 @@ import { Bridge } from '@shared/api/bridge';
 import { ForgeChannel, ForgeClient } from '@shared/api/forge-channels';
 import { HostedAccount, HostedRepository, HostingAuthMode } from '@shared/api/hosting-protocol';
 import {
+  AddHostResult,
   ForgeCloseReason,
   ForgeHostAccount,
   ForgeIssue,
@@ -145,14 +146,14 @@ export class Forge implements ForgeClient {
    * Adds a host — an enterprise server — for a plugin that accepts them.
    * @param pluginId The plugin to serve it.
    * @param host The host name, or the server's address.
-   * @returns Returns the new host's account, or null when the plugin does not accept hosts or the
-   * name is not a host.
+   * @returns Returns the new host's account, or why it was refused (with no main process to ask, that
+   * the plugin does not accept hosts).
    */
-  public addHost(pluginId: string, host: string): Promise<ForgeHostAccount | null> {
+  public addHost(pluginId: string, host: string): Promise<AddHostResult> {
     this.log.info('forge', `Adding host ${host} for ${pluginId}`);
     return (
-      this.bridge?.invoke<ForgeHostAccount | null>(ForgeChannel.AddHost, pluginId, host) ??
-      Promise.resolve(null)
+      this.bridge?.invoke<AddHostResult>(ForgeChannel.AddHost, pluginId, host) ??
+      Promise.resolve({ ok: false, reason: 'not-accepted' })
     );
   }
 
