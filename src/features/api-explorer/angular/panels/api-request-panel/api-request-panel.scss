@@ -230,3 +230,13 @@
   flex: 1 1 auto;
   min-inline-size: 0;
 }
+
+// A request's docs (#1675): read at the width prose reads well at, the button to write them after.
+.request__docs-view {
+  display: block;
+  user-select: text;
+}
+
+.request__docs-toggle {
+  align-self: flex-start;
+}

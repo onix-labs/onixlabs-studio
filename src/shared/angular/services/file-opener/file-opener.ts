@@ -301,7 +301,7 @@ export class FileOpener {
     if (preview && this.isSurfaceDocument(selection.file)) {
       return false;
     }
-    if (this.openSurfaceDocument(selection.file, options)) {
+    if (await this.openSurfaceDocument(selection.file, options)) {
       return true;
     }
     this.log.debug('FileOpener', 'Opening file in well', path);
@@ -397,7 +397,7 @@ export class FileOpener {
         this.openDirectory(selection.directory);
         return true;
       case 'file': {
-        if (this.openSurfaceDocument(selection.file)) {
+        if (await this.openSurfaceDocument(selection.file)) {
           return true;
         }
         const type: TabType = this.opensInMarkdownEditor(selection.file.extension)
@@ -531,9 +531,10 @@ export class FileOpener {
    * workspace.
    * @param fileInfo The file to open.
    * @param options How to open it.
-   * @returns Returns true when the file was opened as a surface's document; otherwise, false.
+   * @returns Returns a promise resolving true when the file was opened as a surface's document;
+   * otherwise, false.
    */
-  private openSurfaceDocument(fileInfo: FileInfo, options?: OpenOptions): boolean {
+  private async openSurfaceDocument(fileInfo: FileInfo, options?: OpenOptions): Promise<boolean> {
     if (isDatabaseDocumentName(fileInfo.name)) {
       return this.databaseFiles.open(fileInfo, options);
     }

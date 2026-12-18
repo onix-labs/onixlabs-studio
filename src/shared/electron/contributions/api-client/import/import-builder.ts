@@ -12,6 +12,7 @@ import {
   MIN_REDIRECT_LIMIT,
 } from '@shared/api/api-client-types';
 import { authTexts } from '@shared/api/api-auth-types';
+import type { ApiExample } from '@shared/api/api-client-bytes';
 import type {
   ApiImportFormat,
   ApiImportNote,
@@ -382,6 +383,8 @@ export class ImportBuilder {
       draft.body.text,
       ...draft.body.fields.flatMap((row: HttpField): string[] => [row.name, row.value]),
       ...authTexts(draft.auth),
+      // The examples an OpenAPI description's responses give (#1675) count toward the limits too.
+      ...(draft.examples ?? []).map((example: ApiExample): string => example.body),
     ];
     const size: number = texts.reduce(
       (sum: number, text: string): number => sum + text.length,

@@ -21,6 +21,7 @@ import type {
   ResolvedUpload,
 } from './api-client-bytes';
 import type { ApiCookie } from './api-cookies';
+import { isCollectionRootName } from './api-collections';
 
 /**
  * The HTTP methods the API Explorer can send. Deliberately the common set rather than every method
@@ -824,13 +825,15 @@ export function apiDocumentVersion(folders: readonly ApiFolder[]): number {
 }
 
 /**
- * Determines whether a file name is an API document by its suffix. Name-based, so routing an opened
- * file costs nothing: only a file that claims to be one is read and checked for its moniker.
- * @param fileName The file name to test.
- * @returns Returns true when the name ends with the API document suffix.
+ * Determines whether a file name is an API document by its name: a `*.api.json` file, or the
+ * `opencollection.yml` of a document saved as an OpenCollection folder (#1675). Name-based, so
+ * routing an opened file costs nothing: only a file that claims to be one is read and checked for
+ * its moniker.
+ * @param fileName The file name, or path, to test.
+ * @returns Returns true when the name is an API document's.
  */
 export function isApiDocumentName(fileName: string): boolean {
-  return fileName.toLowerCase().endsWith(API_DOCUMENT_SUFFIX);
+  return fileName.toLowerCase().endsWith(API_DOCUMENT_SUFFIX) || isCollectionRootName(fileName);
 }
 
 /**
