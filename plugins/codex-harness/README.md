@@ -33,7 +33,12 @@ Other limits:
   `.agents`, `.codex` or `.aws` folder is declined. This holds whatever you answer.
 - **Excluded commands:** these run outside the sandbox only when Codex asks to run them there. The
   command must be exactly one excluded command made of plain words. Anything a shell could expand or join
-  into a second command doesn't count.
+  into a second command doesn't count. An excluded command such as `npx ng build` runs your project's own
+  code outside the sandbox (its build scripts, its `node_modules`), and the agent can change that code
+  while sandboxed. The same is true with Claude: excluding a command trusts whatever it runs.
+- **Allow All with Run outside the sandbox Denied and any tool Denied:** Codex keeps asking, so that the
+  Denied tool can be enforced. Every command and file change it asks about is then declined, and only its
+  known-safe reads run.
 
 ## Your own Codex rules
 
@@ -43,4 +48,6 @@ Codex runs it **outside the sandbox**. Studio can't see or stop this, because th
 Codex configuration.
 
 While any rule file exists, Studio's audit log doesn't record a command that never asked as having run
-inside the sandbox. Remove allow rules you don't want to apply to agents in Studio.
+inside the sandbox. The check looks only in `$CODEX_HOME/rules` and the workspace's `.codex/rules`.
+Codex may also load rules from a parent folder or a system location (unconfirmed), which the check
+doesn't see. Remove allow rules you don't want to apply to agents in Studio.

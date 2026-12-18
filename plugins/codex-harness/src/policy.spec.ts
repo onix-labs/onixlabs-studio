@@ -405,6 +405,16 @@ describe('fileChangeDetail', () => {
     );
     expect(fileChangeDetail({ paths: null, grantRoot: null }, 'fallback')).toBe('fallback');
   });
+
+  it('aLongPatch_namesTheFirstFew_andHowManyMore', () => {
+    const paths: readonly string[] = ['/ws/a', '/ws/b', '/ws/c', '/ws/d', '/ws/e'];
+    expect(fileChangeDetail({ paths, grantRoot: null }, 'x')).toBe(
+      'Change /ws/a, /ws/b, /ws/c and 2 more',
+    );
+    expect(fileChangeDetail({ paths: paths.slice(0, 3), grantRoot: null }, 'x')).toBe(
+      'Change /ws/a, /ws/b, /ws/c',
+    );
+  });
 });
 
 describe('fileChangePaths', () => {

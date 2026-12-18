@@ -55,7 +55,13 @@
 // outside the sandbox when every part of it is allowed by a rule (`Skip { bypass_sandbox: true }` in
 // `exec_policy.rs`). Those rules are the user's own configuration of Codex, outside Studio's settings;
 // moving `CODEX_HOME` away from them would move the user's sign-in too. Where rule files exist, the
-// audit claims nothing about where an unasked command ran.
+// audit claims nothing about where an unasked command ran. That check looks only in those two
+// folders; Codex may also load rules from a parent folder's `.codex` or a system location
+// (unconfirmed), which it would not see.
+//
+// ⚠️ An excluded command (`npx ng build`) runs the project's own code outside the sandbox — its build
+// scripts and `node_modules` — and the agent can edit that code while sandboxed. The same is true of
+// the Claude harness; excluding a command trusts whatever it runs.
 
 import { realpathSync } from 'node:fs';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
@@ -504,6 +510,8 @@ export function decideFileChange(
   if (edit.kind === 'decline') {
     return edit;
   }
+  // `false`: a Denied shell is a level for commands, and the file tools' own levels (decided above)
+  // are what a file change answers to, as they are for Claude.
   const outside: Decision = decideUnsandboxed(turn, drawsCard, false);
   // Run outside the sandbox first: a decline stands, and its card asks for both. Granted, the edit's own
   // answer decides.
@@ -518,10 +526,19 @@ export function decideFileChange(
  * @returns Returns the detail.
  */
 export function fileChangeDetail(change: FileChangeRequest, fallback: string): string {
-  return change.paths === null || change.paths.length === 0
-    ? fallback
-    : `Change ${change.paths.join(', ')}`;
+  if (change.paths === null || change.paths.length === 0) {
+    return fallback;
+  }
+  // A long patch would make the card a wall of paths: the first few, and how many more.
+  const shown: readonly string[] = change.paths.slice(0, CARD_PATHS);
+  const more: number = change.paths.length - shown.length;
+  return `Change ${shown.join(', ')}${more > 0 ? ` and ${more} more` : ''}`;
 }
+
+/**
+ * The most paths a file change's card names before it says how many more there are.
+ */
+const CARD_PATHS: number = 3;
 
 /**
  * Decides the boundary and the file tools' own permission for a file change, without Run outside the
