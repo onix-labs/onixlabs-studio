@@ -156,7 +156,9 @@ describe('Crepe vendor contract', () => {
         value: (): Node | null => firstBlock,
       });
       vi.spyOn(view, 'posAtCoords').mockReturnValue({ pos: inside, inside });
-      view.dom.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientY: 1 }));
+      // The block plugin (7.23.1 on) finds no block for a pointer above or below the editor's rect,
+      // and jsdom's rects are all zero: only a pointer at 0 is inside it.
+      view.dom.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientY: 0 }));
       handle.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
       return handle;
     }

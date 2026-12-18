@@ -149,6 +149,19 @@ describe('markdown kept by a save (#1722, #1723)', () => {
     await expectTextToSurviveASave('[    ](x.png)\n');
   });
 
+  // Since Milkdown 7.23.1 the serialiser drops a link that holds nothing but spaces, URL and all, so
+  // the save must be checked as written, not only as read (#1758).
+  it.each([['[    ](x.png)\n'], ['a [ ](x) b\n'], ['**[  ](x)b**\n'], ['[`  `](x)\n']])(
+    'save_%j_keepsTheLinkAsWritten (#1758)',
+    async (source: string) => {
+      const booted: BootedCrepe = await bootStudioCrepe(source);
+      const saved: string = booted.crepe.getMarkdown();
+      await booted.dispose();
+
+      expect(saved).toBe(source);
+    },
+  );
+
   it('save_aLinkOfOneSpaceBetweenWords_isStable (#1723)', async () => {
     await expectTextToSurviveASave('a[ ](x)b\n');
   });

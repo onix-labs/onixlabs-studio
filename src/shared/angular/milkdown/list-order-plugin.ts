@@ -11,6 +11,7 @@
  * This is the same plugin with each item found at its place in the document, and with an item in a
  * numbered list always marked as numbered, which Milkdown's skips when the label is already right. It
  * also reads past what other plugins appended, since it runs after them where Milkdown's ran first.
+ * Milkdown 7.25 finds the items where they are, but still skips marking them, so this is kept.
  * Use it in place of
  * Milkdown's: remove `syncListOrderPlugin` from the editor and use this one.
  */
