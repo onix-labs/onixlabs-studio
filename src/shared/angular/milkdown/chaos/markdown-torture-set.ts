@@ -63,4 +63,8 @@ export const markdownTortureSet: ReadonlyMap<string, string> = new Map<string, s
   ['thematic-break-variants', 'a\n\n***\n\nb\n\n___\n\nc\n\n- - -\n\nd\n'],
   ['hard-wrapped-paragraph', 'This paragraph is\nwrapped by hand\nacross three lines.\n'],
   ['no-trailing-newline', '# Heading\n\nLast line without newline'],
+  [
+    'subscript-and-superscript',
+    'H<sub>2</sub>O and x<sup>2</sup>.\n\n# E = mc<sup>2</sup> and a<sub>i</sub>\n\nx<sup>a<sub>b</sub></sup>, a<sub>b *c*</sub>, *<sub>d</sub>*, <sub>*e*</sub> and a<sub> f </sub>g\n\n| a<sub>b</sub> | <sup>c</sup>d |\n| - | - |\n| 1 | 2 |\n\n- [ ] al<sub>café </sub>\n',
+  ],
 ]);

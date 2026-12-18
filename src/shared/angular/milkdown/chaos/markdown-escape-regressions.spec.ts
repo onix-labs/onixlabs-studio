@@ -233,3 +233,57 @@ describe('markdown kept by a save (#1722, #1723)', () => {
     await expectTextToSurviveASave('**[  ](x)b**\n');
   });
 });
+
+/**
+ * Saves a paragraph built from inline nodes.
+ * @param build Builds the paragraph's content from the editor's schema.
+ * @returns Returns the save.
+ */
+async function saveParagraphOf(build: (schema: Schema) => ProseMirrorNode[]): Promise<string> {
+  const booted: BootedCrepe = await bootStudioCrepe('');
+  const schema: Schema = booted.view.state.schema;
+  const paragraph: ProseMirrorNode = schema.nodes['paragraph'].create(null, build(schema));
+  booted.view.dispatch(
+    booted.view.state.tr.replaceWith(0, booted.view.state.doc.content.size, paragraph),
+  );
+  const saved: string = booted.crepe.getMarkdown();
+  await booted.dispose();
+  return saved;
+}
+
+// Found by the editor soak (#1748, seed 1609): italic over nothing a file can show (a space, and an
+// inline HTML node with nothing in it) was saved as its markers alone, `ae**`, which reopens as
+// literal asterisks. Markdown has no form for such a run, so only what it holds is written.
+describe('markdown kept by a save (#1748)', () => {
+  beforeAll(stubCrepeEnvironment);
+
+  afterAll(drainMilkdownTimers);
+
+  it.each([['emphasis'], ['strong'], ['strike_through']])(
+    'save_%sOverAnEmptyHtmlNode_writesNoMarkers (#1748)',
+    async (mark: string) => {
+      const saved: string = await saveParagraphOf((schema: Schema): ProseMirrorNode[] => [
+        schema.text('ae'),
+        schema.text(' ', [schema.marks[mark].create()]),
+        schema.nodes['html'].create({ value: '' }, null, [schema.marks[mark].create()]),
+      ]);
+      const reopened: BootedCrepe = await bootStudioCrepe(saved);
+      const text: string = reopened.view.state.doc.textContent;
+      await reopened.dispose();
+
+      // The space before the run is written as it stands: the parser drops it at the end of a line.
+      expect(saved).toBe('ae \n');
+      expect(text).toBe('ae');
+    },
+  );
+
+  it('save_boldOverAnEmptyHtmlNodeBetweenWords_writesTheWordsAlone (#1748)', async () => {
+    const saved: string = await saveParagraphOf((schema: Schema): ProseMirrorNode[] => [
+      schema.text('a'),
+      schema.nodes['html'].create({ value: '' }, null, [schema.marks['strong'].create()]),
+      schema.text('b'),
+    ]);
+
+    expect(saved).toBe('ab\n');
+  });
+});

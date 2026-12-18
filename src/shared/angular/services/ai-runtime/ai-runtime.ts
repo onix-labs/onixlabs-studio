@@ -17,6 +17,7 @@ import type {
   AiProviderInfo,
   AiRemoteControlMode,
   AiToolPolicy,
+  AiPermissionModel,
   ClaudeExecutableChoice,
   CodexExecutableChoice,
   AiSignInProgress,
@@ -69,6 +70,13 @@ export interface AiRunOptions {
    * Omitted when the user has set no policies.
    */
   readonly toolPolicies?: Readonly<Record<string, AiToolPolicy>>;
+
+  /**
+   * Gets the posture and global levels the run's permissions were worked out from (#1167), so the main
+   * process can work them out again with the workspace's permissions as it reads them, and hold the run
+   * to the stricter of the two. Omitted by callers that set the policies directly.
+   */
+  readonly permissionModel?: AiPermissionModel;
 
   /**
    * Gets whether the agent is kept off the code host's command-line tool while a hosting plugin serves
@@ -318,6 +326,9 @@ export class AiRuntime {
       workspaceRoot: options.workspaceRoot ?? null,
       permissionPosture: options.permissionPosture ?? 'prompt',
       toolPolicies: options.toolPolicies ?? {},
+      ...(options.permissionModel === undefined
+        ? {}
+        : { permissionModel: options.permissionModel }),
       blockHostCommandLine: options.blockHostCommandLine === true,
       allowedWritePaths: options.allowedWritePaths ?? [],
       deniedWritePaths: options.deniedWritePaths ?? [],

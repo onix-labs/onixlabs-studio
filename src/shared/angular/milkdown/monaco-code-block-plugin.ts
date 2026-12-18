@@ -29,8 +29,9 @@
 import { $prose, $view } from '@milkdown/kit/utils';
 import { codeBlockSchema } from '@milkdown/kit/preset/commonmark';
 import type { MilkdownPlugin } from '@milkdown/ctx';
+import { redo, undo } from '@milkdown/kit/prose/history';
 import { NodeSelection, Plugin, PluginKey, TextSelection } from '@milkdown/kit/prose/state';
-import type { EditorState, Selection, Transaction } from '@milkdown/kit/prose/state';
+import type { Command, EditorState, Selection, Transaction } from '@milkdown/kit/prose/state';
 import type { Node as ProseMirrorNode, ResolvedPos } from '@milkdown/kit/prose/model';
 import type { EditorView, NodeView, NodeViewConstructor } from '@milkdown/kit/prose/view';
 import type * as MonacoApi from 'monaco-editor';
@@ -38,6 +39,7 @@ import type { Monaco } from '@shared/angular/services/monaco/monaco';
 import type { MonacoHighlighter } from '@shared/angular/services/monaco/monaco-highlighter';
 import { FIND_PASSTHROUGH_CONTEXT_KEY } from '@shared/angular/services/monaco/monaco-find-commands';
 import { arrowDirection } from './arrow-direction';
+import { MATH_BLOCK_LANGUAGE } from './markdown-conventions';
 
 /**
  * The services a {@link MonacoCodeBlockView} needs: the Monaco loader/theme service and the shared
@@ -155,9 +157,9 @@ function escapeHtml(text: string): string {
 }
 
 /**
- * Holds the language a math fence carries, lower-cased.
+ * The selection state a ProseMirror node view gives its selected node, which the stylesheet outlines.
  */
-const MATH_LANGUAGE: string = 'latex';
+const SELECTED_NODE_CLASS: string = 'ProseMirror-selectednode';
 
 /**
  * Splits `colorize`'s HTML into its lines, which it ends with a break.
@@ -283,6 +285,12 @@ class MonacoCodeBlockView implements NodeView {
     this.languageInput.setAttribute('spellcheck', 'false');
     this.languageInput.placeholder = 'plain text';
     this.languageInput.value = this.languageAttr();
+    this.languageInput.readOnly = !view.editable;
+    // The document can turn read-only while the fence is on screen, which tells no node view; the
+    // field checks as it is entered, so it never takes typing it could not keep.
+    this.languageInput.addEventListener('focus', (): void => {
+      this.languageInput.readOnly = !this.view.editable;
+    });
     this.languageInput.addEventListener('change', (): void =>
       this.setLanguage(this.languageInput.value),
     );
@@ -304,10 +312,9 @@ class MonacoCodeBlockView implements NodeView {
     this.body.addEventListener('mousedown', (event: MouseEvent): void => {
       if (this.editor === null && this.view.editable) {
         event.preventDefault();
-        void this.mountEditor(true);
+        void this.mountEditor(true, this.watchForElsewhere());
       }
     });
-
     this.dom.appendChild(header);
     this.dom.appendChild(this.body);
 
@@ -336,7 +343,9 @@ class MonacoCodeBlockView implements NodeView {
       return true;
     }
     const languageChanged: boolean = node.attrs['language'] !== this.node.attrs['language'];
+    const unchanged: boolean = !languageChanged && node.content.eq(this.node.content);
     this.node = node;
+    this.languageInput.readOnly = !this.view.editable;
 
     // Resolved against the fence's own document: in a modal (another window) the global document's
     // active element is the main window's, so the guard would never hold and the field would be
@@ -346,7 +355,12 @@ class MonacoCodeBlockView implements NodeView {
     }
 
     if (this.editor === null) {
-      this.renderPlaceholder();
+      // ProseMirror updates every node view near a change (a decoration moving, say), not only the
+      // changed ones; an idle fence whose code and language are as drawn keeps its colours rather
+      // than dropping to plain text and colourising again.
+      if (!unchanged) {
+        this.renderPlaceholder();
+      }
       return true;
     }
 
@@ -354,29 +368,10 @@ class MonacoCodeBlockView implements NodeView {
     if (model === null) {
       return true;
     }
-    const monaco: typeof MonacoApi | null = this.monaco;
     if (languageChanged) {
-      monaco?.editor.setModelLanguage(model, this.resolvedLanguageId());
+      this.monaco?.editor.setModelLanguage(model, this.resolvedLanguageId());
     }
-    const change: { from: number; to: number; text: string } | null = computeChange(
-      model.getValue(),
-      node.textContent,
-    );
-    if (change !== null) {
-      if (monaco !== null) {
-        this.applyingRemoteEdit = true;
-        model.applyEdits([
-          {
-            range: monaco.Range.fromPositions(
-              model.getPositionAt(change.from),
-              model.getPositionAt(change.to),
-            ),
-            text: change.text,
-          },
-        ]);
-        this.applyingRemoteEdit = false;
-      }
-    }
+    this.showNodeText(model);
     return true;
   }
 
@@ -396,23 +391,51 @@ class MonacoCodeBlockView implements NodeView {
         return;
       }
       // The document already holds this selection; the caret's own report of it, on focus, would
-      // otherwise send the fence's previous caret back.
+      // otherwise send the fence's previous caret back. The caret is placed before the editor takes
+      // the keyboard, so the keyboard lands where the caret is.
       this.applyingRemoteEdit = true;
-      editor.focus();
-      editor.setSelection(
-        monaco.Range.fromPositions(model.getPositionAt(anchor), model.getPositionAt(head)),
-      );
-      this.applyingRemoteEdit = false;
+      try {
+        editor.setSelection(
+          monaco.Range.fromPositions(model.getPositionAt(anchor), model.getPositionAt(head)),
+        );
+        editor.focus();
+      } finally {
+        this.applyingRemoteEdit = false;
+      }
     });
   }
 
   /**
-   * Mounts the editor and focuses it when the whole node is selected, so typing replaces it.
+   * Marks the fence as chosen whole (from its block handle, or by a click on its edge). No editor is
+   * mounted: the handle is pressed to drag the block as often as to choose it, and an editor spun up
+   * mid-drag would take the keyboard from the document, which holds the node selection that Delete,
+   * Cut and a drop act on.
    */
   public selectNode(): void {
-    if (this.view.editable) {
-      void this.mountEditor(true);
+    this.dom.classList.add(SELECTED_NODE_CLASS);
+    // Chosen whole while its editor had the keyboard, the keyboard goes to the document, which holds
+    // the node selection, and the editor is torn down as for any blur. Deferred past ProseMirror's own
+    // view update, which is calling this.
+    if (this.editor !== null && this.dom.contains(this.dom.ownerDocument.activeElement)) {
+      queueMicrotask((): void => {
+        const selection: Selection = this.view.state.selection;
+        if (
+          !this.view.isDestroyed &&
+          selection instanceof NodeSelection &&
+          selection.from === this.getPos() &&
+          this.dom.contains(this.dom.ownerDocument.activeElement)
+        ) {
+          this.view.focus();
+        }
+      });
     }
+  }
+
+  /**
+   * Clears the mark {@link selectNode} set, once the fence is no longer chosen whole.
+   */
+  public deselectNode(): void {
+    this.dom.classList.remove(SELECTED_NODE_CLASS);
   }
 
   /**
@@ -461,6 +484,12 @@ class MonacoCodeBlockView implements NodeView {
     );
     if (placeholder !== null) {
       this.applyCodeFont(placeholder);
+      // The editor's number gutter is as many digits wide as the last line's number, three at least;
+      // the stylesheet sizes the placeholder's to match, so a numbered fence wraps alike in both.
+      placeholder.style.setProperty(
+        '--fence-number-digits',
+        String(Math.max(3, String(code.split('\n').length).length)),
+      );
     }
     this.colourPlaceholder(code, request);
   }
@@ -496,7 +525,10 @@ class MonacoCodeBlockView implements NodeView {
           '.milkdown-monaco-code-block__placeholder code',
         );
         if (codeElement !== null) {
-          codeElement.innerHTML = numbered ? numberLines(colorizedLines(html)) : html;
+          // Monaco draws each space as a no-break space, which would keep the placeholder from
+          // wrapping a long line where the editor wraps it (after a space); plain spaces wrap alike.
+          const wrappable: string = html.replace(/\u00a0/g, ' ');
+          codeElement.innerHTML = numbered ? numberLines(colorizedLines(wrappable)) : wrappable;
         }
       })
       .catch((): void => undefined);
@@ -510,7 +542,9 @@ class MonacoCodeBlockView implements NodeView {
   private showsEquation(code: string): boolean {
     return (
       this.deps.mathPreview === true &&
-      this.languageAttr().toLowerCase() === MATH_LANGUAGE &&
+      // Only a `$$` block, held as a fence whose language is exactly `LaTeX`; a ```latex fence is a
+      // listing of LaTeX source, shown as such.
+      this.languageAttr() === MATH_BLOCK_LANGUAGE &&
       code.trim().length > 0
     );
   }
@@ -536,17 +570,47 @@ class MonacoCodeBlockView implements NodeView {
    * Mounts the live editor over the fence, if not already mounted and Monaco can load. Replaces the
    * static placeholder, wires the change/height/blur/keyboard handlers, and optionally focuses.
    * @param focus Whether to focus the editor once mounted.
+   * @param movedOn Reports, and stops watching, whether the user has pressed a key or the pointer
+   * somewhere other than the fence since it was pressed. The editor mounts a moment after the press,
+   * and taking the keyboard then from wherever the user has since gone sent their typing into the
+   * fence (#1749's CI run). Absent, the editor takes the keyboard regardless.
    * @returns Returns a promise that resolves once the mount attempt completes.
    */
-  private async mountEditor(focus: boolean): Promise<void> {
+  private async mountEditor(focus: boolean, movedOn?: () => boolean): Promise<void> {
     this.cancelTeardown();
-    if (this.editor === null && this.view.editable) {
-      this.mountInFlight ??= this.mountOnce();
-      await this.mountInFlight;
+    try {
+      if (this.editor === null && this.view.editable) {
+        this.mountInFlight ??= this.mountOnce();
+        await this.mountInFlight;
+      }
+    } finally {
+      const elsewhere: boolean = movedOn?.() ?? false;
+      if (focus && !elsewhere) {
+        this.editor?.focus();
+      }
     }
-    if (focus) {
-      this.editor?.focus();
-    }
+  }
+
+  /**
+   * Starts watching for a key or pointer press anywhere in the fence's window but the fence itself:
+   * the user moving on, which a change to the document (moving the caret's text node, say) is not.
+   * @returns Returns a function that stops watching and reports whether there was one.
+   */
+  private watchForElsewhere(): () => boolean {
+    const ownerDocument: Document = this.dom.ownerDocument;
+    let elsewhere: boolean = false;
+    const note: (event: Event) => void = (event: Event): void => {
+      if (!(event.target instanceof Node) || !this.dom.contains(event.target)) {
+        elsewhere = true;
+      }
+    };
+    ownerDocument.addEventListener('pointerdown', note, true);
+    ownerDocument.addEventListener('keydown', note, true);
+    return (): boolean => {
+      ownerDocument.removeEventListener('pointerdown', note, true);
+      ownerDocument.removeEventListener('keydown', note, true);
+      return elsewhere;
+    };
   }
 
   /**
@@ -626,6 +690,10 @@ class MonacoCodeBlockView implements NodeView {
       return;
     }
     this.editor = editor;
+    // Monaco makes a lone carriage return a line break, so its text can differ from the node's, and
+    // every offset forwarded after would land in the wrong place. The node takes the editor's text
+    // first, kept out of the undo history (it is no edit of the user's).
+    this.adoptModelText(model);
     // ⌘F / ⌘⌥F inside a fence must not run Studio's editor find (which would search the fence alone);
     // passed through, the chord reaches the markdown document and does what it does in the prose
     // around the fence: the document's own Find panel (#1007).
@@ -633,7 +701,18 @@ class MonacoCodeBlockView implements NodeView {
     // Studio's completion list and signature card, drawn in the markdown editor's window (#1021).
     const detachAssist: (() => void) | undefined = this.deps.assist?.attach(editor);
 
+    // Should Undo or Redo from the Edit menu (the platform's editing role) raise its input event, it is
+    // aimed at the document's editable root, not at the fence's editor; caught on the way down while
+    // the fence has the keyboard, it runs the document's history, as the keys do. Chromium raises none
+    // for an editor typing through an EditContext, as Monaco's does, so on macOS, where the menu bar
+    // takes ⌘Z before the page sees it, this is a backstop rather than a fix (see the PR, #1606).
+    const root: HTMLElement = this.view.dom;
+    const onHistoryInput: (event: InputEvent) => void = (event: InputEvent): void =>
+      this.onHistoryInput(event);
+    root.addEventListener('beforeinput', onHistoryInput, true);
+
     this.editorDisposers = [
+      { dispose: (): void => root.removeEventListener('beforeinput', onHistoryInput, true) },
       { dispose: (): void => detachAssist?.() },
       model,
       editor,
@@ -648,6 +727,30 @@ class MonacoCodeBlockView implements NodeView {
     ];
 
     this.syncHeight();
+  }
+
+  /**
+   * Makes the node's text the model's, when Monaco has normalised it on loading.
+   * @param model The new editor's model.
+   */
+  private adoptModelText(model: MonacoApi.editor.ITextModel): void {
+    const pos: number | undefined = this.getPos();
+    const change: { from: number; to: number; text: string } | null = computeChange(
+      this.node.textContent,
+      model.getValue(),
+    );
+    if (change === null || pos === undefined || !this.view.editable) {
+      return;
+    }
+    // Only the span that differs is replaced, so the rest of the fence (and any selection or mark
+    // mapped through it) is untouched.
+    const from: number = pos + 1 + change.from;
+    const to: number = pos + 1 + change.to;
+    const tr: Transaction =
+      change.text.length > 0
+        ? this.view.state.tr.replaceWith(from, to, this.view.state.schema.text(change.text))
+        : this.view.state.tr.delete(from, to);
+    this.view.dispatch(tr.setMeta('addToHistory', false));
   }
 
   /**
@@ -690,9 +793,22 @@ class MonacoCodeBlockView implements NodeView {
       scrollBeyondLastLine: false,
       scrollBeyondLastColumn: 0,
       renderLineHighlight: 'none',
+      // Wrapped as the idle placeholder wraps its lines (see `_milkdown.scss`), so entering a fence
+      // with long lines does not change its height: a wrapped row starts at the left edge, and no
+      // width is kept back for the vertical scrollbar a fence never shows.
+      // Rows break only after a space or tab, as the placeholder's do; a run with none (a URL, minified
+      // JSON) breaks at the edge, as the placeholder's `overflow-wrap: anywhere` breaks it.
       wordWrap: 'on',
+      wrappingIndent: 'none',
+      wordWrapBreakBeforeCharacters: '',
+      wordWrapBreakAfterCharacters: ' \t',
       padding: { top: 8, bottom: 8 },
-      scrollbar: { alwaysConsumeMouseWheel: false, vertical: 'hidden' },
+      scrollbar: { alwaysConsumeMouseWheel: false, vertical: 'hidden', verticalScrollbarSize: 0 },
+      // Pasted text goes straight in, as typing does. Monaco's paste-as handlers run after the paste
+      // event, so a save straight after a paste wrote the file without it (#1749), and a second paste
+      // before the first had landed cancelled it, losing its text and logging `Canceled` (#1748).
+      pasteAs: { enabled: false },
+      readOnly: !this.view.editable,
       // Keep the suggest/hover widgets from being clipped by the fence's overflow.
       fixedOverflowWidgets: true,
       automaticLayout: true,
@@ -701,33 +817,39 @@ class MonacoCodeBlockView implements NodeView {
 
   /**
    * Forwards an editor content change to the ProseMirror document as a minimal transaction, and keeps
-   * the document selection in step. Ignores echoes of document-driven edits and changes made while
-   * the editor is not focused.
-   * @param event The Monaco content-change event, whose changes are ordered high offset first.
+   * the document selection in step while the fence has the keyboard. Ignores echoes of document-driven
+   * edits. Every other change is the user's, wherever the keyboard is when it lands: a completion
+   * accepted from its list, or a paste or edit Monaco finishes a moment later, is as much an edit as a
+   * keystroke, and dropping it left the fence showing text the document (and so the file) never had.
+   * @param event The Monaco content-change event.
    */
   private forwardEdit(event: MonacoApi.editor.IModelContentChangedEvent): void {
     const editor: MonacoApi.editor.IStandaloneCodeEditor | null = this.editor;
     const pos: number | undefined = this.getPos();
-    // Focus is judged by containment of the fence's own document's active element, which covers the
-    // editor and the language field alike and holds in whichever window the fence is in.
-    const active: Element | null = this.dom.ownerDocument.activeElement;
-    if (
-      this.applyingRemoteEdit ||
-      editor === null ||
-      pos === undefined ||
-      !this.dom.contains(active)
-    ) {
+    if (this.applyingRemoteEdit || editor === null || pos === undefined) {
       return;
     }
     const model: MonacoApi.editor.ITextModel | null = editor.getModel();
     if (model === null) {
       return;
     }
+    if (!this.view.editable) {
+      // The document turned read-only while the fence was live: the edit is not kept, and the fence
+      // stops taking more.
+      this.syncReadOnly();
+      this.showNodeText(model);
+      return;
+    }
     const offset: number = pos + 1;
     const tr: Transaction = this.view.state.tr;
-    // The changes arrive ordered from the highest offset down, so each edit's pre-change offsets stay
-    // valid as the earlier (higher) edits are applied to the transaction.
-    for (const change of event.changes) {
+    // Each change's offsets are into the text as it was before the event, so they are applied from
+    // the highest down, leaving the lower ones still valid. Monaco does order them so, but does not
+    // promise to.
+    const changes: MonacoApi.editor.IModelContentChange[] = [...event.changes].sort(
+      (a: MonacoApi.editor.IModelContentChange, b: MonacoApi.editor.IModelContentChange): number =>
+        b.rangeOffset - a.rangeOffset,
+    );
+    for (const change of changes) {
       const from: number = offset + change.rangeOffset;
       const to: number = from + change.rangeLength;
       if (change.text.length > 0) {
@@ -736,13 +858,55 @@ class MonacoCodeBlockView implements NodeView {
         tr.delete(from, to);
       }
     }
+    // Focus is judged by containment of the fence's own document's active element, which covers the
+    // editor and the language field alike and holds in whichever window the fence is in. Away from
+    // the fence, the document's selection is left where the keyboard is.
     const selection: MonacoApi.Selection | null = editor.getSelection();
-    if (selection !== null) {
+    if (selection !== null && this.dom.contains(this.dom.ownerDocument.activeElement)) {
       const selFrom: number = offset + model.getOffsetAt(selection.getStartPosition());
       const selTo: number = offset + model.getOffsetAt(selection.getEndPosition());
       tr.setSelection(TextSelection.create(tr.doc, selFrom, selTo));
     }
     this.view.dispatch(tr);
+  }
+
+  /**
+   * Puts the node's text back into the editor's model, as a document-driven edit.
+   * @param model The editor's model.
+   */
+  private showNodeText(model: MonacoApi.editor.ITextModel): void {
+    const monaco: typeof MonacoApi | null = this.monaco;
+    const change: { from: number; to: number; text: string } | null = computeChange(
+      model.getValue(),
+      this.node.textContent,
+    );
+    if (monaco === null || change === null) {
+      return;
+    }
+    this.applyingRemoteEdit = true;
+    try {
+      model.applyEdits([
+        {
+          range: monaco.Range.fromPositions(
+            model.getPositionAt(change.from),
+            model.getPositionAt(change.to),
+          ),
+          text: change.text,
+        },
+      ]);
+    } finally {
+      this.applyingRemoteEdit = false;
+    }
+  }
+
+  /**
+   * Makes the live editor read-only while the document is, and editable again once it is not. The
+   * document tells no node view when it changes, so this runs whenever the fence is about to take
+   * input.
+   */
+  private syncReadOnly(): void {
+    this.editor?.updateOptions({ readOnly: !this.view.editable });
+    this.languageInput.readOnly = !this.view.editable;
   }
 
   /**
@@ -752,10 +916,10 @@ class MonacoCodeBlockView implements NodeView {
    * ProseMirror leaves the DOM selection alone while the fence's editor has focus, so the move does
    * not pull the caret back out.
    *
-   * A fence chosen whole (from its block handle) keeps its node selection: ProseMirror focuses the
-   * editor as it selects the node, inside its own view update, and following the caret then would
-   * both dispatch within that update and shrink the selection to a caret, so Delete would take one
-   * character rather than the fence.
+   * A fence chosen whole (from its block handle) keeps its node selection. Choosing it mounts no
+   * editor, but one already live can report its caret before {@link selectNode} hands the keyboard
+   * back to the document; following it then would shrink the selection to a caret, so Delete would
+   * take one character rather than the fence.
    */
   private followCaret(): void {
     const editor: MonacoApi.editor.IStandaloneCodeEditor | null = this.editor;
@@ -794,29 +958,61 @@ class MonacoCodeBlockView implements NodeView {
    */
   private onKeyDown(event: MonacoApi.IKeyboardEvent): void {
     const monaco: typeof MonacoApi | null = this.monaco;
-    if (monaco === null) {
+    // A key pressed to compose text (an accent, a CJK syllable) belongs to the input method: an arrow
+    // or Backspace then moves within, or edits, the text being composed, never the fence.
+    if (
+      monaco === null ||
+      event.browserEvent.isComposing ||
+      event.keyCode === monaco.KeyCode.KEY_IN_COMPOSITION
+    ) {
       return;
     }
+    this.syncReadOnly();
+    // One history for the document, fence included: undo in the fence undoes the document's last
+    // step, whichever side of the boundary it was on, and an undo outside the fence undoes typing in
+    // it. The fence's own editor keeps no history worth the name, as it is rebuilt on every entry.
+    if (event.equals(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyZ)) {
+      event.preventDefault();
+      event.stopPropagation();
+      this.runHistory(undo);
+      return;
+    }
+    if (
+      event.equals(monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.KeyZ) ||
+      event.equals(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyY)
+    ) {
+      event.preventDefault();
+      event.stopPropagation();
+      this.runHistory(redo);
+      return;
+    }
+    // A modified arrow asks the editor for something of its own (a selection, a moved line, a word or
+    // a scroll), never to step out of the fence; Crepe's own fence editor binds the bare arrows only.
+    const modified: boolean = event.shiftKey || event.altKey || event.ctrlKey || event.metaKey;
+    // ↑ and ↓ move the completion list's focus (or step the signature card's overloads) while either
+    // shows, rather than stepping out of the fence.
     const assisted: boolean =
       this.editor !== null && this.deps.assist?.showing(this.editor) === true;
     switch (event.keyCode) {
       case monaco.KeyCode.UpArrow:
-        // ↑ and ↓ move the completion list's focus (or step the signature card's overloads) while
-        // either shows, rather than stepping out of the fence.
-        if (!assisted) {
+        if (!modified && !assisted) {
           this.maybeEscape('line', -1, event);
         }
         break;
       case monaco.KeyCode.LeftArrow:
-        this.maybeEscape('char', -1, event);
+        if (!modified) {
+          this.maybeEscape('char', -1, event);
+        }
         break;
       case monaco.KeyCode.DownArrow:
-        if (!assisted) {
+        if (!modified && !assisted) {
           this.maybeEscape('line', 1, event);
         }
         break;
       case monaco.KeyCode.RightArrow:
-        this.maybeEscape('char', 1, event);
+        if (!modified) {
+          this.maybeEscape('char', 1, event);
+        }
         break;
       case monaco.KeyCode.Enter:
         if (event.ctrlKey || event.metaKey) {
@@ -854,11 +1050,20 @@ class MonacoCodeBlockView implements NodeView {
       return;
     }
     const position: MonacoApi.Position = selection.getStartPosition();
+    const lastLine: number = model.getLineCount();
+    // A line is the row on screen, not the model's line: a long line wraps across several rows, and ↑
+    // on its second row goes up a row within it. The rows are compared by how far down the editor
+    // each is drawn, which Monaco computes from its layout of the wrapped lines.
     const atStart: boolean =
-      unit === 'line' ? position.lineNumber === 1 : model.getOffsetAt(position) === 0;
+      unit === 'line'
+        ? position.lineNumber === 1 &&
+          editor.getTopForPosition(1, position.column) === editor.getTopForPosition(1, 1)
+        : model.getOffsetAt(position) === 0;
     const atEnd: boolean =
       unit === 'line'
-        ? position.lineNumber === model.getLineCount()
+        ? position.lineNumber === lastLine &&
+          editor.getTopForPosition(lastLine, position.column) ===
+            editor.getTopForPosition(lastLine, model.getLineMaxColumn(lastLine))
         : model.getOffsetAt(position) === model.getValueLength();
     if (direction < 0 ? !atStart : !atEnd) {
       return;
@@ -872,6 +1077,42 @@ class MonacoCodeBlockView implements NodeView {
     );
     this.view.dispatch(this.view.state.tr.setSelection(nextSelection).scrollIntoView());
     this.view.focus();
+  }
+
+  /**
+   * Runs the document's undo or redo for an Undo or Redo editing role while the fence has the
+   * keyboard, in place of anything else that would take it.
+   * @param event The input event the role raised.
+   */
+  private onHistoryInput(event: InputEvent): void {
+    const command: Command | null =
+      event.inputType === 'historyUndo' ? undo : event.inputType === 'historyRedo' ? redo : null;
+    if (command === null || !this.dom.contains(this.dom.ownerDocument.activeElement)) {
+      return;
+    }
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    this.runHistory(command);
+  }
+
+  /**
+   * Runs the document's undo or redo from inside the fence. The document's change reaches the editor
+   * through {@link update}, and its selection through {@link setSelection}; when the step undone or
+   * redone was outside the fence, the keyboard goes back to the document, where the caret now is.
+   * @param command The history command: `undo` or `redo`.
+   */
+  private runHistory(command: Command): void {
+    if (!this.view.editable) {
+      return;
+    }
+    command(this.view.state, this.view.dispatch);
+    const pos: number | undefined = this.getPos();
+    const { from, to }: Selection = this.view.state.selection;
+    const inside: boolean =
+      this.dom.isConnected && pos !== undefined && from > pos && to < pos + this.node.nodeSize;
+    if (!inside) {
+      this.view.focus();
+    }
   }
 
   /**
@@ -1009,6 +1250,10 @@ class MonacoCodeBlockView implements NodeView {
       element.style.fontSize = `${options.fontSize}px`;
     }
     element.style.lineHeight = String(FENCE_LINE_HEIGHT);
+    // A tab as wide as the editor draws it, so a line with tabs wraps where the editor wraps it.
+    if (typeof options.tabSize === 'number') {
+      element.style.tabSize = String(options.tabSize);
+    }
   }
 
   /**

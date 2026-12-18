@@ -9,6 +9,7 @@ import {
 import { AgentRequestToasts } from '@shared/angular/services/notifications/agent-request-toasts';
 import { NarrowedGrantNotice } from '@shared/angular/services/notifications/narrowed-grant-notice';
 import { NetworkDefaultsOffer } from '@shared/angular/services/notifications/network-defaults-offer';
+import { WorkspacePermissions } from '@shared/angular/services/workspace-permissions/workspace-permissions';
 import { PersonaConversionNotice } from '@shared/angular/services/persona/persona-conversion-notice';
 import { PersonaLearning } from '@shared/angular/services/persona/persona-learning';
 import { PersonaReviewNotice } from '@shared/angular/services/persona/persona-review-notice';
@@ -126,6 +127,11 @@ export const config: ApplicationConfig = {
     // before the first run reads them: an empty list asked about every host.
     provideAppInitializer((): void => {
       inject(NetworkDefaultsOffer);
+    }),
+    // Follow each focused workspace's own agent permissions from the start (#1167), so a level the
+    // user accepted there applies to the first run rather than once the window has read it.
+    provideAppInitializer((): void => {
+      inject(WorkspacePermissions);
     }),
     // Instantiate the persona's conversion notice at start-up: the first launch with personas turns
     // prompt profiles into the persona's core (#1514), and the user is told where they went.

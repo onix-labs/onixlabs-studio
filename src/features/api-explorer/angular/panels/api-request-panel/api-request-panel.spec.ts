@@ -240,6 +240,21 @@ describe('ApiRequestPanel', () => {
     panel = fixture.componentInstance as unknown as PanelHandlers;
   });
 
+  describe('docs (#1675)', () => {
+    it('sectionTabs_offerDocs_beforeSettings', () => {
+      const tabs: readonly { readonly value: string }[] = (
+        fixture.componentInstance as unknown as {
+          sectionTabs: () => readonly { readonly value: string }[];
+        }
+      ).sectionTabs();
+      const ids: readonly string[] = tabs.map(
+        (tab: { readonly value: string }): string => tab.value,
+      );
+
+      expect(ids.indexOf('docs')).toBe(ids.indexOf('settings') - 1);
+    });
+  });
+
   describe('sending', () => {
     it('send_sendsTheRequest', () => {
       panel.send();

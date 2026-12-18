@@ -391,19 +391,53 @@
               />
             }
 
+            <!-- A request's docs, in markdown (#1675): shown as they read, and written in place. -->
+            @case ('docs') {
+              <div class="request__form request__docs" data-testid="request-docs">
+                @if (editingDocs() || request.description.trim() === '') {
+                  <app-textarea
+                    data-testid="request-docs-editor"
+                    [value]="request.description"
+                    [rows]="14"
+                    [placeholder]="docsText.placeholder"
+                    [ariaLabel]="docsText.label"
+                    (valueChange)="editingDocs.set(true); update({ description: $event })"
+                  />
+                  <p class="request__hint">{{ docsText.hint }}</p>
+                  @if (request.description.trim() !== '') {
+                    <app-button
+                      class="request__docs-toggle"
+                      variant="ghost"
+                      size="small"
+                      data-testid="request-docs-done"
+                      [label]="docsText.done"
+                      (click)="editingDocs.set(false)"
+                    />
+                  }
+                } @else {
+                  <!-- Docs come from a file anyone could have written: code blocks are shown bare,
+                       with nothing to run. -->
+                  <app-markdown-renderer
+                    class="request__docs-view"
+                    data-testid="request-docs-view"
+                    [text]="inertDocs(request.description)"
+                    [codeFooters]="false"
+                  />
+                  <app-button
+                    class="request__docs-toggle"
+                    variant="ghost"
+                    size="small"
+                    data-testid="request-docs-edit"
+                    [icon]="Icon.PENCIL"
+                    [label]="docsText.edit"
+                    (click)="editingDocs.set(true)"
+                  />
+                }
+              </div>
+            }
+
             @case ('settings') {
               <div class="request__form">
-                <app-textarea
-                  [value]="request.description"
-                  [rows]="6"
-                  placeholder="What this endpoint does, what it expects, what it returns…"
-                  ariaLabel="Request description"
-                  (valueChange)="update({ description: $event })"
-                />
-                <p class="request__hint">
-                  The agent writes here when it adds an endpoint, so the explanation stays with the
-                  request.
-                </p>
                 <!-- What a collection run can pick this request by (#1670): kept when the field is
                      left, so a comma typed isn't tidied away mid-word. -->
                 <app-setting-row [label]="runText.tags" [description]="runText.tagsDescription">

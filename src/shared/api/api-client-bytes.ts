@@ -5,6 +5,7 @@
  * what the renderer sends, and the rules for telling text from bytes.
  */
 
+import { isApiDocumentName } from './api-client-types';
 import { isAbsoluteFilePath } from './api-tls';
 
 /**
@@ -473,7 +474,7 @@ export function isUploadScope(value: unknown): value is string {
   }
   return value.startsWith('untitled:')
     ? value.length > 'untitled:'.length
-    : isAbsoluteFilePath(value) && value.toLowerCase().endsWith('.api.json');
+    : isAbsoluteFilePath(value) && isApiDocumentName(value);
 }
 
 /**

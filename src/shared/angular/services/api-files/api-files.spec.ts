@@ -1,14 +1,17 @@
 import { TestBed } from '@angular/core/testing';
+import { vi } from 'vitest';
+import { Notifications } from '@shared/angular/services/notifications/notifications';
 import {
   API_DOCUMENT_KIND,
   API_DOCUMENT_VERSION,
   ApiDocument,
   isApiDocumentName,
 } from '@shared/api/api-client-types';
+import type { Bridge } from '@shared/api/bridge';
 import { FileInfo } from '@shared/api/file-channels';
 import { Tab } from '@shared/angular/services/tabs/tab';
 import { Tabs } from '@shared/angular/services/tabs/tabs';
-import { ApiFiles, OpenApiDocument } from './api-files';
+import { ApiFiles, displayNameOf, OpenApiDocument } from './api-files';
 
 describe('ApiFiles', () => {
   let apiFiles: ApiFiles;
@@ -54,6 +57,15 @@ describe('ApiFiles', () => {
     // A plain JSON file is not ours, and neither is a name that merely mentions the word.
     expect(isApiDocumentName('orders.json')).toBe(false);
     expect(isApiDocumentName('api.json.txt')).toBe(false);
+    // A collection folder (#1675) is opened by its opencollection.yml.
+    expect(isApiDocumentName('/work/Orders/opencollection.yml')).toBe(true);
+    expect(isApiDocumentName('/work/Orders/collection.yml')).toBe(false);
+  });
+
+  it('displayNameOf_namesACollectionByItsFolder', () => {
+    expect(displayNameOf('/work/orders.api.json')).toBe('orders.api.json');
+    expect(displayNameOf('/work/Orders/opencollection.yml')).toBe('Orders');
+    expect(displayNameOf('C:\\work\\Orders\\opencollection.yml')).toBe('Orders');
   });
 
   it('parse_whenTheMonikerIsPresent_readsTheDocument', () => {
@@ -109,8 +121,8 @@ describe('ApiFiles', () => {
     ).toBeNull();
   });
 
-  it('open_whenTheFileIsADocument_opensATabTitledAfterItAndStashesTheDocument', () => {
-    expect(apiFiles.open(file('orders.api.json', documentText()))).toBe(true);
+  it('open_whenTheFileIsADocument_opensATabTitledAfterItAndStashesTheDocument', async () => {
+    expect(await apiFiles.open(file('orders.api.json', documentText()))).toBe(true);
 
     const tab: Tab | undefined = tabs.findByResource('api-explorer', '/tmp/orders.api.json');
     expect(tab?.title).toBe('orders.api.json');
@@ -122,12 +134,12 @@ describe('ApiFiles', () => {
     expect(apiFiles.takeInitial(tab!.id)).toBeUndefined();
   });
 
-  it('open_whenTheFileIsAlreadyOpen_activatesThatTabRatherThanOpeningASecond', () => {
-    apiFiles.open(file('orders.api.json', documentText()));
+  it('open_whenTheFileIsAlreadyOpen_activatesThatTabRatherThanOpeningASecond', async () => {
+    await apiFiles.open(file('orders.api.json', documentText()));
     const first: Tab | undefined = tabs.findByResource('api-explorer', '/tmp/orders.api.json');
     tabs.open('terminal');
 
-    expect(apiFiles.open(file('orders.api.json', documentText()))).toBe(true);
+    expect(await apiFiles.open(file('orders.api.json', documentText()))).toBe(true);
 
     expect(tabs.activeTabId()).toBe(first?.id);
     expect(
@@ -135,11 +147,114 @@ describe('ApiFiles', () => {
     ).toHaveLength(1);
   });
 
-  it('open_whenTheFileIsNotADocument_declinesItSoItOpensAsText', () => {
-    expect(apiFiles.open(file('orders.api.json', 'not json at all'))).toBe(false);
+  it('open_whenTheFileIsNotADocument_declinesItSoItOpensAsText', async () => {
+    expect(await apiFiles.open(file('orders.api.json', 'not json at all'))).toBe(false);
 
     expect(tabs.tabs().some((candidate: Tab): boolean => candidate.type === 'api-explorer')).toBe(
       false,
     );
+  });
+});
+
+describe('ApiFiles with a collection folder (#1675)', () => {
+  /**
+   * The channels main was asked on, with what.
+   */
+  let asked: unknown[][];
+
+  /**
+   * What main answers a read with.
+   */
+  let answer: unknown;
+
+  /**
+   * Builds the opencollection.yml of a collection folder.
+   * @param text The file's text.
+   * @returns Returns the file info.
+   */
+  function rootFile(text: string): FileInfo {
+    return {
+      path: '/work/Orders/opencollection.yml',
+      name: 'opencollection.yml',
+      extension: '.yml',
+      content: text,
+    };
+  }
+
+  beforeEach(() => {
+    asked = [];
+    answer = {
+      kind: 'read',
+      skipped: [],
+      document: {
+        kind: API_DOCUMENT_KIND,
+        version: 2,
+        folders: [{ id: 'c1', parentId: null, name: 'Shop' }],
+        requests: [],
+        environments: [],
+        activeEnvironmentId: null,
+      },
+    };
+    (window as unknown as { bridge: Bridge }).bridge = {
+      invoke: (channel: string, ...args: unknown[]): Promise<unknown> => {
+        if (channel === 'api-client:read-collection') {
+          asked.push([channel, ...args]);
+        }
+        return Promise.resolve(answer);
+      },
+      on: (): (() => void) => (): void => undefined,
+      send: (): void => undefined,
+    } as unknown as Bridge;
+    TestBed.configureTestingModule({});
+  });
+
+  afterEach(() => {
+    delete (window as unknown as { bridge?: Bridge }).bridge;
+  });
+
+  it('open_readsTheFolderInMain_andTitlesTheTabAfterIt', async () => {
+    const apiFiles: ApiFiles = TestBed.inject(ApiFiles);
+    const tabs: Tabs = TestBed.inject(Tabs);
+
+    expect(
+      await apiFiles.open(rootFile('extensions:\n  studio:\n    kind: onixlabs.studio.api\n')),
+    ).toBe(true);
+
+    expect(asked).toEqual([['api-client:read-collection', '/work/Orders/opencollection.yml']]);
+    const tab: Tab | undefined = tabs.findByResource(
+      'api-explorer',
+      '/work/Orders/opencollection.yml',
+    );
+    expect(tab?.title).toBe('Orders');
+    expect(apiFiles.takeInitial(tab!.id)?.document.folders).toHaveLength(1);
+  });
+
+  it('open_whenTheCollectionIsAnotherTools_leavesItToTheTextEditorWithoutAskingMain', async () => {
+    const apiFiles: ApiFiles = TestBed.inject(ApiFiles);
+
+    expect(await apiFiles.open(rootFile('opencollection: 1.0.0\n'))).toBe(false);
+    expect(asked).toEqual([]);
+  });
+
+  it('open_whenFilesWereLeftOut_saysWhich (#1675)', async () => {
+    answer = { ...(answer as object), skipped: ['Shop/Broken.yml'] };
+    const notify: ReturnType<typeof vi.spyOn> = vi.spyOn(TestBed.inject(Notifications), 'notify');
+    const apiFiles: ApiFiles = TestBed.inject(ApiFiles);
+
+    expect(await apiFiles.open(rootFile('    kind: onixlabs.studio.api\n'))).toBe(true);
+
+    expect(notify).toHaveBeenCalledWith(
+      expect.objectContaining({
+        severity: 'warning',
+        detail: expect.stringContaining('Shop/Broken.yml') as unknown as string,
+      }),
+    );
+  });
+
+  it('open_whenMainCannotReadTheFolder_declinesIt', async () => {
+    answer = { kind: 'failed', detail: 'broken' };
+    const apiFiles: ApiFiles = TestBed.inject(ApiFiles);
+
+    expect(await apiFiles.open(rootFile('    kind: onixlabs.studio.api\n'))).toBe(false);
   });
 });

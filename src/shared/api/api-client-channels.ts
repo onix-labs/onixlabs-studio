@@ -155,6 +155,40 @@ export enum ApiClientChannel {
   Import = 'api-client:import',
 
   /**
+   * Reads a document saved as an OpenCollection folder (invoke), named by its `opencollection.yml`,
+   * which main must itself have read this session — the file the user opened. Resolves an
+   * `ApiCollectionReadOutcome`.
+   */
+  ReadCollection = 'api-client:read-collection',
+
+  /**
+   * Saves a document to the OpenCollection folder it was opened from or last saved to (invoke).
+   * Takes the folder's `opencollection.yml`, which main must have read or written this session, and
+   * the document; resolves an `ApiCollectionSaveOutcome`. Only the files that changed are written.
+   */
+  SaveCollection = 'api-client:save-collection',
+
+  /**
+   * Asks the user for a new folder in main's own save dialog and saves a document to it as an
+   * OpenCollection folder (invoke). Takes the document and the folder name suggested; resolves an
+   * `ApiCollectionSaveOutcome`.
+   */
+  SaveCollectionAs = 'api-client:save-collection-as',
+
+  /**
+   * Starts a mock server answering with a collection's saved examples on `127.0.0.1` (invoke). Takes
+   * a list of `ApiMockRoute` and whether the examples' CORS headers are sent; resolves an
+   * `ApiMockServer`. It runs until stopped, or until the
+   * window that started it closes or reloads.
+   */
+  MockStart = 'api-client:mock-start',
+
+  /**
+   * Stops a mock server by its id (invoke).
+   */
+  MockStop = 'api-client:mock-stop',
+
+  /**
    * Gets a new OAuth 2.0 token for a resolved request whose signing is OAuth 2.0, whatever is kept
    * (invoke): the Get New Token button. Resolves an `ApiOAuth2Outcome` — the token's status, never
    * the token — or why there is none. Cancelled by the request's id through {@link Cancel}.

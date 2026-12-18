@@ -450,6 +450,15 @@ function attentionHandler(runOf: (node: AttentionNode, state: State) => Attentio
         after: run.marker,
       }),
     );
+    // A run that writes nothing inside it (italic over an empty inline HTML node, say) would be
+    // written as its markers alone, `**`, which reads back as literal asterisks (#1748). Markdown has
+    // no form for it, so only what it holds is written.
+    if (between.length === 0) {
+      exit();
+      closedRuns.delete(state);
+      (state as AttentionState).attentionEncodeSurroundingInfo = undefined;
+      return between;
+    }
     let open: EncodeSides = { inside: false, outside: false };
     let close: EncodeSides = { inside: false, outside: false };
     // Markers of a run nested straight inside (`***a***`) join this run's own, so what decides
