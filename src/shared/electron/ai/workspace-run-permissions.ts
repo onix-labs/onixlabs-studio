@@ -72,7 +72,6 @@ const NO_LISTS: WorkspaceRunLists = {
   deniedHosts: [],
   allowedHosts: [],
   deniedWritePaths: [],
-  allowedWritePaths: [],
 };
 
 /**
@@ -143,7 +142,6 @@ export function workspaceRunPermissions(
             deniedPathsFor(settings.root, settings),
         ),
       ],
-      allowedWritePaths: own?.lists.allowedWritePaths ?? [],
     },
   };
 }

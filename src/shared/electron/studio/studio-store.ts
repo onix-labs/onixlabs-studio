@@ -1,5 +1,6 @@
 import { ipcMain, IpcMainInvokeEvent } from 'electron';
 import { randomUUID } from 'node:crypto';
+import { constants as fsConstants } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { StudioChannel } from '@shared/api/studio-channels';
@@ -208,26 +209,47 @@ export class StudioStore {
    * Ensures the root `.gitignore` ignores the per-developer studio file, appending the pattern when it
    * is absent and leaving the file untouched when it is already present. A missing `.gitignore` is
    * created with just the pattern.
+   *
+   * The file comes with the repository, so it is read through the bounded reader and written without
+   * following a link (#1167): a committed `.gitignore -> /dev/zero` would otherwise exhaust the main
+   * process, and `.gitignore -> ~/.zshrc` would have Studio append to a file outside the workspace. A
+   * `.gitignore` that is a link, not a plain file, or too large is left alone.
    * @param root The workspace root.
    */
   private async seedGitignore(root: string): Promise<void> {
     const gitignore: string = path.join(root, '.gitignore');
-    let existing: string;
-    try {
-      existing = await fs.readFile(gitignore, 'utf8');
-    } catch {
+    const read: StudioFileRead = readBoundedFile(gitignore);
+    if (read.kind === 'refused' || read.kind === 'failed') {
+      logger.warn(
+        'StudioStore.seedGitignore',
+        `Left ${gitignore} alone: not a plain file to add to`,
+      );
+      return;
+    }
+    if (
+      read.kind === 'read' &&
+      read.text.split(/\r?\n/).some((line: string): boolean => line.trim() === STUDIO_USER_IGNORE)
+    ) {
+      return;
+    }
+    const separator: string =
+      read.kind === 'missing' || read.text.length === 0 || read.text.endsWith('\n') ? '' : '\n';
+    // Why: never through a link, and when it is new, only if nothing has appeared there meanwhile.
+    const flags: number =
+      fsConstants.O_WRONLY |
+      fsConstants.O_APPEND |
+      fsConstants.O_CREAT |
+      (fsConstants.O_NOFOLLOW ?? 0) |
+      (read.kind === 'missing' ? fsConstants.O_EXCL : 0);
+    if (read.kind === 'missing') {
       logger.debug('StudioStore.seedGitignore', `Creating ${gitignore} with studio ignore pattern`);
-      await fs.writeFile(gitignore, `${STUDIO_USER_IGNORE}\n`, 'utf8');
-      return;
     }
-    const present: boolean = existing
-      .split(/\r?\n/)
-      .some((line: string): boolean => line.trim() === STUDIO_USER_IGNORE);
-    if (present) {
-      return;
+    const handle: fs.FileHandle = await fs.open(gitignore, flags, 0o644);
+    try {
+      await handle.writeFile(`${separator}${STUDIO_USER_IGNORE}\n`, 'utf8');
+    } finally {
+      await handle.close();
     }
-    const separator: string = existing.length === 0 || existing.endsWith('\n') ? '' : '\n';
-    await fs.appendFile(gitignore, `${separator}${STUDIO_USER_IGNORE}\n`, 'utf8');
   }
 
   /**

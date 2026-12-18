@@ -3,7 +3,6 @@ import { RunPermissions } from './agent-permissions';
 import {
   hasHiddenCharacter,
   isBroadHost,
-  isLexicallyInside,
   normaliseWritePath,
   strictestRun,
 } from './workspace-permission-safety';
@@ -48,20 +47,6 @@ describe('hasHiddenCharacter', () => {
     hasHiddenCharacter('a'.repeat(200_000));
 
     expect(performance.now() - started).toBeLessThan(200);
-  });
-});
-
-describe('isLexicallyInside', () => {
-  it.each([
-    ['/work/ws', '/work/ws', true],
-    ['/work/ws/cache', '/work/ws', true],
-    ['/work/ws/a/../cache', '/work/ws', true],
-    ['/work/ws/../other', '/work/ws', false],
-    ['/work/wsx', '/work/ws', false],
-    ['/Users/me/.ssh', '/work/ws', false],
-    ['C:\\work\\ws\\cache', 'C:\\work\\ws', true],
-  ] as const)('inside_%s_in_%s_is_%s', (path: string, folder: string, inside: boolean) => {
-    expect(isLexicallyInside(path, folder)).toBe(inside);
   });
 });
 

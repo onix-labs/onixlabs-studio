@@ -7,7 +7,7 @@ import type {
   AiWorkspaceExclusions,
   WorkspacePermissionSettings,
 } from '@shared/api/ai-types';
-import { hostEntry, NETWORK_PERMISSION, writePathEntry } from '@shared/api/ai-types';
+import { hostEntry, NETWORK_PERMISSION } from '@shared/api/ai-types';
 import { excludedCommandMatches } from '@shared/api/excluded-commands';
 
 /**
@@ -31,8 +31,10 @@ export type RowAction =
  * - `waiting`: the workspace's file widens with it, and it is ignored until accepted here.
  * - `refused`: the workspace's file widens with it, but no workspace may: a write path outside the
  *   workspace, or a host pattern too wide. It is ignored, and only Settings can allow it.
+ * - `ignored`: a write path the workspace's file allows. A workspace may allow none, so it never
+ *   applies; extra write paths are set in Settings.
  */
-export type RowStatus = 'allowed' | 'denied' | 'waiting' | 'refused';
+export type RowStatus = 'allowed' | 'denied' | 'waiting' | 'refused' | 'ignored';
 
 /**
  * Specifies where a row's value comes from, which decides what can be done with it.
@@ -138,16 +140,6 @@ export interface PathSources {
    * Gets the workspace's own settings.
    */
   readonly settings: WorkspacePermissionSettings;
-
-  /**
-   * Gets the widening values that apply here.
-   */
-  readonly applying: readonly string[];
-
-  /**
-   * Gets the widening values no workspace may allow.
-   */
-  readonly refused: readonly string[];
 }
 
 /**
@@ -253,14 +245,17 @@ export function hostRows(sources: HostSources): readonly ListRow[] {
 }
 
 /**
- * Builds the write-path rows: what Settings allows and denies, then what this workspace does.
+ * Builds the write-path rows: what Settings allows and denies, then what this workspace denies, and any
+ * write path its file allows, shown as ignored (a workspace may allow none).
  * @param sources What the list is built from.
  * @returns Returns the rows.
  */
 export function pathRows(sources: PathSources): readonly ListRow[] {
   return [
     ...sources.allowed.map((path: string): ListRow => row('path', path, 'allowed', 'settings', [])),
-    ...widening('path', sources.settings.allowedWritePaths ?? [], writePathEntry, sources),
+    ...(sources.settings.allowedWritePaths ?? []).map((path: string): ListRow =>
+      row('path', path, 'ignored', 'workspace', ['remove']),
+    ),
     ...sources.denied.map((path: string): ListRow => row('path', path, 'denied', 'settings', [])),
     ...(sources.settings.deniedWritePaths ?? []).map((path: string): ListRow =>
       row('path', path, 'denied', 'workspace', ['remove']),

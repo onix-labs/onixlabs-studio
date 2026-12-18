@@ -1,11 +1,9 @@
 // What a workspace's own permissions (#1167) may never do by themselves, whatever the user clicks in
-// the workspace's panel: name a path that isn't what it looks like, let agents write anywhere outside
-// the workspace, or open a host pattern that covers strangers' hosts. Such a value is refused from a
-// workspace outright; a user who means it sets it in Settings.
+// the workspace's panel: name a path that isn't what it looks like, or open a host pattern that covers
+// strangers' hosts. Such a value is refused from a workspace outright; a user who means it sets it in
+// Settings. (A workspace allows no write paths at all: see `workspace-permissions.ts`.)
 //
 // Platform-neutral and pure, so the main process (which refuses) and the panel (which says why) agree.
-// Whether a write path really is inside the workspace is decided in the main process, on the disk, with
-// links resolved (`workspace-write-paths.ts`); the check here is only the panel's first answer.
 
 import { AiPermissionPosture, AiToolPolicy } from './ai-run-types';
 import { RunPermissions } from './agent-permissions';
@@ -134,22 +132,6 @@ export function normaliseWritePath(value: string): string | undefined {
 }
 
 /**
- * Determines whether a path reads as inside a folder, by its segments once normalised. Only the panel's
- * first answer: a link on the way can still lead out, which the main process checks on the disk.
- * @param path The path.
- * @param folder The folder.
- * @returns Returns true when the path is the folder or reads as inside it.
- */
-export function isLexicallyInside(path: string, folder: string): boolean {
-  const target: readonly string[] = segmentsOf(path);
-  const container: readonly string[] = segmentsOf(folder);
-  return (
-    target.length >= container.length &&
-    container.every((segment: string, index: number): boolean => segment === target[index])
-  );
-}
-
-/**
  * Determines whether a host pattern from a workspace's file is too wide for it to allow: a wildcard over
  * a public suffix (`*.co.uk`), or over, or as, a domain anyone can get a host under (`*.amazonaws.com`,
  * `*.ngrok.io`, `vercel.app`).
@@ -229,15 +211,4 @@ function splitRoot(path: string): {
     return { prefix: '/', rest: path.slice(1), separator: '/' };
   }
   return { prefix: '', rest: path, separator: '/' };
-}
-
-/**
- * Splits a normalised path into its segments, the root counted as a segment of its own.
- * @param path The path.
- * @returns Returns the segments.
- */
-function segmentsOf(path: string): readonly string[] {
-  const normalised: string = normaliseWritePath(path) ?? path;
-  const { prefix, rest } = splitRoot(normalised);
-  return [prefix, ...rest.split(/[\\/]+/).filter((segment: string): boolean => segment !== '')];
 }

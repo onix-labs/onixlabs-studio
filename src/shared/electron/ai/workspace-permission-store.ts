@@ -10,11 +10,10 @@ import {
 } from 'node:fs';
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import type { AiWorkspacePermissions, WorkspacePermissionSettings } from '@shared/api/ai-types';
-import { hostEntry, isBroadHost, wideningEntries, writePathEntry } from '@shared/api/ai-types';
+import { hostEntry, isBroadHost, wideningEntries } from '@shared/api/ai-types';
 import { parseWorkspace, STUDIO_WORKSPACE_FILE } from '@shared/api/studio';
 import { logger } from '@shared/electron/logger';
 import { readStudioFile, StudioFileRead } from '../studio/read-studio-file';
-import { workspaceWritePath } from './workspace-write-paths';
 
 /**
  * The file (under userData) the acceptances live in.
@@ -61,11 +60,6 @@ export interface WorkspaceRunLists {
    * Gets the paths the workspace denies writing to, made absolute where they name a path in it.
    */
   readonly deniedWritePaths: readonly string[];
-
-  /**
-   * Gets the directories the workspace allows writing to that apply here.
-   */
-  readonly allowedWritePaths: readonly string[];
 }
 
 /**
@@ -115,12 +109,6 @@ export interface WorkspacePermissionStoreOptions {
   readonly identify?: (root: string) => FolderIdentity | undefined;
 
   /**
-   * Decides the path to hand the write gate for a write path a workspace allows, or undefined when a
-   * workspace may not allow it ({@link workspaceWritePath}).
-   */
-  readonly writePath?: (root: string, path: string) => string | undefined;
-
-  /**
    * Gets the time now, in milliseconds.
    */
   readonly now?: () => number;
@@ -152,8 +140,11 @@ interface StoredWorkspace {
  * - the folder is the one the user accepted in: the same real path, the same folder on disk, and for a
  *   Git checkout the same repository, so a different checkout made at the same path inherits nothing;
  * - the folder is trusted;
- * - the value is not one a workspace may never widen to: a write path that is not inside the workspace
- *   itself, links resolved ({@link workspaceWritePath}), or a host pattern too wide ({@link isBroadHost}).
+ * - the value is not a host pattern too wide for any workspace ({@link isBroadHost}).
+ *
+ * A workspace allows no write paths at all: one its file names never reaches a run, accepted or not,
+ * because the write gate resolves its roots on every write and an agent in the run could re-point a
+ * link under an accepted path between two writes. Extra write paths are set in Settings.
  *
  * Best-effort like the other agent stores: a corrupt or unwritable file forgets, which only narrows.
  */
@@ -177,11 +168,6 @@ export class WorkspacePermissionStore {
    * Holds how a folder is identified.
    */
   private readonly identify: (root: string) => FolderIdentity | undefined;
-
-  /**
-   * Holds how a write path a workspace allows is decided.
-   */
-  private readonly writePath: (root: string, path: string) => string | undefined;
 
   /**
    * Holds the clock.
@@ -208,7 +194,6 @@ export class WorkspacePermissionStore {
   public constructor(options: WorkspacePermissionStoreOptions = {}) {
     this.readSettings = options.readSettings ?? readWorkspacePermissions;
     this.identify = options.identify ?? folderIdentity;
-    this.writePath = options.writePath ?? workspaceWritePath;
     this.now = options.now ?? Date.now;
     this.exists = options.exists ?? existsSync;
   }
@@ -242,11 +227,6 @@ export class WorkspacePermissionStore {
           applying.has(hostEntry(host)),
         ),
         deniedWritePaths: deniedPathsFor(root, settings),
-        // Decided afresh for every run, so a link re-pointed since the user accepted a path refuses it.
-        allowedWritePaths: (settings.allowedWritePaths ?? [])
-          .filter((path: string): boolean => applying.has(writePathEntry(path)))
-          .map((path: string): string | undefined => this.writePath(root, path))
-          .filter((path: string | undefined): path is string => path !== undefined),
       },
     };
   }
@@ -306,7 +286,7 @@ export class WorkspacePermissionStore {
     const present: ReadonlySet<string> = new Set<string>(
       read.transient ? [] : wideningEntries(settings),
     );
-    const refused: ReadonlySet<string> = new Set<string>(this.refusedOf(root, settings));
+    const refused: ReadonlySet<string> = new Set<string>(this.refusedOf(settings));
     const kept: StoredWorkspace | undefined = this.current(folder);
     const entries: Set<string> = new Set<string>(kept?.accepted ?? []);
     for (const entry of strings(forget)) {
@@ -345,7 +325,7 @@ export class WorkspacePermissionStore {
   ): AiWorkspacePermissions {
     this.ensureLoaded();
     const present: readonly string[] = wideningEntries(settings);
-    const refused: readonly string[] = this.refusedOf(root, settings);
+    const refused: readonly string[] = this.refusedOf(settings);
     const folder: FolderIdentity | undefined = this.identify(root);
     const kept: StoredWorkspace | undefined =
       folder === undefined ? undefined : this.current(folder);
@@ -398,18 +378,12 @@ export class WorkspacePermissionStore {
 
   /**
    * Lists the widening values in a workspace's settings that a workspace may never allow: a host pattern
-   * too wide, and a write path not inside the workspace itself.
-   * @param root The workspace root.
+   * too wide.
    * @param settings The settings.
    * @returns Returns the entries.
    */
-  private refusedOf(root: string, settings: WorkspacePermissionSettings): readonly string[] {
-    return [
-      ...(settings.allowedHosts ?? []).filter(isBroadHost).map(hostEntry),
-      ...(settings.allowedWritePaths ?? [])
-        .filter((path: string): boolean => this.writePath(root, path) === undefined)
-        .map(writePathEntry),
-    ];
+  private refusedOf(settings: WorkspacePermissionSettings): readonly string[] {
+    return (settings.allowedHosts ?? []).filter(isBroadHost).map(hostEntry);
   }
 
   /**
@@ -547,12 +521,22 @@ export function readWorkspacePermissions(root: string): WorkspacePermissionSetti
  * Identifies a folder: its real path, and what tells it from another later made there — the folder's
  * device, inode and birth time, and for a Git checkout where its repository comes from.
  * @param root The folder.
- * @returns Returns the identity, or undefined when the folder does not exist.
+ * @param statOf Reads a path's own status; injected so a file system without inodes can be specified.
+ * @returns Returns the identity, or undefined when the folder does not exist, or is on a file system
+ * that cannot tell one folder from another.
  */
-export function folderIdentity(root: string): FolderIdentity | undefined {
+export function folderIdentity(
+  root: string,
+  statOf: (path: string) => Stats = lstatSync,
+): FolderIdentity | undefined {
   try {
     const key: string = realpathSync(root);
-    const stats: Stats = lstatSync(key);
+    const stats: Stats = statOf(key);
+    // Why: a file system without inodes (FAT, exFAT, some network shares) answers 0 for every folder,
+    // which would tell no folder from another; such a folder keeps no acceptances.
+    if (stats.ino === 0) {
+      return undefined;
+    }
     return {
       key,
       identity: `${stats.dev}:${stats.ino}:${Math.floor(stats.birthtimeMs)}|${repositoryOrigin(key)}`,

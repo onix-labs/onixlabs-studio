@@ -34,7 +34,6 @@ workspace under `permissions`:
     "levels": { "shell": "allow", "fileEdits": "ask" },
     "allowedHosts": ["api.example.com"],
     "deniedHosts": ["uploads.example.com"],
-    "allowedWritePaths": ["/Users/me/projects/app/.cache"],
     "deniedWritePaths": [".env", "src/generated"]
   }
 }
@@ -44,8 +43,8 @@ workspace under `permissions`:
   `unsandboxed`, `webFetch`, `localNetwork`, `dockerSocket`, `certificateChecks`, `webSearch` and
   `codeHostWrites`. A permission left out uses the level in Settings.
 - **`allowedHosts`** / **`deniedHosts`**: hosts sandboxed commands reach without asking, or never.
-- **`allowedWritePaths`**: folders agents may write to, as full paths. Only a folder inside the
-  workspace itself can be allowed here; a folder anywhere else can only be allowed in Settings.
+- **`allowedWritePaths`**: no longer used. A workspace can't let agents write anywhere extra: only
+  Settings can. The panel shows any such entry as ignored, with Remove.
 - **`deniedWritePaths`**: paths agents may never write to: a full path, a path in the workspace, or a
   name matched anywhere (`.env`).
 
@@ -54,25 +53,22 @@ working in the folder. Studio therefore never lets it widen anything by itself:
 
 - What makes agents **stricter** (a level stricter than the one in Settings, a denied host or path)
   applies at once. It also applies to agents working in a folder or worktree inside the workspace.
-- What lets agents **do more** (a level less strict than the one in Settings, an allowed host or path)
+- What lets agents **do more** (a level less strict than the one in Settings, or an allowed host)
   is ignored until you set it in the panel or choose **Use Here** beside it. That choice is kept in
   Studio's own data folder, never in the repository. It holds only:
-  - for the exact value: a different level, host or path asks again;
+  - for the exact value: a different level or host asks again;
   - while the value stays in the file: once it leaves, whoever removed it (you, a pull, a branch
     switch or an agent), Studio forgets the choice, and writing the value back asks again;
   - in this folder: the same place on disk, the same folder there and, for a Git checkout, the same
     repository. A different checkout made at the same path inherits nothing;
   - while the folder is trusted.
-- Some values never apply from this file, even with Use Here. The panel shows them as "Set it in
-  Settings": if you mean one, set it there instead.
-  - **A write path outside the workspace.** Studio checks this on the disk at the start of every run,
-    and refuses the path if any link lies on the way, or if it is written in any form other than the
-    one the disk resolves it to (`/tmp` for `/private/tmp`, `/Volumes/Macintosh HD/…`, or on Windows
-    an 8.3 name, `\\?\` or `\\localhost\C$`). A path is inside only if, walking up from it on the
-    disk, Studio reaches the workspace's own folder.
-  - **A host pattern covering hosts anyone can set up.** This means a public suffix such as `*.co.uk`,
-    or a cloud, hosting, storage or tunnelling domain such as `*.amazonaws.com`, `s3.amazonaws.com`,
-    `*.vercel.app`, `*.githubusercontent.com` or `*.ngrok-free.app`.
+- A host pattern covering hosts anyone can set up never applies from this file, even with Use Here.
+  This means a public suffix such as `*.co.uk`, or a cloud, hosting, storage or tunnelling domain such
+  as `*.amazonaws.com`, `s3.amazonaws.com`, `*.vercel.app`, `*.githubusercontent.com` or
+  `*.ngrok-free.app`. The panel shows it as "Set it in Settings": if you mean it, set it there.
+- What the file narrows can't hold against an agent already working in the folder: that agent can
+  edit the file, and later runs are narrowed only by what the file then says. It holds against what
+  the repository brings.
 - Paths are read as they resolve (`..` taken out). A path or host holding an invisible or
   direction-changing character is dropped.
 - Studio reads `.studio` files only if each is a plain file of at most 1 MB in a plain `.studio`

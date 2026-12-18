@@ -978,8 +978,9 @@ describe('AiManager', () => {
       const after: AgentRunContext = await contextOf({ requestId: 'r2' });
 
       expect(after.trustedNetworkLocations).toEqual(['api.example.com']);
-      // A folder outside the workspace is never allowed from its file: only Settings can (#1803).
-      expect(after.allowedWritePaths).toEqual([cache]);
+      // A workspace's file allows no write path, accepted or not, inside it or out: only Settings can
+      // (third review of #1803).
+      expect(after.allowedWritePaths).toEqual([]);
     });
 
     it('workspacePermissions_inAnUntrustedFolder_nothingWidens_evenAccepted', async () => {

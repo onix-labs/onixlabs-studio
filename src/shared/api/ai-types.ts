@@ -223,12 +223,10 @@ export {
   resolveWorkspaceLevels,
   wideningEntries,
   workspaceLevels,
-  writePathEntry,
 } from './ai/workspace-permissions';
 export {
   hasHiddenCharacter,
   isBroadHost,
-  isLexicallyInside,
   normaliseWritePath,
   strictestRun,
 } from './ai/workspace-permission-safety';

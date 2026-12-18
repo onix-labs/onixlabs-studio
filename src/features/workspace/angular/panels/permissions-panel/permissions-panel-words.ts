@@ -41,6 +41,7 @@ export const STATUS_NAMES: Readonly<Record<RowStatus, string>> = {
   denied: 'Denied',
   waiting: 'Not used here yet',
   refused: 'Set it in Settings',
+  ignored: 'Ignored: set extra write paths in Settings',
 };
 
 /**
@@ -51,4 +52,5 @@ export const EXCLUSION_STATUS_NAMES: Readonly<Record<RowStatus, string>> = {
   denied: 'Runs unsandboxed',
   waiting: 'Not used here yet',
   refused: 'Not used here yet',
+  ignored: 'Not used here yet',
 };

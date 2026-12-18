@@ -14,12 +14,9 @@ import type {
 import {
   hasHiddenCharacter,
   hostEntry,
-  isAbsoluteAnywhere,
   isBroadHost,
-  isLexicallyInside,
   levelEntry,
   normaliseWritePath,
-  writePathEntry,
 } from '@shared/api/ai-types';
 import { isValidExcludedCommand, normaliseExcludedCommand } from '@shared/api/excluded-commands';
 import { sanitizeNetworkLocations } from '@shared/api/network-locations';
@@ -56,12 +53,6 @@ const NOT_EDITABLE: string =
  */
 const BROAD_HOST: string =
   'That pattern covers hosts anyone can set up, so a workspace can’t allow it. If you mean it, add it in Settings.';
-
-/**
- * The message shown for a folder outside the workspace, which a workspace can't allow.
- */
-const OUTSIDE_PATH: string =
-  'A workspace can only let agents write inside itself. For a folder anywhere else, add it in Settings.';
 
 /**
  * Makes the changes the workspace's Security & Permissions panel (#1167) offers: a permission's level,
@@ -166,9 +157,10 @@ export class PermissionsPanelEdits {
       await this.actOnExclusion(root, row, action);
       return;
     }
-    const entry: string = list === 'host' ? hostEntry(row.value) : writePathEntry(row.value);
+    // Why: only a host is ever accepted; a write path a workspace's file allows never applies.
+    const entries: readonly string[] = list === 'host' ? [hostEntry(row.value)] : [];
     if (action === 'use-here') {
-      await this.useHere(root, [entry]);
+      await this.useHere(root, entries);
       return;
     }
     const allowedKey: 'allowedHosts' | 'allowedWritePaths' =
@@ -194,18 +186,18 @@ export class PermissionsPanelEdits {
               : current[deniedKey],
         },
         accept: [],
-        forget: removesDenial ? [] : [entry],
+        forget: removesDenial ? [] : entries,
       }),
     );
   }
 
   /**
-   * Adds what an add field holds: an excluded command for this user, or a host or write path allowed
-   * or denied in the workspace.
+   * Adds what an add field holds: an excluded command for this user, a host allowed or denied in the
+   * workspace, or a path denied in it.
    * @param root The workspace root, or null for none.
    * @param list The list.
    * @param draft What was typed.
-   * @param as Whether it is allowed or denied (ignored for excluded commands).
+   * @param as Whether it is allowed or denied (for hosts only).
    * @returns Returns a promise resolving to whether it was added, so the field can be cleared.
    */
   public async add(
@@ -223,7 +215,7 @@ export class PermissionsPanelEdits {
       case 'host':
         return this.addHost(root, draft, as);
       default:
-        return this.addPath(root, draft, as);
+        return this.denyPath(root, draft);
     }
   }
 
@@ -309,13 +301,13 @@ export class PermissionsPanelEdits {
   }
 
   /**
-   * Allows or denies writing to a path in the workspace.
+   * Denies writing to a path in the workspace. A workspace allows no write paths: extra ones are set in
+   * Settings.
    * @param root The workspace root.
    * @param draft The path typed.
-   * @param as Whether it is allowed or denied.
    * @returns Returns a promise resolving to whether it was added.
    */
-  private addPath(root: string, draft: string, as: 'allow' | 'deny'): Promise<boolean> {
+  private denyPath(root: string, draft: string): Promise<boolean> {
     const path: string | undefined = normaliseWritePath(draft);
     if (path === undefined) {
       return Promise.resolve(
@@ -325,36 +317,13 @@ export class PermissionsPanelEdits {
         ),
       );
     }
-    if (as === 'allow' && !isAbsoluteAnywhere(path)) {
-      return Promise.resolve(
-        this.fail(
-          'path',
-          'A folder agents may also write to must be a full path inside this workspace.',
-        ),
-      );
-    }
-    // Only the panel's first answer: the main process decides on the disk, with links resolved, and
-    // refuses a path that leads out of the workspace however it is written.
-    if (as === 'allow' && !isLexicallyInside(path, root)) {
-      return Promise.resolve(this.fail('path', OUTSIDE_PATH));
-    }
     return this.change(
       'path',
       root,
       (current: WorkspacePermissionSettings): WorkspacePermissionChange => ({
-        settings: {
-          ...current,
-          allowedWritePaths:
-            as === 'allow'
-              ? withValue(current.allowedWritePaths, path)
-              : without(current.allowedWritePaths, path),
-          deniedWritePaths:
-            as === 'deny'
-              ? withValue(current.deniedWritePaths, path)
-              : without(current.deniedWritePaths, path),
-        },
-        accept: as === 'allow' ? [writePathEntry(path)] : [],
-        forget: as === 'deny' ? [writePathEntry(path)] : [],
+        settings: { ...current, deniedWritePaths: withValue(current.deniedWritePaths, path) },
+        accept: [],
+        forget: [],
       }),
     );
   }

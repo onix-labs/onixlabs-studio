@@ -138,8 +138,8 @@
       <h3 class="permissions__heading">Write Paths</h3>
       <p class="permissions__hint">
         Paths agents may never write to here: a full path, a path in the workspace, or a name such
-        as .env. Agents may already write in the workspace; a folder outside it can only be allowed
-        in Settings, and those are listed here too.
+        as .env. Agents may already write in the workspace; extra folders can only be allowed in
+        Settings, and those are listed here too.
       </p>
       <ng-container
         [ngTemplateOutlet]="list"
@@ -153,7 +153,6 @@
           (valueChange)="drafts.path.set($event)"
           (enter)="add('path', 'deny')"
         />
-        <app-button label="Allow Here" (click)="add('path', 'allow')" />
         <app-button label="Deny Here" (click)="add('path', 'deny')" />
       </div>
     </section>

@@ -130,6 +130,22 @@ describe('PermissionsPanel (#1167)', () => {
   }
 
   /**
+   * Finds the write paths' add field and its buttons.
+   * @returns Returns the row holding them.
+   */
+  function pathEntry(): HTMLElement {
+    const field: Element | null = element().querySelector(
+      'input[aria-label="Write path for this workspace"]',
+    );
+    const entry: HTMLElement | null | undefined =
+      field?.closest<HTMLElement>('.permissions__entry');
+    if (entry === null || entry === undefined) {
+      throw new Error('No write path field');
+    }
+    return entry;
+  }
+
+  /**
    * Lets the panel's promises settle.
    * @returns Returns a promise that settles once they have.
    */
@@ -327,17 +343,31 @@ describe('PermissionsPanel (#1167)', () => {
     });
   });
 
-  it('writePaths_aRelativeAllowedPath_isRefusedWithAReason', async () => {
-    type('Write path for this workspace', 'shared');
-    const allow: HTMLButtonElement[] = Array.from(
-      element().querySelectorAll<HTMLButtonElement>('button'),
-    ).filter((button: HTMLButtonElement): boolean => button.textContent?.trim() === 'Allow Here');
+  it('writePaths_offersOnlyDeny_aWorkspaceAllowsNoWritePaths', () => {
+    // Third review of #1803: extra write paths are set in Settings only.
+    const labels: readonly string[] = Array.from(
+      pathEntry().querySelectorAll<HTMLButtonElement>('button'),
+    ).map((button: HTMLButtonElement): string => button.textContent?.trim() ?? '');
 
-    allow[1].click();
-    await settle();
+    expect(labels).toEqual(['Deny Here']);
+  });
 
-    expect(changes).toEqual([]);
-    expect(element().querySelector('.permissions__error')?.textContent).toContain('full path');
+  it('writePaths_anAllowedPathTheFileHolds_isShownIgnored_andCanBeRemoved', () => {
+    workspaceFile({ allowedWritePaths: ['/work/studio/cache'] });
+
+    expect(cells('/work/studio/cache').slice(1)).toEqual([
+      'Ignored: set extra write paths in Settings',
+      'This workspace (shared)',
+      'Remove',
+    ]);
+
+    click('/work/studio/cache', 'Remove');
+
+    expect(changes[0].change).toEqual({
+      settings: { allowedWritePaths: [], deniedWritePaths: undefined },
+      accept: [],
+      forget: [],
+    });
   });
 
   it('network_aWideHostInTheFile_isShownAsTooWide_withNoUseHere', () => {
@@ -364,31 +394,13 @@ describe('PermissionsPanel (#1167)', () => {
     expect(element().querySelector('.permissions__error')?.textContent).toContain('Settings');
   });
 
-  it('writePaths_allowingAFolderOutsideTheWorkspace_isRefusedWithAReason', async () => {
+  it('writePaths_aDeniedPathIsNormalisedBeforeItIsWritten', async () => {
     workspaceFile({});
-    type('Write path for this workspace', '/Users/me/projects/../.ssh');
-    const allow: HTMLButtonElement[] = Array.from(
-      element().querySelectorAll<HTMLButtonElement>('button'),
-    ).filter((button: HTMLButtonElement): boolean => button.textContent?.trim() === 'Allow Here');
-
-    allow[1].click();
+    type('Write path for this workspace', 'src/cache/../generated/');
+    pathEntry().querySelector<HTMLButtonElement>('button')?.click();
     await settle();
 
-    expect(changes).toEqual([]);
-    expect(element().querySelector('.permissions__error')?.textContent).toContain('Settings');
-  });
-
-  it('writePaths_aPathIsNormalisedBeforeItIsWritten', async () => {
-    workspaceFile({});
-    type('Write path for this workspace', '/work/studio/cache/../shared/');
-    const allow: HTMLButtonElement[] = Array.from(
-      element().querySelectorAll<HTMLButtonElement>('button'),
-    ).filter((button: HTMLButtonElement): boolean => button.textContent?.trim() === 'Allow Here');
-
-    allow[1].click();
-    await settle();
-
-    expect(changes[0].change.accept).toEqual(['write:/work/studio/shared']);
+    expect(changes[0].change.settings.deniedWritePaths).toEqual(['src/generated']);
   });
 
   it('edits_areMadeToWhatTheFileHoldsNow', () => {

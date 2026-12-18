@@ -23,7 +23,6 @@ import {
   WorkspacePermissionSettings,
   wideningEntries,
   workspaceLevels,
-  writePathEntry,
 } from './workspace-permissions';
 
 /**
@@ -124,7 +123,6 @@ describe('wideningEntries', () => {
       levelEntry('shell', 'allow'),
       levelEntry('webFetch', 'ask'),
       hostEntry('example.com'),
-      writePathEntry('/opt/shared'),
     ]);
   });
 });

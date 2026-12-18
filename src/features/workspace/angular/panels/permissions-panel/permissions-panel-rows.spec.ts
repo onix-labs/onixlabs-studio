@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AiPermissionGrant, AiWorkspaceExclusions } from '@shared/api/ai-types';
-import { hostEntry, writePathEntry } from '@shared/api/ai-types';
+import { hostEntry } from '@shared/api/ai-types';
 import {
   CommandExplanation,
   exclusionRows,
@@ -168,53 +168,28 @@ describe('hostRows', () => {
 });
 
 describe('pathRows', () => {
-  it('rows_listSettings_thenTheWorkspace_withWideningWaiting', () => {
+  it('rows_listSettings_thenTheWorkspacesDenials_andAnAllowedPathItsFileHolds_asIgnored', () => {
+    // Third review of #1803: a workspace allows no write paths, so one its file names is shown as
+    // ignored, with Remove, and never offered Use Here.
     expect(
       summary(
         pathRows({
           allowed: ['/opt/global'],
           denied: ['.git'],
           settings: { allowedWritePaths: ['/work/studio/shared'], deniedWritePaths: ['.env'] },
-          applying: [],
-          refused: [],
         }),
       ),
     ).toEqual([
       '/opt/global allowed settings []',
-      '/work/studio/shared waiting workspace [use-here,remove]',
+      '/work/studio/shared ignored workspace [remove]',
       '.git denied settings []',
       '.env denied workspace [remove]',
     ]);
   });
-
-  it('rows_anAcceptedPath_applies', () => {
-    expect(
-      summary(
-        pathRows({
-          allowed: [],
-          denied: [],
-          settings: { allowedWritePaths: ['/work/studio/shared'] },
-          applying: [writePathEntry('/work/studio/shared')],
-          refused: [],
-        }),
-      ),
-    ).toEqual(['/work/studio/shared allowed workspace [remove]']);
-  });
 });
 
 describe('refused values (review of #1803)', () => {
-  it('rows_aValueNoWorkspaceMayAllow_isRefused_andCanOnlyBeRemoved', () => {
-    expect(
-      summary(
-        pathRows({
-          allowed: [],
-          denied: [],
-          settings: { allowedWritePaths: ['/Users/me'] },
-          applying: [writePathEntry('/Users/me')],
-          refused: [writePathEntry('/Users/me')],
-        }),
-      ),
-    ).toEqual(['/Users/me refused workspace [remove]']);
+  it('rows_aHostNoWorkspaceMayAllow_isRefused_andCanOnlyBeRemoved', () => {
     expect(
       summary(
         hostRows(

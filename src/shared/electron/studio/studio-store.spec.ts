@@ -238,4 +238,23 @@ describe('StudioStore', () => {
 
     expect(fs.existsSync(studioFile(STUDIO_WORKSPACE_FILE))).toBe(true);
   });
+
+  it('gitignore_thatIsALinkOutside_isLeftAlone_andNothingOutsideIsWritten (#1167)', async () => {
+    // `.gitignore -> ~/.zshrc` would have had Studio append to a file outside the workspace.
+    const outside: string = path.join(sandbox, 'zshrc');
+    fs.writeFileSync(outside, 'export PATH\n');
+    fs.mkdirSync(root, { recursive: true });
+    fs.symlinkSync(outside, path.join(root, '.gitignore'));
+
+    expect(await invoke(StudioChannel.SaveWorkspace, root, {})).toBe(true);
+
+    expect(fs.readFileSync(outside, 'utf8')).toBe('export PATH\n');
+  });
+
+  it('gitignore_thatIsALinkToAnEndlessDevice_isNotRead (#1167)', async () => {
+    fs.mkdirSync(root, { recursive: true });
+    fs.symlinkSync('/dev/zero', path.join(root, '.gitignore'));
+
+    expect(await invoke(StudioChannel.SaveWorkspace, root, {})).toBe(true);
+  });
 });

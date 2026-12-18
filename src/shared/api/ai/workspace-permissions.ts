@@ -48,7 +48,9 @@ export interface WorkspacePermissionSettings {
   readonly deniedHosts?: readonly string[];
 
   /**
-   * Gets the directories outside the workspace agents here may also write to, as absolute paths.
+   * Gets write paths an older file allows. A workspace may no longer allow any write path: such an entry
+   * never reaches a run, accepted or not, and is read only so the panel can show it as ignored and
+   * remove it. Extra write paths are set in Settings.
    */
   readonly allowedWritePaths?: readonly string[];
 
@@ -153,15 +155,6 @@ export function hostEntry(host: string): string {
 }
 
 /**
- * Names the widening value that a workspace allows writing to a directory.
- * @param path The absolute path.
- * @returns Returns the entry an acceptance is kept under.
- */
-export function writePathEntry(path: string): string {
-  return `write:${path}`;
-}
-
-/**
  * Determines whether one level lets an agent do more than another.
  * @param level The level.
  * @param than The level it is compared with.
@@ -225,7 +218,7 @@ export function compactWorkspacePermissions(
 /**
  * Lists the values in a workspace's settings that could widen what agents may do, each named as its
  * acceptance is kept: every level that is not Denied (whether it widens depends on the global level at
- * the time), every allowed host and every allowed write path.
+ * the time) and every allowed host. Allowed write paths are not among them: they never apply.
  * @param settings The settings.
  * @returns Returns the entries.
  */
@@ -237,11 +230,7 @@ export function wideningEntries(settings: WorkspacePermissionSettings | undefine
     const level: PermissionLevel | undefined = readLevel(settings.levels?.[permission.id]);
     return level === undefined || level === 'deny' ? [] : [levelEntry(permission.id, level)];
   });
-  return [
-    ...levels,
-    ...(settings.allowedHosts ?? []).map(hostEntry),
-    ...(settings.allowedWritePaths ?? []).map(writePathEntry),
-  ];
+  return [...levels, ...(settings.allowedHosts ?? []).map(hostEntry)];
 }
 
 /**

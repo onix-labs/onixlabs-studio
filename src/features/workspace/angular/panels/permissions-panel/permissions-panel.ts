@@ -353,8 +353,6 @@ export class PermissionsPanel {
         allowed: this.settings.aiAllowedWritePaths(),
         denied: this.settings.aiDeniedWritePaths(),
         settings: this.fileSettings(),
-        applying: this.layer().applying,
-        refused: this.applied()?.refused ?? [],
       }),
     ),
   );

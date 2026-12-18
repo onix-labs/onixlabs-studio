@@ -1187,11 +1187,9 @@ export class AiManager {
       isOpen: (path: string): boolean => this.openRoots.isWithin(path),
     });
     const { permissionPosture, toolPolicies }: RunPermissions = workspace.run;
+    // A workspace's own file never allows a write path (#1167): only Settings does.
     const allowedWritePaths: readonly string[] = sanitizeWritePaths(
-      [
-        ...sanitizeWritePaths(request.allowedWritePaths, true),
-        ...workspace.lists.allowedWritePaths,
-      ],
+      request.allowedWritePaths,
       true,
     );
     // ⛔ Studio's own user-data directory is always denied (#979): it holds the plugins Studio loads at
