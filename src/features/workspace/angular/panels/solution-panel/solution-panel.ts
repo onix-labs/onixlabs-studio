@@ -43,6 +43,7 @@ import { ExplorerFilterKind } from '@shared/angular/services/explorer-filter/exp
 import { WorkspaceProblems } from '@features/workspace/angular/workspace-problems/workspace-problems';
 import { DiagnosticSeverity } from '@shared/angular/services/diagnostics/diagnostics';
 import { Icon } from '@shared/angular/icons/icon';
+import { FileIcons } from '@shared/angular/services/file-icons/file-icons';
 import {
   ExplorerFilterState,
   ExplorerToolbar,
@@ -284,6 +285,11 @@ export class SolutionPanel {
    * Holds the structured logger for solution explorer actions.
    */
   private readonly log: Log = inject(Log);
+
+  /**
+   * Holds the icon service the rows that are files and folders on disk are drawn from.
+   */
+  private readonly fileIcons: FileIcons = inject(FileIcons);
 
   /**
    * Holds the shell service used to reveal a path in the operating system's file manager.
@@ -1710,7 +1716,9 @@ export class SolutionPanel {
   }
 
   /**
-   * Resolves a row's icon by its kind and expansion.
+   * Resolves a row's icon by its kind and expansion. A file or a folder on disk is drawn from the
+   * shared icon service, as the File Explorer draws it; a solution, a project and a solution folder
+   * are not on disk, and keep Studio's own icons.
    * @param row The row to resolve an icon for.
    * @returns Returns the row's icon.
    */
@@ -1721,14 +1729,15 @@ export class SolutionPanel {
       case 'project':
         return Icon.PROJECT;
       case 'folder':
-      case 'item-folder':
         // Always a real folder, open or closed. A folder waiting on its projects used to read as a
         // DASHED folder, which said the wrong thing — it is not a different kind of folder, it is the
         // same folder that has not arrived — and it made the tree change shape twice per project as
         // each one loaded in turn. Not-ready is carried by the row's disabled state instead.
         return row.expanded ? Icon.FOLDER_OPEN : Icon.DIRECTORY;
+      case 'item-folder':
+        return this.fileIcons.folderIcon(row.label, { expanded: row.expanded, root: false });
       default:
-        return this.fileIconFor(row.label);
+        return this.fileIcons.fileIcon(row.label);
     }
   }
 
@@ -1819,34 +1828,6 @@ export class SolutionPanel {
     }
     this.log.info('workspace.solution', 'Open file from solution', row.path);
     void this.fileOpener.openPath(row.path);
-  }
-
-  /**
-   * Resolves a file's icon from its extension.
-   * @param name The file name.
-   * @returns Returns the file's icon.
-   */
-  private fileIconFor(name: string): Icon {
-    const dot: number = name.lastIndexOf('.');
-    switch (dot <= 0 ? '' : name.slice(dot + 1).toLowerCase()) {
-      case 'ts':
-        return Icon.FILE_TYPESCRIPT;
-      case 'js':
-      case 'mjs':
-      case 'cjs':
-        return Icon.FILE_JAVASCRIPT;
-      case 'json':
-        return Icon.FILE_JSON;
-      case 'md':
-        return Icon.FILE_MARKDOWN;
-      case 'xml':
-      case 'csproj':
-      case 'props':
-      case 'targets':
-        return Icon.FILE_JSON;
-      default:
-        return Icon.FILE;
-    }
   }
 }
 
