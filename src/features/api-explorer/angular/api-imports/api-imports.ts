@@ -12,6 +12,7 @@ import type {
 import { CollectionTree } from '../api-export/collection-tree';
 import { OpenApiExport, toOpenApi } from '../api-export/openapi-export';
 import { toPostman } from '../api-export/postman-export';
+import { toHtmlDocs } from '../api-export/html-docs';
 import { toYaml } from '../api-export/yaml-writer';
 import { ApiHttp } from '../api-http/api-http';
 import { ApiWorkspace } from '../api-workspace/api-workspace';
@@ -25,7 +26,7 @@ const MAX_REPORT_LINES: number = 200;
 /**
  * The formats a collection is exported in.
  */
-export type ApiExportFormat = 'openapi' | 'postman';
+export type ApiExportFormat = 'openapi' | 'postman' | 'html';
 
 /**
  * One line of an import's report as the dialog shows it.
@@ -233,14 +234,21 @@ export class ApiImports {
     }
     const base: string = fileNameOf(tree.collection.name);
     const path: string | null = await this.fileSystem.saveDialog(
-      format === 'openapi' ? `${base}.openapi.yaml` : `${base}.postman_collection.json`,
+      format === 'openapi'
+        ? `${base}.openapi.yaml`
+        : format === 'html'
+          ? `${base}.html`
+          : `${base}.postman_collection.json`,
     );
     if (path === null) {
       return false;
     }
     let content: string;
     let skipped: readonly string[] = [];
-    if (format === 'openapi') {
+    if (format === 'html') {
+      // The collection's documentation as one page that stands alone (#1675).
+      content = toHtmlDocs(tree);
+    } else if (format === 'openapi') {
       const exported: OpenApiExport = toOpenApi(tree);
       skipped = exported.skipped;
       content = /\.ya?ml$/i.test(path)

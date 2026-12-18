@@ -27,6 +27,8 @@ import {
   TextFieldSelection,
 } from '@shared/angular/components/forms/text-field/text-field';
 import { Textarea } from '@shared/angular/components/forms/textarea/textarea';
+import { MarkdownRenderer } from '@shared/angular/components/markdown-renderer/markdown-renderer';
+import { inertDocs } from '../../api-export/inert-docs';
 import { AppIcon } from '@shared/angular/components/icon/app-icon';
 import { PanelToolbar } from '@shared/angular/components/panel-toolbar/panel-toolbar';
 import {
@@ -130,7 +132,8 @@ type RequestSection =
   | 'metadata'
   | 'envelope'
   | 'wsdl'
-  | 'examples';
+  | 'examples'
+  | 'docs';
 
 /**
  * One piece of the URL as the preview beneath the URL bar shows it: text as typed, or a reference
@@ -173,6 +176,10 @@ const SECTIONS: readonly { readonly id: RequestSection; readonly label: string }
   {
     id: 'examples',
     label: $localize`:Tab of a request holding the responses kept as examples of what it returns:Examples`,
+  },
+  {
+    id: 'docs',
+    label: $localize`:Tab of a request holding its documentation, written in markdown:Docs`,
   },
   { id: 'settings', label: 'Settings' },
 ];
@@ -221,6 +228,7 @@ const SECTIONS_BY_KIND: Readonly<Record<ApiRequestKind, readonly RequestSection[
     'tests',
     'scripts',
     'examples',
+    'docs',
     'settings',
   ],
   graphql: [
@@ -233,14 +241,15 @@ const SECTIONS_BY_KIND: Readonly<Record<ApiRequestKind, readonly RequestSection[
     'tests',
     'scripts',
     'examples',
+    'docs',
     'settings',
   ],
   // An event stream runs its pre-request script when it opens; there is no single response to test.
   // A WebSocket runs no scripts (#1669).
-  sse: ['params', 'auth', 'headers', 'body', 'variables', 'scripts', 'settings'],
-  websocket: ['messages', 'params', 'auth', 'headers', 'variables', 'settings'],
+  sse: ['params', 'auth', 'headers', 'body', 'variables', 'scripts', 'docs', 'settings'],
+  websocket: ['messages', 'params', 'auth', 'headers', 'variables', 'docs', 'settings'],
   // A gRPC call runs no scripts: like a WebSocket, it has no one request and response for them.
-  grpc: ['message', 'service', 'auth', 'metadata', 'variables', 'settings'],
+  grpc: ['message', 'service', 'auth', 'metadata', 'variables', 'docs', 'settings'],
   soap: [
     'envelope',
     'wsdl',
@@ -250,6 +259,7 @@ const SECTIONS_BY_KIND: Readonly<Record<ApiRequestKind, readonly RequestSection[
     'variables',
     'tests',
     'scripts',
+    'docs',
     'settings',
   ],
 };
@@ -336,6 +346,7 @@ let panelSequence: number = 0;
     SplitPanel,
     Textarea,
     TextField,
+    MarkdownRenderer,
   ],
   templateUrl: './api-request-panel.html',
   styleUrl: './api-request-panel.scss',
@@ -457,6 +468,32 @@ export class ApiRequestPanel {
     api: $localize`:Lists what both kinds of request script can use; the names are code and are not translated:Both can use variables.get, variables.set (for this session, so the next request can use it), variables.replaceIn, console.log, and crypto.sha256, crypto.hmac, crypto.randomUUID, crypto.base64Encode and crypto.base64Decode.`,
     sandbox: $localize`:Says how request scripts are confined:Scripts run in a sandbox with no access to your files, other programs or the network, and stop after 1 second or 32 MB. A script from a file, the agent, an import or a paste asks before it first runs.`,
   };
+
+  /**
+   * Gets the texts of the Docs tab (#1675), marked here because a binding can't be.
+   */
+  protected readonly docsText: Readonly<
+    Record<'edit' | 'done' | 'empty' | 'placeholder' | 'hint' | 'label', string>
+  > = {
+    edit: $localize`:Button that starts editing a request's documentation:Edit`,
+    done: $localize`:Button that stops editing a request's documentation and shows it formatted:Done`,
+    empty: $localize`:Shown in a request's Docs tab when it has no documentation yet:No docs yet. Say what this request does, what it expects and what it returns.`,
+    placeholder: $localize`:Placeholder of the box a request's documentation is written in:What this endpoint does, what it expects, what it returns… Markdown works here.`,
+    hint: $localize`:Hint beneath the box a request's documentation is written in:Written in markdown and saved with the request. The agent writes here when it adds an endpoint, so the explanation stays with the request.`,
+    label: $localize`:Accessible name of the box a request's documentation is written in:Request docs`,
+  };
+
+  /**
+   * Holds whether the Docs tab shows the markdown being written rather than how it reads. A request
+   * with no docs opens straight into writing them.
+   */
+  protected readonly editingDocs: WritableSignal<boolean> = signal<boolean>(false);
+
+  /**
+   * Makes docs inert for the Docs tab (#1675): they can come from a file anyone wrote, so an image
+   * is shown as a link rather than fetched, and raw HTML as text.
+   */
+  protected readonly inertDocs: (markdown: string) => string = inertDocs;
 
   /**
    * Holds whether the response pane shows the latest send's results rather than the response.

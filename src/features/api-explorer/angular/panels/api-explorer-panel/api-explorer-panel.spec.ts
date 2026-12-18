@@ -334,6 +334,9 @@ describe('ApiExplorerPanel', () => {
         'proxy',
         'export-openapi',
         'export-postman',
+        'export-html',
+        'mock',
+        'mock-cors',
         'delete',
       ]);
     });
@@ -341,6 +344,7 @@ describe('ApiExplorerPanel', () => {
     it.each<[string, string]>([
       ['export-openapi', 'openapi'],
       ['export-postman', 'postman'],
+      ['export-html', 'html'],
     ])('onContextAction_%s_exportsTheCollection', (itemId: string, format: string) => {
       const collection: ApiFolder = workspace.addCollection('Orders');
       fixture.detectChanges();
