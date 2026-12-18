@@ -8,7 +8,7 @@
 // sending a message.
 
 import { existsSync, statSync } from 'node:fs';
-import { delimiter, isAbsolute, join } from 'node:path';
+import { basename, delimiter, extname, isAbsolute, join } from 'node:path';
 
 /**
  * An agent this harness knows how to start without being told.
@@ -46,6 +46,11 @@ export const KNOWN_AGENTS: Readonly<Record<string, KnownAgent>> = {
     install: 'Install it from https://block.github.io/goose, then run `goose configure`.',
   },
 };
+
+/**
+ * The longest agent command accepted, matching Studio's own limit.
+ */
+const MAX_COMMAND_LENGTH: number = 4096;
 
 /**
  * A command resolved to a program on this machine.
@@ -136,10 +141,20 @@ export function findProgram(
   env: Readonly<Record<string, string | undefined>>,
   platform: NodeJS.Platform,
 ): string | undefined {
+  // On Windows only a program with one of its executable extensions runs: a bare `gemini` beside
+  // `gemini.cmd` is npm's shell script for other systems, and is never the candidate.
+  const executable: readonly string[] = (env['PATHEXT'] ?? '.COM;.EXE;.BAT;.CMD')
+    .split(';')
+    .filter((extension: string): boolean => extension.length > 0);
   const extensions: readonly string[] =
-    platform === 'win32'
-      ? ['', ...(env['PATHEXT'] ?? '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean)]
-      : [''];
+    platform !== 'win32'
+      ? ['']
+      : executable.some(
+            (extension: string): boolean =>
+              extname(program).toLowerCase() === extension.toLowerCase(),
+          )
+        ? ['']
+        : executable;
   const isFile: (candidate: string) => boolean = (candidate: string): boolean => {
     try {
       return existsSync(candidate) && statSync(candidate).isFile();
@@ -154,7 +169,9 @@ export function findProgram(
   }
   const separator: string = platform === 'win32' ? ';' : delimiter;
   for (const folder of (env['PATH'] ?? env['Path'] ?? '').split(separator)) {
-    if (folder.length === 0) {
+    // A relative PATH entry (`.`, `bin`) would find a program in whatever folder the agent is started
+    // from — the workspace, which the agent itself can write to.
+    if (folder.length === 0 || !isAbsolute(folder)) {
       continue;
     }
     for (const extension of extensions) {
@@ -186,6 +203,13 @@ export function resolveAgentCommand(
   const known: KnownAgent | undefined =
     typeof kind === 'string' && Object.hasOwn(KNOWN_AGENTS, kind) ? KNOWN_AGENTS[kind] : undefined;
   const own: string = typeof configured === 'string' ? configured.trim() : '';
+  // Studio narrows the command before sending it; checked again because a harness trusts nothing.
+  // eslint-disable-next-line no-control-regex
+  if (own.length > MAX_COMMAND_LENGTH || /[\u0000-\u001f\u007f]/.test(own)) {
+    return {
+      error: 'The agent command is too long, or has characters a command line cannot hold.',
+    };
+  }
   // The kind's own agent, unless the user named another.
   const preset: KnownAgent | undefined = own.length === 0 ? known : undefined;
   const line: string = own.length > 0 ? own : (known?.command ?? '');
@@ -209,5 +233,5 @@ export function resolveAgentCommand(
         (preset === undefined ? '' : ` ${preset.install}`),
     };
   }
-  return { command: found, args, line, name: preset?.name ?? program };
+  return { command: found, args, line, name: preset?.name ?? basename(program) };
 }

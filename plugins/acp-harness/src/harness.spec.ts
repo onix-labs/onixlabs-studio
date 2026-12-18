@@ -1,9 +1,10 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { spawnAgent } from './connection';
-import { AcpHarness } from './harness';
+import { AcpHarness, type AcpHarnessOptions } from './harness';
+import { CHANGE_FILES, RUN_UNSANDBOXED } from './policy';
 import type { Answer, HarnessMessage, Request, TurnRequest } from './protocol';
 import type { StudioMcpServer } from './studio-mcp';
 
@@ -44,9 +45,37 @@ interface Rig {
    */
   requests(kind: string): Request[];
   /**
+   * Gets the audit records.
+   */
+  audits(): HarnessMessage[];
+  /**
    * Waits until a message matches.
    */
   until(match: (message: HarnessMessage) => boolean): Promise<HarnessMessage>;
+}
+
+/**
+ * How a rig is built beyond its answers.
+ */
+interface RigOptions {
+  /**
+   * Gets extra environment for the agent.
+   */
+  readonly env?: Record<string, string>;
+
+  /**
+   * Gets harness options to change: the gate, the limits.
+   */
+  readonly harness?: Partial<Pick<AcpHarnessOptions, 'gate' | 'limits'>>;
+}
+
+/**
+ * A gate that lets every turn through, so the permission flow the real gate keeps unreachable today
+ * can be exercised.
+ * @returns Returns null.
+ */
+function open(): string | null {
+  return null;
 }
 
 /**
@@ -64,7 +93,7 @@ function quoted(word: string): string {
 }
 
 /**
- * Builds a turn, as Studio sends one.
+ * Builds a turn, as Studio sends one: Allow All, from an acknowledged connection.
  * @param workspace The workspace root.
  * @param prompt The prompt.
  * @param overrides Fields to change.
@@ -88,7 +117,7 @@ function turnFor(workspace: string, prompt: string, overrides: Partial<TurnReque
     resumeSessionId: null,
     forkSession: false,
     resumeSessionAt: null,
-    permissionPosture: 'prompt',
+    permissionPosture: 'auto-all',
     toolPolicies: {},
     images: [],
     contextPaths: [],
@@ -98,6 +127,7 @@ function turnFor(workspace: string, prompt: string, overrides: Partial<TurnReque
     providerSettings: {
       connectionKind: 'acp-agent',
       agentCommand: `${quoted(process.execPath)} ${quoted(FAKE_AGENT)}`,
+      unsandboxedAgentAcknowledged: true,
     },
     ...overrides,
   };
@@ -106,10 +136,10 @@ function turnFor(workspace: string, prompt: string, overrides: Partial<TurnReque
 /**
  * Builds a harness wired to a fake Studio that answers with `answer`.
  * @param answer How Studio answers; null leaves a question unanswered.
- * @param env Extra environment for the agent.
+ * @param options Extra environment and harness options.
  * @returns Returns the rig.
  */
-function rig(answer: Answerer = (): Answer | null => null, env: Record<string, string> = {}): Rig {
+function rig(answer: Answerer = (): Answer | null => null, options: RigOptions = {}): Rig {
   const sent: HarnessMessage[] = [];
   const watchers: {
     match: (message: HarnessMessage) => boolean;
@@ -148,8 +178,9 @@ function rig(answer: Answerer = (): Answer | null => null, env: Record<string, s
     spawn: spawnAgent,
     startTools: (): Promise<StudioMcpServer> => Promise.resolve(tools),
     relay: { command: '/studio/node', args: ['/studio/main.js', '--studio-mcp-relay'] },
-    env: { ...process.env, ...env },
+    env: { ...process.env, ...options.env },
     note: (): void => undefined,
+    ...options.harness,
   });
   const until: (match: (message: HarnessMessage) => boolean) => Promise<HarnessMessage> = (
     match: (message: HarnessMessage) => boolean,
@@ -193,6 +224,8 @@ function rig(answer: Answerer = (): Answer | null => null, env: Record<string, s
       sent.flatMap((message: HarnessMessage): Request[] =>
         message.type === 'request' && message.request.kind === kind ? [message.request] : [],
       ),
+    audits: (): HarnessMessage[] =>
+      sent.filter((message: HarnessMessage): boolean => message.type === 'audit'),
     until,
   };
   rigs.push(created);
@@ -209,6 +242,15 @@ function permitting(granted: boolean): Answerer {
     request.kind === 'permission' ? { kind: 'permission', granted } : null;
 }
 
+/**
+ * Reads a failed turn's error.
+ * @param done The message that finished the turn.
+ * @returns Returns the error, or empty when it did not fail.
+ */
+function failure(done: HarnessMessage): string {
+  return done.type === 'turn.failed' ? done.error : '';
+}
+
 afterEach((): void => {
   for (const each of rigs.splice(0)) {
     each.harness.close();
@@ -217,16 +259,52 @@ afterEach((): void => {
 });
 
 describe('the ACP harness, against a fake ACP agent', () => {
-  it('declaresALiveHarnessAtTheHandshake', () => {
+  it('declaresTheCurrentProtocolAndALiveHarness', () => {
     const { harness, sent } = rig();
     harness.receive({ type: 'initialize', protocolVersion: '1.22.0' });
     expect(sent[0]).toMatchObject({
       type: 'ready',
       capabilities: {
-        protocolVersion: '1.16.0',
+        protocolVersion: '1.22.0',
         sessionModel: 'live-harness',
         answers: ['discover'],
       },
+    });
+  });
+
+  describe('the gate', () => {
+    it('refusesATurn_untilTheConnectionAcknowledgesTheAgentsFullRights', async () => {
+      const studio: Rig = rig();
+      const done: HarnessMessage = await studio.turn('hello', {
+        providerSettings: {
+          connectionKind: 'acp-agent',
+          agentCommand: `${quoted(process.execPath)} ${quoted(FAKE_AGENT)}`,
+        },
+      });
+
+      expect(failure(done)).toContain('Runs With Your Full Rights');
+      expect(studio.requests('tools')).toHaveLength(0);
+    });
+
+    it('refusesEveryPostureButAllowAll', async () => {
+      const studio: Rig = rig();
+      for (const posture of ['prompt', 'auto-edits'] as const) {
+        expect(failure(await studio.turn('hello', { permissionPosture: posture }))).toContain(
+          'Allow All',
+        );
+      }
+    });
+
+    it('refusesChatTerminalToolViewAndUntrustedTurns_outright', async () => {
+      const studio: Rig = rig();
+      expect(failure(await studio.turn('hello', { mode: 'chat' }))).toContain('chat mode');
+      expect(failure(await studio.turn('hello', { surface: 'terminal' }))).toContain('terminal');
+      expect(failure(await studio.turn('hello', { builtInTools: 'none' }))).toContain(
+        "this view's tools",
+      );
+      expect(failure(await studio.turn('hello', { projectSettings: false }))).toContain(
+        "isn't trusted",
+      );
     });
   });
 
@@ -285,6 +363,42 @@ describe('the ACP harness, against a fake ACP agent', () => {
     expect((JSON.parse(second) as { blocks: unknown[] }).blocks).toHaveLength(1);
   });
 
+  describe('the agent mode', () => {
+    it('pinsTheSessionToTheAgentsMostAskingMode', async () => {
+      const studio: Rig = rig();
+      await studio.turn('echo');
+
+      expect((JSON.parse(studio.text()) as { mode: string }).mode).toBe('default');
+    });
+
+    it('stopsTheTurn_whenTheAgentSwitchesItselfToAnotherMode', async () => {
+      const studio: Rig = rig();
+      const done: HarnessMessage = await studio.turn('mode');
+
+      expect(failure(done)).toContain('switched itself to its "yolo" mode');
+    });
+
+    it('putsTheSessionBackInItsModeOnTheNextTurn', async () => {
+      const studio: Rig = rig();
+      await studio.turn('mode');
+      await studio.turn('echo');
+
+      expect(studio.text()).toContain('"mode":"default"');
+    });
+
+    it('refusesAnAgentWhoseEveryModeActsWithoutAsking', async () => {
+      const studio: Rig = rig(undefined, { env: { FAKE_AGENT_MODES: 'yolo' } });
+
+      expect(failure(await studio.turn('hello'))).toContain('only offers modes that act without');
+    });
+
+    it('runsAnAgentThatOffersNoModes', async () => {
+      const studio: Rig = rig(undefined, { env: { FAKE_AGENT_MODES: 'none' } });
+
+      expect(await studio.turn('hello')).toMatchObject({ type: 'turn.completed' });
+    });
+  });
+
   it('givesTheAgentStudiosToolsThroughTheStdioRelay_whenItDoesNotSpeakHttp', async () => {
     const studio: Rig = rig();
     await studio.turn('echo');
@@ -305,7 +419,7 @@ describe('the ACP harness, against a fake ACP agent', () => {
   });
 
   it('givesTheAgentStudiosToolsByUrl_whenItSpeaksHttp', async () => {
-    const studio: Rig = rig(undefined, { FAKE_AGENT_HTTP: '1' });
+    const studio: Rig = rig(undefined, { env: { FAKE_AGENT_HTTP: '1' } });
     await studio.turn('echo');
     const servers: unknown = (JSON.parse(studio.text()) as { mcpServers: unknown }).mcpServers;
 
@@ -331,161 +445,276 @@ describe('the ACP harness, against a fake ACP agent', () => {
     ]);
   });
 
-  it('putsAPermissionRequestToStudio_andAllowsItOnceWhenGranted', async () => {
-    const studio: Rig = rig(permitting(true));
-    await studio.turn('run');
-
-    expect(studio.requests('permission')).toEqual([
-      expect.objectContaining({ kind: 'permission', name: 'Bash', detail: 'Run ls' }),
-    ]);
-    expect(studio.text()).toBe('outcome: yes-once');
-    expect(studio.sent).toContainEqual(
-      expect.objectContaining({
-        type: 'audit',
-        name: 'Bash',
-        detail: 'Run ls',
-        source: 'gated-or-auto',
-      }),
-    );
-  });
-
-  it('putsAPermissionRequestToStudio_andRejectsItWhenDenied', async () => {
-    const studio: Rig = rig(permitting(false));
-    await studio.turn('run');
-
-    expect(studio.requests('permission')).toHaveLength(1);
-    expect(studio.text()).toBe('outcome: no');
-    expect(studio.sent.some((message: HarnessMessage): boolean => message.type === 'audit')).toBe(
-      false,
-    );
-  });
-
-  it('rejectsWithoutAsking_whenTheToolIsSetToDeny', async () => {
-    const studio: Rig = rig(permitting(true));
-    await studio.turn('run', { toolPolicies: { Bash: 'deny' } });
-
-    expect(studio.requests('permission')).toHaveLength(0);
-    expect(studio.text()).toBe('outcome: no');
-  });
-
-  it('allowsWithoutAsking_underAllowAll', async () => {
-    const studio: Rig = rig(permitting(false));
-    await studio.turn('run', { permissionPosture: 'auto-all' });
-
-    expect(studio.requests('permission')).toHaveLength(0);
-    expect(studio.text()).toBe('outcome: yes-once');
-  });
-
-  it('neverChoosesAllowAlways_evenWhenStudioGrants', async () => {
-    const studio: Rig = rig(permitting(true));
-    await studio.turn('always');
-
-    expect(studio.text()).toBe('outcome: no');
-  });
-
-  it('refusesEveryActionInAChatTurn', async () => {
-    const studio: Rig = rig(permitting(true));
-    await studio.turn('run', { mode: 'chat' });
-
-    expect(studio.requests('permission')).toHaveLength(0);
-    expect(studio.text()).toBe('outcome: no');
-  });
-
-  it('cancelsATurn_endingItAsCompleted', async () => {
-    const studio: Rig = rig();
-    const turn: TurnRequest = turnFor(studio.workspace, 'wait', {});
-    const done: Promise<HarnessMessage> = studio.until(
-      (message: HarnessMessage): boolean =>
-        message.type === 'turn.completed' || message.type === 'turn.failed',
-    );
-    studio.harness.receive({ type: 'turn.start', turn });
-    await studio.until(
-      (message: HarnessMessage): boolean =>
-        message.type === 'event' && message.event['delta'] === 'waiting',
-    );
-    studio.harness.receive({ type: 'turn.abort', requestId: turn.requestId });
-
-    expect(await done).toMatchObject({ type: 'turn.completed', requestId: turn.requestId });
-  });
-
-  it('answersAnOpenPermissionAsCancelled_whenTheTurnIsCancelled', async () => {
-    const studio: Rig = rig();
-    const turn: TurnRequest = turnFor(studio.workspace, 'run', {});
-    const done: Promise<HarnessMessage> = studio.until(
-      (message: HarnessMessage): boolean =>
-        message.type === 'turn.completed' || message.type === 'turn.failed',
-    );
-    studio.harness.receive({ type: 'turn.start', turn });
-    await studio.until(
-      (message: HarnessMessage): boolean =>
-        message.type === 'request' && message.request.kind === 'permission',
-    );
-    studio.harness.receive({ type: 'turn.abort', requestId: turn.requestId });
-    await done;
-
-    expect(studio.text()).toBe('outcome: cancelled');
-    expect(studio.events('tool-end')).toEqual([
-      expect.objectContaining({ toolId: 't2', ok: false }),
-    ]);
-  });
-
-  it('writesAFileInsideTheWorkspace_onceTheUserAllowsIt', async () => {
-    const studio: Rig = rig(permitting(true));
-    const target: string = join(studio.workspace, 'out', 'note.txt');
-    await studio.turn(`write ${target}`);
-
-    expect(studio.requests('permission')).toEqual([
-      expect.objectContaining({
-        name: 'Write',
-        detail: target,
-        change: expect.objectContaining({ path: target }) as unknown,
-      }),
-    ]);
-    expect(readFileSync(target, 'utf8')).toBe('written by the fake agent\n');
-    expect(studio.text()).toBe('wrote it');
-  });
-
-  it('refusesAWriteOutsideTheWorkspace_withoutAsking', async () => {
-    const studio: Rig = rig(permitting(true));
-    const outside: string = mkdtempSync(join(tmpdir(), 'acp-outside-'));
-    const target: string = join(outside, 'note.txt');
-    try {
-      await studio.turn(`write ${target}`, { permissionPosture: 'auto-all' });
+  describe('commands', () => {
+    it('allowsOnceUnderAllowAll_auditingAndMarkingItAsUnsandboxed', async () => {
+      const studio: Rig = rig(permitting(false));
+      await studio.turn('run');
 
       expect(studio.requests('permission')).toHaveLength(0);
+      expect(studio.text()).toBe('outcome: yes-once');
+      expect(studio.audits()).toEqual([
+        expect.objectContaining({
+          name: RUN_UNSANDBOXED,
+          detail: 'ls -la',
+          source: 'posture',
+          sandboxed: false,
+          toolId: 't2',
+        }),
+      ]);
+    });
+
+    it('asksUnderRunOutsideTheSandbox_withTheCommandNotTheAgentsTitle', async () => {
+      const studio: Rig = rig(permitting(true), { harness: { gate: open } });
+      await studio.turn('run', { permissionPosture: 'prompt' });
+
+      expect(studio.requests('permission')).toEqual([
+        { kind: 'permission', name: RUN_UNSANDBOXED, detail: 'ls -la' },
+      ]);
+      expect(studio.text()).toBe('outcome: yes-once');
+    });
+
+    it('rejectsWhenTheUserDenies_evenWithTheSandboxedShellAllowed', async () => {
+      const studio: Rig = rig(permitting(false), { harness: { gate: open } });
+      await studio.turn('run', { permissionPosture: 'prompt', toolPolicies: { Bash: 'allow' } });
+
+      expect(studio.requests('permission')).toHaveLength(1);
+      expect(studio.text()).toBe('outcome: no');
+      expect(studio.audits()).toHaveLength(0);
+    });
+
+    it('rejectsWithoutAsking_whenEitherShellPermissionIsDenied', async () => {
+      const studio: Rig = rig(permitting(true));
+      await studio.turn('run', { toolPolicies: { Bash: 'deny' } });
+
+      expect(studio.requests('permission')).toHaveLength(0);
+      expect(studio.text()).toBe('outcome: no');
+    });
+
+    it('rejectsACommandTheAgentDoesNotName', async () => {
+      const studio: Rig = rig(permitting(true));
+      await studio.turn('nocommand');
+
+      expect(studio.text()).toBe('outcome: no');
+    });
+
+    it('neverChoosesAllowAlways', async () => {
+      const studio: Rig = rig(permitting(true));
+      await studio.turn('always');
+
+      expect(studio.text()).toBe('outcome: no');
+    });
+
+    it('auditsACommandTheAgentRanWithoutAsking_andMarksIt', async () => {
+      const studio: Rig = rig();
+      await studio.turn('unasked');
+
+      expect(studio.audits()).toEqual([
+        expect.objectContaining({
+          name: RUN_UNSANDBOXED,
+          detail: 'rm -rf build',
+          source: 'not-asked',
+          sandboxed: false,
+          toolId: 't3',
+        }),
+      ]);
+    });
+
+    it('cancelsAPermissionForAnotherSession', async () => {
+      const studio: Rig = rig(permitting(true));
+      await studio.turn('stranger');
+
+      expect(studio.text()).toBe('outcome: cancelled');
+    });
+  });
+
+  describe('cancelling', () => {
+    it('cancelsATurn_endingItAsCompleted', async () => {
+      const studio: Rig = rig();
+      const turn: TurnRequest = turnFor(studio.workspace, 'wait', {});
+      const done: Promise<HarnessMessage> = studio.until(
+        (message: HarnessMessage): boolean =>
+          message.type === 'turn.completed' || message.type === 'turn.failed',
+      );
+      studio.harness.receive({ type: 'turn.start', turn });
+      await studio.until(
+        (message: HarnessMessage): boolean =>
+          message.type === 'event' && message.event['delta'] === 'waiting',
+      );
+      studio.harness.receive({ type: 'turn.abort', requestId: turn.requestId });
+
+      expect(await done).toMatchObject({ type: 'turn.completed', requestId: turn.requestId });
+    });
+
+    it('answersAnOpenPermissionAsCancelled', async () => {
+      const studio: Rig = rig(undefined, { harness: { gate: open } });
+      const turn: TurnRequest = turnFor(studio.workspace, 'run', { permissionPosture: 'prompt' });
+      const done: Promise<HarnessMessage> = studio.until(
+        (message: HarnessMessage): boolean =>
+          message.type === 'turn.completed' || message.type === 'turn.failed',
+      );
+      studio.harness.receive({ type: 'turn.start', turn });
+      await studio.until(
+        (message: HarnessMessage): boolean =>
+          message.type === 'request' && message.request.kind === 'permission',
+      );
+      studio.harness.receive({ type: 'turn.abort', requestId: turn.requestId });
+      await done;
+
+      expect(studio.text()).toBe('outcome: cancelled');
+      expect(studio.events('tool-end')).toEqual([
+        expect.objectContaining({ toolId: 't2', ok: false }),
+      ]);
+    });
+
+    it('stopsAnAgentThatFloodsATurn', async () => {
+      const studio: Rig = rig(undefined, { harness: { limits: { updates: 20 } } });
+
+      expect(failure(await studio.turn('spam'))).toContain('more updates than one turn');
+    });
+  });
+
+  describe('files', () => {
+    it('asksOnceForEachChange_showingItsDiff_andWritesThatExactChangeWithoutAskingAgain', async () => {
+      const studio: Rig = rig(permitting(true), { harness: { gate: open } });
+      const target: string = join(studio.workspace, 'note.txt');
+      writeFileSync(target, 'old\n');
+      await studio.turn(`edit ${target} same`, { permissionPosture: 'prompt' });
+
+      expect(studio.requests('permission')).toEqual([
+        {
+          kind: 'permission',
+          name: CHANGE_FILES,
+          detail: target,
+          change: { path: target, edits: [{ oldText: 'old\n', newText: 'new\n' }] },
+        },
+      ]);
+      expect(readFileSync(target, 'utf8')).toBe('new\n');
+      expect(studio.text()).toBe('wrote it');
+    });
+
+    it('asksAgain_forAWriteOfTextTheUserWasNotShown', async () => {
+      const studio: Rig = rig(permitting(true), { harness: { gate: open } });
+      const target: string = join(studio.workspace, 'note.txt');
+      writeFileSync(target, 'old\n');
+      await studio.turn(`edit ${target} other`, { permissionPosture: 'prompt' });
+
+      expect(studio.requests('permission')).toHaveLength(2);
+      expect(studio.requests('permission')[1]).toMatchObject({
+        name: CHANGE_FILES,
+        change: { path: target, edits: [{ oldText: 'old\n', newText: 'something else\n' }] },
+      });
+    });
+
+    it('neverLetsAReadPermissionCoverAWrite', async () => {
+      const studio: Rig = rig(permitting(false), { harness: { gate: open } });
+      const target: string = join(studio.workspace, 'note.txt');
+      await studio.turn(`readwrite ${target}`, { permissionPosture: 'prompt' });
+
+      expect(studio.requests('permission')).toEqual([
+        expect.objectContaining({ name: CHANGE_FILES, detail: target }),
+      ]);
       expect(existsSync(target)).toBe(false);
-      expect(studio.text()).toContain('write failed: Blocked');
-    } finally {
-      rmSync(outside, { recursive: true, force: true });
-    }
+    });
+
+    it('refusesAChangeOutsideTheWorkspace_withoutAsking', async () => {
+      const studio: Rig = rig(permitting(true));
+      const outside: string = mkdtempSync(join(tmpdir(), 'acp-outside-'));
+      const target: string = join(outside, 'note.txt');
+      try {
+        await studio.turn(`edit ${target} same`);
+        await studio.turn(`write ${target}`);
+
+        expect(studio.requests('permission')).toHaveLength(0);
+        expect(existsSync(target)).toBe(false);
+        expect(studio.text()).toContain('outcome: no');
+        expect(studio.text()).toContain('write failed: Blocked');
+      } finally {
+        rmSync(outside, { recursive: true, force: true });
+      }
+    });
+
+    it('writesInsideTheWorkspace_underAllowAll', async () => {
+      const studio: Rig = rig();
+      const target: string = join(studio.workspace, 'out', 'note.txt');
+      await studio.turn(`write ${target}`);
+
+      expect(readFileSync(target, 'utf8')).toBe('written by the fake agent\n');
+      expect(studio.audits()).toEqual([
+        expect.objectContaining({ name: CHANGE_FILES, detail: target, source: 'posture' }),
+      ]);
+    });
+
+    it('refusesAWriteTheUserDenies', async () => {
+      const studio: Rig = rig(permitting(false), { harness: { gate: open } });
+      const target: string = join(studio.workspace, 'note.txt');
+      await studio.turn(`write ${target}`, { permissionPosture: 'prompt' });
+
+      expect(existsSync(target)).toBe(false);
+      expect(studio.text()).toContain('write failed');
+    });
+
+    it('readsTheLinesTheAgentAsksFor', async () => {
+      const studio: Rig = rig();
+      const target: string = join(studio.workspace, 'lines.txt');
+      writeFileSync(target, 'one\ntwo\nthree\n');
+      await studio.turn(`read ${target}`);
+
+      expect(studio.text()).toBe('read: two');
+      expect(studio.audits()).toHaveLength(0);
+    });
+
+    it('auditsAReadOfAFileThatLooksSecret', async () => {
+      const studio: Rig = rig();
+      const target: string = join(studio.workspace, '.env');
+      writeFileSync(target, 'A=1\nB=2\n');
+      await studio.turn(`read ${target}`);
+
+      expect(studio.audits()).toEqual([
+        expect.objectContaining({ name: 'Read', detail: target, source: 'not-asked' }),
+      ]);
+    });
+
+    it('refusesToReadAFolderOrAFileOverTheLimit', async () => {
+      const studio: Rig = rig(undefined, { harness: { limits: { readBytes: 4 } } });
+      const folder: string = join(studio.workspace, 'folder');
+      mkdirSync(folder);
+      const big: string = join(studio.workspace, 'big.txt');
+      writeFileSync(big, 'more than four bytes');
+      await studio.turn(`read ${folder}`);
+      await studio.turn(`read ${big}`);
+
+      expect(studio.text()).toContain('read failed: Only a regular file');
+      expect(studio.text()).toContain('read failed: The file is larger than 4 bytes');
+    });
   });
 
-  it('refusesAWriteTheUserDenies', async () => {
-    const studio: Rig = rig(permitting(false));
-    const target: string = join(studio.workspace, 'note.txt');
-    await studio.turn(`write ${target}`);
+  describe('fetches', () => {
+    it('refusesACloudMetadataAddress_evenUnderAllowAll', async () => {
+      const studio: Rig = rig();
+      await studio.turn('fetch http://169.254.169.254/latest/meta-data');
 
-    expect(existsSync(target)).toBe(false);
-    expect(studio.text()).toContain('write failed');
+      expect(studio.text()).toBe('outcome: no');
+    });
+
+    it('allowsAnOrdinaryHost_underAllowAll', async () => {
+      const studio: Rig = rig();
+      await studio.turn('fetch https://example.com/');
+
+      expect(studio.text()).toBe('outcome: yes-once');
+    });
   });
 
-  it('readsTheLinesTheAgentAsksFor', async () => {
-    const studio: Rig = rig();
-    const target: string = join(studio.workspace, 'lines.txt');
-    writeFileSync(target, 'one\ntwo\nthree\n');
-    await studio.turn(`read ${target}`);
-
-    expect(studio.text()).toBe('read: two');
-  });
-
-  it('putsAFormElicitationToTheUserAsAQuestion', async () => {
+  it('putsAFormElicitationToTheUser_asTheAgentsQuestion', async () => {
     const studio: Rig = rig((request: Request): Answer | null =>
       request.kind === 'input' ? { kind: 'input', answer: 'blue' } : null,
     );
     await studio.turn('ask');
 
     expect(studio.requests('input')).toEqual([
-      expect.objectContaining({ question: 'Which colour?\n\nColour', choices: ['red', 'blue'] }),
+      expect.objectContaining({
+        question: expect.stringMatching(/^node(\.exe)? asks: Which colour\?\n\nColour$/) as unknown,
+        choices: ['red', 'blue'],
+      }),
     ]);
     expect(studio.text()).toBe('elicited: {"action":"accept","content":{"colour":"blue"}}');
   });
@@ -526,36 +755,25 @@ describe('the ACP harness, against a fake ACP agent', () => {
   });
 
   it('saysToSignIn_whenTheAgentNeedsIt', async () => {
-    const studio: Rig = rig(undefined, { FAKE_AGENT_AUTH: '1' });
-    const done: HarnessMessage = await studio.turn('hello');
+    const studio: Rig = rig(undefined, { env: { FAKE_AGENT_AUTH: '1' } });
 
-    expect(done).toMatchObject({ type: 'turn.failed' });
-    expect(done.type === 'turn.failed' ? done.error : '').toContain('needs you to sign in');
+    expect(failure(await studio.turn('hello'))).toContain('needs you to sign in');
   });
 
   it('failsTheTurn_sayingWhatTheAgentLastSaid_whenItStops', async () => {
     const studio: Rig = rig();
-    const done: HarnessMessage = await studio.turn('die');
 
-    expect(done).toMatchObject({ type: 'turn.failed' });
-    expect(done.type === 'turn.failed' ? done.error : '').toContain('the fake agent fell over');
+    expect(failure(await studio.turn('die'))).toContain('the fake agent fell over');
   });
 
   it('failsTheTurn_whenTheAgentIsNotInstalled', async () => {
-    const studio: Rig = rig(undefined, { PATH: studioEmptyPath() });
+    const empty: string = mkdtempSync(join(tmpdir(), 'acp-empty-path-'));
+    const studio: Rig = rig(undefined, { env: { PATH: empty } });
     const done: HarnessMessage = await studio.turn('hello', {
-      providerSettings: { connectionKind: 'goose' },
+      providerSettings: { connectionKind: 'goose', unsandboxedAgentAcknowledged: true },
     });
+    rmSync(empty, { recursive: true, force: true });
 
-    expect(done).toMatchObject({ type: 'turn.failed' });
-    expect(done.type === 'turn.failed' ? done.error : '').toContain('Goose was not found');
+    expect(failure(done)).toContain('Goose was not found');
   });
 });
-
-/**
- * A PATH with nothing on it.
- * @returns Returns an empty folder's path.
- */
-function studioEmptyPath(): string {
-  return mkdtempSync(join(tmpdir(), 'acp-empty-path-'));
-}

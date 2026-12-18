@@ -57,6 +57,7 @@ describe('elicit', () => {
         tags: { type: 'array', items: { type: 'string' } },
       }),
       ask,
+      'Goose',
     );
 
     expect(result).toEqual({
@@ -64,7 +65,7 @@ describe('elicit', () => {
       content: { name: 'Ada', count: 3, ok: true, size: 'l', picks: ['a', 'c'], tags: ['x', 'y'] },
     });
     expect(asked[0]).toEqual({
-      question: 'Tell me\n\nName: Your name',
+      question: 'Goose asks: Tell me\n\nName: Your name',
       choices: [],
       selection: 'single',
     });
@@ -74,33 +75,41 @@ describe('elicit', () => {
   });
 
   it('cancels_whenTheUserDismissesAQuestion', async () => {
-    expect(await elicit(form({ a: { type: 'string' } }), answering([null]).ask)).toEqual({
+    expect(await elicit(form({ a: { type: 'string' } }), answering([null]).ask, 'Goose')).toEqual({
       action: 'cancel',
     });
   });
 
   it('declines_whenARequiredFieldIsLeftEmpty_andSkipsAnOptionalOne', async () => {
-    expect(await elicit(form({ a: { type: 'string' } }, ['a']), answering(['  ']).ask)).toEqual({
+    expect(
+      await elicit(form({ a: { type: 'string' } }, ['a']), answering(['  ']).ask, 'Goose'),
+    ).toEqual({
       action: 'decline',
     });
-    expect(await elicit(form({ a: { type: 'string' } }), answering(['']).ask)).toEqual({
+    expect(await elicit(form({ a: { type: 'string' } }), answering(['']).ask, 'Goose')).toEqual({
       action: 'accept',
       content: {},
     });
   });
 
   it('declines_whenAnAnswerIsNotOneTheFieldCanTake', async () => {
-    expect(await elicit(form({ n: { type: 'number' } }), answering(['many']).ask)).toEqual({
-      action: 'decline',
-    });
-    expect(await elicit(form({ n: { type: 'integer' } }), answering(['1.5']).ask)).toEqual({
-      action: 'decline',
-    });
-    expect(await elicit(form({ b: { type: 'boolean' } }), answering(['maybe']).ask)).toEqual({
+    expect(await elicit(form({ n: { type: 'number' } }), answering(['many']).ask, 'Goose')).toEqual(
+      {
+        action: 'decline',
+      },
+    );
+    expect(await elicit(form({ n: { type: 'integer' } }), answering(['1.5']).ask, 'Goose')).toEqual(
+      {
+        action: 'decline',
+      },
+    );
+    expect(
+      await elicit(form({ b: { type: 'boolean' } }), answering(['maybe']).ask, 'Goose'),
+    ).toEqual({
       action: 'decline',
     });
     expect(
-      await elicit(form({ c: { type: 'string', enum: ['x'] } }), answering(['y']).ask),
+      await elicit(form({ c: { type: 'string', enum: ['x'] } }), answering(['y']).ask, 'Goose'),
     ).toEqual({
       action: 'decline',
     });
@@ -108,6 +117,7 @@ describe('elicit', () => {
       await elicit(
         form({ p: { type: 'array', items: { anyOf: [{ const: 'x', title: 'X' }] } } }),
         answering(['X, Z']).ask,
+        'Goose',
       ),
     ).toEqual({ action: 'decline' });
   });
@@ -117,9 +127,38 @@ describe('elicit', () => {
       await elicit(
         { mode: 'url', url: 'https://example.com', elicitationId: 'e' },
         answering([]).ask,
+        'Goose',
       ),
     ).toEqual({
       action: 'decline',
     });
+  });
+
+  it('declinesAFormLongerThanAPersonWouldFillIn', async () => {
+    const fields: Record<string, unknown> = {};
+    for (let index: number = 0; index < 21; index += 1) {
+      fields[`f${index}`] = { type: 'string' };
+    }
+    const { ask, asked } = answering([]);
+
+    expect(await elicit(form(fields), ask, 'Goose')).toEqual({ action: 'decline' });
+    expect(asked).toHaveLength(0);
+  });
+
+  it('clampsWhatAQuestionShows_andStillReadsAClampedChoice', async () => {
+    const long: string = 'x'.repeat(300);
+    const { ask, asked } = answering([`${'x'.repeat(200)}…`]);
+    const result: ElicitationResult = await elicit(
+      {
+        ...form({ c: { type: 'string', enum: [long], description: 'd'.repeat(500) } }),
+        message: 'm'.repeat(5000),
+      },
+      ask,
+      'Goose',
+    );
+
+    expect(asked[0].question.length).toBeLessThan(2500);
+    expect(asked[0].choices[0]).toHaveLength(201);
+    expect(result).toEqual({ action: 'accept', content: { c: long } });
   });
 });

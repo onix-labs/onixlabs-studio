@@ -102,6 +102,26 @@ export const METHOD_NOT_FOUND: number = -32601;
 export const AUTH_REQUIRED: number = -32000;
 
 /**
+ * The longest line an agent may send: 64 MB. A message carries at most a file's text, and an agent
+ * that sends more without ending the line is stopped rather than allowed to exhaust memory.
+ */
+export const MAX_LINE_LENGTH: number = 64 * 1024 * 1024;
+
+/**
+ * The error a connection ends with when the agent sends a line longer than it accepts.
+ */
+export class LineTooLongError extends Error {
+  /**
+   * Initializes a new instance of the {@link LineTooLongError} class.
+   * @param limit The longest line accepted, in characters.
+   */
+  public constructor(limit: number) {
+    super(`The agent sent a message longer than ${limit} characters, so it was stopped.`);
+    this.name = 'LineTooLongError';
+  }
+}
+
+/**
  * The two streams a connection is spoken over.
  */
 export interface ConnectionStreams {
@@ -137,7 +157,11 @@ interface Pending {
  * @param handlers What the connection tells its owner.
  * @returns Returns the connection.
  */
-export function connect(streams: ConnectionStreams, handlers: ConnectionHandlers): AgentConnection {
+export function connect(
+  streams: ConnectionStreams,
+  handlers: ConnectionHandlers,
+  maxLineLength: number = MAX_LINE_LENGTH,
+): AgentConnection {
   let next: number = 0;
   let closed: boolean = false;
   const pending: Map<number, Pending> = new Map<number, Pending>();
@@ -232,12 +256,32 @@ export function connect(streams: ConnectionStreams, handlers: ConnectionHandlers
     }
   };
 
-  const lines: ReturnType<typeof createInterface> = createInterface({
-    input: streams.input,
-    crlfDelay: Infinity,
+  // Lines are split here rather than by readline, which holds a line of any length in memory: an
+  // agent that never ends one would otherwise grow this process until it falls over.
+  let buffer: string = '';
+  const onData: (chunk: Buffer | string) => void = (chunk: Buffer | string): void => {
+    buffer += typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+    let newline: number = buffer.indexOf('\n');
+    while (newline >= 0 && !closed) {
+      receive(buffer.slice(0, newline).replace(/\r$/, ''));
+      buffer = buffer.slice(newline + 1);
+      newline = buffer.indexOf('\n');
+    }
+    if (buffer.length > maxLineLength) {
+      buffer = '';
+      streams.input.off('data', onData);
+      finish(new LineTooLongError(maxLineLength));
+    }
+  };
+  streams.input.on('data', onData);
+  streams.input.on('end', (): void => {
+    if (buffer.length > 0) {
+      receive(buffer);
+      buffer = '';
+    }
+    finish(null);
   });
-  lines.on('line', receive);
-  lines.on('close', (): void => finish(null));
+  streams.input.on('close', (): void => finish(null));
   streams.input.on('error', (error: Error): void => finish(error));
   // A write to an agent that has exited fails asynchronously; it is the exit that matters, and that
   // arrives as the input closing.
@@ -259,7 +303,7 @@ export function connect(streams: ConnectionStreams, handlers: ConnectionHandlers
     },
     notify: (method: string, params: unknown): void => write({ method, params }),
     close: (): void => {
-      lines.close();
+      streams.input.off('data', onData);
       finish(null);
     },
   };
@@ -317,20 +361,38 @@ export function spawnAgent(
   handlers: ConnectionHandlers,
   onStderr: (line: string) => void,
 ): AgentProcess {
-  const child: ChildProcess = spawn(launch.command, [...launch.args], {
-    cwd: launch.cwd,
-    stdio: ['pipe', 'pipe', 'pipe'],
-    env: { ...launch.env },
-    // A `.cmd` shim is how npm installs a command on Windows, and it runs only through the shell.
-    shell: process.platform === 'win32' && /\.(cmd|bat)$/i.test(launch.command),
-    windowsHide: true,
-  });
+  // A `.cmd` shim is how npm installs a command on Windows, and it runs only through the shell —
+  // which then reads the line itself, so every word is quoted for it.
+  const shell: boolean = process.platform === 'win32' && /\.(cmd|bat)$/i.test(launch.command);
+  const child: ChildProcess = shell
+    ? spawn([launch.command, ...launch.args].map(quoteForCmd).join(' '), [], {
+        cwd: launch.cwd,
+        stdio: ['pipe', 'pipe', 'pipe'],
+        env: { ...launch.env },
+        shell: true,
+        windowsHide: true,
+      })
+    : spawn(launch.command, [...launch.args], {
+        cwd: launch.cwd,
+        stdio: ['pipe', 'pipe', 'pipe'],
+        env: { ...launch.env },
+        windowsHide: true,
+      });
   if (child.stderr !== null) {
     createInterface({ input: child.stderr, crlfDelay: Infinity }).on('line', onStderr);
   }
   const connection: AgentConnection = connect(
     { input: child.stdout!, output: child.stdin! },
-    handlers,
+    {
+      ...handlers,
+      onClose: (error: Error | null): void => {
+        // An agent that broke the protocol is stopped, not merely disconnected.
+        if (error instanceof LineTooLongError) {
+          child.kill();
+        }
+        handlers.onClose(error);
+      },
+    },
   );
   child.on('error', (error: Error): void => {
     onStderr(`could not start: ${error.message}`);
@@ -345,4 +407,22 @@ export function spawnAgent(
       child.kill();
     },
   };
+}
+
+/**
+ * Quotes one word for the Windows command interpreter: wrapped in double quotes, inside which `&`,
+ * `|`, `<` and `>` are plain text, so a path with a space or an argument with `&` reaches the program
+ * as one word rather than as a second command. A word holding a double quote, a `%` or a line break is
+ * refused instead: the interpreter expands `%` even inside quotes, and a quote would end the word.
+ * @param word The word.
+ * @returns Returns the quoted word.
+ * @throws Throws when the word cannot be passed through the interpreter safely.
+ */
+export function quoteForCmd(word: string): string {
+  if (/["%\r\n]/.test(word)) {
+    throw new Error(
+      `The agent command has a word Windows can't pass to a .cmd program safely: ${word}`,
+    );
+  }
+  return `"${word}"`;
 }

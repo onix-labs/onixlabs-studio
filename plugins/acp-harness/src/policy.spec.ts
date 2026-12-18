@@ -3,13 +3,24 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
+  agentActionName,
   auditSource,
+  CHANGE_FILES,
+  chooseAskingMode,
   chooseOption,
-  decideFileChange,
+  decideChange,
+  decideCommand,
+  decideFetch,
   decideToolCall,
+  DELETE_FILES,
+  hostMatches,
+  hostOf,
   permissionName,
   type PermissionOption,
+  refuseTurn,
   refuseWriteOutsideArea,
+  RUN_UNSANDBOXED,
+  type ToolRequest,
 } from './policy';
 import type { TurnRequest } from './protocol';
 
@@ -48,102 +59,231 @@ function turn(overrides: Partial<TurnRequest> = {}): TurnRequest {
   };
 }
 
+/**
+ * Builds a permission request, as the harness reads one.
+ * @param overrides The fields to change.
+ * @returns Returns the request.
+ */
+function request(overrides: Partial<ToolRequest> = {}): ToolRequest {
+  return {
+    kind: 'other',
+    title: 'Do something',
+    command: null,
+    url: null,
+    paths: [],
+    agent: 'Goose',
+    ...overrides,
+  };
+}
+
+describe('refuseTurn', () => {
+  const allowAll: TurnRequest = turn({ permissionPosture: 'auto-all' });
+
+  it('runsOnlyUnderAllowAll_onceTheUserHasAcknowledgedTheAgentsFullRights', () => {
+    expect(refuseTurn(allowAll, true)).toBeNull();
+    expect(refuseTurn(allowAll, false)).toContain('Runs With Your Full Rights');
+    expect(refuseTurn(turn({ permissionPosture: 'prompt' }), true)).toContain('Allow All');
+    expect(refuseTurn(turn({ permissionPosture: 'auto-edits' }), true)).toContain('Allow All');
+  });
+
+  it('refusesWhatAnUnconfinedAgentCannotPromise_whateverThePosture', () => {
+    expect(refuseTurn({ ...allowAll, mode: 'chat' }, true)).toContain('chat mode');
+    expect(refuseTurn({ ...allowAll, surface: 'terminal' }, true)).toContain('terminal');
+    expect(refuseTurn({ ...allowAll, builtInTools: 'none' }, true)).toContain("this view's tools");
+    expect(refuseTurn({ ...allowAll, projectSettings: false }, true)).toContain("isn't trusted");
+  });
+});
+
 describe('decideToolCall', () => {
   it('allowsReadsAndSearches', () => {
-    expect(decideToolCall(turn(), 'read', 'Read a')).toEqual({ kind: 'accept', source: 'read' });
-    expect(decideToolCall(turn({ mode: 'chat' }), 'search', 'Find')).toEqual({
+    expect(decideToolCall(turn(), request({ kind: 'read' }))).toEqual({
+      kind: 'accept',
+      source: 'read',
+    });
+    expect(decideToolCall(turn(), request({ kind: 'search' }))).toEqual({
       kind: 'accept',
       source: 'read',
     });
   });
 
-  it('decidesACommandAsTheShell', () => {
-    expect(decideToolCall(turn(), 'execute', 'ls')).toEqual({ kind: 'ask', tool: 'Bash' });
-    expect(decideToolCall(turn({ toolPolicies: { Bash: 'allow' } }), 'execute', 'ls')).toEqual({
-      kind: 'accept',
-      source: 'policy',
-    });
-    expect(decideToolCall(turn({ toolPolicies: { Bash: 'deny' } }), 'execute', 'ls')).toMatchObject(
-      {
-        kind: 'decline',
-      },
-    );
-    expect(decideToolCall(turn({ permissionPosture: 'auto-all' }), 'execute', 'ls')).toEqual({
-      kind: 'accept',
-      source: 'posture',
-    });
-  });
-
-  it('decidesAFetchAsWebFetch', () => {
-    expect(decideToolCall(turn(), 'fetch', 'Get a page')).toEqual({
+  it('routesEachKindToItsOwnDecision', () => {
+    expect(decideToolCall(turn(), request({ kind: 'execute', command: 'ls' }))).toEqual({
       kind: 'ask',
-      tool: 'WebFetch',
+      tool: RUN_UNSANDBOXED,
+      detail: 'ls',
     });
+    expect(decideToolCall(turn(), request({ kind: 'move', paths: ['/ws/a'] }))).toMatchObject({
+      tool: CHANGE_FILES,
+    });
+    expect(decideToolCall(turn(), request({ kind: 'delete', paths: ['/ws/a'] }))).toMatchObject({
+      tool: DELETE_FILES,
+    });
+    expect(
+      decideToolCall(turn(), request({ kind: 'fetch', url: 'https://example.com/a' })),
+    ).toMatchObject({ tool: 'WebFetch' });
   });
 
-  it('decidesEditsDeletesAndMovesAsFileChanges', () => {
-    for (const kind of ['edit', 'delete', 'move']) {
-      expect(decideToolCall(turn(), kind, 'x')).toEqual({ kind: 'ask', tool: 'Edit' });
-    }
-  });
-
-  it('asksAboutAnUnknownKindByItsTitle_unlessEverythingIsAllowed', () => {
-    expect(decideToolCall(turn(), 'switch_mode', 'Switch to auto')).toEqual({
+  it('asksAboutAnUncoveredKindUnderTheAgentsName_neverUnderItsOwnTitle', () => {
+    expect(decideToolCall(turn(), request({ kind: 'switch_mode', title: 'Bash' }))).toEqual({
       kind: 'ask',
-      tool: 'Switch to auto',
+      tool: 'ACP: Goose action',
+      detail: 'Bash',
     });
-    expect(decideToolCall(turn(), 'other', '')).toEqual({ kind: 'ask', tool: 'Action' });
-    expect(decideToolCall(turn({ permissionPosture: 'auto-all' }), 'other', 'x')).toEqual({
-      kind: 'accept',
-      source: 'posture',
+    expect(
+      decideToolCall(turn({ permissionPosture: 'auto-all' }), request({ kind: 'think' })),
+    ).toEqual({ kind: 'accept', source: 'posture' });
+  });
+});
+
+describe('decideCommand', () => {
+  it('asksUnderRunOutsideTheSandbox_forTheExactCommand', () => {
+    expect(decideCommand(turn(), 'npm test')).toEqual({
+      kind: 'ask',
+      tool: RUN_UNSANDBOXED,
+      detail: 'npm test',
     });
   });
 
-  it('refusesEverythingButReadingInAChatTurn', () => {
-    for (const kind of ['execute', 'edit', 'fetch', 'other']) {
+  it('isNotCoveredByAnAllowForTheSandboxedShell', () => {
+    expect(decideCommand(turn({ toolPolicies: { Bash: 'allow' } }), 'npm test')).toMatchObject({
+      kind: 'ask',
+    });
+    expect(
+      decideCommand(turn({ toolPolicies: { [RUN_UNSANDBOXED]: 'allow' } }), 'npm test'),
+    ).toEqual({ kind: 'accept', source: 'policy' });
+  });
+
+  it('refusesWhenEitherShellPermissionIsDenied_evenUnderAllowAll', () => {
+    for (const tool of ['Bash', RUN_UNSANDBOXED]) {
       expect(
-        decideToolCall(turn({ mode: 'chat', permissionPosture: 'auto-all' }), kind, 'x'),
-      ).toMatchObject({
-        kind: 'decline',
-        reason: expect.stringContaining('Chat mode') as unknown,
-      });
+        decideCommand(
+          turn({ permissionPosture: 'auto-all', toolPolicies: { [tool]: 'deny' } }),
+          'ls',
+        ),
+      ).toMatchObject({ kind: 'decline' });
     }
+    expect(decideCommand(turn({ permissionPosture: 'auto-all' }), 'ls')).toEqual({
+      kind: 'accept',
+      source: 'posture',
+    });
   });
 
-  it('refusesEverything_whenTheAgentIsKeptToStudiosTools', () => {
-    expect(decideToolCall(turn({ surface: 'terminal' }), 'read', 'x')).toMatchObject({
+  it('refusesACommandTheAgentDidNotName', () => {
+    expect(decideCommand(turn({ permissionPosture: 'auto-all' }), null)).toMatchObject({
       kind: 'decline',
-      reason: 'This agent can only use the terminal.',
     });
-    expect(decideToolCall(turn({ builtInTools: 'none' }), 'execute', 'x')).toMatchObject({
+    expect(decideCommand(turn({ permissionPosture: 'auto-all' }), '  ')).toMatchObject({
       kind: 'decline',
-      reason: 'This agent can only use the tools of the view it is docked to.',
+    });
+  });
+
+  it('refusesABlockedCommand_alsoWhenChainedAfterAnother', () => {
+    const blocking: TurnRequest = turn({
+      permissionPosture: 'auto-all',
+      blockedCommands: ['git push:*', 'rm -rf'],
+    });
+    expect(decideCommand(blocking, 'git push origin main')).toMatchObject({ kind: 'decline' });
+    expect(decideCommand(blocking, 'cd x && rm -rf /')).toMatchObject({ kind: 'decline' });
+    expect(decideCommand(blocking, 'git status')).toMatchObject({ kind: 'accept' });
+    expect(decideCommand(turn({ blockedCommands: [':*'] }), 'ls')).toMatchObject({ kind: 'ask' });
+  });
+});
+
+describe('decideChange', () => {
+  it('refusesAChangeThatNamesNoFiles', () => {
+    expect(decideChange(turn({ permissionPosture: 'auto-all' }), [], CHANGE_FILES)).toMatchObject({
+      kind: 'decline',
+      reason: expect.stringContaining("didn't say which files") as unknown,
+    });
+  });
+
+  it('refusesAChange_whenAnyFileItNamesIsOutsideTheWriteArea', () => {
+    expect(
+      decideChange(turn({ permissionPosture: 'auto-all' }), ['/ws/a', '/etc/passwd'], CHANGE_FILES),
+    ).toMatchObject({ kind: 'decline', reason: expect.stringContaining('outside') as unknown });
+  });
+
+  it('refusesWhenAnyFileToolIsDenied', () => {
+    expect(
+      decideChange(turn({ toolPolicies: { MultiEdit: 'deny' } }), ['/ws/a'], CHANGE_FILES),
+    ).toMatchObject({ kind: 'decline', reason: expect.stringContaining('MultiEdit') as unknown });
+  });
+
+  it('allowsUnderAnAutoPosture_orWhenEveryFileToolIsAllowed_andAsksOtherwise', () => {
+    expect(
+      decideChange(turn({ permissionPosture: 'auto-edits' }), ['/ws/a'], CHANGE_FILES),
+    ).toEqual({ kind: 'accept', source: 'posture' });
+    expect(
+      decideChange(
+        turn({ toolPolicies: { Write: 'allow', Edit: 'allow', MultiEdit: 'allow' } }),
+        ['/ws/a'],
+        CHANGE_FILES,
+      ),
+    ).toEqual({ kind: 'accept', source: 'policy' });
+    expect(decideChange(turn(), ['/ws/a', '/ws/b'], DELETE_FILES)).toEqual({
+      kind: 'ask',
+      tool: DELETE_FILES,
+      detail: '/ws/a, /ws/b',
     });
   });
 });
 
-describe('decideFileChange', () => {
-  it('refusesWhenAnyFileToolIsDenied', () => {
-    expect(decideFileChange(turn({ toolPolicies: { MultiEdit: 'deny' } }))).toMatchObject({
-      kind: 'decline',
-      reason: expect.stringContaining('MultiEdit') as unknown,
-    });
+describe('decideFetch', () => {
+  it('refusesCloudMetadataAddresses_underAnyPosture', () => {
+    const allowAll: TurnRequest = turn({ permissionPosture: 'auto-all' });
+    for (const url of [
+      'http://169.254.169.254/latest/meta-data',
+      'http://metadata.google.internal/',
+      'http://[fd00:ec2::254]/',
+      'http://169.254.1.1/',
+    ]) {
+      expect(decideFetch(allowAll, url), url).toMatchObject({ kind: 'decline' });
+    }
   });
 
-  it('allowsUnderAnAutoPosture_orWhenEveryFileToolIsAllowed', () => {
-    expect(decideFileChange(turn({ permissionPosture: 'auto-edits' }))).toEqual({
-      kind: 'accept',
-      source: 'posture',
+  it('holdsAFetchToTheNetworkLists', () => {
+    const listed: TurnRequest = turn({
+      permissionPosture: 'auto-all',
+      allowedNetworkLocations: ['*.example.com'],
+      trustedNetworkLocations: ['docs.trusted.dev'],
+      deniedNetworkLocations: ['bad.example.com'],
     });
+    expect(decideFetch(listed, 'https://example.com/')).toMatchObject({ kind: 'accept' });
+    expect(decideFetch(listed, 'https://api.example.com/')).toMatchObject({ kind: 'accept' });
+    expect(decideFetch(listed, 'https://docs.trusted.dev/')).toMatchObject({ kind: 'accept' });
+    expect(decideFetch(listed, 'https://bad.example.com/')).toMatchObject({ kind: 'decline' });
+    expect(decideFetch(listed, 'https://elsewhere.org/')).toMatchObject({ kind: 'decline' });
+  });
+
+  it('refusesAFetchWithNoUsableUrl', () => {
+    expect(decideFetch(turn(), null)).toMatchObject({ kind: 'decline' });
+    expect(decideFetch(turn(), 'file:///etc/passwd')).toMatchObject({ kind: 'decline' });
+    expect(decideFetch(turn(), 'not a url')).toMatchObject({ kind: 'decline' });
+  });
+
+  it('followsTheWebFetchPolicy_thenThePosture', () => {
     expect(
-      decideFileChange(
-        turn({ toolPolicies: { Write: 'allow', Edit: 'allow', MultiEdit: 'allow' } }),
-      ),
-    ).toEqual({ kind: 'accept', source: 'policy' });
-    expect(decideFileChange(turn({ toolPolicies: { Write: 'allow' } }))).toEqual({
-      kind: 'ask',
-      tool: 'Edit',
+      decideFetch(turn({ toolPolicies: { WebFetch: 'deny' } }), 'https://a.org'),
+    ).toMatchObject({ kind: 'decline' });
+    expect(decideFetch(turn({ toolPolicies: { WebFetch: 'allow' } }), 'https://a.org')).toEqual({
+      kind: 'accept',
+      source: 'policy',
     });
+    expect(decideFetch(turn(), 'https://a.org/x')).toEqual({
+      kind: 'ask',
+      tool: 'WebFetch',
+      detail: 'https://a.org/x',
+    });
+  });
+});
+
+describe('hostOf and hostMatches', () => {
+  it('readsAndMatchesHosts', () => {
+    expect(hostOf('https://Example.COM:8080/x')).toBe('example.com');
+    expect(hostOf('http://[::1]/')).toBe('::1');
+    expect(hostMatches('example.com', '*.example.com')).toBe(true);
+    expect(hostMatches('notexample.com', '*.example.com')).toBe(false);
+    expect(hostMatches('example.com', ' Example.com ')).toBe(true);
   });
 });
 
@@ -213,18 +353,68 @@ describe('chooseOption', () => {
 });
 
 describe('permissionName', () => {
-  it('namesAnActionByTheGateableToolItsKindStandsFor', () => {
-    expect(permissionName('execute', 'ls')).toBe('Bash');
-    expect(permissionName('move', 'mv')).toBe('Edit');
-    expect(permissionName('fetch', 'get')).toBe('WebFetch');
-    expect(permissionName('think', 'Ponder')).toBe('Ponder');
-    expect(permissionName('other', '')).toBe('Action');
+  it('namesAnActionByThePermissionItIsDecidedUnder', () => {
+    expect(permissionName('execute', 'Goose')).toBe(RUN_UNSANDBOXED);
+    expect(permissionName('edit', 'Goose')).toBe(CHANGE_FILES);
+    expect(permissionName('move', 'Goose')).toBe(CHANGE_FILES);
+    expect(permissionName('delete', 'Goose')).toBe(DELETE_FILES);
+    expect(permissionName('fetch', 'Goose')).toBe('WebFetch');
+    expect(permissionName('think', 'Goose')).toBe(agentActionName('Goose'));
   });
 });
 
 describe('auditSource', () => {
   it('namesWhyAnActionWasAllowed', () => {
     expect(auditSource({ kind: 'accept', source: 'policy' })).toBe('policy');
-    expect(auditSource({ kind: 'ask', tool: 'Bash' })).toBe('gated-or-auto');
+    expect(auditSource({ kind: 'ask', tool: 'x', detail: '' })).toBe('gated-or-auto');
+  });
+});
+
+describe('chooseAskingMode', () => {
+  it('picksTheModeThatAsksMost_byWhatItIsCalled', () => {
+    expect(
+      chooseAskingMode(
+        [
+          { id: 'yolo', name: 'YOLO' },
+          { id: 'default', name: 'Default' },
+          { id: 'ask', name: 'Always ask' },
+        ],
+        'yolo',
+      ),
+    ).toBe('ask');
+    expect(
+      chooseAskingMode(
+        [
+          { id: 'auto_edit', name: 'Auto edit' },
+          { id: 'default', name: 'Default' },
+        ],
+        'auto_edit',
+      ),
+    ).toBe('default');
+  });
+
+  it('keepsTheCurrentMode_whenNothingSaysItAsks_unlessItActsWithoutAsking', () => {
+    expect(
+      chooseAskingMode(
+        [
+          { id: 'code', name: 'Code' },
+          { id: 'architect', name: 'Architect' },
+        ],
+        'architect',
+      ),
+    ).toBe('architect');
+    expect(
+      chooseAskingMode(
+        [
+          { id: 'bypassPermissions', name: 'Bypass' },
+          { id: 'code', name: 'Code' },
+        ],
+        'bypassPermissions',
+      ),
+    ).toBe('code');
+  });
+
+  it('choosesNothing_whenEveryModeActsWithoutAsking', () => {
+    expect(chooseAskingMode([{ id: 'yolo', name: 'YOLO' }], 'yolo')).toBeNull();
   });
 });

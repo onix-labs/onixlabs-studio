@@ -1,29 +1,39 @@
-// How Studio's permission settings decide what an ACP agent may do.
+// How Studio's permission settings decide what an ACP agent may do — and, first, whether it may run.
 //
-// An ACP agent runs its own tools in its own process, and asks its client before the ones it deems
-// risky through `session/request_permission`. That request is where Studio's settings apply: this
-// harness decides each one under the user's posture and per-tool policy, and puts the rest to Studio's
-// permission card, exactly as the Codex harness decides Codex's approvals. The agent also asks this
-// harness to write files for it (`fs/write_text_file`), and those writes are confined to the workspace
-// and the user's allowed write paths here — a hard boundary no answer to a prompt can widen.
+// ⛔ An ACP agent is not confined. It runs its own tools in its own process with the user's full
+// rights, and it asks its client only when its own mode says to. So nothing it asks is a boundary:
+// it is a courtesy the agent may stop extending. That decides the shape of this file.
 //
-// ⛔ The agent never gets more than Studio granted. A grant answers the one request it was asked for:
-// this harness picks an agent's "allow once" option, never "allow always", because "always" would let
-// the agent stop asking — and Studio's posture, its per-tool policy and its remembered answers can all
-// change before the next time. An agent that offers no "once" option is refused.
+// - **Whether a turn runs at all** ({@link refuseTurn}). Until the agent process itself is sandboxed,
+//   a turn runs only under the Allow All posture, only once the user has acknowledged on the
+//   connection that the agent runs with their full rights, and never where Studio has promised
+//   something an unconfined agent cannot keep: a chat turn's read-only, a terminal's or a tool view's
+//   own-tools-only, an untrusted folder's settings left alone.
+// - **What the agent asks about** ({@link decideToolCall}) is still decided, for the day the gate is
+//   relaxed and because a Deny must hold under any posture. A command is asked under Studio's
+//   "Run outside the sandbox" permission with the command itself as the detail — never under `Bash`,
+//   whose grants are for a sandboxed shell. A change names its files and is refused when any lies
+//   outside the write area. A fetch names its host and is held to the network lists. Anything else is
+//   named for the agent, not by the agent: an agent's own title never becomes a permission's name.
+// - **A grant answers the one request.** This harness picks the agent's "allow once" option, never
+//   "allow always", because "always" would let the agent stop asking. An agent that offers no "once"
+//   option is refused.
 
 import { isWriteDenied, isWriteWithinRoots } from './confinement';
 import type { TurnRequest } from './protocol';
 
 /**
- * The permission card's name for a shell command, matching Studio's gateable tool list.
+ * The permission a command an agent runs is asked under: Studio's permission to run outside the
+ * sandbox, because that is what an ACP agent's command is. Kept in step with Studio's
+ * `RUN_UNSANDBOXED`; a harness shares no code with the app.
  */
-export const COMMAND_TOOL: string = 'Bash';
+export const RUN_UNSANDBOXED: string = 'Run outside the sandbox';
 
 /**
- * The permission card's name for a file change, matching Studio's gateable tool list.
+ * The shell's gateable name. Not asked under — a grant for a sandboxed shell must not cover an
+ * unsandboxed one — but a Deny on it still refuses an agent's command.
  */
-export const EDIT_TOOL: string = 'Edit';
+const SHELL_TOOL: string = 'Bash';
 
 /**
  * The permission card's name for fetching a web page, matching Studio's gateable tool list.
@@ -31,9 +41,52 @@ export const EDIT_TOOL: string = 'Edit';
 export const FETCH_TOOL: string = 'WebFetch';
 
 /**
+ * The prefix of the permissions only an ACP agent asks under. Studio remembers a grant for one for the
+ * session at most (`UNCONFINED_AGENT_PERMISSION_PREFIX`).
+ */
+export const PERMISSION_PREFIX: string = 'ACP: ';
+
+/**
+ * The permission an agent's change to files is asked under. ACP-specific, so a remembered "Always" for
+ * another harness's `Edit` — which that harness confines — never covers it.
+ */
+export const CHANGE_FILES: string = `${PERMISSION_PREFIX}change files`;
+
+/**
+ * The permission an agent's deletion of files is asked under, apart from changes: losing a file is not
+ * the same decision as editing one.
+ */
+export const DELETE_FILES: string = `${PERMISSION_PREFIX}delete files`;
+
+/**
  * The Studio tools a file change stands for, whose policies decide it together.
  */
 const FILE_CHANGE_TOOLS: readonly string[] = ['Write', 'Edit', 'MultiEdit'];
+
+/**
+ * The hosts a cloud machine answers its own metadata on, credentials included. No agent fetch reaches
+ * one, whatever the lists say.
+ */
+const METADATA_HOSTS: ReadonlySet<string> = new Set<string>([
+  '169.254.169.254',
+  '169.254.170.2',
+  '100.100.100.200',
+  'fd00:ec2::254',
+  'metadata',
+  'metadata.google.internal',
+  'metadata.azure.com',
+]);
+
+/**
+ * Names the permission for an action no setting covers: the agent's own kind of tool, or a mode
+ * change. Named for the agent the user configured, never by the agent's own title, so an agent cannot
+ * borrow the name of something the user already allowed.
+ * @param agent The agent's name, as the connection's command resolved it.
+ * @returns Returns the name.
+ */
+export function agentActionName(agent: string): string {
+  return `${PERMISSION_PREFIX}${agent} action`;
+}
 
 /**
  * What this harness answers a permission request with, before or instead of asking the user.
@@ -41,7 +94,42 @@ const FILE_CHANGE_TOOLS: readonly string[] = ['Write', 'Edit', 'MultiEdit'];
 export type Decision =
   | { readonly kind: 'accept'; readonly source: 'policy' | 'posture' | 'read' }
   | { readonly kind: 'decline'; readonly reason: string }
-  | { readonly kind: 'ask'; readonly tool: string };
+  | { readonly kind: 'ask'; readonly tool: string; readonly detail: string };
+
+/**
+ * What an agent's permission request says it would do, as far as Studio can check it.
+ */
+export interface ToolRequest {
+  /**
+   * Gets the tool call's kind (`read`, `edit`, `execute`, …).
+   */
+  readonly kind: string;
+
+  /**
+   * Gets the tool call's title, which the agent chose.
+   */
+  readonly title: string;
+
+  /**
+   * Gets the command an `execute` call runs, from its raw input, or null when it named none.
+   */
+  readonly command: string | null;
+
+  /**
+   * Gets the URL a `fetch` call fetches, from its raw input, or null when it named none.
+   */
+  readonly url: string | null;
+
+  /**
+   * Gets the files the call names: its locations and its diffs.
+   */
+  readonly paths: readonly string[];
+
+  /**
+   * Gets the agent's name, for the permission an uncovered action is asked under.
+   */
+  readonly agent: string;
+}
 
 /**
  * One of the choices an agent offers with a permission request.
@@ -59,119 +147,146 @@ export interface PermissionOption {
 }
 
 /**
- * Determines whether a turn keeps the agent off its own tools (#965): a terminal's always, and any
- * turn Studio asks it of — a tool view's. An ACP agent cannot be made to drop its tools, so every
- * action it asks for is refused, and it is left with Studio's.
+ * Decides whether a turn may run at all, and says why not.
  * @param turn The turn.
- * @returns Returns true when only Studio's tools may act.
+ * @param acknowledged Whether the user acknowledged, on the connection, that the agent runs with their
+ * full rights.
+ * @returns Returns why the turn is refused, or null when it may run.
  */
-export function withholdsBuiltInTools(turn: TurnRequest): boolean {
-  return turn.surface === 'terminal' || turn.builtInTools === 'none';
+export function refuseTurn(turn: TurnRequest, acknowledged: boolean): string | null {
+  if (turn.projectSettings === false) {
+    return (
+      "This folder isn't trusted. An ACP agent reads the folder's own settings and tools, and " +
+      "Studio can't stop it, so it doesn't run here. Trust the folder to use this agent in it."
+    );
+  }
+  if (turn.surface === 'terminal') {
+    return "An ACP agent can't be kept to the terminal's tools, so it doesn't run in a terminal.";
+  }
+  if (turn.builtInTools === 'none') {
+    return "An ACP agent can't be kept to this view's tools, so it doesn't run here.";
+  }
+  if (turn.mode === 'chat') {
+    return "An ACP agent can't be kept read-only, so it doesn't run in chat mode. Switch to agent mode.";
+  }
+  if (!acknowledged) {
+    return (
+      'This agent runs with your full user rights, and Studio can\'t sandbox it. Turn on "Runs With ' +
+      'Your Full Rights" for this configuration in Settings › AI to use it.'
+    );
+  }
+  if (turn.permissionPosture !== 'auto-all') {
+    return (
+      "Studio can't sandbox this agent or see what it does without asking, so asking you first " +
+      "wouldn't protect you. It only runs when your agent posture is Allow All."
+    );
+  }
+  return null;
 }
 
 /**
  * Decides a permission request from what the agent says the tool does. ACP names a tool's kind rather
- * than the tool, so the kind picks which of Studio's gateable tools stands for it: `execute` is the
- * shell, `edit`, `delete` and `move` are file changes, `fetch` is a web fetch. A read or a search is
- * allowed, because Studio never gates reading; everything else — an agent's own kind of tool, or a
- * change of its mode — is put to the user by its title, since no setting covers it.
+ * than the tool: `execute` runs a command outside any sandbox, `edit` and `move` change files,
+ * `delete` removes them, `fetch` reaches a host. A read or a search is allowed, because Studio never
+ * gates reading; anything else is asked under the agent's name, since no setting covers it.
  * @param turn The turn.
- * @param kind The tool call's kind, as the agent reported it.
- * @param title The tool call's title, for the prompt.
+ * @param request What the request says it would do.
  * @returns Returns the decision.
  */
-export function decideToolCall(turn: TurnRequest, kind: string, title: string): Decision {
-  const refusal: Decision | null = refuseWhenConfined(turn);
-  if (refusal !== null) {
-    return refusal;
-  }
-  switch (kind) {
+export function decideToolCall(turn: TurnRequest, request: ToolRequest): Decision {
+  switch (request.kind) {
     case 'read':
     case 'search':
       return { kind: 'accept', source: 'read' };
     case 'execute':
-      return decideTool(turn, COMMAND_TOOL);
+      return decideCommand(turn, request.command);
     case 'edit':
-    case 'delete':
     case 'move':
-      return decideFileChange(turn);
+      return decideChange(turn, request.paths, CHANGE_FILES);
+    case 'delete':
+      return decideChange(turn, request.paths, DELETE_FILES);
     case 'fetch':
-      return decideTool(turn, FETCH_TOOL);
+      return decideFetch(turn, request.url);
     default:
-      if (turn.mode === 'chat') {
-        return chatRefusal();
-      }
       return turn.permissionPosture === 'auto-all'
         ? { kind: 'accept', source: 'posture' }
-        : { kind: 'ask', tool: permissionName(kind, title) };
+        : { kind: 'ask', tool: agentActionName(request.agent), detail: request.title };
   }
 }
 
 /**
- * Names an action as Studio's permission card and audit log name it: the gateable tool its kind
- * stands for, or the agent's own title for a kind no setting covers.
- * @param kind The tool call's kind.
- * @param title The tool call's title.
- * @returns Returns the name.
- */
-export function permissionName(kind: string, title: string): string {
-  switch (kind) {
-    case 'execute':
-      return COMMAND_TOOL;
-    case 'edit':
-    case 'delete':
-    case 'move':
-      return EDIT_TOOL;
-    case 'fetch':
-      return FETCH_TOOL;
-    default:
-      return title.length > 0 ? title : 'Action';
-  }
-}
-
-/**
- * Decides an action covered by one of Studio's gateable tools: its per-tool policy first, then the
- * posture.
+ * Decides a command the agent would run. It runs outside any sandbox, so it is decided as Studio
+ * decides one: under "Run outside the sandbox", for that exact command — a grant for the sandboxed
+ * shell never covers it, and a Deny on either refuses it.
  * @param turn The turn.
- * @param tool The gateable tool.
+ * @param command The command, or null when the agent did not say.
  * @returns Returns the decision.
  */
-function decideTool(turn: TurnRequest, tool: string): Decision {
-  if (turn.mode === 'chat') {
-    return chatRefusal();
+export function decideCommand(turn: TurnRequest, command: string | null): Decision {
+  if (command === null || command.trim().length === 0) {
+    return { kind: 'decline', reason: "Blocked: the agent didn't say what command it would run." };
   }
-  const policy: 'allow' | 'ask' | 'deny' = turn.toolPolicies[tool] ?? 'ask';
-  if (policy === 'deny') {
-    return {
-      kind: 'decline',
-      reason: `Blocked: the ${tool} tool is set to Deny in your agent settings.`,
-    };
+  const blocked: string | undefined = (turn.blockedCommands ?? []).find((entry: string): boolean =>
+    isBlocked(command, entry),
+  );
+  if (blocked !== undefined) {
+    return { kind: 'decline', reason: `Blocked: \`${blocked}\` is on your blocked commands.` };
   }
-  if (policy === 'allow') {
+  for (const tool of [SHELL_TOOL, RUN_UNSANDBOXED]) {
+    if (turn.toolPolicies[tool] === 'deny') {
+      return { kind: 'decline', reason: `Blocked: ${tool} is set to Deny in your agent settings.` };
+    }
+  }
+  if (turn.toolPolicies[RUN_UNSANDBOXED] === 'allow') {
     return { kind: 'accept', source: 'policy' };
   }
   if (turn.permissionPosture === 'auto-all') {
     return { kind: 'accept', source: 'posture' };
   }
-  return { kind: 'ask', tool };
+  return { kind: 'ask', tool: RUN_UNSANDBOXED, detail: command };
 }
 
 /**
- * Decides a file change. One change may stand for several of Studio's file tools, so it is decided by
- * their policies together: a Deny on any of them refuses it.
+ * Determines whether a command is one a blocked-command entry names: the entry's words begin the
+ * command, or one of the commands it chains. An entry may end in `:*` or ` *` in Bash rule syntax.
+ * @param command The command.
+ * @param entry The blocked-command entry.
+ * @returns Returns true when the entry blocks the command.
+ */
+function isBlocked(command: string, entry: string): boolean {
+  const prefix: string = entry.replace(/(:\*| \*)$/, '').trim();
+  if (prefix.length === 0) {
+    return false;
+  }
+  return command
+    .split(/[;&|\n]/)
+    .map((part: string): string => part.trim())
+    .some((part: string): boolean => part === prefix || part.startsWith(`${prefix} `));
+}
+
+/**
+ * Decides a change to files: every file it names must be inside the write area and off the denied
+ * paths, and a change that names none is refused, because there is nothing to check.
  * @param turn The turn.
+ * @param paths The files the change names.
+ * @param tool The permission it is asked under.
  * @returns Returns the decision.
  */
-export function decideFileChange(turn: TurnRequest): Decision {
-  const refusal: Decision | null = refuseWhenConfined(turn);
-  if (refusal !== null) {
-    return refusal;
+export function decideChange(turn: TurnRequest, paths: readonly string[], tool: string): Decision {
+  if (paths.length === 0) {
+    return {
+      kind: 'decline',
+      reason: "Blocked: the agent didn't say which files it would change.",
+    };
   }
-  if (turn.mode === 'chat') {
-    return chatRefusal();
+  for (const path of paths) {
+    const outside: string | null = refuseWriteOutsideArea(turn, path);
+    if (outside !== null) {
+      return { kind: 'decline', reason: outside };
+    }
   }
   const denied: string | undefined = FILE_CHANGE_TOOLS.find(
-    (tool: string): boolean => turn.toolPolicies[tool] === 'deny',
+    (name: string): boolean => turn.toolPolicies[name] === 'deny',
   );
   if (denied !== undefined) {
     return {
@@ -182,15 +297,102 @@ export function decideFileChange(turn: TurnRequest): Decision {
   if (turn.permissionPosture === 'auto-all' || turn.permissionPosture === 'auto-edits') {
     return { kind: 'accept', source: 'posture' };
   }
-  if (FILE_CHANGE_TOOLS.every((tool: string): boolean => turn.toolPolicies[tool] === 'allow')) {
+  if (FILE_CHANGE_TOOLS.every((name: string): boolean => turn.toolPolicies[name] === 'allow')) {
     return { kind: 'accept', source: 'policy' };
   }
-  return { kind: 'ask', tool: EDIT_TOOL };
+  return { kind: 'ask', tool, detail: paths.join(', ') };
 }
 
 /**
- * Checks a file write the agent asks this harness to make against the turn's write area: the
- * workspace and the user's allowed write paths, less the user's denied ones.
+ * Decides a fetch: the host must be one the network lists let through, and never a cloud metadata
+ * address. ⚠️ This checks only the fetches the agent asks about; the agent's own shell reaches the
+ * network as the user does.
+ * @param turn The turn.
+ * @param url The URL, or null when the agent did not say.
+ * @returns Returns the decision.
+ */
+export function decideFetch(turn: TurnRequest, url: string | null): Decision {
+  const host: string | null = hostOf(url);
+  if (host === null) {
+    return {
+      kind: 'decline',
+      reason: "Blocked: the agent didn't say which address it would fetch.",
+    };
+  }
+  if (METADATA_HOSTS.has(host) || host.startsWith('169.254.')) {
+    return { kind: 'decline', reason: `Blocked: ${host} is a cloud metadata address.` };
+  }
+  if (turn.deniedNetworkLocations.some((pattern: string): boolean => hostMatches(host, pattern))) {
+    return { kind: 'decline', reason: `Blocked: ${host} is on your denied network locations.` };
+  }
+  const allowed: readonly string[] = [
+    ...turn.allowedNetworkLocations,
+    ...(turn.trustedNetworkLocations ?? []),
+  ];
+  if (
+    turn.allowedNetworkLocations.length > 0 &&
+    !allowed.some((pattern: string): boolean => hostMatches(host, pattern))
+  ) {
+    return {
+      kind: 'decline',
+      reason: `Blocked: ${host} is not on your allowed network locations.`,
+    };
+  }
+  const policy: 'allow' | 'ask' | 'deny' = turn.toolPolicies[FETCH_TOOL] ?? 'ask';
+  if (policy === 'deny') {
+    return {
+      kind: 'decline',
+      reason: `Blocked: ${FETCH_TOOL} is set to Deny in your agent settings.`,
+    };
+  }
+  if (policy === 'allow') {
+    return { kind: 'accept', source: 'policy' };
+  }
+  if (turn.permissionPosture === 'auto-all') {
+    return { kind: 'accept', source: 'posture' };
+  }
+  return { kind: 'ask', tool: FETCH_TOOL, detail: url ?? host };
+}
+
+/**
+ * Reads the host out of a URL: lower-cased, without brackets around an IPv6 address.
+ * @param url The URL.
+ * @returns Returns the host, or null when the value is not an http(s) URL.
+ */
+export function hostOf(url: string | null): string | null {
+  if (url === null) {
+    return null;
+  }
+  try {
+    const parsed: URL = new URL(url);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null;
+    }
+    return parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Determines whether a host matches a network-location pattern: the host itself, or `*.example.com`
+ * for the domain and everything under it — what a person writing it means.
+ * @param host The host, lower-cased.
+ * @param pattern The pattern.
+ * @returns Returns true when it matches.
+ */
+export function hostMatches(host: string, pattern: string): boolean {
+  const wanted: string = pattern.trim().toLowerCase();
+  if (wanted.startsWith('*.')) {
+    const domain: string = wanted.slice(2);
+    return host === domain || host.endsWith(`.${domain}`);
+  }
+  return host === wanted;
+}
+
+/**
+ * Checks a file write against the turn's write area: the workspace and the user's allowed write paths,
+ * less the user's denied ones.
  *
  * ⛔ A fixed boundary. A write outside it is refused without asking, because widening it is a
  * settings decision, never a prompt — the same rule Studio applies to its own tools.
@@ -246,6 +448,28 @@ export function chooseOption(
 }
 
 /**
+ * Names the permission an action is audited under: the one it would be asked under.
+ * @param kind The tool call's kind.
+ * @param agent The agent's name.
+ * @returns Returns the name.
+ */
+export function permissionName(kind: string, agent: string): string {
+  switch (kind) {
+    case 'execute':
+      return RUN_UNSANDBOXED;
+    case 'edit':
+    case 'move':
+      return CHANGE_FILES;
+    case 'delete':
+      return DELETE_FILES;
+    case 'fetch':
+      return FETCH_TOOL;
+    default:
+      return agentActionName(agent);
+  }
+}
+
+/**
  * Names the coarse reason an action was allowed, for Studio's audit record: the per-tool policy, the
  * posture, or the user's answer to the prompt.
  * @param decision The decision that allowed it.
@@ -256,30 +480,55 @@ export function auditSource(decision: Decision): string {
 }
 
 /**
- * Refuses an action outright when the turn keeps the agent off its own tools.
- * @param turn The turn.
- * @returns Returns the refusal, or null when the turn may act.
+ * One of the modes an agent offers a session.
  */
-function refuseWhenConfined(turn: TurnRequest): Decision | null {
-  if (!withholdsBuiltInTools(turn)) {
-    return null;
-  }
-  return {
-    kind: 'decline',
-    reason:
-      turn.surface === 'terminal'
-        ? 'This agent can only use the terminal.'
-        : 'This agent can only use the tools of the view it is docked to.',
-  };
+export interface AgentMode {
+  /**
+   * Gets the mode's id.
+   */
+  readonly id: string;
+
+  /**
+   * Gets the mode's name.
+   */
+  readonly name: string;
 }
 
 /**
- * The refusal for an action that would change something in a chat turn.
- * @returns Returns the refusal.
+ * Words in a mode's id or name that say it acts without asking. Such a mode is never chosen.
  */
-function chatRefusal(): Decision {
-  return {
-    kind: 'decline',
-    reason: 'Chat mode is read-only — it can inspect but not modify files or run commands.',
-  };
+const UNASKING_MODE: RegExp = /yolo|bypass|auto|accept|full|trust|dangerous|never|skip/i;
+
+/**
+ * Words that say a mode asks before acting, most-asking first.
+ */
+const ASKING_MODES: readonly RegExp[] = [
+  /ask|approv|confirm|manual|prompt/i,
+  /default|normal|standard/i,
+];
+
+/**
+ * Picks the mode a session is pinned to: the one that asks most before acting, judged by its name,
+ * since ACP does not say what a mode does. A mode that says it acts without asking is never chosen;
+ * when nothing says it asks, the current mode is kept if it is not one of those.
+ * @param modes The modes the agent offers.
+ * @param current The mode the session is in.
+ * @returns Returns the mode's id, or null when every mode acts without asking.
+ */
+export function chooseAskingMode(modes: readonly AgentMode[], current: string): string | null {
+  const safe: readonly AgentMode[] = modes.filter(
+    (mode: AgentMode): boolean => !UNASKING_MODE.test(`${mode.id} ${mode.name}`),
+  );
+  for (const words of ASKING_MODES) {
+    const found: AgentMode | undefined = safe.find((mode: AgentMode): boolean =>
+      words.test(`${mode.id} ${mode.name}`),
+    );
+    if (found !== undefined) {
+      return found.id;
+    }
+  }
+  if (safe.some((mode: AgentMode): boolean => mode.id === current)) {
+    return current;
+  }
+  return safe[0]?.id ?? null;
 }

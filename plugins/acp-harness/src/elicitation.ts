@@ -50,6 +50,36 @@ export type ElicitationResult =
   | { readonly action: 'cancel' };
 
 /**
+ * The most fields a form may ask for.
+ */
+const MAX_FIELDS: number = 20;
+
+/**
+ * The most choices one field offers.
+ */
+const MAX_CHOICES: number = 50;
+
+/**
+ * The longest message a question shows.
+ */
+const MAX_MESSAGE_LENGTH: number = 2000;
+
+/**
+ * The longest label, description or choice a question shows.
+ */
+const MAX_LABEL_LENGTH: number = 200;
+
+/**
+ * Cuts text to a length, marking the cut.
+ * @param value The text.
+ * @param limit The longest it may be.
+ * @returns Returns the text, cut when it was longer.
+ */
+function clamp(value: string, limit: number): string {
+  return value.length > limit ? `${value.slice(0, limit)}…` : value;
+}
+
+/**
  * The words a yes-or-no field offers.
  */
 const YES: string = 'Yes';
@@ -107,7 +137,8 @@ function optionsOf(schema: Record<string, unknown>): Option[] {
 function pick(options: readonly Option[], answer: string): string | undefined {
   const wanted: string = answer.trim();
   return options.find(
-    (option: Option): boolean => option.label === wanted || option.value === wanted,
+    (option: Option): boolean =>
+      clamp(option.label, MAX_LABEL_LENGTH) === wanted || option.value === wanted,
   )?.value;
 }
 
@@ -120,22 +151,28 @@ function pick(options: readonly Option[], answer: string): string | undefined {
 export async function elicit(
   params: Record<string, unknown>,
   ask: AskQuestion,
+  agent: string,
 ): Promise<ElicitationResult> {
   if (params['mode'] !== 'form') {
     return { action: 'decline' };
   }
-  const message: string = text(params, 'message');
+  const message: string = clamp(text(params, 'message'), MAX_MESSAGE_LENGTH);
   const schema: Record<string, unknown> = record(params['requestedSchema']);
   const fields: Record<string, unknown> = record(schema['properties']);
+  // A form longer than anyone would fill in is not a question for a person; it is declined whole.
+  if (Object.keys(fields).length > MAX_FIELDS) {
+    return { action: 'decline' };
+  }
   const required: readonly unknown[] = Array.isArray(schema['required']) ? schema['required'] : [];
   const content: Record<string, string | number | boolean | string[]> = {};
   for (const [key, value] of Object.entries(fields)) {
     const field: Record<string, unknown> = record(value);
     const type: string = text(field, 'type');
-    const label: string = text(field, 'title', key);
-    const description: string = text(field, 'description');
+    const label: string = clamp(text(field, 'title', key), MAX_LABEL_LENGTH);
+    const description: string = clamp(text(field, 'description'), MAX_LABEL_LENGTH);
     const heading: string = description.length > 0 ? `${label}: ${description}` : label;
-    const question: string = message.length > 0 ? `${message}\n\n${heading}` : heading;
+    // Said to be the agent's, so its words are not mistaken for Studio's own.
+    const question: string = `${agent} asks: ${message.length > 0 ? `${message}\n\n${heading}` : heading}`;
     const options: Option[] =
       type === 'array'
         ? optionsOf(record(field['items']))
@@ -145,7 +182,11 @@ export async function elicit(
     const answer: string | null = await ask({
       question,
       choices:
-        type === 'boolean' ? [YES, NO] : options.map((option: Option): string => option.label),
+        type === 'boolean'
+          ? [YES, NO]
+          : options
+              .slice(0, MAX_CHOICES)
+              .map((option: Option): string => clamp(option.label, MAX_LABEL_LENGTH)),
       selection: type === 'array' ? 'multiple' : 'single',
     });
     if (answer === null) {

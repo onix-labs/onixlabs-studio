@@ -108,13 +108,24 @@ export function isWriteWithinRoots(target: string, roots: readonly string[]): bo
  *
  * A deny entry is either an **absolute path** (blocking the target when it equals or sits beneath it)
  * or a bare **path segment** (blocking the target when any segment of its resolved path equals it —
- * `.git`, `.env`, `secrets`, `node_modules`).
+ * `.git`, `.env`, `secrets`, `node_modules`). On macOS and Windows, whose file systems ignore case by
+ * default, a segment matches whatever its case: `.ENV` is the same file as `.env` there.
  * @param target The write target from the tool input.
  * @param denyList The user's deny entries.
  * @param base The directory a relative target resolves against.
+ * @param platform The platform; defaults to this process's.
  * @returns Returns true when the write is denied.
  */
-export function isWriteDenied(target: string, denyList: readonly string[], base: string): boolean {
+export function isWriteDenied(
+  target: string,
+  denyList: readonly string[],
+  base: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  const fold: (text: string) => string =
+    platform === 'darwin' || platform === 'win32'
+      ? (text: string): string => text.toLowerCase()
+      : (text: string): string => text;
   if (denyList.length === 0) {
     return false;
   }
@@ -125,7 +136,8 @@ export function isWriteDenied(target: string, denyList: readonly string[], base:
   return candidates.some((resolvedTarget: string): boolean => {
     const segments: readonly string[] = resolvedTarget
       .split(sep)
-      .filter((segment: string): boolean => segment.length > 0);
+      .filter((segment: string): boolean => segment.length > 0)
+      .map(fold);
     return denyList.some((entry: string): boolean => {
       if (entry.length === 0) {
         return false;
@@ -134,7 +146,7 @@ export function isWriteDenied(target: string, denyList: readonly string[], base:
         const resolvedEntry: string = realPathOf(resolve(entry));
         return resolvedTarget === resolvedEntry || isWithin(resolvedTarget, resolvedEntry);
       }
-      return segments.includes(entry);
+      return segments.includes(fold(entry));
     });
   });
 }

@@ -13,13 +13,13 @@
  * The protocol version this harness speaks. Studio refuses a harness whose major differs, or whose
  * minor is newer than the build's.
  *
- * ⛔ 1.16.0, and deliberately below 1.20.0. At 1.20.0 a harness promises to keep the agent from a
- * folder's own configuration when the folder is not trusted (#1504). An ACP agent reads its own
- * project settings — its instructions files, its tool servers — and the protocol gives a client no
- * way to stop it, so this harness cannot keep that promise; staying below it is what makes Studio
- * refuse to run it in an untrusted folder rather than trust a promise it cannot keep.
+ * The current version, and what it promises is kept: a turn whose `projectSettings` is false — a
+ * folder the user has not trusted — is refused by the harness itself, with a message saying why,
+ * because an ACP agent reads the folder's own configuration and nothing in ACP can stop it. Nothing
+ * here sends `turn-started` or asks under `Network`, so the rest of what later versions added needs
+ * only to be read, not answered.
  */
-export const PROTOCOL_VERSION: string = '1.16.0';
+export const PROTOCOL_VERSION: string = '1.22.0';
 
 /**
  * What a harness declares it can do, once, at the handshake.
@@ -59,7 +59,13 @@ export interface TurnRequest {
   readonly allowedWritePaths: readonly string[];
   readonly deniedWritePaths: readonly string[];
   readonly allowedNetworkLocations: readonly string[];
+  /** Hosts reachable without asking on top of the allowed list (1.22.0), which never narrow it. */
+  readonly trustedNetworkLocations?: readonly string[];
   readonly deniedNetworkLocations: readonly string[];
+  /** Commands the agent may not run (1.11.0), in Bash permission-rule syntax. */
+  readonly blockedCommands?: readonly string[];
+  /** False when the folder is not trusted and its own configuration must not load (1.20.0). */
+  readonly projectSettings?: boolean;
   readonly tokenCap: number;
   readonly resumeSessionId: string | null;
   readonly forkSession: boolean;
@@ -185,6 +191,10 @@ export type HarnessMessage =
       readonly name: string;
       readonly detail: string;
       readonly source: string;
+      /** Whether a command ran inside an OS sandbox (1.18.0); an ACP agent's never does. */
+      readonly sandboxed?: boolean;
+      /** The tool use the record is for (1.18.0), so the transcript can mark it. */
+      readonly toolId?: string;
     }
   | {
       readonly type: 'turn.completed';

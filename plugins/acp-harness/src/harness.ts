@@ -7,13 +7,21 @@
 // (`policy.ts`) and, where a person must decide, put to Studio's own cards. Stopping a turn is ACP's
 // `session/cancel`, and every question still open is answered as refused.
 //
+// ⛔ The agent is not confined. It runs its own tools with the user's full rights and asks only when its
+// own mode says to, so nothing it asks is a boundary. A turn therefore runs only under the Allow All
+// posture and once the user has acknowledged that on the connection (`refuseTurn`); the session is
+// pinned to the agent's most-asking mode, and an agent that leaves it has its turn stopped; and what it
+// does without asking is audited as such, and marked in the transcript as having run outside any
+// sandbox. Sandboxing the agent process itself is the follow-up that would let the gate relax.
+//
 // ⛔ Only the stable ACP v1 surface is used: no ACP v2, no draft Subagent Sessions, nothing behind the
 // SDK's `unstable` entry point. Session forking and model listing are not part of it, so a fork starts
 // a new session and models are learnt from a session's own options.
 
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, realpathSync } from 'node:fs';
+import { type FileHandle, open, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { dirname, isAbsolute } from 'node:path';
+import { basename, dirname, isAbsolute } from 'node:path';
 import { type ResolvedCommand, resolveAgentCommand } from './agent-command';
 import {
   type AgentLaunch,
@@ -25,15 +33,19 @@ import {
 } from './connection';
 import { elicit, type ElicitationResult, type FieldQuestion } from './elicitation';
 import {
+  type AgentMode,
   auditSource,
+  CHANGE_FILES,
+  chooseAskingMode,
   chooseOption,
   type Decision,
-  decideFileChange,
+  decideChange,
   decideToolCall,
   permissionName,
   type PermissionOption,
+  refuseTurn,
   refuseWriteOutsideArea,
-  withholdsBuiltInTools,
+  type ToolRequest,
 } from './policy';
 import { promptBlocks } from './prompt';
 import {
@@ -41,7 +53,6 @@ import {
   type HarnessMessage,
   type HarnessModel,
   type HostMessage,
-  type ProposedChange,
   PROTOCOL_VERSION,
   type Request,
   type StudioTool,
@@ -86,6 +97,66 @@ const STDERR_LINES: number = 5;
  * The model id a connection uses to leave the choice to the agent.
  */
 export const DEFAULT_MODEL: string = 'default';
+
+/**
+ * The tool kinds that change something: a command, or a file. One that completes without the agent
+ * having asked is audited as such.
+ */
+const ACTING_KINDS: ReadonlySet<string> = new Set<string>(['execute', 'edit', 'delete', 'move']);
+
+/**
+ * The longest permission detail a card shows; an agent's command or title past it is cut.
+ */
+const MAX_DETAIL_LENGTH: number = 2000;
+
+/**
+ * Names that suggest a file holds secrets, so reading one is audited.
+ */
+const SECRET_FILE: RegExp =
+  /^(\.env(\..*)?|\.npmrc|\.netrc|\.pypirc|\.git-credentials|credentials(\.json)?|id_(rsa|dsa|ecdsa|ed25519)|.*\.(pem|key|p12|pfx|keystore|jks))$/i;
+
+/**
+ * Folders whose files are secrets, so reading one is audited.
+ */
+const SECRET_FOLDER: RegExp =
+  /(^|[\\/])(\.ssh|\.aws|\.gnupg|\.kube|\.docker|\.azure|\.config[\\/]gcloud)([\\/]|$)/i;
+
+/**
+ * How much an agent may do in one turn before it is stopped. An agent is a program Studio does not
+ * control, and one that floods the transcript or the user with questions is stopped rather than
+ * served.
+ */
+export interface HarnessLimits {
+  /**
+   * Gets the most `session/update` notifications a turn takes.
+   */
+  readonly updates: number;
+
+  /**
+   * Gets the most permission requests a turn takes.
+   */
+  readonly permissions: number;
+
+  /**
+   * Gets the most elicitations a turn takes.
+   */
+  readonly elicitations: number;
+
+  /**
+   * Gets the largest file the agent may read through Studio, in bytes.
+   */
+  readonly readBytes: number;
+}
+
+/**
+ * The limits a harness runs with unless told otherwise.
+ */
+export const DEFAULT_LIMITS: HarnessLimits = {
+  updates: 20_000,
+  permissions: 100,
+  elicitations: 10,
+  readBytes: 10 * 1024 * 1024,
+};
 
 /**
  * What a {@link AcpHarness} is built from.
@@ -134,6 +205,20 @@ export interface AcpHarnessOptions {
    * @param message The line.
    */
   note(message: string): void;
+
+  /**
+   * Decides whether a turn may run at all; {@link refuseTurn} outside tests, which replace it only to
+   * exercise the permission flow the gate keeps unreachable today.
+   * @param turn The turn.
+   * @param acknowledged Whether the user acknowledged the agent runs with their full rights.
+   * @returns Returns why the turn is refused, or null when it may run.
+   */
+  gate?(turn: TurnRequest, acknowledged: boolean): string | null;
+
+  /**
+   * Gets the limits to run with; {@link DEFAULT_LIMITS} when omitted.
+   */
+  readonly limits?: Partial<HarnessLimits>;
 }
 
 /**
@@ -166,15 +251,61 @@ interface Running {
   readonly turn: TurnRequest;
 
   /**
-   * Gets whether Studio stopped it.
+   * Gets whether the turn has been stopped, by Studio or by this harness.
    */
   cancelled: boolean;
 
   /**
-   * Gets the files the user already allowed the agent to change this turn, so the write that carries
-   * the change out is not put to them a second time.
+   * Gets why this harness stopped the turn, or null when it did not: the turn then fails with it.
    */
-  readonly grantedPaths: Set<string>;
+  stopped: string | null;
+
+  /**
+   * Gets the file contents a change the user (or their settings) allowed this turn would write, keyed
+   * by path and text, so the write that carries out that exact change is not put to them again — and
+   * a write of anything else is.
+   */
+  readonly grantedWrites: Set<string>;
+
+  /**
+   * Gets the tool calls the agent asked permission for.
+   */
+  readonly asked: Set<string>;
+
+  /**
+   * Counts what the agent has sent this turn, against {@link HarnessLimits}.
+   */
+  readonly counts: { updates: number; permissions: number; elicitations: number };
+}
+
+/**
+ * What the harness knows of one tool call, from the updates that named it.
+ */
+interface ToolCallInfo {
+  /**
+   * Gets its kind.
+   */
+  kind: string;
+
+  /**
+   * Gets its title.
+   */
+  title: string;
+
+  /**
+   * Gets its raw input, when it has reported one.
+   */
+  rawInput: unknown;
+
+  /**
+   * Gets the files it names.
+   */
+  readonly paths: Set<string>;
+
+  /**
+   * Gets the diffs it last reported: what a change would write to each file.
+   */
+  diffs: Record<string, unknown>[];
 }
 
 /**
@@ -182,7 +313,7 @@ interface Running {
  */
 interface Allowed {
   /**
-   * Gets the permission card's name for it.
+   * Gets the permission it was decided under.
    */
   readonly name: string;
 
@@ -198,12 +329,39 @@ interface Allowed {
 }
 
 /**
+ * The mode a session is pinned to, by whichever means the agent offers modes.
+ */
+type PinnedMode =
+  | { readonly by: 'mode'; readonly id: string }
+  | { readonly by: 'option'; readonly configId: string; readonly id: string };
+
+/**
  * Describes an error for a message.
  * @param error The error.
  * @returns Returns its message.
  */
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * Cuts text to a length, marking the cut.
+ * @param value The text.
+ * @param limit The longest it may be.
+ * @returns Returns the text, cut when it was longer.
+ */
+function clamp(value: string, limit: number): string {
+  return value.length > limit ? `${value.slice(0, limit)}…` : value;
+}
+
+/**
+ * Keys a granted write by its file and its text.
+ * @param path The file.
+ * @param content The text.
+ * @returns Returns the key.
+ */
+function writeKey(path: string, content: string): string {
+  return `${path}\u0000${content}`;
 }
 
 /**
@@ -214,6 +372,11 @@ export class AcpHarness {
    * The options the harness was built with.
    */
   private readonly options: AcpHarnessOptions;
+
+  /**
+   * The limits it runs with.
+   */
+  private readonly limits: HarnessLimits;
 
   /**
    * The questions Studio owes answers to, by call id.
@@ -276,6 +439,16 @@ export class AcpHarness {
   private configOptions: Record<string, unknown>[] = [];
 
   /**
+   * The mode the session is pinned to, or null when the agent offers none.
+   */
+  private pinned: PinnedMode | null = null;
+
+  /**
+   * The mode the agent last said the session is in, or null when it has said nothing.
+   */
+  private currentMode: string | null = null;
+
+  /**
    * Whether a session is being loaded, during which the agent replays its history: the transcript
    * already shows it, so the replay is not shown again.
    */
@@ -292,13 +465,9 @@ export class AcpHarness {
   private reportedCommands: string | null = null;
 
   /**
-   * The tool calls the agent has announced this turn, by id: their kind and title, which a later
-   * permission request may leave out.
+   * The tool calls the agent has announced this turn, by id.
    */
-  private readonly toolCalls: Map<string, { kind: string; title: string }> = new Map<
-    string,
-    { kind: string; title: string }
-  >();
+  private readonly toolCalls: Map<string, ToolCallInfo> = new Map<string, ToolCallInfo>();
 
   /**
    * The tool calls this harness allowed, by id, for the audit record written when they complete.
@@ -316,6 +485,7 @@ export class AcpHarness {
    */
   public constructor(options: AcpHarnessOptions) {
     this.options = options;
+    this.limits = { ...DEFAULT_LIMITS, ...options.limits };
     this.translator = new UpdateTranslator((event: Record<string, unknown>): void =>
       this.options.send({ type: 'event', event }),
     );
@@ -352,7 +522,7 @@ export class AcpHarness {
         break;
       }
       case 'turn.abort':
-        this.abortTurn();
+        this.stopTurn(null);
         break;
       case 'discover':
         this.options.send({
@@ -390,9 +560,23 @@ export class AcpHarness {
    * @param turn The turn envelope.
    */
   public async runTurn(turn: TurnRequest): Promise<void> {
-    const running: Running = { turn, cancelled: false, grantedPaths: new Set<string>() };
+    const running: Running = {
+      turn,
+      cancelled: false,
+      stopped: null,
+      grantedWrites: new Set<string>(),
+      asked: new Set<string>(),
+      counts: { updates: 0, permissions: 0, elicitations: 0 },
+    };
     this.running = running;
     try {
+      const refusal: string | null = (this.options.gate ?? refuseTurn)(
+        turn,
+        turn.providerSettings['unsandboxedAgentAcknowledged'] === true,
+      );
+      if (refusal !== null) {
+        throw new Error(refusal);
+      }
       const resolved: ResolvedCommand | { readonly error: string } = resolveAgentCommand(
         turn.providerSettings['connectionKind'],
         turn.providerSettings['agentCommand'],
@@ -406,9 +590,10 @@ export class AcpHarness {
       const offer: Answer = await this.ask(turn.requestId, { kind: 'tools' });
       const instructions: string = offer.kind === 'tools' ? offer.systemPrompt : '';
       const sessionId: string = await this.ensureSession(agent, turn);
+      await this.pinMode(agent, sessionId);
       await this.chooseModel(agent, sessionId, turn.model);
       if (running.cancelled) {
-        this.complete(turn);
+        this.finish(running);
         return;
       }
       const promptCapabilities: Record<string, unknown> = record(
@@ -439,13 +624,13 @@ export class AcpHarness {
           delta: '\n\n(The agent stopped because it reached its limit for one turn.)',
         });
       }
-      this.complete(turn);
+      this.finish(running);
     } catch (error: unknown) {
       this.translator.closeOpenCalls(turn.requestId);
       this.options.send({
         type: 'turn.failed',
         requestId: turn.requestId,
-        error: this.explain(error),
+        error: running.stopped ?? this.explain(error),
       });
     } finally {
       if (this.running === running) {
@@ -454,6 +639,17 @@ export class AcpHarness {
       this.toolCalls.clear();
       this.allowed.clear();
     }
+  }
+
+  /**
+   * Ends a turn the agent finished: as failed, when this harness stopped it, or as completed.
+   * @param running The turn.
+   */
+  private finish(running: Running): void {
+    if (running.stopped !== null) {
+      throw new Error(running.stopped);
+    }
+    this.complete(running.turn);
   }
 
   /**
@@ -508,13 +704,18 @@ export class AcpHarness {
   /**
    * Stops the turn in flight: ACP's cancel for the session, and every question still open answered as
    * refused, which the protocol requires of a client that cancels.
+   * @param reason Why this harness stopped it, which the turn then fails with; null when Studio did.
    */
-  private abortTurn(): void {
+  private stopTurn(reason: string | null): void {
     const running: Running | null = this.running;
-    if (running === null) {
+    if (running === null || running.cancelled) {
       return;
     }
     running.cancelled = true;
+    running.stopped = reason;
+    if (reason !== null) {
+      this.options.note(`stopped the turn: ${reason}`);
+    }
     for (const [callId, waiting] of this.awaiting) {
       if (waiting.requestId === running.turn.requestId) {
         this.awaiting.delete(callId);
@@ -541,10 +742,12 @@ export class AcpHarness {
       this.options.note(`agent command changed to \`${resolved.line}\`; restarting the agent`);
       this.retire();
     }
+    // ⚠️ The agent inherits Studio's environment, as a program the user started from a terminal would:
+    // it needs their PATH, their home and their sign-in. That includes any secrets the environment
+    // holds, which is part of why it runs only once the user has acknowledged its full rights. The one
+    // exception is the switch that makes Studio's own binary behave as Node, which is not the agent's.
     const env: Record<string, string> = {};
     for (const [key, value] of Object.entries(this.options.env)) {
-      // The agent is the user's program, not Studio's: it must not inherit the switch that makes
-      // Studio's own binary behave as Node.
       if (value !== undefined && key !== 'ELECTRON_RUN_AS_NODE') {
         env[key] = value;
       }
@@ -580,9 +783,10 @@ export class AcpHarness {
         await agent.connection.request('initialize', {
           protocolVersion: ACP_PROTOCOL_VERSION,
           clientCapabilities: {
-            // Files the agent reads and writes through Studio, so a write is held to the write area.
+            // Files the agent asks Studio to read and write, so those writes are held to the write
+            // area. It can still write with its own tools; see the file comment.
             fs: { readTextFile: true, writeTextFile: true },
-            // No terminal: an agent runs its own commands, and asks before it does.
+            // No terminal: the agent runs its own commands.
             terminal: false,
             elicitation: { form: {} },
           },
@@ -653,8 +857,96 @@ export class AcpHarness {
     this.sessionId = sessionId;
     this.sessionCwd = cwd;
     this.configOptions = records(response, 'configOptions');
+    this.choosePinnedMode(record(response['modes']));
     this.emit({ requestId: turn.requestId, kind: 'session', sessionId });
     return sessionId;
+  }
+
+  /**
+   * Chooses the mode a new or loaded session is pinned to: the agent's most-asking one, offered as a
+   * session mode or as a `mode` configuration option.
+   * @param modes The session's modes, as `session/new` or `session/load` reported them.
+   * @throws Throws when every mode the agent offers acts without asking.
+   */
+  private choosePinnedMode(modes: Record<string, unknown>): void {
+    const available: AgentMode[] = records(modes, 'availableModes').map(
+      (mode: Record<string, unknown>): AgentMode => ({
+        id: text(mode, 'id'),
+        name: text(mode, 'name'),
+      }),
+    );
+    if (available.length > 0) {
+      const current: string = text(modes, 'currentModeId');
+      const id: string | null = chooseAskingMode(available, current);
+      if (id === null) {
+        throw new Error(
+          `${this.agentName} only offers modes that act without asking, so it doesn't run.`,
+        );
+      }
+      this.pinned = { by: 'mode', id };
+      this.currentMode = current;
+      return;
+    }
+    const option: Record<string, unknown> | undefined = this.modeOption();
+    if (option !== undefined) {
+      const values: AgentMode[] = selectValues(option).map(
+        (value: Record<string, unknown>): AgentMode => ({
+          id: text(value, 'value'),
+          name: text(value, 'name'),
+        }),
+      );
+      const current: string = text(option, 'currentValue');
+      const id: string | null = chooseAskingMode(values, current);
+      if (id === null) {
+        throw new Error(
+          `${this.agentName} only offers modes that act without asking, so it doesn't run.`,
+        );
+      }
+      this.pinned = { by: 'option', configId: text(option, 'id'), id };
+      this.currentMode = current;
+    }
+  }
+
+  /**
+   * Puts the session in its pinned mode, when it is not already: at the start of every turn, so a
+   * mode the agent moved to between turns does not carry into the next one.
+   * @param agent The agent.
+   * @param sessionId The session.
+   */
+  private async pinMode(agent: AgentProcess, sessionId: string): Promise<void> {
+    const pinned: PinnedMode | null = this.pinned;
+    if (pinned === null || this.currentMode === pinned.id) {
+      return;
+    }
+    if (pinned.by === 'mode') {
+      await agent.connection.request('session/set_mode', { sessionId, modeId: pinned.id });
+    } else {
+      const response: Record<string, unknown> = record(
+        await agent.connection.request('session/set_config_option', {
+          sessionId,
+          configId: pinned.configId,
+          value: pinned.id,
+        }),
+      );
+      if (Array.isArray(response['configOptions'])) {
+        this.configOptions = records(response, 'configOptions');
+      }
+    }
+    this.currentMode = pinned.id;
+  }
+
+  /**
+   * Learns the session's mode from the agent, and stops the turn when the agent left the pinned one.
+   * @param mode The mode the agent says the session is now in.
+   */
+  private modeChanged(mode: string): void {
+    this.currentMode = mode;
+    if (this.pinned !== null && mode !== this.pinned.id) {
+      this.stopTurn(
+        `${this.agentName} switched itself to its "${mode}" mode, which Studio didn't choose, so ` +
+          'Studio stopped the turn.',
+      );
+    }
   }
 
   /**
@@ -697,7 +989,7 @@ export class AcpHarness {
     }
     if (
       text(option, 'currentValue') === model ||
-      !this.models().some((m: HarnessModel): boolean => m.id === model)
+      !this.models().some((candidate: HarnessModel): boolean => candidate.id === model)
     ) {
       return;
     }
@@ -722,9 +1014,26 @@ export class AcpHarness {
    * @returns Returns the option, or undefined when the agent offers no choice of model.
    */
   private modelOption(): Record<string, unknown> | undefined {
+    return this.selectOption('model');
+  }
+
+  /**
+   * Finds the session's mode option: a choice the agent reports under the `mode` category.
+   * @returns Returns the option, or undefined when the agent offers none.
+   */
+  private modeOption(): Record<string, unknown> | undefined {
+    return this.selectOption('mode');
+  }
+
+  /**
+   * Finds a choice the agent reports among the session's configuration options, by category.
+   * @param category The category.
+   * @returns Returns the option, or undefined when there is none.
+   */
+  private selectOption(category: string): Record<string, unknown> | undefined {
     return this.configOptions.find(
       (option: Record<string, unknown>): boolean =>
-        option['category'] === 'model' && option['type'] === 'select',
+        option['category'] === category && option['type'] === 'select',
     );
   }
 
@@ -734,14 +1043,7 @@ export class AcpHarness {
    */
   private models(): HarnessModel[] {
     const option: Record<string, unknown> | undefined = this.modelOption();
-    const values: Record<string, unknown>[] =
-      option === undefined
-        ? []
-        : records(option, 'options').flatMap(
-            (entry: Record<string, unknown>): Record<string, unknown>[] =>
-              Array.isArray(entry['options']) ? records(entry, 'options') : [entry],
-          );
-    const models: HarnessModel[] = values
+    const models: HarnessModel[] = (option === undefined ? [] : selectValues(option))
       .map((value: Record<string, unknown>): HarnessModel => ({
         id: text(value, 'value'),
         label: text(value, 'name', text(value, 'value')),
@@ -764,15 +1066,34 @@ export class AcpHarness {
       return;
     }
     const update: Record<string, unknown> = record(body['update']);
+    const kind: string = text(update, 'sessionUpdate');
+    if (kind === 'current_mode_update') {
+      this.modeChanged(text(update, 'currentModeId'));
+      return;
+    }
+    if (kind === 'config_option_update' && Array.isArray(update['configOptions'])) {
+      this.configOptions = records(update, 'configOptions');
+      const option: Record<string, unknown> | undefined = this.modeOption();
+      if (this.pinned?.by === 'option' && option !== undefined) {
+        this.modeChanged(text(option, 'currentValue'));
+      }
+      return;
+    }
     const running: Running | null = this.running;
     if (running === null) {
       // Between turns only the agent's commands are kept, for the next turn to report.
-      if (update['sessionUpdate'] === 'available_commands_update') {
+      if (kind === 'available_commands_update') {
         this.translator.translate('', update);
       }
       return;
     }
-    const kind: string = text(update, 'sessionUpdate');
+    running.counts.updates += 1;
+    if (running.counts.updates > this.limits.updates) {
+      this.stopTurn(
+        `${this.agentName} sent more updates than one turn can hold, so Studio stopped it.`,
+      );
+      return;
+    }
     if (kind === 'tool_call' || kind === 'tool_call_update') {
       this.track(running, update);
     }
@@ -780,23 +1101,74 @@ export class AcpHarness {
   }
 
   /**
-   * Remembers a tool call's kind and title, and writes the audit record for one this harness allowed
-   * once it has completed.
+   * Remembers what a tool call says of itself, and writes the audit record once it completes: why it
+   * was allowed when it was asked about, or that it was never asked about when it changed something.
    * @param running The turn.
    * @param update A `tool_call` or `tool_call_update`.
    */
   private track(running: Running, update: Record<string, unknown>): void {
     const id: string = text(update, 'toolCallId');
-    const known: { kind: string; title: string } | undefined = this.toolCalls.get(id);
-    this.toolCalls.set(id, {
-      kind: text(update, 'kind', known?.kind ?? 'other'),
-      title: text(update, 'title', known?.title ?? ''),
-    });
-    const allowed: Allowed | undefined = this.allowed.get(id);
-    if (allowed !== undefined && update['status'] === 'completed') {
-      this.allowed.delete(id);
-      this.options.send({ type: 'audit', requestId: running.turn.requestId, ...allowed });
+    if (id.length === 0) {
+      return;
     }
+    const info: ToolCallInfo = this.toolCalls.get(id) ?? {
+      kind: 'other',
+      title: '',
+      rawInput: undefined,
+      paths: new Set<string>(),
+      diffs: [],
+    };
+    info.kind = text(update, 'kind', info.kind);
+    info.title = text(update, 'title', info.title);
+    info.rawInput = update['rawInput'] ?? info.rawInput;
+    for (const path of changedPaths(update)) {
+      info.paths.add(path);
+    }
+    const diffs: Record<string, unknown>[] = diffsOf(update);
+    if (diffs.length > 0) {
+      info.diffs = diffs;
+    }
+    this.toolCalls.set(id, info);
+    if (update['status'] !== 'completed') {
+      return;
+    }
+    const allowed: Allowed | undefined = this.allowed.get(id);
+    this.allowed.delete(id);
+    // Whatever an unconfined agent does to a command or a file ran outside any sandbox. Said in the
+    // audit record, which is also what puts the transcript's mark on the call.
+    const acting: Record<string, unknown> = ACTING_KINDS.has(info.kind) ? { sandboxed: false } : {};
+    if (allowed !== undefined) {
+      this.options.send({
+        type: 'audit',
+        requestId: running.turn.requestId,
+        ...allowed,
+        toolId: id,
+        ...acting,
+      });
+    } else if (!running.asked.has(id) && ACTING_KINDS.has(info.kind)) {
+      this.options.send({
+        type: 'audit',
+        requestId: running.turn.requestId,
+        name: permissionName(info.kind, this.agentName),
+        detail: clamp(this.describe(info), MAX_DETAIL_LENGTH),
+        source: 'not-asked',
+        toolId: id,
+        sandboxed: false,
+      });
+    }
+  }
+
+  /**
+   * Describes what a tool call does, for an audit record: its command, its files, or its title.
+   * @param info The tool call.
+   * @returns Returns the description.
+   */
+  private describe(info: ToolCallInfo): string {
+    const command: string | null = commandOf(info.rawInput);
+    if (info.kind === 'execute' && command !== null) {
+      return command;
+    }
+    return info.paths.size > 0 ? [...info.paths].join(', ') : info.title;
   }
 
   /**
@@ -811,7 +1183,7 @@ export class AcpHarness {
       case 'session/request_permission':
         return { outcome: await this.permission(body) };
       case 'fs/read_text_file':
-        return { content: this.readFile(body) };
+        return { content: await this.readFile(body) };
       case 'fs/write_text_file':
         await this.writeFile(body);
         return {};
@@ -823,28 +1195,56 @@ export class AcpHarness {
   }
 
   /**
+   * Gets the turn a request from the agent belongs to: the one in flight, for this session, not
+   * stopped.
+   * @param body The request's parameters.
+   * @returns Returns the turn, or null when the request belongs to none.
+   */
+  private turnFor(body: Record<string, unknown>): Running | null {
+    const running: Running | null = this.running;
+    return running === null || running.cancelled || text(body, 'sessionId') !== this.sessionId
+      ? null
+      : running;
+  }
+
+  /**
    * Decides a permission request, asking the user where Studio's settings say to.
    * @param body The request's parameters.
    * @returns Returns the outcome for the agent.
    */
   private async permission(body: Record<string, unknown>): Promise<Record<string, unknown>> {
-    const running: Running | null = this.running;
     const cancelled: Record<string, unknown> = { outcome: 'cancelled' };
-    if (running === null || running.cancelled) {
+    const running: Running | null = this.turnFor(body);
+    if (running === null) {
+      return cancelled;
+    }
+    running.counts.permissions += 1;
+    if (running.counts.permissions > this.limits.permissions) {
+      this.stopTurn(
+        `${this.agentName} asked for permission more often than one turn allows, so Studio stopped it.`,
+      );
       return cancelled;
     }
     const call: Record<string, unknown> = record(body['toolCall']);
     const id: string = text(call, 'toolCallId');
-    const known: { kind: string; title: string } | undefined = this.toolCalls.get(id);
-    const kind: string = text(call, 'kind', known?.kind ?? 'other');
-    const title: string = text(call, 'title', known?.title ?? '');
+    this.track(running, { ...call, status: null });
+    running.asked.add(id);
+    const info: ToolCallInfo | undefined = this.toolCalls.get(id);
+    const request: ToolRequest = {
+      kind: info?.kind ?? 'other',
+      title: clamp(info?.title ?? '', MAX_DETAIL_LENGTH),
+      command: commandOf(info?.rawInput),
+      url: urlOf(info?.rawInput),
+      paths: [...(info?.paths ?? [])],
+      agent: this.agentName,
+    };
     const options: PermissionOption[] = records(body, 'options').map(
       (option: Record<string, unknown>): PermissionOption => ({
         optionId: text(option, 'optionId'),
         kind: text(option, 'kind'),
       }),
     );
-    const decision: Decision = decideToolCall(running.turn, kind, title);
+    const decision: Decision = decideToolCall(running.turn, request);
     let granted: boolean;
     let source: string = auditSource(decision);
     if (decision.kind === 'decline') {
@@ -853,14 +1253,7 @@ export class AcpHarness {
     } else if (decision.kind === 'accept') {
       granted = true;
     } else {
-      const change: ProposedChange | undefined = proposedChange(call);
-      const answer: Answer = await this.ask(running.turn.requestId, {
-        kind: 'permission',
-        name: decision.tool,
-        detail: title.length > 0 ? title : kind,
-        ...(change === undefined ? {} : { change }),
-      });
-      granted = answer.kind === 'permission' && answer.granted;
+      granted = await this.askFor(running, decision, info?.diffs ?? []);
       source = 'gated-or-auto';
     }
     if (running.cancelled) {
@@ -876,36 +1269,105 @@ export class AcpHarness {
     if (optionId === null) {
       return cancelled;
     }
-    if (granted) {
-      for (const path of changedPaths(call)) {
-        running.grantedPaths.add(path);
+    if (granted && (request.kind === 'edit' || request.kind === 'move')) {
+      // Only the exact text of each change allowed is remembered, never a read's or a bare path.
+      for (const diff of info?.diffs ?? []) {
+        running.grantedWrites.add(writeKey(text(diff, 'path'), text(diff, 'newText')));
       }
-      // A read is never gated in Studio, so it is not audited as a grant either.
-      if (decision.kind !== 'accept' || decision.source !== 'read') {
-        this.allowed.set(id, { name: permissionName(kind, title), detail: title, source });
-      }
+    }
+    if (granted && (decision.kind !== 'accept' || decision.source !== 'read')) {
+      this.allowed.set(id, {
+        name: permissionName(request.kind, this.agentName),
+        detail: clamp(
+          request.command ?? (request.paths.join(', ') || request.title),
+          MAX_DETAIL_LENGTH,
+        ),
+        source,
+      });
     }
     return { outcome: 'selected', optionId };
   }
 
   /**
-   * Reads a file for the agent.
+   * Puts a decision to the user: one card for each file a change rewrites, with its whole diff, or one
+   * card for anything else. Every card must be granted.
+   * @param running The turn.
+   * @param decision The decision, which asks.
+   * @param diffs The change's diffs.
+   * @returns Returns true when the user granted every card.
+   */
+  private async askFor(
+    running: Running,
+    decision: Extract<Decision, { kind: 'ask' }>,
+    diffs: readonly Record<string, unknown>[],
+  ): Promise<boolean> {
+    const cards: Request[] =
+      decision.tool === CHANGE_FILES && diffs.length > 0
+        ? diffs.map((diff: Record<string, unknown>): Request => ({
+            kind: 'permission',
+            name: decision.tool,
+            detail: text(diff, 'path'),
+            change: {
+              path: text(diff, 'path'),
+              edits: [{ oldText: text(diff, 'oldText'), newText: text(diff, 'newText') }],
+            },
+          }))
+        : [
+            {
+              kind: 'permission',
+              name: decision.tool,
+              detail: clamp(decision.detail, MAX_DETAIL_LENGTH),
+            },
+          ];
+    for (const card of cards) {
+      const answer: Answer = await this.ask(running.turn.requestId, card);
+      if (answer.kind !== 'permission' || !answer.granted || running.cancelled) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /**
+   * Reads a file for the agent: a regular file, no larger than the limit, read without blocking.
+   * Reading one that looks like it holds secrets is audited.
    * @param body The request's parameters.
    * @returns Returns the text, or the lines asked for.
    */
-  private readFile(body: Record<string, unknown>): string {
-    const running: Running | null = this.running;
+  private async readFile(body: Record<string, unknown>): Promise<string> {
+    const running: Running | null = this.turnFor(body);
     const path: string = text(body, 'path');
     if (running === null) {
       throw new Error('No turn is running.');
     }
-    if (withholdsBuiltInTools(running.turn)) {
-      throw new Error('This agent can only use the tools Studio gave it.');
-    }
     if (!isAbsolute(path)) {
       throw new Error('A file must be named by its absolute path.');
     }
-    const content: string = readFileSync(path, 'utf8');
+    const handle: FileHandle = await open(path, 'r');
+    let content: string;
+    try {
+      const stats: { isFile(): boolean; size: number } = await handle.stat();
+      if (!stats.isFile()) {
+        throw new Error('Only a regular file can be read.');
+      }
+      if (stats.size > this.limits.readBytes) {
+        throw new Error(
+          `The file is larger than ${this.limits.readBytes} bytes, so it isn't read.`,
+        );
+      }
+      content = await handle.readFile({ encoding: 'utf8' });
+    } finally {
+      await handle.close();
+    }
+    if (looksSecret(path)) {
+      this.options.send({
+        type: 'audit',
+        requestId: running.turn.requestId,
+        name: 'Read',
+        detail: path,
+        source: 'not-asked',
+      });
+    }
     const line: unknown = body['line'];
     const limit: unknown = body['limit'];
     if (typeof line !== 'number' && typeof limit !== 'number') {
@@ -917,50 +1379,75 @@ export class AcpHarness {
   }
 
   /**
-   * Writes a file for the agent: inside the write area only, and after the user's say-so unless they
-   * already gave it for this file this turn or their settings allow it.
+   * Writes a file for the agent: inside the write area only, checked again just before the write, and
+   * after the user's say-so unless they already allowed this exact change this turn or their settings
+   * allow it.
    * @param body The request's parameters.
    */
   private async writeFile(body: Record<string, unknown>): Promise<void> {
-    const running: Running | null = this.running;
+    const running: Running | null = this.turnFor(body);
     const path: string = text(body, 'path');
     const content: string = text(body, 'content');
-    if (running === null || running.cancelled) {
+    if (running === null) {
       throw new Error('No turn is running.');
     }
     if (!isAbsolute(path)) {
       throw new Error('A file must be named by its absolute path.');
     }
-    const decision: Decision = decideFileChange(running.turn);
+    const decision: Decision = decideChange(running.turn, [path], CHANGE_FILES);
     if (decision.kind === 'decline') {
       throw new Error(decision.reason);
     }
-    const outside: string | null = refuseWriteOutsideArea(running.turn, path);
-    if (outside !== null) {
-      throw new Error(outside);
-    }
     let source: string = auditSource(decision);
-    if (decision.kind === 'ask' && !running.grantedPaths.has(path)) {
+    if (decision.kind === 'ask' && !running.grantedWrites.has(writeKey(path, content))) {
       const answer: Answer = await this.ask(running.turn.requestId, {
         kind: 'permission',
-        name: 'Write',
+        name: CHANGE_FILES,
         detail: path,
-        change: { path, edits: [{ oldText: '', newText: content }] },
+        change: { path, edits: [{ oldText: await this.currentText(path), newText: content }] },
       });
       if (answer.kind !== 'permission' || !answer.granted || running.cancelled) {
         throw new Error('The user did not allow this write.');
       }
       source = 'gated-or-auto';
     }
+    // Checked again at the last moment: a link swapped in while the user was deciding must not carry
+    // the write outside the area.
     mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, content, 'utf8');
+    const outside: string | null = refuseWriteOutsideArea(running.turn, path);
+    if (outside !== null) {
+      throw new Error(outside);
+    }
+    await writeFile(path, content, 'utf8');
     this.options.send({
       type: 'audit',
       requestId: running.turn.requestId,
-      name: 'Write',
+      name: CHANGE_FILES,
       detail: path,
       source,
     });
+  }
+
+  /**
+   * Reads a file's current text for a card's diff, within the read limit.
+   * @param path The file.
+   * @returns Returns its text, or empty when it does not exist or cannot be shown.
+   */
+  private async currentText(path: string): Promise<string> {
+    try {
+      const real: string = realpathSync(path);
+      const handle: FileHandle = await open(real, 'r');
+      try {
+        const stats: { isFile(): boolean; size: number } = await handle.stat();
+        return stats.isFile() && stats.size <= this.limits.readBytes
+          ? await handle.readFile({ encoding: 'utf8' })
+          : '';
+      } finally {
+        await handle.close();
+      }
+    } catch {
+      return '';
+    }
   }
 
   /**
@@ -969,9 +1456,13 @@ export class AcpHarness {
    * @returns Returns the answer for the agent.
    */
   private async elicitation(body: Record<string, unknown>): Promise<ElicitationResult> {
-    const running: Running | null = this.running;
-    if (running === null || running.cancelled) {
+    const running: Running | null = this.turnFor(body);
+    if (running === null) {
       return { action: 'cancel' };
+    }
+    running.counts.elicitations += 1;
+    if (running.counts.elicitations > this.limits.elicitations) {
+      return { action: 'decline' };
     }
     const result: ElicitationResult = await elicit(
       body,
@@ -984,6 +1475,7 @@ export class AcpHarness {
         });
         return answer.kind === 'input' ? answer.answer : null;
       },
+      this.agentName,
     );
     return running.cancelled ? { action: 'cancel' } : result;
   }
@@ -1083,6 +1575,8 @@ export class AcpHarness {
     this.sessionCwd = null;
     this.instructions = null;
     this.configOptions = [];
+    this.pinned = null;
+    this.currentMode = null;
     this.reportedCommands = null;
   }
 }
@@ -1110,25 +1604,31 @@ function refusal(kind: Request['kind']): Answer {
 }
 
 /**
- * Reads the file change a permission request carries, for the prompt to show: its first diff.
- * @param call The request's tool call.
- * @returns Returns the change, or undefined when it carries none.
+ * Lists the values of a select option, flattening grouped ones.
+ * @param option The option.
+ * @returns Returns the values.
  */
-function proposedChange(call: Record<string, unknown>): ProposedChange | undefined {
-  const diff: Record<string, unknown> | undefined = records(call, 'content').find(
-    (item: Record<string, unknown>): boolean => item['type'] === 'diff',
+function selectValues(option: Record<string, unknown>): Record<string, unknown>[] {
+  return records(option, 'options').flatMap(
+    (entry: Record<string, unknown>): Record<string, unknown>[] =>
+      Array.isArray(entry['options']) ? records(entry, 'options') : [entry],
   );
-  if (diff === undefined || text(diff, 'path').length === 0) {
-    return undefined;
-  }
-  return {
-    path: text(diff, 'path'),
-    edits: [{ oldText: text(diff, 'oldText'), newText: text(diff, 'newText') }],
-  };
 }
 
 /**
- * Lists the files a tool call says it changes: its locations and its diffs.
+ * Lists a tool call's diffs.
+ * @param call The tool call.
+ * @returns Returns the diffs that name a file.
+ */
+function diffsOf(call: Record<string, unknown>): Record<string, unknown>[] {
+  return records(call, 'content').filter(
+    (item: Record<string, unknown>): boolean =>
+      item['type'] === 'diff' && text(item, 'path').length > 0,
+  );
+}
+
+/**
+ * Lists the files a tool call says it touches: its locations and its diffs.
  * @param call The tool call.
  * @returns Returns the paths.
  */
@@ -1137,8 +1637,44 @@ function changedPaths(call: Record<string, unknown>): string[] {
     ...records(call, 'locations').map((location: Record<string, unknown>): string =>
       text(location, 'path'),
     ),
-    ...records(call, 'content')
-      .filter((item: Record<string, unknown>): boolean => item['type'] === 'diff')
-      .map((item: Record<string, unknown>): string => text(item, 'path')),
+    ...diffsOf(call).map((item: Record<string, unknown>): string => text(item, 'path')),
   ].filter((path: string): boolean => path.length > 0);
+}
+
+/**
+ * Reads the command an `execute` call runs from its raw input: a string, or a list of words.
+ * @param rawInput The call's raw input.
+ * @returns Returns the command, or null when it names none.
+ */
+export function commandOf(rawInput: unknown): string | null {
+  const command: unknown = record(rawInput)['command'];
+  if (typeof command === 'string' && command.trim().length > 0) {
+    return command;
+  }
+  if (
+    Array.isArray(command) &&
+    command.every((word: unknown): boolean => typeof word === 'string')
+  ) {
+    return command.length > 0 ? (command as string[]).join(' ') : null;
+  }
+  return null;
+}
+
+/**
+ * Reads the URL a `fetch` call fetches from its raw input.
+ * @param rawInput The call's raw input.
+ * @returns Returns the URL, or null when it names none.
+ */
+function urlOf(rawInput: unknown): string | null {
+  const url: unknown = record(rawInput)['url'];
+  return typeof url === 'string' && url.length > 0 ? url : null;
+}
+
+/**
+ * Determines whether a file looks like it holds secrets: by its name, or by the folder it is in.
+ * @param path The file.
+ * @returns Returns true when reading it should be audited.
+ */
+export function looksSecret(path: string): boolean {
+  return SECRET_FILE.test(basename(path)) || SECRET_FOLDER.test(dirname(path));
 }

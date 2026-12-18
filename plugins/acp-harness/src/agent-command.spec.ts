@@ -114,4 +114,46 @@ describe('finding and resolving the agent', () => {
       error: expect.stringContaining('unclosed quote') as unknown,
     });
   });
+
+  it('skipsARelativePathEntry', () => {
+    expect(findProgram('goose', { PATH: `.:bin:${bin}` }, 'darwin')).toBe(join(bin, 'goose'));
+    expect(findProgram('goose', { PATH: 'relative' }, 'darwin')).toBeUndefined();
+  });
+
+  it('refusesACommandTooLongOrWithControlCharacters', () => {
+    expect(
+      resolveAgentCommand('acp-agent', 'goose acp\nrm -rf ~', { PATH: bin }, 'darwin'),
+    ).toEqual({
+      error: expect.stringContaining('too long') as unknown,
+    });
+    expect(resolveAgentCommand('acp-agent', 'a'.repeat(5000), { PATH: bin }, 'darwin')).toEqual({
+      error: expect.stringContaining('too long') as unknown,
+    });
+  });
+});
+
+describe('finding a program on Windows', () => {
+  let bin: string;
+
+  beforeEach((): void => {
+    bin = mkdtempSync(join(tmpdir(), 'acp-winbin-'));
+    writeFileSync(join(bin, 'gemini'), '#!/bin/sh\n');
+    writeFileSync(join(bin, 'gemini.cmd'), '@echo off\n');
+  });
+
+  afterEach((): void => {
+    rmSync(bin, { recursive: true, force: true });
+  });
+
+  it('takesTheExecutableShim_neverTheBareScriptBesideIt', () => {
+    expect(findProgram('gemini', { PATH: bin, PATHEXT: '.exe;.cmd' }, 'win32')).toBe(
+      join(bin, 'gemini.cmd'),
+    );
+  });
+
+  it('takesAProgramNamedWithItsExtension_asNamed', () => {
+    expect(findProgram('gemini.cmd', { PATH: bin, PATHEXT: '.exe;.cmd' }, 'win32')).toBe(
+      join(bin, 'gemini.cmd'),
+    );
+  });
 });
