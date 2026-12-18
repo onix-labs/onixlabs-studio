@@ -42,6 +42,48 @@ describe('excluded commands, as the Codex harness reads them', () => {
     }
   });
 
+  it('excludedCommandOf_takesOnlyPlainWords_soNoShellCanExpandOne', () => {
+    // N1: zsh runs code from `=(…)` and `(e:…:)` with no separator at all, so only an allowlist holds.
+    const turn: { excludedCommands: readonly string[] } = { excludedCommands: ['npx ng:*'] };
+    for (const script of [
+      'npx ng test =(touch ~/.zshenv)',
+      "npx ng test *.txt(e:'touch x':)",
+      'npx ng test *.txt(e:touch:)',
+      'npx ng test ${HOME}',
+      'npx ng test $[1+1]',
+      'npx ng test $HOME',
+      'npx ng test {a,b}',
+      'npx ng test *.ts',
+      'npx ng test src/?.ts',
+      'npx ng test [ab].ts',
+      'npx ng test ~/x',
+      'npx ng test ~root',
+      'npx ng test !!',
+      'npx ng test =ls',
+      'npx ng test #x',
+      'npx ng test "quoted"',
+      'npx ng test a\\ b',
+    ]) {
+      expect(excludedCommandOf(script, turn)).toBeNull();
+      expect(
+        excludedCommandOf(`/bin/zsh -lc '${script.split("'").join("'\\''")}'`, turn),
+      ).toBeNull();
+    }
+  });
+
+  it('excludedCommandOf_acceptsTheFlagsAndPathsACommandTakes', () => {
+    const turn: { excludedCommands: readonly string[] } = { excludedCommands: ['npx ng:*'] };
+    for (const script of [
+      'npx ng test',
+      'npx ng build --configuration=production',
+      'npx ng test --include=src/app/a.spec.ts --watch=false',
+      'npx ng serve --port 4222 --host 127.0.0.1',
+      'npx ng test @scope/pkg:target,other +x %1',
+    ]) {
+      expect(excludedCommandOf(`/bin/zsh -lc '${script}'`, turn)).toBe(script);
+    }
+  });
+
   it('excludedCommandOf_isQuickOnALongAdversarialCommand', () => {
     const turn: { excludedCommands: readonly string[] } = { excludedCommands: ['npx ng:*'] };
     const started: number = performance.now();

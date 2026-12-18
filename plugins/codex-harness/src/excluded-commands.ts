@@ -9,9 +9,9 @@
 //
 // ⛔ Unlike the Claude harness's copy, this one makes grant decisions: a command it matches skips Run
 // outside the sandbox. So it matches strictly. Codex sends the command as the joined shell invocation
-// (`/bin/zsh -lc 'npx ng test'`), which is unwrapped to the script first, and a script that could run
-// anything besides the excluded command — joined with `;`, `&`, `|`, a newline, a substitution, a
-// redirection — matches nothing, nor does a script that is itself a shell.
+// (`/bin/zsh -lc 'npx ng test'`), which is unwrapped to the script first. The script must then be
+// plain words only, by an allowlist of characters: anything a shell could expand, substitute, glob or
+// join into a second command matches nothing, and nor does a script that is itself a shell.
 
 /**
  * Holds the longest pattern accepted.
@@ -79,15 +79,46 @@ export function isExcludedCommand(command: string, patterns: readonly string[]):
 const SHELLS: readonly string[] = ['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish', 'pwsh', 'cmd'];
 
 /**
- * Matches anything in a script that could run, or reach, more than the one command it names: a command
- * separator, a pipe, a background or logical operator, a newline, a backquote or `$(` substitution, or
- * a redirection. One character class and one literal, so it cannot backtrack.
+ * Matches a plain word: one a shell passes through as it is written, with nothing to expand, substitute
+ * or glob. An allowlist rather than a list of what is dangerous, because the dangerous list is open:
+ * zsh alone runs code from `=(…)` process substitution and `(e:…:)` glob qualifiers, neither of which
+ * uses a separator. No quotes, no backslash, no `$`, no brackets, braces or parentheses, no glob
+ * characters, no `~`, `!` or `#`. One anchored character class, so it cannot backtrack.
  */
-const MORE_THAN_ONE_COMMAND: RegExp = /[;&|`<>\n\r]|\$\(/;
+const PLAIN_WORD: RegExp = /^[A-Za-z0-9_./:@%+,=-]+$/;
+
+/**
+ * The characters a plain word may not start with, though it may contain them: `=` (zsh expands
+ * `=name` to a path, and `=(…)` runs code). The rest of the reviewer's list (`$ ( ) { ~ !`) is already
+ * outside {@link PLAIN_WORD}.
+ */
+const NOT_FIRST: readonly string[] = ['='];
+
+/**
+ * Determines whether a script is plain words and nothing else: separated by single spaces or tabs, each
+ * one a {@link PLAIN_WORD} not starting with a character in {@link NOT_FIRST}.
+ * @param script The script.
+ * @returns Returns the words, or null when any part of it could expand into more than it says.
+ */
+function plainWords(script: string): readonly string[] | null {
+  const words: readonly string[] = script
+    .split(/[ \t]+/)
+    .filter((word: string): boolean => word !== '');
+  if (words.length === 0) {
+    return null;
+  }
+  for (const word of words) {
+    if (!PLAIN_WORD.test(word) || NOT_FIRST.includes(word[0])) {
+      return null;
+    }
+  }
+  return words;
+}
 
 /**
  * Finds the excluded command a command Codex asks to run is exactly, if it is one: the shell invocation
- * unwrapped to its script, which must be one plain command matching one of the turn's patterns.
+ * unwrapped to its script, which must be plain words only (see {@link PLAIN_WORD}), not starting with a
+ * shell, and matching one of the turn's patterns.
  * @param command The command as Codex sends it, its argument list joined with shell quoting.
  * @param turn The turn, for its excluded commands.
  * @returns Returns the script, or null when it is not exactly an excluded command.
@@ -101,11 +132,11 @@ export function excludedCommandOf(
     return null;
   }
   const script: string | null = scriptOf(command);
-  if (script === null || MORE_THAN_ONE_COMMAND.test(script)) {
+  if (script === null) {
     return null;
   }
-  const words: readonly string[] | null = splitWords(script);
-  if (words === null || words.length === 0 || isShell(words[0])) {
+  const words: readonly string[] | null = plainWords(script);
+  if (words === null || isShell(words[0])) {
     return null;
   }
   return isExcludedCommand(script, patterns) ? script : null;

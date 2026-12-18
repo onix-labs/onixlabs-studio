@@ -22,7 +22,7 @@ import { type AppServerProcess, spawnAppServer } from './app-server';
 import { CodexClient } from './codex-client';
 import { resolveCodexExecutable } from './codex-executable';
 import { CodexModels, readCodexModels } from './codex-models';
-import { ApprovalLedger, type AuditFacts } from './approval-ledger';
+import { ApprovalLedger, type AuditFacts, userRulesMayApply } from './approval-ledger';
 import {
   auditSource,
   type CommandApproval,
@@ -32,6 +32,8 @@ import {
   decidePermissions,
   type Decision,
   EDIT_TOOL,
+  type FileChangeRequest,
+  fileChangeDetail,
   type PermissionsApproval,
   policyFor,
   type TurnPolicy,
@@ -266,7 +268,22 @@ const codex: CodexClient = new CodexClient({
  * @param turn The turn envelope.
  */
 async function runTurn(turn: TurnRequest): Promise<void> {
+  // ⛔ A Studio older than agent protocol 1.18 has no card for a run outside the sandbox, and every
+  // action an agent turn asks about needs one (#1169), so the turn is refused with what to do rather
+  // than left to decline everything. A chat turn asks about nothing, so it still runs.
+  if (turn.mode !== 'chat' && !ledger.drawsUnsandboxedCard()) {
+    send({
+      type: 'turn.failed',
+      requestId: turn.requestId,
+      error:
+        'This version of the Codex plugin needs a newer Studio to work in agent mode: update ' +
+        'Studio, or use chat mode until you do.',
+    });
+    return;
+  }
   const policy: TurnPolicy = policyFor(turn);
+  // Read each turn: a rule file the user adds applies from the next message.
+  ledger.userRules(userRulesMayApply(codexHome(), turn.workspaceRoot));
   let settle: (outcome: 'completed' | 'failed') => void = (): void => undefined;
   const finished: Promise<'completed' | 'failed'> = new Promise<'completed' | 'failed'>(
     (resolve: (outcome: 'completed' | 'failed') => void): void => {
@@ -554,11 +571,22 @@ async function onRequest(method: string, params: unknown): Promise<unknown> {
     }
     case 'item/fileChange/requestApproval': {
       const itemId: string = text(body, 'itemId');
+      const change: FileChangeRequest = ledger.fileChange(itemId, body);
       const decision: Decision =
         running === null
           ? refusedAfterTurn()
-          : decideFileChange(running.turn, running.policy, ledger.fileChange(itemId, body));
-      const detail: string = text(body, 'reason', 'file changes in the workspace');
+          : decideFileChange(
+              running.turn,
+              running.policy,
+              change,
+              ledger.drawsUnsandboxedCard(),
+              // The thread's working directory, which Codex resolves a relative path against.
+              running.turn.workspaceRoot ?? homedir(),
+            );
+      const detail: string = fileChangeDetail(
+        change,
+        text(body, 'reason', 'file changes in the workspace'),
+      );
       const granted: boolean = await resolveDecision(decision, detail);
       if (granted) {
         ledger.fileChangeAllowed(itemId, auditSource(decision));

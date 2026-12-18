@@ -7,8 +7,11 @@ import {
   decideCommand,
   decideCommandApproval,
   decideFileChange,
+  type Decision,
   decidePermissions,
   decideUnsandboxed,
+  type FileChangeRequest,
+  fileChangeDetail,
   fileChangePaths,
   isSandboxRetry,
   NETWORK_REQUEST_DETAIL,
@@ -196,91 +199,142 @@ describe('decideCommand', () => {
 });
 
 describe('decideFileChange', () => {
-  const inside: { paths: readonly string[]; grantRoot: null } = {
-    paths: ['/ws/src/a.ts'],
-    grantRoot: null,
-  };
+  const inside: FileChangeRequest = { paths: ['/ws/src/a.ts'], grantRoot: null };
 
-  it('asksUnderThePromptPosture_andAcceptsUnderAutoEdits', () => {
-    expect(decideFileChange(turn(), writing(['/ws']), inside)).toEqual({
+  /**
+   * Decides a file change for a turn writing to the given roots, with the card drawn and the workspace
+   * as Codex's working directory.
+   * @param on The turn.
+   * @param roots The write area.
+   * @param change The change.
+   * @returns Returns the decision.
+   */
+  function change(on: TurnRequest, roots: readonly string[], change: FileChangeRequest): Decision {
+    return decideFileChange(on, writing(roots), change, true, on.workspaceRoot ?? '/ws');
+  }
+
+  it('everyFileChange_needsRunOutsideTheSandbox_sinceAYesMayLetItLeave', () => {
+    // N2: an approved patch the sandbox stops is retried outside it without a second approval, and
+    // what its paths resolve to can change after they are checked.
+    expect(change(turn(), ['/ws'], inside)).toEqual({ kind: 'ask', tool: RUN_UNSANDBOXED });
+    expect(change(turn({ permissionPosture: 'auto-edits' }), ['/ws'], inside)).toEqual({
       kind: 'ask',
-      tool: 'Edit',
+      tool: RUN_UNSANDBOXED,
     });
     expect(
-      decideFileChange(turn({ permissionPosture: 'auto-edits' }), writing(['/ws']), inside),
-    ).toEqual({ kind: 'accept', source: 'posture' });
-    expect(
-      decideFileChange(turn({ permissionPosture: 'auto-all' }), writing(['/ws']), inside),
-    ).toEqual({ kind: 'accept', source: 'posture' });
-  });
-
-  it('aDenyOnAnyFileTool_refuses_andAnAllowOnAllOfThem_accepts', () => {
+      change(
+        turn({ permissionPosture: 'auto-edits', toolPolicies: { [RUN_UNSANDBOXED]: 'deny' } }),
+        ['/ws'],
+        inside,
+      ),
+    ).toMatchObject({ kind: 'decline' });
     expect(
       decideFileChange(
-        turn({ toolPolicies: { Write: 'allow', Edit: 'allow', MultiEdit: 'deny' } }),
+        turn({ permissionPosture: 'auto-all' }),
         writing(['/ws']),
+        inside,
+        false,
+        '/ws',
+      ),
+    ).toMatchObject({ kind: 'decline' });
+  });
+
+  it('runOutsideGranted_leavesTheFileToolsAndThePostureToDecide', () => {
+    expect(change(turn({ permissionPosture: 'auto-all' }), ['/ws'], inside)).toEqual({
+      kind: 'accept',
+      source: 'posture',
+    });
+    const custom: Partial<TurnRequest> = { permissionPosture: 'auto-edits' };
+    expect(
+      change(turn({ ...custom, toolPolicies: { [RUN_UNSANDBOXED]: 'allow' } }), ['/ws'], inside),
+    ).toEqual({ kind: 'accept', source: 'posture' });
+    expect(
+      change(
+        turn({
+          toolPolicies: {
+            [RUN_UNSANDBOXED]: 'allow',
+            Write: 'allow',
+            Edit: 'allow',
+            MultiEdit: 'deny',
+          },
+          ...custom,
+        }),
+        ['/ws'],
         inside,
       ),
     ).toEqual({
       kind: 'decline',
       reason: 'Blocked: the MultiEdit tool is set to Deny in your agent settings.',
     });
+    // A Denied shell is about commands, not file changes.
     expect(
-      decideFileChange(
-        turn({ toolPolicies: { Write: 'allow', Edit: 'allow', MultiEdit: 'allow' } }),
-        writing(['/ws']),
+      change(
+        turn({ permissionPosture: 'auto-all', toolPolicies: { Bash: 'deny' } }),
+        ['/ws'],
         inside,
       ),
-    ).toEqual({ kind: 'accept', source: 'policy' });
+    ).toEqual({ kind: 'accept', source: 'posture' });
   });
 
   it('aPatchOutsideTheWriteArea_isDeclined_evenUnderAllowAll', () => {
-    // M2: the sandbox would stop it, and Codex would retry it outside without asking again.
     const relaxed: TurnRequest = turn({ permissionPosture: 'auto-all' });
     for (const path of ['/Users/me/.ssh/config', '/ws/../etc/passwd', '/wsx/a.ts', '../out.ts']) {
-      expect(
-        decideFileChange(relaxed, writing(['/ws']), { paths: [path], grantRoot: null }),
-      ).toMatchObject({ kind: 'decline' });
+      expect(change(relaxed, ['/ws'], { paths: [path], grantRoot: null })).toMatchObject({
+        kind: 'decline',
+      });
     }
-    // A relative path is the workspace's, and an allowed write path is part of the area.
+    // A relative path is Codex's working directory's, and an allowed write path is part of the area.
     expect(
-      decideFileChange(relaxed, writing(['/ws', '/extra']), {
-        paths: ['src/a.ts', '/extra/b.ts'],
-        grantRoot: null,
-      }),
+      change(relaxed, ['/ws', '/extra'], { paths: ['src/a.ts', '/extra/b.ts'], grantRoot: null }),
     ).toEqual({ kind: 'accept', source: 'posture' });
-    // One file outside is enough.
     expect(
-      decideFileChange(relaxed, writing(['/ws']), {
-        paths: ['/ws/a.ts', '/Users/me/.zshrc'],
-        grantRoot: null,
-      }),
+      decideFileChange(
+        relaxed,
+        writing(['/ws']),
+        { paths: ['a.ts'], grantRoot: null },
+        true,
+        '/home',
+      ),
+    ).toMatchObject({ kind: 'decline' });
+    expect(
+      change(relaxed, ['/ws'], { paths: ['/ws/a.ts', '/Users/me/.zshrc'], grantRoot: null }),
     ).toMatchObject({ kind: 'decline' });
   });
 
   it('aPatchIntoAFolderTheSandboxKeepsReadOnly_orADeniedPath_isDeclined', () => {
     const relaxed: TurnRequest = turn({
       permissionPosture: 'auto-all',
-      deniedWritePaths: ['.env', '/ws/secret'],
+      deniedWritePaths: ['.env', '/ws/secret', 'config/keys'],
     });
-    for (const path of ['/ws/.git/config', '/ws/.codex/x', '/ws/.env', '/ws/secret/key']) {
-      expect(
-        decideFileChange(relaxed, writing(['/ws']), { paths: [path], grantRoot: null }),
-      ).toMatchObject({ kind: 'decline' });
+    for (const path of [
+      '/ws/.git/config',
+      '/ws/.codex/x',
+      '/ws/.env',
+      '/ws/secret/key',
+      '/ws/app/config/keys/prod.json',
+    ]) {
+      expect(change(relaxed, ['/ws'], { paths: [path], grantRoot: null })).toMatchObject({
+        kind: 'decline',
+      });
     }
+    // A slash entry matches those folders together, not either alone.
+    expect(change(relaxed, ['/ws'], { paths: ['/ws/config/a'], grantRoot: null })).toEqual({
+      kind: 'accept',
+      source: 'posture',
+    });
   });
 
   it('aPatchAskingForAWritableRoot_orWithUnknownFiles_isDeclined', () => {
     const relaxed: TurnRequest = turn({ permissionPosture: 'auto-all' });
-    expect(
-      decideFileChange(relaxed, writing(['/ws']), { paths: ['/ws/a'], grantRoot: '/' }),
-    ).toMatchObject({ kind: 'decline' });
-    expect(
-      decideFileChange(relaxed, writing(['/ws']), { paths: null, grantRoot: null }),
-    ).toMatchObject({ kind: 'decline' });
-    expect(
-      decideFileChange(relaxed, writing(['/ws']), { paths: [], grantRoot: undefined }),
-    ).toMatchObject({ kind: 'decline' });
+    expect(change(relaxed, ['/ws'], { paths: ['/ws/a'], grantRoot: '/' })).toMatchObject({
+      kind: 'decline',
+    });
+    expect(change(relaxed, ['/ws'], { paths: null, grantRoot: null })).toMatchObject({
+      kind: 'decline',
+    });
+    expect(change(relaxed, ['/ws'], { paths: [], grantRoot: undefined })).toMatchObject({
+      kind: 'decline',
+    });
   });
 
   it('aPatchThroughALinkOutOfTheWriteArea_isDeclined', () => {
@@ -296,17 +350,42 @@ describe('decideFileChange', () => {
         workspaceRoot: workspace,
       });
       expect(
-        decideFileChange(relaxed, writing([workspace]), {
+        change(relaxed, [workspace], {
           paths: [join(workspace, 'link', 'new.txt')],
           grantRoot: null,
         }),
       ).toMatchObject({ kind: 'decline' });
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  });
+
+  it('aFolderMadeALinkAfterTheCheck_isCoveredByRunOutsideTheSandbox', () => {
+    // N2: the path passes now; a sandboxed command can make its folder a link before the write. Only
+    // Run outside the sandbox stands between that and the retry, so it is what decides.
+    const scratch: string = mkdtempSync(join(tmpdir(), 'b1169-'));
+    try {
+      const workspace: string = join(scratch, 'ws');
+      mkdirSync(workspace);
+      const later: FileChangeRequest = {
+        paths: [join(workspace, 'k', 'authorized_keys')],
+        grantRoot: null,
+      };
+      expect(change(turn({ workspaceRoot: workspace }), [workspace], later)).toEqual({
+        kind: 'ask',
+        tool: RUN_UNSANDBOXED,
+      });
       expect(
-        decideFileChange(relaxed, writing([workspace]), {
-          paths: [join(workspace, 'real', 'new.txt')],
-          grantRoot: null,
-        }),
-      ).toEqual({ kind: 'accept', source: 'posture' });
+        change(
+          turn({
+            workspaceRoot: workspace,
+            permissionPosture: 'auto-all',
+            toolPolicies: { [RUN_UNSANDBOXED]: 'deny' },
+          }),
+          [workspace],
+          later,
+        ),
+      ).toMatchObject({ kind: 'decline' });
     } finally {
       rmSync(scratch, { recursive: true, force: true });
     }
@@ -314,12 +393,17 @@ describe('decideFileChange', () => {
 
   it('refusesOutright_whenTheTurnMayNotAct', () => {
     expect(
-      decideFileChange(
-        turn({ mode: 'chat', permissionPosture: 'auto-all' }),
-        writing(['/ws']),
-        inside,
-      ),
+      change(turn({ mode: 'chat', permissionPosture: 'auto-all' }), ['/ws'], inside),
     ).toMatchObject({ kind: 'decline' });
+  });
+});
+
+describe('fileChangeDetail', () => {
+  it('namesTheFiles_soTheCardSaysWhatItAllows', () => {
+    expect(fileChangeDetail({ paths: ['/ws/a', '/ws/b'], grantRoot: null }, 'x')).toBe(
+      'Change /ws/a, /ws/b',
+    );
+    expect(fileChangeDetail({ paths: null, grantRoot: null }, 'fallback')).toBe('fallback');
   });
 });
 

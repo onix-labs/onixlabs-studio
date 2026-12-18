@@ -2,6 +2,8 @@
 // and the audit record written when the action completes: kept apart from `main.ts`, which has side
 // effects on load, so the bookkeeping the audit depends on can be tested (#1169).
 
+import { readdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { type FileChangeRequest, fileChangePaths } from './policy';
 import { speaksAtLeast, UNSANDBOXED_CARD_PROTOCOL } from './protocol';
 
@@ -28,6 +30,12 @@ export class ApprovalLedger {
    * Holds the protocol version Studio declared at the handshake, which says which cards it draws.
    */
   private studioProtocol: string = '';
+
+  /**
+   * Holds whether a Codex rule of the user's could have let a command run outside the sandbox without
+   * asking this turn, in which case an unasked command's audit record claims nothing about where it ran.
+   */
+  private rulesMayApply: boolean = true;
 
   /**
    * Holds, per item, why its action was allowed.
@@ -62,6 +70,14 @@ export class ApprovalLedger {
    */
   public drawsUnsandboxedCard(): boolean {
     return speaksAtLeast(this.studioProtocol, UNSANDBOXED_CARD_PROTOCOL);
+  }
+
+  /**
+   * Notes whether the user's own Codex rules could apply this turn.
+   * @param mayApply Whether any rule file exists where Codex reads them.
+   */
+  public userRules(mayApply: boolean): void {
+    this.rulesMayApply = mayApply;
   }
 
   /**
@@ -108,7 +124,9 @@ export class ApprovalLedger {
    * Reads, and forgets, what an item's audit record says.
    *
    * A command that never asked ran inside the sandbox: Codex runs its known-safe reads without asking,
-   * and asks again before retrying one outside it. One that asked says what its answer allowed.
+   * and asks again before retrying one outside it — unless a Codex rule of the user's allowed it, which
+   * can run it outside without asking, so where rule files exist that is not claimed. One that asked
+   * says what its answer allowed.
    * @param itemId The item.
    * @param isCommand Whether it is a command.
    * @param posture The turn's posture, the reason an action that never asked was allowed.
@@ -118,7 +136,11 @@ export class ApprovalLedger {
     const source: string =
       this.sources.get(itemId) ?? (posture === 'auto-all' ? 'posture' : 'gated-or-auto');
     const asked: boolean = this.where.has(itemId);
-    const sandboxed: boolean | undefined = asked ? this.where.get(itemId) : true;
+    const sandboxed: boolean | undefined = asked
+      ? this.where.get(itemId)
+      : this.rulesMayApply
+        ? undefined
+        : true;
     this.sources.delete(itemId);
     this.where.delete(itemId);
     this.changes.delete(itemId);
@@ -133,4 +155,26 @@ export class ApprovalLedger {
     this.where.clear();
     this.changes.clear();
   }
+}
+
+/**
+ * Determines whether any of the user's own Codex rules could apply to a turn: a `.rules` file in the
+ * rules folder of Codex's home, or of the workspace's `.codex` folder. Unreadable counts as present,
+ * since the point is never to claim a command stayed inside the sandbox when it may not have.
+ * @param codexHome Codex's home folder.
+ * @param workspaceRoot The workspace, or null for none.
+ * @returns Returns true when a rule may apply.
+ */
+export function userRulesMayApply(codexHome: string, workspaceRoot: string | null): boolean {
+  const folders: readonly string[] = [
+    join(codexHome, 'rules'),
+    ...(workspaceRoot === null ? [] : [join(workspaceRoot, '.codex', 'rules')]),
+  ];
+  return folders.some((folder: string): boolean => {
+    try {
+      return readdirSync(folder).some((name: string): boolean => name.endsWith('.rules'));
+    } catch (error: unknown) {
+      return (error as NodeJS.ErrnoException).code !== 'ENOENT';
+    }
+  });
 }

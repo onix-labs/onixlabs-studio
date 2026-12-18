@@ -21,19 +21,20 @@
 //     ordinary approval: its justification is the only trace, and the model words that. So nothing is
 //     read from a reason to let a command off Run outside the sandbox; the reason is read only to say,
 //     in the audit, that a retry certainly left.
-//   - A patch is approved before it runs and, stopped by the sandbox, retried outside it the same way.
-//     Its files are known before it is approved (the file-change item starts first), so a patch is
-//     declined unless every file it touches is inside the write area — following links — and outside
-//     the paths the sandbox keeps read-only. A patch the sandbox lets through is never retried.
+//   - A patch is approved before it runs and, stopped by the sandbox, retried outside it the same way
+//     (`ApplyPatchRuntime` keeps the retry; only `never` stops it). What its paths resolve to can change
+//     between the approval and the write — a sandboxed command can turn a workspace folder into a link
+//     to `~/.ssh` — so checking them is not enough: every file change is decided under Run outside the
+//     sandbox too. The paths are still checked, as a refusal no answer can override.
 //   - Under `never`, Codex asks nothing, refuses a request to leave the sandbox outright, and retries
 //     nothing (`prompt_is_rejected_by_policy`, `wants_no_sandbox_approval`). That is the one policy
 //     under which the sandbox holds without this harness answering, so it is used where Run outside the
 //     sandbox is Denied and nothing else needs asking: Allow All with no tool Denied.
 //
-// What that costs, stated where it is decided: where Run outside the sandbox is Ask, each command Codex
-// asks about is put on the unsandboxed card rather than the shell's, because a yes may let it leave;
-// where it is Denied under Prompt All or Custom, those commands are declined, and only what Codex runs
-// without asking (its known-safe reads) runs.
+// What that costs, stated where it is decided: where Run outside the sandbox is Ask, each command and
+// each file change Codex asks about is put on the unsandboxed card rather than the shell's or the
+// edit's, because a yes may let it leave; where it is Denied (and `never` cannot be used), they are
+// declined, and only what Codex runs without asking (its known-safe reads) runs.
 //
 // The rest of the model maps as the design note (Decision: the agent permission model, §6) says:
 //
@@ -42,15 +43,19 @@
 //     is decided under Run outside the sandbox, and the card says Codex cannot limit it to one host.
 //   - **Excluded commands** are the user's standing yes to Run outside the sandbox for one command, so
 //     a command that is exactly one of them is decided under the shell's permission alone.
-//   - **The audit** says a command ran inside the sandbox when it never asked (so could not have left),
-//     outside it when a retry without the sandbox was allowed, and nothing when it cannot be known.
+//   - **The audit** says a command ran inside the sandbox when it never asked and no Codex rule of the
+//     user's could have let it out, outside it when a retry without the sandbox was allowed, and nothing
+//     when it cannot be known.
 //
 // ⛔ The write area is a fixed boundary in both harnesses: a request for more folders to write to is
 // declined here rather than put to the user, because widening it is a settings decision, not a prompt.
 //
-// ⚠️ One way out this harness cannot see: the user's own Codex rules (`~/.codex/rules`). A command a rule
-// allows outright runs without asking, and Codex runs it outside the sandbox when every part of it is
-// allowed by a rule. Those rules are the user's own configuration of Codex, outside Studio's settings.
+// ⚠️ One way out this harness cannot close: the user's own Codex rules (`$CODEX_HOME/rules`, and a
+// project's `.codex/rules`). A command a rule allows outright runs without asking, and Codex runs it
+// outside the sandbox when every part of it is allowed by a rule (`Skip { bypass_sandbox: true }` in
+// `exec_policy.rs`). Those rules are the user's own configuration of Codex, outside Studio's settings;
+// moving `CODEX_HOME` away from them would move the user's sign-in too. Where rule files exist, the
+// audit claims nothing about where an unasked command ran.
 
 import { realpathSync } from 'node:fs';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
@@ -380,22 +385,27 @@ export function unsandboxedAllowed(
 
 /**
  * Decides Run outside the sandbox, in the Claude harness's order: a turn that may not act refuses; a
- * Denied shell refuses; a Denied Run outside the sandbox refuses; a Studio too old to draw its card
- * refuses; Allow All, or Allowed outside Prompt All, grants; anything else is put to the user on the
- * card for a run outside the sandbox.
+ * Denied shell refuses (for a command); a Denied Run outside the sandbox refuses; a Studio too old to
+ * draw its card refuses; Allow All, or Allowed outside Prompt All, grants; anything else is put to the
+ * user on the card for a run outside the sandbox.
  *
  * A Studio older than protocol 1.18 is refused before anything grants: it would draw an ordinary tool
  * card and offer to allow leaving the sandbox always, and it has no audit field to say a run left.
  * @param turn The turn.
  * @param drawsCard Whether Studio draws the card for a run outside the sandbox.
+ * @param forCommand Whether it is a command asking, which a Denied shell refuses; a file change is not.
  * @returns Returns the decision.
  */
-export function decideUnsandboxed(turn: TurnRequest, drawsCard: boolean): Decision {
+export function decideUnsandboxed(
+  turn: TurnRequest,
+  drawsCard: boolean,
+  forCommand: boolean = true,
+): Decision {
   const refusal: Decision | null = refuseWhenNotActing(turn);
   if (refusal !== null) {
     return refusal;
   }
-  if ((turn.toolPolicies[COMMAND_TOOL] ?? 'ask') === 'deny') {
+  if (forCommand && (turn.toolPolicies[COMMAND_TOOL] ?? 'ask') === 'deny') {
     return {
       kind: 'decline',
       reason: `Blocked: the ${COMMAND_TOOL} tool is set to Deny in your agent settings.`,
@@ -463,23 +473,70 @@ export function decidePermissions(
 /**
  * Decides a request to change files.
  *
- * ⛔ First the boundary, which no level or posture widens: a patch Codex has not said the files of, a
- * patch asking for a folder to be made writable, and a patch touching anything outside the write area,
- * on the denied write paths, or in a folder the sandbox keeps read-only, are all declined. Each of those
- * the sandbox would stop, and Codex would then retry outside it without asking again. Paths are checked
- * as written and as the links they pass through resolve, since the sandbox checks the latter.
+ * ⛔ A patch the user approves, which the sandbox then stops, is retried outside it without a second
+ * approval (Codex 0.162.1: `ApplyPatchRuntime` keeps `escalate_on_failure` and asks for no further
+ * approval under `untrusted`; only `never` stops the retry). And what a path resolves to can change
+ * between the approval and the write: a sandboxed command can turn a folder in the workspace into a
+ * link to `~/.ssh` after the paths were checked. So, like a command, every file change needs Run outside
+ * the sandbox as well as the file tools' own permission.
  *
- * Then the file tools' policies together (one Codex request may touch several files, so a Deny on any
- * of them refuses it), then the posture.
+ * Before that, the boundary refuses outright what no answer should allow: a patch Codex has not said
+ * the files of, a patch asking for a folder to be made writable, and a patch touching anything outside
+ * the write area, on the denied write paths, or in a folder the sandbox keeps read-only — as written,
+ * and as its links resolve now. Then the file tools' levels together (one Codex request may touch
+ * several files, so a Deny on any of them refuses it), then the posture, combined with Run outside the
+ * sandbox on one card: the unsandboxed card when it needs asking, the edit card when only the edit does.
  * @param turn The turn.
  * @param policy The turn's confinement.
  * @param change What the change is known to touch.
+ * @param drawsCard Whether Studio draws the card for a run outside the sandbox.
+ * @param cwd The folder Codex resolves a relative path against: the thread's working directory.
  * @returns Returns the decision.
  */
 export function decideFileChange(
   turn: TurnRequest,
   policy: TurnPolicy,
   change: FileChangeRequest,
+  drawsCard: boolean,
+  cwd: string,
+): Decision {
+  const edit: Decision = decideEdit(turn, policy, change, cwd);
+  if (edit.kind === 'decline') {
+    return edit;
+  }
+  const outside: Decision = decideUnsandboxed(turn, drawsCard, false);
+  // Run outside the sandbox first: a decline stands, and its card asks for both. Granted, the edit's own
+  // answer decides.
+  return outside.kind === 'accept' ? edit : outside;
+}
+
+/**
+ * Says what a file change's card shows: the files it touches, which is also what a session grant
+ * remembers.
+ * @param change What the change is known to touch.
+ * @param fallback What to show when Codex has not said.
+ * @returns Returns the detail.
+ */
+export function fileChangeDetail(change: FileChangeRequest, fallback: string): string {
+  return change.paths === null || change.paths.length === 0
+    ? fallback
+    : `Change ${change.paths.join(', ')}`;
+}
+
+/**
+ * Decides the boundary and the file tools' own permission for a file change, without Run outside the
+ * sandbox; see {@link decideFileChange}.
+ * @param turn The turn.
+ * @param policy The turn's confinement.
+ * @param change What the change is known to touch.
+ * @param cwd The folder a relative path is resolved against.
+ * @returns Returns the decision.
+ */
+function decideEdit(
+  turn: TurnRequest,
+  policy: TurnPolicy,
+  change: FileChangeRequest,
+  cwd: string,
 ): Decision {
   const refusal: Decision | null = refuseWhenNotActing(turn);
   if (refusal !== null) {
@@ -494,9 +551,8 @@ export function decideFileChange(
       reason: 'Blocked: Codex did not say which files the change touches, so it cannot be checked.',
     };
   }
-  const base: string = turn.workspaceRoot ?? policy.writableRoots[0] ?? '';
   for (const path of change.paths) {
-    const blocked: string | null = writeBlocked(path, base, policy.writableRoots, turn);
+    const blocked: string | null = writeBlocked(path, cwd, policy.writableRoots, turn);
     if (blocked !== null) {
       return { kind: 'decline', reason: blocked };
     }
@@ -589,13 +645,35 @@ function writeBlocked(
       return `Blocked: Codex's sandbox keeps ${readOnly} folders read-only, so the change is not applied.`;
     }
     const denied: string | undefined = turn.deniedWritePaths.find((entry: string): boolean =>
-      isAbsolute(entry) ? isWithin(candidate, entry) : segments.includes(entry),
+      isAbsolute(entry) ? isWithin(candidate, entry) : containsSegments(segments, entry),
     );
     if (denied !== undefined) {
       return `Blocked: "${path}" is on your denied write paths and cannot be written to.`;
     }
   }
   return null;
+}
+
+/**
+ * Determines whether a path's segments contain a relative entry's, in order and next to each other:
+ * `.env` anywhere, and `config/secrets` as those two folders together anywhere.
+ * @param segments The path's segments.
+ * @param entry The relative entry.
+ * @returns Returns true when the path contains it.
+ */
+function containsSegments(segments: readonly string[], entry: string): boolean {
+  const wanted: readonly string[] = entry
+    .split(/[\\/]+/)
+    .filter((part: string): boolean => part !== '');
+  if (wanted.length === 0) {
+    return false;
+  }
+  for (let start: number = 0; start + wanted.length <= segments.length; start += 1) {
+    if (wanted.every((part: string, index: number): boolean => segments[start + index] === part)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
