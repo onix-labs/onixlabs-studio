@@ -3,6 +3,7 @@ import { BoardPanel } from '@features/workspace/angular/panels/board-panel/board
 import { DebugPanel } from '@features/workspace/angular/panels/debug-panel/debug-panel';
 import { OutputPanel } from '@features/workspace/angular/panels/output-panel/output-panel';
 import { PackagesPanel } from '@features/workspace/angular/panels/packages-panel/packages-panel';
+import { PermissionsPanel } from '@features/workspace/angular/panels/permissions-panel/permissions-panel';
 import { ProblemsPanel } from '@features/workspace/angular/panels/problems-panel/problems-panel';
 import { ReferencesPanel } from '@features/workspace/angular/panels/references-panel/references-panel';
 import { HierarchyPanel } from '@features/workspace/angular/panels/hierarchy-panel/hierarchy-panel';
@@ -160,6 +161,16 @@ export const WORKSPACE_DOCK_BLUEPRINT: DockBlueprint = {
       icon: Icon.BOARD,
       role: 'tool',
       component: BoardPanel,
+    },
+    {
+      // The workspace's Security & Permissions (#1167): what agents may do here, and why. Catalogued for
+      // every workspace tab, out of the starting layout, and opened from View → Panels; it belongs in the
+      // bottom group beside the Error List, Terminal and Logs.
+      id: 'permissions',
+      title: 'Security & Permissions',
+      icon: Icon.SECURITY_PERMISSIONS,
+      role: 'tool',
+      component: PermissionsPanel,
     },
   ],
 };

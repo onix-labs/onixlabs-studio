@@ -1,0 +1,387 @@
+import { signal, WritableSignal } from '@angular/core';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { vi } from 'vitest';
+import { Ai } from '@shared/angular/services/ai/ai';
+import { Agent } from '@shared/angular/services/agent/agent';
+import { AgentExclusions } from '@shared/angular/services/agent-exclusions/agent-exclusions';
+import { AgentHost, AgentHosts } from '@shared/angular/services/agent-hosts/agent-hosts';
+import { AgentRequests } from '@shared/angular/services/agent-requests/agent-requests';
+import { Settings } from '@shared/angular/services/settings/settings';
+import { StudioConfig } from '@shared/angular/services/studio/studio-config';
+import { Workspace } from '@shared/angular/services/workspace/workspace';
+import {
+  WorkspacePermissionChange,
+  WorkspacePermissions,
+} from '@shared/angular/services/workspace-permissions/workspace-permissions';
+import type {
+  AiPermissionGrant,
+  AiWorkspaceExclusions,
+  AiWorkspacePermissions,
+  WorkspacePermissionSettings,
+} from '@shared/api/ai-types';
+import { PermissionsPanel } from './permissions-panel';
+
+const ROOT: string = '/work/studio';
+
+describe('PermissionsPanel (#1167)', () => {
+  let fixture: ComponentFixture<PermissionsPanel>;
+  let settings: Settings;
+  let file: WritableSignal<WorkspacePermissionSettings | undefined>;
+  let applied: WritableSignal<ReadonlyMap<string, AiWorkspacePermissions>>;
+  let exclusions: WritableSignal<ReadonlyMap<string, AiWorkspaceExclusions>>;
+  let changes: { root: string; change: WorkspacePermissionChange }[];
+  let decisions: { root: string; accept: readonly string[] }[];
+  let grants: AiPermissionGrant[];
+  let revoked: string[];
+
+  /**
+   * Sets what the workspace's file holds and which widening values apply here.
+   * @param settingsInFile The file's permissions.
+   * @param applying The values accepted here.
+   * @param trusted Whether the folder is trusted.
+   */
+  function workspaceFile(
+    settingsInFile: WorkspacePermissionSettings,
+    applying: readonly string[] = [],
+    trusted: boolean = true,
+  ): void {
+    file.set(settingsInFile);
+    applied.set(
+      new Map<string, AiWorkspacePermissions>([
+        [
+          ROOT,
+          {
+            workspaceRoot: ROOT,
+            trusted,
+            settings: settingsInFile,
+            accepted: applying,
+            applying: trusted ? applying : [],
+          },
+        ],
+      ]),
+    );
+    fixture.detectChanges();
+  }
+
+  /**
+   * Gets the panel's element.
+   * @returns Returns it.
+   */
+  function element(): HTMLElement {
+    return fixture.nativeElement as HTMLElement;
+  }
+
+  /**
+   * Finds a table row by the text of its first cell.
+   * @param text The text.
+   * @returns Returns the row.
+   */
+  function row(text: string): HTMLTableRowElement {
+    const found: HTMLTableRowElement | undefined = Array.from(
+      element().querySelectorAll<HTMLTableRowElement>('tr.table-row'),
+    ).find(
+      (candidate: HTMLTableRowElement): boolean =>
+        candidate.querySelector('td')?.textContent?.trim() === text,
+    );
+    if (found === undefined) {
+      throw new Error(`No row for "${text}"`);
+    }
+    return found;
+  }
+
+  /**
+   * Reads a row's cells.
+   * @param text The text of the row's first cell.
+   * @returns Returns each cell's text.
+   */
+  function cells(text: string): readonly string[] {
+    return Array.from(row(text).querySelectorAll('td')).map(
+      (cell: HTMLTableCellElement): string => cell.textContent?.replace(/\s+/g, ' ').trim() ?? '',
+    );
+  }
+
+  /**
+   * Clicks a button in a row by its text.
+   * @param text The text of the row's first cell.
+   * @param label The button's text.
+   */
+  function click(text: string, label: string): void {
+    Array.from(row(text).querySelectorAll<HTMLButtonElement>('button'))
+      .find((button: HTMLButtonElement): boolean => button.textContent?.trim() === label)
+      ?.click();
+    fixture.detectChanges();
+  }
+
+  /**
+   * Types into a text field by its accessible name.
+   * @param name The field's aria-label.
+   * @param value What to type.
+   */
+  function type(name: string, value: string): void {
+    const input: HTMLInputElement | null = element().querySelector<HTMLInputElement>(
+      `input[aria-label="${name}"]`,
+    );
+    if (input === null) {
+      throw new Error(`No field "${name}"`);
+    }
+    input.value = value;
+    input.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+  }
+
+  /**
+   * Lets the panel's promises settle.
+   * @returns Returns a promise that settles once they have.
+   */
+  async function settle(): Promise<void> {
+    await fixture.whenStable();
+    fixture.detectChanges();
+  }
+
+  beforeEach((): void => {
+    localStorage.clear();
+    file = signal<WorkspacePermissionSettings | undefined>(undefined);
+    applied = signal<ReadonlyMap<string, AiWorkspacePermissions>>(new Map());
+    exclusions = signal<ReadonlyMap<string, AiWorkspaceExclusions>>(new Map());
+    changes = [];
+    decisions = [];
+    grants = [];
+    revoked = [];
+    const agent: Partial<Agent> = {
+      runWorkspaceRoot: (): string => ROOT,
+      isRunning: signal<boolean>(true),
+      unsandboxedRuns: signal<number>(2),
+    };
+    TestBed.configureTestingModule({
+      imports: [PermissionsPanel],
+      providers: [
+        { provide: Workspace, useValue: { root: signal({ path: ROOT }) } },
+        {
+          provide: StudioConfig,
+          useValue: { loadedRoot: signal<string | null>(ROOT), workspacePermissions: file },
+        },
+        {
+          provide: WorkspacePermissions,
+          useValue: {
+            all: applied,
+            refresh: (): Promise<void> => Promise.resolve(),
+            change: (root: string, change: WorkspacePermissionChange): Promise<boolean> => {
+              changes.push({ root, change });
+              return Promise.resolve(true);
+            },
+            decide: (root: string, accept: readonly string[]): Promise<boolean> => {
+              decisions.push({ root, accept });
+              return Promise.resolve(true);
+            },
+          },
+        },
+        {
+          provide: AgentExclusions,
+          useValue: {
+            all: exclusions,
+            of: (root: string): AiWorkspaceExclusions | undefined => exclusions().get(root),
+            refresh: (): Promise<void> => Promise.resolve(),
+          },
+        },
+        {
+          provide: AgentHosts,
+          useValue: { hosts: signal<readonly AgentHost[]>([{ agent } as AgentHost]) },
+        },
+        { provide: AgentRequests, useValue: { entries: signal([]) } },
+        {
+          provide: Ai,
+          useValue: {
+            client: {
+              listPermissionGrants: (): Promise<readonly AiPermissionGrant[]> =>
+                Promise.resolve(grants),
+              revokePermissionGrant: (request: { key: string }): Promise<boolean> => {
+                revoked.push(request.key);
+                return Promise.resolve(true);
+              },
+            },
+          },
+        },
+      ],
+    });
+    settings = TestBed.inject(Settings);
+    settings.setAiPermissionPosture('custom');
+    fixture = TestBed.createComponent(PermissionsPanel);
+    fixture.componentRef.setInput('panel', { id: 'permissions' });
+    fixture.detectChanges();
+  });
+
+  it('live_saysThePosture_andTheAgentsWorkingHere', () => {
+    expect(
+      element().querySelector('.permissions__live')?.textContent?.replace(/\s+/g, ' '),
+    ).toContain(
+      'Posture: Custom1 agent here · 1 working · 0 waiting for you · 2 runs outside the sandbox',
+    );
+  });
+
+  it('levels_showBashAlwaysAllowedHere_fromThisWorkspace', () => {
+    // #1167's Done-when: Bash is always-allowed for this workspace, and the panel says so.
+    workspaceFile({ levels: { shell: 'allow' } }, ['level:shell:allow']);
+
+    expect(cells('Shell Commands').slice(2)).toEqual(['Ask', 'Without asking · this workspace']);
+  });
+
+  it('levels_aCommittedLevelThatWidens_isIgnoredUntilUsedHere', () => {
+    workspaceFile({ levels: { shell: 'allow' } });
+
+    expect(cells('Shell Commands')[3]).toBe('Asks first · SettingsUse Here');
+    expect(element().querySelector('.permissions__notice')?.textContent).toContain('1 thing');
+
+    click('Shell Commands', 'Use Here');
+
+    expect(decisions).toEqual([{ root: ROOT, accept: ['level:shell:allow'] }]);
+  });
+
+  it('levels_aCommittedLevelThatNarrows_appliesAtOnce', () => {
+    workspaceFile({ levels: { fileEdits: 'deny' } });
+
+    expect(cells('File Edits')[3]).toBe('Refused · this workspace');
+  });
+
+  it('levels_pickingALevel_writesTheFile_andAcceptsIt', () => {
+    click('Shell Commands', 'Allowed');
+
+    expect(changes).toEqual([
+      {
+        root: ROOT,
+        change: {
+          settings: { levels: { shell: 'allow' } },
+          accept: ['level:shell:allow'],
+          forget: [],
+        },
+      },
+    ]);
+  });
+
+  it('levels_pickingDefault_removesTheLevel_andStopsAcceptingIt', () => {
+    workspaceFile({ levels: { shell: 'allow' } }, ['level:shell:allow']);
+
+    click('Shell Commands', 'Default');
+
+    expect(changes[0].change).toEqual({
+      settings: { levels: {} },
+      accept: [],
+      forget: ['level:shell:allow'],
+    });
+  });
+
+  it('untrusted_saysNothingWidens', () => {
+    workspaceFile({ levels: { shell: 'allow' } }, ['level:shell:allow'], false);
+
+    expect(element().querySelector('.permissions__notice')?.textContent).toContain('isn’t trusted');
+    expect(cells('Shell Commands')[3]).toContain('Asks first');
+  });
+
+  it('exclusions_sayWhyNpxNgTestRunsUnsandboxed', () => {
+    // #1167's Done-when: why `npx ng test` runs unsandboxed (excluded here).
+    exclusions.set(
+      new Map<string, AiWorkspaceExclusions>([
+        [ROOT, { workspaceRoot: ROOT, private: ['npx ng:*'], shared: [], sharedReviewed: false }],
+      ]),
+    );
+
+    type('Command to check', 'npx ng test');
+
+    expect(
+      element().querySelector('.permissions__why')?.textContent?.replace(/\s+/g, ' '),
+    ).toContain('Runs outside the sandbox here: excluded by npx ng:* (This workspace, just you).');
+    expect(cells('npx ng:*')).toEqual([
+      'npx ng:*',
+      'Runs unsandboxed',
+      'This workspace, just you',
+      'Remove',
+    ]);
+  });
+
+  it('network_showsGithubComAllowedByDefault_andDenyHereWritesTheFile', () => {
+    // #1167's Done-when: github.com is allowed (global default), changeable in place.
+    settings.set('ai.developmentHosts', ['github.com']);
+    fixture.detectChanges();
+
+    expect(cells('github.com').slice(1, 3)).toEqual(['Allowed', 'Development hosts']);
+
+    click('github.com', 'Deny Here');
+
+    expect(changes[0].change).toEqual({
+      settings: { allowedHosts: [], deniedHosts: ['github.com'] },
+      accept: [],
+      forget: ['host:github.com'],
+    });
+  });
+
+  it('network_addingAHost_allowsItHere_andAcceptsIt', async () => {
+    type('Host for this workspace', 'https://api.example.com/v1');
+
+    Array.from(element().querySelectorAll<HTMLButtonElement>('button'))
+      .find((button: HTMLButtonElement): boolean => button.textContent?.trim() === 'Allow Here')
+      ?.click();
+    await settle();
+
+    expect(changes[0].change).toEqual({
+      settings: { allowedHosts: ['api.example.com'], deniedHosts: [] },
+      accept: ['host:api.example.com'],
+      forget: [],
+    });
+  });
+
+  it('writePaths_aRelativeAllowedPath_isRefusedWithAReason', async () => {
+    type('Write path for this workspace', 'shared');
+    const allow: HTMLButtonElement[] = Array.from(
+      element().querySelectorAll<HTMLButtonElement>('button'),
+    ).filter((button: HTMLButtonElement): boolean => button.textContent?.trim() === 'Allow Here');
+
+    allow[1].click();
+    await settle();
+
+    expect(changes).toEqual([]);
+    expect(element().querySelector('.permissions__error')?.textContent).toContain('full path');
+  });
+
+  it('remembered_listsThisWorkspacesGrants_andRevokes', async () => {
+    grants = [
+      {
+        key: 'Bash\u0000npm test',
+        tool: 'Bash',
+        command: 'npm test',
+        workspaceRoot: ROOT,
+        grantedAt: null,
+      },
+      {
+        key: 'Bash\u0000ls',
+        tool: 'Bash',
+        command: 'ls',
+        workspaceRoot: '/elsewhere',
+        grantedAt: null,
+      },
+    ];
+    const reloaded: ComponentFixture<PermissionsPanel> = TestBed.createComponent(PermissionsPanel);
+    reloaded.componentRef.setInput('panel', { id: 'permissions' });
+    fixture = reloaded;
+    await settle();
+
+    click('Bash: npm test', 'Revoke');
+    await settle();
+
+    expect(revoked).toEqual(['Bash\u0000npm test']);
+    expect(() => row('Bash: ls')).toThrow();
+  });
+
+  it('noFolder_saysToOpenOne', () => {
+    TestBed.resetTestingModule();
+    TestBed.configureTestingModule({
+      imports: [PermissionsPanel],
+      providers: [{ provide: Workspace, useValue: { root: signal(null) } }],
+    });
+    const empty: ComponentFixture<PermissionsPanel> = TestBed.createComponent(PermissionsPanel);
+    empty.componentRef.setInput('panel', { id: 'permissions' });
+    vi.spyOn(console, 'error').mockImplementation((): void => undefined);
+
+    empty.detectChanges();
+
+    expect((empty.nativeElement as HTMLElement).textContent).toContain('Open a folder');
+  });
+});
