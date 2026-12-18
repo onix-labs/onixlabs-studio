@@ -10,10 +10,10 @@ const MAX_OFFERED: number = 500;
 
 /**
  * Offers, once per document, to save a document kept in one `*.api.json` file as an OpenCollection
- * folder instead (#1675): a notice with a button, never a question in the way. Taken up, it is Save
- * As, which writes the folder beside the file and leaves the file as it was; until then the document
- * goes on saving to its file, so nothing in a repository changes unasked and a teammate on an older
- * build can still open it.
+ * folder instead (#1675): on the first save to the file, a notice with a button, never a question in
+ * the way. Taken up, it is Save As, which writes the folder beside the file and leaves the file as it
+ * was; until then the document goes on saving to its file, so nothing in a repository changes
+ * unasked and a teammate on an older build can still open it.
  *
  * It also says what became of a conversion, and why a save to a folder didn't happen when the folder
  * holds files that aren't the collection's.
@@ -40,7 +40,7 @@ export class ApiFormatOffer {
   private readonly log: Log = inject(Log);
 
   /**
-   * Makes the offer for a document just opened from a `*.api.json` file, unless it was made before.
+   * Makes the offer for a document just saved to a `*.api.json` file, unless it was made before.
    * @param documentId The document's own identifier.
    * @param accept Saves the document as a folder when the user takes the offer up.
    */

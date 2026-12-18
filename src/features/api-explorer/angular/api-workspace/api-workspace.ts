@@ -916,13 +916,6 @@ export class ApiWorkspace {
       collections: document.folders.length,
       requests: document.requests.length,
     });
-    // A document in one file is offered the folder format, once: it keeps saving to its file until
-    // the user takes the offer up, so nothing changes in their repository unasked (#1675).
-    if (!isCollectionRootName(path)) {
-      this.formatOffer.offer(this.documentIdValue, (): void => {
-        void this.saveAs();
-      });
-    }
   }
 
   /**
@@ -1153,6 +1146,11 @@ export class ApiWorkspace {
     }
     this.bindSaved(path);
     this.log.info('api-explorer.workspace', 'Saved API document', { path });
+    // A document saved in one file is offered the folder format, once (#1675): it goes on saving to
+    // its file until the user takes the offer up, so nothing in a repository changes unasked.
+    this.formatOffer.offer(this.documentIdValue, (): void => {
+      void this.saveAs();
+    });
     return true;
   }
 

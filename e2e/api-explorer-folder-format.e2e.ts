@@ -95,17 +95,24 @@ test.describe('the API Explorer folder format', () => {
     const file: string = path.join(scratch, 'shop.api.json');
     const folder: string = path.join(scratch, 'Shop Folder');
     writeDocument(file);
-    const original: string = fs.readFileSync(file, 'utf8');
     await openFile(app, page, file);
 
-    // The document in one file is offered the folder format; the folder is chosen in main's dialog.
+    // Saved, a document in one file goes on saving to its file, and is offered the folder format.
+    await (await ribbonButton(page, 'Save')).click();
+    const offer: Locator = page.locator('app-toast-card', {
+      hasText: 'This file holds the whole collection',
+    });
+    await expect(offer).toBeVisible({ timeout: 15_000 });
+    expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toMatchObject({
+      kind: 'onixlabs.studio.api',
+    });
+    const original: string = fs.readFileSync(file, 'utf8');
+
+    // Taken up, the folder is chosen in main's own dialog.
     await app.evaluate(({ dialog }, target: string): void => {
       (dialog as unknown as { showSaveDialog: unknown }).showSaveDialog = (): Promise<unknown> =>
         Promise.resolve({ canceled: false, filePath: target });
     }, folder);
-    const offer: Locator = page.locator('app-toast-card', {
-      hasText: 'This file holds the whole collection',
-    });
     await offer.getByRole('button', { name: 'Save as Folder…' }).click();
     await expect
       .poll(
