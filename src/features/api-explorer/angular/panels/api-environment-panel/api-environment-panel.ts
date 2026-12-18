@@ -197,7 +197,7 @@ export class ApiEnvironmentPanel {
    */
   protected readonly editingActive: Signal<boolean> = computed((): boolean => {
     const editing: ApiEnvironment | null = this.editor.editing();
-    return editing !== null && editing.id === this.workspace.activeEnvironmentId();
+    return editing?.id === this.workspace.activeEnvironmentId();
   });
 
   /**

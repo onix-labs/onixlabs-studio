@@ -424,7 +424,7 @@ export class WorkspaceManager {
       this.workspace.isRoot(root) &&
       isInside(projectPath, root)
     ) {
-      if (items !== null && items.projectPath === projectPath) {
+      if (items?.projectPath === projectPath) {
         this.itemsCache?.remember(root, items);
       } else if (items === null) {
         // A project that no longer evaluates is not shown its last good tree next time.

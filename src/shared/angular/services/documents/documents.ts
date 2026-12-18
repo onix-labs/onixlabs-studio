@@ -1513,7 +1513,7 @@ export class Documents implements UnsavedWorkSource {
     const encoding: TextEncoding = entry.encoding();
     if ((info.encoding ?? ASSUMED_ENCODING) !== encoding) {
       void this.fileSystem.read(info.path, encoding).then((reread: FileInfo | null): void => {
-        if (reread !== null && reread.encoding === encoding) {
+        if (reread?.encoding === encoding) {
           this.onDiskChange(id, reread);
         }
       });

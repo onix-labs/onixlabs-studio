@@ -629,14 +629,14 @@ export class DockDrag {
         ? (resolveEdgeTarget(x, y, workspace, role) ??
           resolveEdgeGuideTarget(x, y, workspace, role))
         : null;
-    if (edge !== null && edge.target.kind === 'edge' && !this.legalEdgeSides()[edge.target.side]) {
+    if (edge?.target.kind === 'edge' && !this.legalEdgeSides()[edge.target.side]) {
       this.currentTarget = null;
       this.previewRect.set(null);
       this.hotEdgeSide.set(null);
       this.compassState.set(null);
       return;
     }
-    if (edge !== null && edge.target.kind === 'edge') {
+    if (edge?.target.kind === 'edge') {
       this.currentTarget = edge.target;
       this.previewRect.set(edge.preview);
       this.hotEdgeSide.set(edge.target.side);
@@ -822,7 +822,7 @@ export class DockDrag {
         this.dockState.dockEdge(panel.id, target.side);
         return;
       case 'tab':
-        if (source !== null && source.id === target.stackId) {
+        if (source?.id === target.stackId) {
           return;
         }
         this.dockState.removeFromLayout(panel.id);
@@ -835,7 +835,7 @@ export class DockDrag {
         this.dockState.occupyWell(target.stackId, panel.id);
         return;
       case 'split':
-        if (source !== null && source.id === target.stackId && source.panels.length <= 1) {
+        if (source?.id === target.stackId && source.panels.length <= 1) {
           return;
         }
         this.dockState.removeFromLayout(panel.id);

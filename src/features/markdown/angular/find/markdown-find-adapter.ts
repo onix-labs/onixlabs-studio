@@ -113,8 +113,7 @@ export class MarkdownFindAdapter implements FindAdapter {
     // A panel the search outlived asks for it again when it comes back: its undo is still to be had.
     const last: FindQuery | null = this.lastQuery;
     const again: boolean =
-      last !== null &&
-      last.text === query.text &&
+      last?.text === query.text &&
       last.caseSensitive === query.caseSensitive &&
       last.wholeWord === query.wholeWord &&
       last.regexp === query.regexp;

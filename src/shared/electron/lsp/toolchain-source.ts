@@ -102,11 +102,7 @@ export async function toolchainSourcePath(
     return null;
   }
   const rustup: readonly string[] | null = await partsBelow(folders.rustup, real);
-  if (
-    rustup !== null &&
-    rustup[0] === 'toolchains' &&
-    rustup.slice(2, 5).join('/') === 'lib/rustlib/src'
-  ) {
+  if (rustup?.[0] === 'toolchains' && rustup.slice(2, 5).join('/') === 'lib/rustlib/src') {
     return real;
   }
   const cargo: readonly string[] | null = await partsBelow(folders.cargo, real);
@@ -280,7 +276,7 @@ export async function goSourcePath(filePath: unknown, folders?: GoFolders): Prom
   }
   for (const root of where.roots) {
     const parts: readonly string[] | null = await partsBelow(root, real);
-    if (parts !== null && parts[0] === 'src') {
+    if (parts?.[0] === 'src') {
       return real;
     }
   }

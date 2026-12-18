@@ -337,9 +337,7 @@ export class ModelRuntimeContribution implements MainContribution {
  * @returns Returns true when the two are equivalent.
  */
 export function sameStatus(previous: ModelRuntimeStatus | null, next: ModelRuntimeStatus): boolean {
-  return (
-    previous !== null && previous.available === next.available && previous.version === next.version
-  );
+  return previous?.available === next.available && previous.version === next.version;
 }
 
 /**

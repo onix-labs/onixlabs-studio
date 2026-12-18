@@ -550,8 +550,7 @@ export class PackagesPanel {
   protected isWriting(row: PackageDataRow): boolean {
     const writing: PackageWrite | null = this.packages.writing();
     return (
-      writing !== null &&
-      writing.pluginId === row.pluginId &&
+      writing?.pluginId === row.pluginId &&
       writing.request.project === row.project &&
       writing.request.name === row.package.name
     );
@@ -564,7 +563,7 @@ export class PackagesPanel {
    */
   protected isInstalling(item: PackageSearchItem): boolean {
     const writing: PackageWrite | null = this.packages.writing();
-    return writing !== null && writing.op === 'install' && writing.request.name === item.name;
+    return writing?.op === 'install' && writing.request.name === item.name;
   }
 
   /**

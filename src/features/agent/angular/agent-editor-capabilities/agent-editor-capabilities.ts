@@ -1060,7 +1060,7 @@ export class AgentEditorCapabilities {
       return this.extractTabId(input);
     }
     const well: WorkspaceWell | null = this.workspace.wellForRun(scope, false);
-    if (well !== null && well.scope === scope.owningTabId) {
+    if (well?.scope === scope.owningTabId) {
       // An empty well targets nothing rather than falling through to another workspace's editor.
       return well.activeDocumentId() ?? NO_DOCUMENT;
     }

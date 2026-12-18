@@ -936,7 +936,7 @@ export class ApiRequestPanel {
    */
   protected readonly response: Signal<HttpResponse | null> = computed((): HttpResponse | null => {
     const outcome: HttpOutcome | null = this.outcome();
-    return outcome !== null && outcome.kind === 'response' ? outcome : null;
+    return outcome?.kind === 'response' ? outcome : null;
   });
 
   /**

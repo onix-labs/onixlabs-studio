@@ -676,7 +676,7 @@ function namedGroupsFor(
     const found: RegExpExecArray | null = pattern.exec(
       match.target.model.getLineContent(match.range.startLineNumber),
     );
-    return found !== null && found[0] === whole ? (found.groups ?? {}) : {};
+    return found?.[0] === whole ? (found.groups ?? {}) : {};
   } catch {
     return {};
   }
