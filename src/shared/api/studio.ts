@@ -7,6 +7,7 @@
  * input degrades to defaults rather than throwing.
  */
 
+import { parseWorkspacePermissions, WorkspacePermissionSettings } from './ai/workspace-permissions';
 import { isBrowserId, webAddress } from './browsers';
 import { sanitizeExcludedCommands } from './excluded-commands';
 import { sanitizeExcludedFiles } from './excluded-files';
@@ -224,6 +225,13 @@ export interface StudioWorkspace {
    * workspace-relative paths, or undefined for none.
    */
   readonly excludedFiles?: readonly string[];
+
+  /**
+   * Gets the agent permissions the workspace sets for itself (#1167), or undefined for none. Committed,
+   * so it arrives with a clone: what narrows the global permissions applies at once, and what widens
+   * them only once this computer's user has accepted it for the folder.
+   */
+  readonly permissions?: WorkspacePermissionSettings;
 }
 
 /**
@@ -511,6 +519,9 @@ export function parseWorkspace(raw: unknown): StudioWorkspace {
     : [];
   const excludedCommands: readonly string[] = sanitizeExcludedCommands(record['excludedCommands']);
   const excludedFiles: readonly string[] = sanitizeExcludedFiles(record['excludedFiles']);
+  const permissions: WorkspacePermissionSettings | undefined = parseWorkspacePermissions(
+    record['permissions'],
+  );
   return {
     version,
     runConfigurations,
@@ -518,6 +529,7 @@ export function parseWorkspace(raw: unknown): StudioWorkspace {
     // Kept only when there are some, so a workspace without them writes the file it always did.
     ...(excludedCommands.length === 0 ? {} : { excludedCommands }),
     ...(excludedFiles.length === 0 ? {} : { excludedFiles }),
+    ...(permissions === undefined ? {} : { permissions }),
   };
 }
 

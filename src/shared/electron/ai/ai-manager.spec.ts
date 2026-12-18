@@ -922,6 +922,120 @@ describe('AiManager', () => {
       expect((await contextOf({ requestId: 'r2' })).excludedCommands).toEqual(['make build']);
     });
 
+    /**
+     * Writes the workspace's `.studio/workspace.json` with the permissions given, as a repository would
+     * commit them.
+     * @param permissions The `permissions` value.
+     */
+    function commitPermissions(permissions: Record<string, unknown>): void {
+      fs.mkdirSync(path.join(root, '.studio'), { recursive: true });
+      fs.writeFileSync(
+        path.join(root, '.studio', 'workspace.json'),
+        JSON.stringify({ version: 1, runConfigurations: [], permissions }),
+      );
+    }
+
+    it('workspacePermissions_whatTheFileNarrows_holds_whateverTheWindowSent', async () => {
+      // #1167: a window that has not read the file yet still cannot send what the file forbids.
+      commitPermissions({
+        levels: { shell: 'deny', fileEdits: 'ask' },
+        deniedHosts: ['evil.example.com'],
+        deniedWritePaths: ['.env', 'src/generated'],
+      });
+
+      const context: AgentRunContext = await contextOf({
+        permissionPosture: 'auto-edits',
+        toolPolicies: { Bash: 'allow' },
+      });
+
+      expect(context.permissionPosture).toBe('prompt');
+      expect(context.toolPolicies['Bash']).toBe('deny');
+      expect(context.deniedNetworkLocations).toEqual(['evil.example.com']);
+      expect(context.deniedWritePaths).toEqual([
+        '.env',
+        path.join(root, 'src', 'generated'),
+        userData,
+      ]);
+    });
+
+    it('workspacePermissions_whatTheFileWidens_appliesOnlyOnceAcceptedHere', async () => {
+      const cache: string = path.join(root, 'cache');
+      commitPermissions({
+        allowedHosts: ['api.example.com'],
+        allowedWritePaths: [cache, '/opt/shared'],
+      });
+
+      const before: AgentRunContext = await contextOf();
+
+      expect(before.trustedNetworkLocations).toEqual([]);
+      expect(before.allowedWritePaths).toEqual([]);
+
+      await invoke(AiChannel.SetWorkspacePermissionConsent, {
+        workspaceRoot: root,
+        accept: ['host:api.example.com', `write:${cache}`, 'write:/opt/shared'],
+        forget: [],
+      });
+      const after: AgentRunContext = await contextOf({ requestId: 'r2' });
+
+      expect(after.trustedNetworkLocations).toEqual(['api.example.com']);
+      // A workspace's file allows no write path, accepted or not, inside it or out: only Settings can
+      // (third review of #1803).
+      expect(after.allowedWritePaths).toEqual([]);
+    });
+
+    it('workspacePermissions_inAnUntrustedFolder_nothingWidens_evenAccepted', async () => {
+      commitPermissions({ allowedHosts: ['api.example.com'], deniedHosts: ['evil.example.com'] });
+      await invoke(AiChannel.SetWorkspacePermissionConsent, {
+        workspaceRoot: root,
+        accept: ['host:api.example.com'],
+        forget: [],
+      });
+      decision = 'restricted';
+
+      const context: AgentRunContext = await contextOf();
+      decision = 'trusted';
+
+      expect(context.trustedNetworkLocations).toEqual([]);
+      expect(context.deniedNetworkLocations).toEqual(['evil.example.com']);
+    });
+
+    it('workspacePermissions_areRefused_forAFolderThatIsNotAnOpenWorkspace', async () => {
+      expect(await invoke(AiChannel.GetWorkspacePermissions, '/somewhere/else')).toBeNull();
+      expect(
+        await invoke(AiChannel.SetWorkspacePermissionConsent, {
+          workspaceRoot: '/somewhere/else',
+          accept: ['host:api.example.com'],
+          forget: [],
+        }),
+      ).toBeNull();
+    });
+
+    it('workspacePermissions_aWindowSendingAWideningNotAcceptedHere_isHeldBack', async () => {
+      // Review of #1803: main works the run out again, so a stale window cannot widen it.
+      commitPermissions({ levels: { shell: 'allow' } });
+
+      const context: AgentRunContext = await contextOf({
+        permissionPosture: 'auto-edits',
+        toolPolicies: { Bash: 'allow' },
+        permissionModel: { posture: 'custom', levels: {}, deniedTools: [] },
+      });
+
+      expect(context.permissionPosture).toBe('auto-edits');
+      expect(context.toolPolicies['Bash']).toBeUndefined();
+    });
+
+    it('workspacePermissions_describe_saysWhatAppliesHere', async () => {
+      commitPermissions({ levels: { shell: 'allow' } });
+
+      expect(await invoke(AiChannel.GetWorkspacePermissions, root)).toMatchObject({
+        workspaceRoot: root,
+        trusted: true,
+        settings: { levels: { shell: 'allow' } },
+        accepted: [],
+        applying: [],
+      });
+    });
+
     it('workspaceExclusions_areRefused_forAFolderThatIsNotAnOpenWorkspace', async () => {
       expect(await invoke(AiChannel.GetWorkspaceExclusions, '/somewhere/else')).toBeNull();
       expect(

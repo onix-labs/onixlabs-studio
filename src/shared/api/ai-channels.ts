@@ -23,6 +23,8 @@ import type {
   AiRunRequest,
   AiSetWorkspaceExclusions,
   AiWorkspaceExclusions,
+  AiWorkspacePermissionConsent,
+  AiWorkspacePermissions,
   AiSetConnectionKeyRequest,
   AiSteerRequest,
   AiStopTaskRequest,
@@ -194,6 +196,18 @@ export enum AiChannel {
    * (invoke).
    */
   ReviewSharedExclusions = 'ai:review-shared-exclusions',
+
+  /**
+   * Reads a workspace's own agent permissions and which of its widening values apply here (invoke,
+   * #1167).
+   */
+  GetWorkspacePermissions = 'ai:get-workspace-permissions',
+
+  /**
+   * Accepts or stops accepting widening values of a workspace's own permissions on this computer,
+   * answering with the workspace's permissions (invoke, #1167).
+   */
+  SetWorkspacePermissionConsent = 'ai:set-workspace-permission-consent',
 
   /**
    * Sends the user's answer to an input request (an agent question) back to the main process
@@ -417,6 +431,22 @@ export interface AiClient {
    * @returns Resolves to its lists as they now are, or null when the change was refused.
    */
   reviewSharedExclusions(request: AiSetWorkspaceExclusions): Promise<AiWorkspaceExclusions | null>;
+
+  /**
+   * Reads a workspace's own agent permissions (#1167).
+   * @param workspaceRoot The workspace.
+   * @returns Resolves to them, or null when the root is not one Studio will read.
+   */
+  getWorkspacePermissions(workspaceRoot: string): Promise<AiWorkspacePermissions | null>;
+
+  /**
+   * Accepts or stops accepting widening values of a workspace's own permissions on this computer.
+   * @param request The workspace and the values.
+   * @returns Resolves to the workspace's permissions as they now are, or null when refused.
+   */
+  setWorkspacePermissionConsent(
+    request: AiWorkspacePermissionConsent,
+  ): Promise<AiWorkspacePermissions | null>;
 
   /**
    * Sends the user's answer to an input request (an agent question) back to the main process.

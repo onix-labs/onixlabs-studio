@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { rootCertificates } from 'node:tls';
+import { createSecureContext, rootCertificates } from 'node:tls';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { ApiClientCertificate, ResolvedTls } from '@shared/api/api-client-types';
 import {
@@ -231,6 +231,39 @@ describe.skipIf(!hasOpenssl(openssl))('TlsMaterial with real certificates', () =
     expect(failure).toBeInstanceOf(PassphraseNeededError);
     expect((failure as PassphraseNeededError).wrong).toBe(true);
     expect((failure as Error).message).not.toContain('not it');
+  });
+
+  it('optionsFor_aWrongPassphraseThatDecryptsToGarbage_stillSaysItIsWrong', async () => {
+    // About one wrong passphrase in 256 passes the decryption's padding check, and the key then fails
+    // to parse rather than to decrypt. Find one for this run's key, so the case is not left to chance.
+    const lockedKey: Buffer = pkiFile(pki.lockedClientKey);
+    const garbling: string | undefined = Array.from(
+      { length: 20_000 },
+      (_: unknown, index: number): string => `wrong-${index}`,
+    ).find((candidate: string): boolean => {
+      try {
+        createSecureContext({
+          cert: pkiFile(pki.clientCert),
+          key: lockedKey,
+          passphrase: candidate,
+        });
+        return false;
+      } catch (error: unknown) {
+        return !/bad[ _]decrypt/i.test(error instanceof Error ? error.message : String(error));
+      }
+    });
+    expect(garbling).toBeDefined();
+    const material: TlsMaterial = new TlsMaterial(
+      tls({ clientCertificates: [certificate({ keyPath: pki.lockedClientKey })] }),
+      source(new Map([[pki.lockedClientKey, garbling!]])),
+    );
+
+    const failure: unknown = await material
+      .optionsFor(new URL('https://a.test/'), true)
+      .catch((error: unknown): unknown => error);
+
+    expect(failure).toBeInstanceOf(PassphraseNeededError);
+    expect((failure as PassphraseNeededError).wrong).toBe(true);
   });
 
   it('optionsFor_aLockedKeyWithItsPassphrase_unlocksIt', async () => {

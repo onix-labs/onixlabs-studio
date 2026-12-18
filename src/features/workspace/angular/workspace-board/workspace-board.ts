@@ -12,7 +12,11 @@ import {
   untracked,
   WritableSignal,
 } from '@angular/core';
-import { type AgentBoardEntry, agentBoardKey } from '@shared/api/agent-board-channels';
+import {
+  type AgentBoardEntry,
+  agentBoardKey,
+  type BoardProjectStatus,
+} from '@shared/api/agent-board-channels';
 import type { ForgeIssue, ForgePullRequest, ForgeRepositoryRef } from '@shared/api/forge-types';
 import { Board } from '@shared/angular/services/agent-board/agent-board';
 import { AgentBoards } from '@shared/angular/services/agent-board/agent-boards';
@@ -23,6 +27,7 @@ import {
 } from '@shared/angular/services/forge-repository/forge-repository';
 import { GitRemote } from '@shared/angular/services/repository/repository-data';
 import { Repository } from '@shared/angular/services/repository/repository';
+import { WorkspaceBoardProject } from './workspace-board-project';
 import { WorkspaceBoardSettings } from './workspace-board-settings';
 
 /**
@@ -83,6 +88,13 @@ export class WorkspaceBoard {
    * Holds the team's board settings: its columns and its limit on agents (#1680).
    */
   private readonly settings: WorkspaceBoardSettings = inject(WorkspaceBoardSettings);
+
+  /**
+   * Holds the GitHub project the board is kept in step with (#1681), where the view provides one.
+   */
+  private readonly project: WorkspaceBoardProject | null = inject(WorkspaceBoardProject, {
+    optional: true,
+  });
 
   /**
    * Holds the injector the attached effects run in.
@@ -187,8 +199,15 @@ export class WorkspaceBoard {
     if (open === null) {
       return '';
     }
-    // Each issue once, however many of its parts are claimed (#1756).
-    return [...new Set<number>(this.entries().map((entry: AgentBoardEntry): number => entry.issue))]
+    // Each issue once, however many of its parts are claimed (#1756); none Studio already found
+    // finished, which nothing the host says would move (#1773).
+    return [
+      ...new Set<number>(
+        this.entries()
+          .filter((entry: AgentBoardEntry): boolean => entry.finished === undefined)
+          .map((entry: AgentBoardEntry): number => entry.issue),
+      ),
+    ]
       .filter((issue: number): boolean => !open.has(issue))
       .sort((a: number, b: number): number => a - b)
       .join(',');
@@ -204,7 +223,7 @@ export class WorkspaceBoard {
     }
     const issues: ForgeSection<ForgeIssue> = this.forge.issues();
     const open: ForgeSection<ForgePullRequest> = this.forge.pullRequests();
-    return buildBoard({
+    const board: Board = buildBoard({
       repository: `${reference.owner}/${reference.name}`,
       issues: issues.items,
       recentIssues: this.forge.recentIssues(),
@@ -213,7 +232,31 @@ export class WorkspaceBoard {
       now: this.now(),
       settings: this.settings.settings(),
     });
+    return { ...board, ...this.projectOf() };
   });
+
+  /**
+   * Works out what the board says of the GitHub project it is kept in step with (#1681): the project's
+   * title, once it is linked, and what keeps it from matching the board — the last sync's problem, or
+   * what went wrong linking it.
+   * @returns Returns the board's project fields.
+   */
+  private projectOf(): Pick<Board, 'project' | 'projectProblem'> {
+    const status: BoardProjectStatus | undefined = this.project?.status();
+    const problem: string | undefined =
+      this.project?.error() ??
+      (status?.state === 'problem' || status?.state === 'awaiting' ? status.problem : undefined);
+    return {
+      ...(status !== undefined && status.state !== 'unlinked'
+        ? {
+            project:
+              status.title ??
+              $localize`:Toolbar label of the agent work board while its GitHub project has not been read yet:GitHub project`,
+          }
+        : {}),
+      ...(problem === undefined ? {} : { projectProblem: problem }),
+    };
+  }
 
   public constructor() {
     // Which repository on its host the workspace is in, so a surface knows whether there is a board to

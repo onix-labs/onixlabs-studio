@@ -1,3 +1,5 @@
+import { migratePermissions } from '@shared/api/ai-types';
+import type { MigratedPermissions } from '@shared/api/ai-types';
 import type {
   AiSettings,
   ApplicationSettings,
@@ -159,6 +161,9 @@ function migrateAiConnections(overrides: SettingsOverrides): SettingsOverrides {
   migrateFinishNotifications(result, 'notifications.agentFinished', ['agent']);
   migrateFinishNotifications(result, 'notifications.runFinished', ['run', 'build']);
 
+  // Allow Edits and the per-tool policies became Custom and a level per permission (#1168).
+  migrateAgentPermissions(result);
+
   // Line height stopped being something a language can override: it is a multiple of the font size,
   // and the font is global. A stored override would sit there unseen, so it goes.
   dropLanguageOverride(result, 'lineHeight');
@@ -219,6 +224,55 @@ function migrateFinishNotifications(
     }
   }
   overrides['notifications.types'] = types;
+}
+
+/**
+ * Carries the agent permissions of an earlier build — the Allow Edits posture and a policy per tool —
+ * into a posture and a level per permission (#1168), never letting an agent do more without asking than
+ * it could before, then removes the per-tool policies. Levels already stored (after a downgrade and an
+ * upgrade) are merged at the strictest, and no Deny is lost. Runs once: after it, neither
+ * `auto-edits` nor `ai.toolPolicies` is stored, and a profile without them is left exactly as it is.
+ * @param overrides The override map, updated in place.
+ */
+function migrateAgentPermissions(overrides: Record<string, unknown>): void {
+  const posture: unknown = overrides['ai.permissionPosture'];
+  if (!('ai.toolPolicies' in overrides) && posture !== 'auto-edits') {
+    return;
+  }
+  const migrated: MigratedPermissions = migratePermissions({
+    posture,
+    policies: overrides['ai.toolPolicies'],
+    levels: overrides['ai.permissionLevels'],
+    deniedTools: overrides['ai.deniedTools'],
+  });
+  delete overrides['ai.toolPolicies'];
+  if (migrated.posture === 'prompt') {
+    delete overrides['ai.permissionPosture'];
+  } else {
+    overrides['ai.permissionPosture'] = migrated.posture;
+  }
+  putOrDrop(overrides, 'ai.permissionLevels', migrated.levels, Object.keys(migrated.levels).length);
+  putOrDrop(overrides, 'ai.deniedTools', migrated.deniedTools, migrated.deniedTools.length);
+}
+
+/**
+ * Stores a value, or removes the key when the value is empty, so a migration leaves no empty entry.
+ * @param overrides The override map, updated in place.
+ * @param key The key.
+ * @param value The value.
+ * @param size How many entries the value has.
+ */
+function putOrDrop(
+  overrides: Record<string, unknown>,
+  key: string,
+  value: unknown,
+  size: number,
+): void {
+  if (size === 0) {
+    delete overrides[key];
+  } else {
+    overrides[key] = value;
+  }
 }
 
 /**

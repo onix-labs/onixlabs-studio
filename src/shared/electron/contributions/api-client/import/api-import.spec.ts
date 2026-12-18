@@ -287,6 +287,8 @@ const TABLE: readonly Expected[] = [
       'oauth @ Pet Store: oauth',
       'method @ Pet Store / Trace it: TRACE',
       'reference @ Pet Store / Remote schema: common.yaml#/components/requestBodies/Remote',
+      // A response is read for its example now (#1675), and one elsewhere is never fetched.
+      'reference @ Pet Store / Remote schema: https://example.com/responses.yaml#/Ok',
     ],
   },
   {
@@ -1010,5 +1012,48 @@ describe('importFile', () => {
       kind: 'failed',
       code: 'unreadable',
     });
+  });
+});
+
+describe('OpenAPI responses as examples (#1675)', () => {
+  it('keepsEachResponsesExample_theSuccessfulFirst_soAMockServerCanAnswerWithThem', () => {
+    const result: ApiImportResult = imported(
+      importText(
+        [
+          'openapi: 3.0.0',
+          'info: { title: Pets, version: "1" }',
+          'paths:',
+          '  /pets/{id}:',
+          '    get:',
+          '      summary: Get a pet',
+          '      responses:',
+          "        '404':",
+          '          description: Not found',
+          '          content:',
+          '            application/json:',
+          '              example: { error: missing }',
+          "        '200':",
+          '          description: The pet',
+          '          content:',
+          '            application/json:',
+          '              schema:',
+          '                type: object',
+          '                properties:',
+          '                  name: { type: string, example: Rex }',
+          "        '204':",
+          '          description: Nothing to say',
+        ].join('\n'),
+        'pets.yaml',
+      ),
+    );
+
+    const [request] = result.requests;
+    expect(
+      request.examples?.map((example) => [example.status, example.name, example.body]),
+    ).toEqual([
+      [200, '200 The pet', '{\n  "name": "Rex"\n}'],
+      [404, '404 Not found', '{\n  "error": "missing"\n}'],
+    ]);
+    expect(request.examples?.[0].headers).toEqual({ 'content-type': 'application/json' });
   });
 });

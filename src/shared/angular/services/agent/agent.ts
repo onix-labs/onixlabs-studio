@@ -2,6 +2,7 @@ import {
   computed,
   DestroyRef,
   inject,
+  Injector,
   Service,
   signal,
   Signal,
@@ -35,8 +36,9 @@ import type {
   AiTaskStartedEvent,
   AiTaskUpdatedEvent,
   AiTurnStartedEvent,
+  RunPermissions,
 } from '@shared/api/ai-types';
-import { API_KEY_AUTH } from '@shared/api/ai-types';
+import { API_KEY_AUTH, runPermissions, workspaceLevels } from '@shared/api/ai-types';
 import { isAlwaysDeniedHost, readRequestedHost } from '@shared/api/network-locations';
 import { AiRuntime } from '../ai-runtime/ai-runtime';
 import { AgentEngine } from '../agent-engine/agent-engine';
@@ -51,6 +53,7 @@ import { CoreNotificationType } from '@shared/angular/services/notifications/cor
 import { AgentTasks } from '@shared/angular/services/agent-tasks/agent-tasks';
 import { Persona } from '@shared/angular/services/persona/persona';
 import { Settings } from '@shared/angular/services/settings/settings';
+import { WorkspacePermissions } from '@shared/angular/services/workspace-permissions/workspace-permissions';
 import { Tab } from '@shared/angular/services/tabs/tab';
 import { Tabs } from '@shared/angular/services/tabs/tabs';
 import { Workspace } from '@shared/angular/services/workspace/workspace';
@@ -707,6 +710,13 @@ export class Agent {
    * Holds the settings service, the source of the run's permission posture and token cap.
    */
   private readonly settings: Settings = inject(Settings);
+
+  /**
+   * Holds the injector each workspace's own agent permissions (#1167) are found through when a run
+   * is made. Why: found then rather than at construction, so an agent built where no workspace is
+   * (a test, a document's own agent) never starts the `.studio` reader those permissions follow.
+   */
+  private readonly injector: Injector = inject(Injector);
 
   /**
    * Holds the user's persona, whose core is resolved against each run's surface and language (#1514).
@@ -1564,6 +1574,24 @@ export class Agent {
   }
 
   /**
+   * Works out the posture and per-tool policies a turn carries from the posture and the permission
+   * levels (#1168), with the run's workspace's own levels merged over the global ones (#1167): a level
+   * the workspace narrows always wins, and one it widens only once accepted on this computer. The main
+   * process narrows the run by the workspace's file again, so a workspace not read yet loses nothing.
+   * @returns Returns the run's posture and policies.
+   */
+  private runPermissions(): RunPermissions {
+    return runPermissions(
+      this.settings.aiPermissionPosture(),
+      workspaceLevels(
+        this.settings.aiPermissionLevels(),
+        this.injector.get(WorkspacePermissions).layer(this.runWorkspaceRoot()),
+      ),
+      this.settings.aiDeniedTools(),
+    );
+  }
+
+  /**
    * Resolves the working directory a run should act within: a host-provided root (e.g. the repository
    * tab's bound repository) when present, otherwise the open folder workspace, or null for neither.
    * @returns Returns the workspace root path, or null.
@@ -1624,8 +1652,14 @@ export class Agent {
         .join('\n\n'),
       workspaceRoot: this.runWorkspaceRoot(),
       model: this.model(),
-      permissionPosture: this.settings.aiPermissionPosture(),
-      toolPolicies: this.settings.aiToolPolicies(),
+      ...this.runPermissions(),
+      // What they were worked out from, so the main process works them out again with the workspace
+      // as it reads it, and a stale view of the workspace here cannot widen the run (#1167).
+      permissionModel: {
+        posture: this.settings.aiPermissionPosture(),
+        levels: this.settings.aiPermissionLevels(),
+        deniedTools: this.settings.aiDeniedTools(),
+      },
       blockHostCommandLine: this.settings.aiBlockHostCommandLine(),
       allowedWritePaths: this.settings.aiAllowedWritePaths(),
       deniedWritePaths: this.settings.aiDeniedWritePaths(),

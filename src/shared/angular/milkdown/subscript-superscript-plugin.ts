@@ -10,18 +10,27 @@
  * - Serialization: Saves as <sub> and <sup> HTML tags in markdown
  *
  * Uses handleTextInput to intercept ~text~ before GFM strikethrough can match it.
+ *
+ * A subscript or superscript can hold other marks, and can sit inside them: `<sup>x<sub>2</sub></sup>`,
+ * `*<sub>a</sub>*`, `<sub>a *b*</sub>`. Its tags are written either side of whatever it holds, so
+ * nothing inside it is lost on save (#1724, #1748). Text that no other mark touches is written as it
+ * is, as it always was, so a file that saved unchanged before still does.
  */
 import { $mark, $remark, $prose } from '@milkdown/kit/utils';
 import type { $Mark, $Prose, $Remark } from '@milkdown/utils';
 import { Plugin, PluginKey } from '@milkdown/kit/prose/state';
 import type { Ctx, MilkdownPlugin } from '@milkdown/ctx';
+import { remarkStringifyOptionsCtx } from '@milkdown/kit/core';
 import type { EditorView } from '@milkdown/prose/view';
 import type { Transaction } from '@milkdown/prose/state';
 import type { MarkType, ResolvedPos, DOMOutputSpec } from '@milkdown/prose/model';
 import type { MarkSchema, MarkdownNode, ParserState, SerializerState } from '@milkdown/transformer';
 import type { Mark } from '@milkdown/prose/model';
 import type { Node as ProseMirrorNode } from '@milkdown/prose/model';
-import type { Root, RootContent, PhrasingContent, Html, Paragraph, Parent } from 'mdast';
+import type { Root, RootContent, PhrasingContent, Html, Parent, Parents } from 'mdast';
+import type { Handle, Info, State } from 'mdast-util-to-markdown';
+import type { Options as StringifyOptions } from 'remark-stringify';
+import type { Node as UnistNode } from 'unist';
 import { visit } from 'unist-util-visit';
 
 /**
@@ -46,6 +55,50 @@ const NEXT_NODE_OFFSET: number = 1;
 const EMPTY_LENGTH: number = 0;
 
 /**
+ * Holds the kinds of mdast node whose children are phrasing, where inline `<sub>` and `<sup>` tags can
+ * stand. Not only paragraphs: a heading, a table cell, or bold or italic text can hold them too, and
+ * tags left as raw HTML there could not hold what the editor puts between them.
+ */
+const PHRASING_PARENTS: ReadonlySet<string> = new Set<string>([
+  'paragraph',
+  'heading',
+  'tableCell',
+  'emphasis',
+  'strong',
+  'delete',
+  'link',
+  'linkReference',
+  'subscript',
+  'superscript',
+]);
+
+/**
+ * Holds the kinds of mdast node that are marks in the editor, which a subscript covering just what one
+ * covers is written inside (see {@link makesAMark}).
+ */
+const SAME_SPAN_MARKS: ReadonlySet<string> = new Set<string>([
+  'emphasis',
+  'strong',
+  'delete',
+  'link',
+  'linkReference',
+  'subscript',
+  'superscript',
+]);
+
+/**
+ * Defines the type of the mdast node that holds a subscript's or superscript's plain text.
+ */
+type PlainTextType = 'subSupText';
+
+/**
+ * Names the mdast node the serialiser writes for the text of a subscript or superscript that no other
+ * mark touches. It is not a `text` node, so Milkdown leaves the spaces it starts or ends with inside
+ * the tags, where the editor shows them, rather than moving them out as it does for bold.
+ */
+const PLAIN_TEXT: PlainTextType = 'subSupText';
+
+/**
  * Number of characters of preceding text to inspect for delimiter matching.
  */
 const TEXT_LOOKBEHIND: number = 50;
@@ -64,8 +117,49 @@ interface SubSupNode {
 }
 
 /**
+ * Holds the tag each kind is written with.
+ */
+const TAG_OF: Readonly<Record<SubSupNode['type'], string>> = {
+  subscript: 'sub',
+  superscript: 'sup',
+};
+
+/**
+ * Describes the text of a subscript or superscript that no other mark touches, as the serialiser
+ * holds it (see {@link PLAIN_TEXT}).
+ */
+interface PlainTextNode {
+  /**
+   * Gets the node's type.
+   */
+  readonly type: PlainTextType;
+
+  /**
+   * Gets the text.
+   */
+  readonly value: string;
+}
+
+/**
+ * Describes a subscript or superscript as the serialiser builds it: what it holds is phrasing, or its
+ * own plain text.
+ */
+interface WrittenSubSup {
+  /**
+   * Gets the node's type.
+   */
+  readonly type: SubSupNode['type'];
+
+  /**
+   * Gets what the node holds.
+   */
+  readonly children: readonly (PhrasingContent | PlainTextNode)[];
+}
+
+/**
  * Transforms a sequence of nodes containing inline HTML tags into custom nodes.
- * Handles patterns like: [text, html(<sub>), text, html(</sub>), text]
+ * Handles patterns like: [text, html(<sub>), text, html(</sub>), text]. Everything between the tags
+ * is kept, marks and all: bold text or a nested tag inside a subscript stays inside it.
  *
  * @param children The sequence of mdast nodes to scan and transform.
  * @param openTag Regular expression matching the opening HTML tag.
@@ -85,47 +179,16 @@ function transformInlineHtml(
   while (i < children.length) {
     const node: RootContent = children[i];
 
-    // Check for opening tag in html node
+    // Check for opening tag in html node. A whole `<sub>text</sub>` in one node is the first pass's.
     if (node.type === 'html' && openTag.test(node.value)) {
-      // Look for content and closing tag
-      let content: string = '';
-      let j: number = i + NEXT_NODE_OFFSET;
-      let foundClose: boolean = false;
-
-      // Check if opening tag contains content too (e.g., <sub>text</sub>)
-      const fullMatch: RegExpMatchArray | null = new RegExp(
-        `${openTag.source}(.+?)${closeTag.source}`,
-        'i',
-      ).exec(node.value);
-      if (fullMatch) {
+      const close: number | undefined = closingTagOf(children, i, openTag, closeTag);
+      if (close !== undefined && makesAMark(children.slice(i + NEXT_NODE_OFFSET, close))) {
         const newNode: SubSupNode = {
           type: nodeType,
-          children: [{ type: 'text', value: fullMatch[1] }],
+          children: children.slice(i + NEXT_NODE_OFFSET, close) as PhrasingContent[],
         };
         result.push(newNode as unknown as RootContent);
-        i++;
-        continue;
-      }
-
-      // Collect content between tags
-      while (j < children.length) {
-        const nextNode: RootContent = children[j];
-        if (nextNode.type === 'html' && closeTag.test(nextNode.value)) {
-          foundClose = true;
-          break;
-        } else if (nextNode.type === 'text') {
-          content += nextNode.value;
-        }
-        j++;
-      }
-
-      if (foundClose && content) {
-        const newNode: SubSupNode = {
-          type: nodeType,
-          children: [{ type: 'text', value: content }],
-        };
-        result.push(newNode as unknown as RootContent);
-        i = j + SKIP_CLOSING_TAG; // Skip past closing tag
+        i = close + SKIP_CLOSING_TAG; // Skip past closing tag
         continue;
       }
     }
@@ -135,6 +198,54 @@ function transformInlineHtml(
   }
 
   return result;
+}
+
+/**
+ * Gets whether what stands between a pair of tags makes a subscript or superscript. A pair with
+ * nothing between stays the raw HTML it is. So does a pair around nothing but one run of bold, italic,
+ * strikethrough, a link, or the other of subscript and superscript, such as `<sub>*b*</sub>` or
+ * `<sup><sub>x</sub></sup>`: the editor holds a mark that covers just what another covers without
+ * saying which is outside, and writes them in its own order (`*<sub>b</sub>*`,
+ * `<sub><sup>x</sup></sub>`), so a file that saved unchanged would not. Code or maths alone (`<sub>`x`</sub>`) is held inside, as
+ * the editor writes it.
+ * @param between The nodes between the tags.
+ * @returns Returns true when they make one.
+ */
+function makesAMark(between: readonly RootContent[]): boolean {
+  return between.length > 1 || (between.length === 1 && !SAME_SPAN_MARKS.has(between[0].type));
+}
+
+/**
+ * Finds the closing tag that pairs with an opening one, passing over pairs of the same tag nested
+ * between them.
+ * @param children The sequence of mdast nodes.
+ * @param open Where the opening tag is.
+ * @param openTag Regular expression matching the opening HTML tag.
+ * @param closeTag Regular expression matching the closing HTML tag.
+ * @returns Returns where the closing tag is, or undefined when the tag is never closed.
+ */
+function closingTagOf(
+  children: readonly RootContent[],
+  open: number,
+  openTag: RegExp,
+  closeTag: RegExp,
+): number | undefined {
+  let depth: number = 0;
+  for (let j: number = open + NEXT_NODE_OFFSET; j < children.length; j++) {
+    const node: RootContent = children[j];
+    if (node.type !== 'html') {
+      continue;
+    }
+    if (openTag.test(node.value)) {
+      depth++;
+    } else if (closeTag.test(node.value)) {
+      if (depth === EMPTY_LENGTH) {
+        return j;
+      }
+      depth--;
+    }
+  }
+  return undefined;
 }
 
 /**
@@ -181,8 +292,11 @@ export const remarkSubSup: $Remark<'remarkSubSup', undefined> = $remark(
         },
       );
 
-      // Second pass: handle split inline HTML (separate open/close tags)
-      visit(tree, 'paragraph', (node: Paragraph): void => {
+      // Second pass: handle split inline HTML (separate open/close tags), wherever phrasing stands.
+      // The visit goes on into the nodes made here, so a tag nested inside another is made too.
+      visit(tree, (visited: UnistNode): void => {
+        if (!PHRASING_PARENTS.has(visited.type)) return;
+        const node: Parent = visited as Parent;
         if (!node.children || node.children.length === EMPTY_LENGTH) return;
 
         // Transform subscript sequences
@@ -196,12 +310,90 @@ export const remarkSubSup: $Remark<'remarkSubSup', undefined> = $remark(
         // Transform superscript sequences
         transformed = transformInlineHtml(transformed, /^<sup>$/i, /^<\/sup>$/i, 'superscript');
 
-        node.children = transformed as PhrasingContent[];
+        node.children = transformed;
       });
 
       return tree;
     },
 );
+
+/**
+ * Reads a subscript or superscript into the document: the mark over everything it holds, other marks
+ * and all.
+ * @param state The parser's state.
+ * @param node The subscript or superscript.
+ * @param markType The mark to put over what it holds.
+ */
+function readSubSup(state: ParserState, node: MarkdownNode, markType: MarkType): void {
+  state.openMark(markType);
+  state.next(node.children ?? []);
+  state.closeMark(markType);
+}
+
+/**
+ * Opens a subscript or superscript in the serialiser's tree, or keeps it open, for a node it marks.
+ * It spans every node it marks, so text inside it that another mark also covers (bold, say) is
+ * written inside it too; the raw HTML node it was written as before held only the first node's text,
+ * and lost the rest (#1724, #1748). The text of a node with no other mark is written by this mark
+ * alone, as {@link PLAIN_TEXT}; a node with other marks is left to them and to its own runner.
+ * @param state The serialiser's state.
+ * @param mark The mark.
+ * @param node The node it marks.
+ * @param type Which kind of mark.
+ * @returns Returns true when this mark wrote the node.
+ */
+function writeSubSup(
+  state: SerializerState,
+  mark: Mark,
+  node: ProseMirrorNode,
+  type: SubSupNode['type'],
+): boolean {
+  state.withMark(mark, type);
+  if (!node.isText || node.marks.length > 1) {
+    return false;
+  }
+  state.addNode(PLAIN_TEXT, undefined, node.text ?? '');
+  return true;
+}
+
+/**
+ * Builds the handler that writes a subscript or superscript as its tags either side of what it holds.
+ * One straight inside a paragraph that holds only its own plain text writes that text as it is: that
+ * is how the editor always wrote it, and how a paragraph's `<sub>` opened, so such a file saves
+ * unchanged. Anything else (other marks inside, or a heading or table cell around it, where the
+ * file's tags opened as raw HTML until now) is written as the text around it would be, escaped where
+ * markdown needs it. Raw text would not do there: a `|` would end a table cell.
+ * @param type Which kind of mark.
+ * @returns Returns the handler, with the peek the serialiser asks for the first character it writes.
+ */
+function subSupHandler(type: SubSupNode['type']): Handle {
+  const tag: string = TAG_OF[type];
+  const handle: Handle = (
+    node: WrittenSubSup,
+    parent: Parents | undefined,
+    state: State,
+    info: Info,
+  ): string => {
+    const only: PhrasingContent | PlainTextNode | undefined =
+      node.children.length === 1 ? node.children[0] : undefined;
+    if (only?.type === PLAIN_TEXT && parent?.type === 'paragraph') {
+      return `<${tag}>${only.value}</${tag}>`;
+    }
+    const phrasing: Parents = {
+      type: 'paragraph',
+      children: node.children.map((child: PhrasingContent | PlainTextNode): PhrasingContent =>
+        child.type === PLAIN_TEXT ? { type: 'text', value: child.value } : child,
+      ),
+    };
+    const tracker: ReturnType<State['createTracker']> = state.createTracker(info);
+    const open: string = tracker.move(`<${tag}>`);
+    const inside: string = tracker.move(
+      state.containerPhrasing(phrasing, { ...tracker.current(), before: '>', after: '<' }),
+    );
+    return open + inside + tracker.move(`</${tag}>`);
+  };
+  return Object.assign(handle, { peek: (): string => '<' });
+}
 
 /**
  * Subscript mark schema.
@@ -212,28 +404,12 @@ export const subscriptMark: $Mark = $mark('subscript', (): MarkSchema => ({
   toDOM: (): DOMOutputSpec => ['sub', DOM_CONTENT_HOLE],
   parseMarkdown: {
     match: (node: MarkdownNode): boolean => node.type === 'subscript',
-    runner: (state: ParserState, node: MarkdownNode, markType: MarkType): void => {
-      state.openMark(markType);
-      const children: PhrasingContent[] = (node as unknown as SubSupNode).children;
-      if (children && children.length > EMPTY_LENGTH) {
-        const textChild: PhrasingContent = children[0];
-        if (textChild.type === 'text') {
-          state.addText(textChild.value);
-        }
-      }
-      state.closeMark(markType);
-    },
+    runner: readSubSup,
   },
   toMarkdown: {
     match: (mark: Mark): boolean => mark.type.name === 'subscript',
-    runner: (state: SerializerState, mark: Mark, node: ProseMirrorNode): void => {
-      // Serialised as a raw html node: a text node here would have its angle brackets escaped by the
-      // stringifier (`\<sub>`), which the parser no longer recognises as a tag — the mark would be
-      // lost the next time the document is opened.
-      state.withMark(mark, 'html', undefined, {
-        value: `<sub>${node.text ?? ''}</sub>`,
-      });
-    },
+    runner: (state: SerializerState, mark: Mark, node: ProseMirrorNode): boolean =>
+      writeSubSup(state, mark, node, 'subscript'),
   },
 }));
 
@@ -246,28 +422,56 @@ export const superscriptMark: $Mark = $mark('superscript', (): MarkSchema => ({
   toDOM: (): DOMOutputSpec => ['sup', DOM_CONTENT_HOLE],
   parseMarkdown: {
     match: (node: MarkdownNode): boolean => node.type === 'superscript',
-    runner: (state: ParserState, node: MarkdownNode, markType: MarkType): void => {
-      state.openMark(markType);
-      const children: PhrasingContent[] = (node as unknown as SubSupNode).children;
-      if (children && children.length > EMPTY_LENGTH) {
-        const textChild: PhrasingContent = children[0];
-        if (textChild.type === 'text') {
-          state.addText(textChild.value);
-        }
-      }
-      state.closeMark(markType);
-    },
+    runner: readSubSup,
   },
   toMarkdown: {
     match: (mark: Mark): boolean => mark.type.name === 'superscript',
-    runner: (state: SerializerState, mark: Mark, node: ProseMirrorNode): void => {
-      // Serialised as a raw html node, exactly as the subscript mark is; see the note there.
-      state.withMark(mark, 'html', undefined, {
-        value: `<sup>${node.text ?? ''}</sup>`,
-      });
-    },
+    runner: (state: SerializerState, mark: Mark, node: ProseMirrorNode): boolean =>
+      writeSubSup(state, mark, node, 'superscript'),
   },
 }));
+
+/**
+ * Registers the handlers that write subscript and superscript.
+ * @param ctx The editor's context.
+ * @returns Returns the plugin's (empty) teardown.
+ */
+const subSupStringifyHandlers: MilkdownPlugin = (ctx: Ctx): (() => void) => {
+  // mdast has no subscript or superscript of its own, so its handler map does not name them.
+  const handlers: Readonly<Record<SubSupNode['type'], Handle>> = {
+    subscript: subSupHandler('subscript'),
+    superscript: subSupHandler('superscript'),
+  };
+  ctx.update(remarkStringifyOptionsCtx, (previous: StringifyOptions): StringifyOptions => ({
+    ...previous,
+    handlers: { ...previous.handlers, ...handlers },
+  }));
+  return (): void => undefined;
+};
+
+/**
+ * Builds the change that finishes a typed `~text~` or `^text^`: the opening delimiter goes, and the
+ * text between is marked as it stands. The text is not typed again, so it keeps the marks it has and
+ * does not pick up those of the text before it: `^sup^~sub~` makes a superscript and then a
+ * subscript, not a subscript inside the superscript (#1724). What is typed next is not marked, as
+ * after bold's `**`.
+ * @param state The editor's state.
+ * @param start Where the opening delimiter is.
+ * @param content The text between the delimiters.
+ * @param markType The mark to put over it.
+ * @returns Returns the change.
+ */
+function markTyped(
+  state: EditorView['state'],
+  start: number,
+  content: string,
+  markType: MarkType,
+): Transaction {
+  return state.tr
+    .delete(start, start + DELIMITER_OFFSET)
+    .addMark(start, start + content.length, markType.create())
+    .removeStoredMark(markType);
+}
 
 /**
  * Plugin key for the subscript/superscript text input handler.
@@ -317,12 +521,7 @@ export const subscriptSuperscriptInputPlugin: $Prose = $prose((ctx: Ctx): Plugin
               return false;
             }
 
-            const tr: Transaction = state.tr
-              .delete(absoluteStart, from)
-              .insertText(content, absoluteStart)
-              .addMark(absoluteStart, absoluteStart + content.length, subMarkType.create());
-
-            view.dispatch(tr);
+            view.dispatch(markTyped(state, absoluteStart, content, subMarkType));
             return true;
           }
         }
@@ -335,12 +534,7 @@ export const subscriptSuperscriptInputPlugin: $Prose = $prose((ctx: Ctx): Plugin
             const matchStart: number = textBefore.length - content.length - DELIMITER_OFFSET;
             const absoluteStart: number = from - (textBefore.length - matchStart);
 
-            const tr: Transaction = state.tr
-              .delete(absoluteStart, from)
-              .insertText(content, absoluteStart)
-              .addMark(absoluteStart, absoluteStart + content.length, supMarkType.create());
-
-            view.dispatch(tr);
+            view.dispatch(markTyped(state, absoluteStart, content, supMarkType));
             return true;
           }
         }
@@ -358,5 +552,6 @@ export const subscriptSuperscriptPlugin: MilkdownPlugin[] = [
   ...remarkSubSup,
   subscriptMark,
   superscriptMark,
+  subSupStringifyHandlers,
   subscriptSuperscriptInputPlugin,
 ];

@@ -340,4 +340,62 @@ describe('AgentBoard', () => {
       ]);
     });
   });
+
+  describe('the GitHub project (#1681)', () => {
+    afterEach(() => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    });
+
+    it('render_withoutAProjectMenu_onlySaysWhereTheBoardIsKept', () => {
+      const host: HTMLElement = fixture.nativeElement as HTMLElement;
+
+      expect(host.querySelector('.board__project')).toBeNull();
+      expect(host.querySelector('app-panel-toolbar app-chip')?.textContent?.trim()).toBe(
+        'Studio board',
+      );
+    });
+
+    it('menu_opensWhatTheSurfaceOffers_andPassesTheChoiceOn', () => {
+      const chosen: string[] = [];
+      let opened: number = 0;
+      fixture.componentRef.setInput('projectMenu', [
+        { id: 'create', label: 'Create a GitHub project' },
+      ]);
+      fixture.componentInstance.projectChosen.subscribe((id: string): void => {
+        chosen.push(id);
+      });
+      fixture.componentInstance.projectMenuOpened.subscribe((): void => {
+        opened += 1;
+      });
+      fixture.detectChanges();
+      const button: HTMLButtonElement = (fixture.nativeElement as HTMLElement).querySelector(
+        '.board__project button',
+      )!;
+
+      expect(button.textContent?.trim()).toBe('Studio board');
+      button.click();
+      fixture.detectChanges();
+      document.querySelector<HTMLButtonElement>('.app-menu-panel__item')?.click();
+      fixture.detectChanges();
+
+      expect(opened).toBe(1);
+      expect(chosen).toEqual(['create']);
+    });
+
+    it('render_aLinkedProject_namesIt_andWarnsOfItsProblem', () => {
+      fixture.componentRef.setInput('projectMenu', []);
+      fixture.componentRef.setInput('board', {
+        ...SAMPLE_BOARD,
+        project: 'App board',
+        projectProblem: 'The project’s Status has no “Review” column.',
+      });
+      fixture.detectChanges();
+      const host: HTMLElement = fixture.nativeElement as HTMLElement;
+
+      expect(host.querySelector('.board__project')?.textContent?.trim()).toBe('App board');
+      expect(host.querySelector('app-alert')?.textContent).toContain(
+        "The GitHub project isn't in step: The project’s Status has no “Review” column.",
+      );
+    });
+  });
 });

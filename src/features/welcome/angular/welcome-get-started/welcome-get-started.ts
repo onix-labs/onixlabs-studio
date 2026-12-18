@@ -21,6 +21,7 @@ import {
 import { Shell } from '@shared/angular/services/shell/shell';
 import { TabType } from '@shared/angular/services/tabs/tab';
 import { Icon } from '@shared/angular/icons/icon';
+import { FileIcons } from '@shared/angular/services/file-icons/file-icons';
 import { OPEN_IN_FILE_SYSTEM_LABEL } from '@shared/angular/services/shell/shell-labels';
 import { AppIcon } from '@shared/angular/components/icon/app-icon';
 import { Button } from '@shared/angular/components/forms/button/button';
@@ -146,6 +147,11 @@ export class WelcomeGetStarted {
    * Holds the structured logger.
    */
   private readonly log: Log = inject(Log);
+
+  /**
+   * Holds the icon service a recent folder is drawn from, as the File Explorer draws a folder.
+   */
+  private readonly fileIcons: FileIcons = inject(FileIcons);
 
   /**
    * Gets the Get Started actions, in order.
@@ -313,14 +319,16 @@ export class WelcomeGetStarted {
   }
 
   /**
-   * Resolves the icon for a recent item's kind.
-   * @param kind The recent item's kind.
-   * @returns Returns the icon representing the kind.
+   * Resolves the icon for a recent item. A folder is a workspace's root, drawn from the shared icon
+   * service; anything else wears its kind's icon, which says which editor reopens it rather than what
+   * type of file it is (an image and a binary file are told apart only by it).
+   * @param item The recent item.
+   * @returns Returns the icon representing the item.
    */
-  protected iconFor(kind: RecentKind): Icon {
-    switch (kind) {
+  protected iconFor(item: RecentItem): Icon {
+    switch (item.kind) {
       case 'directory':
-        return Icon.DIRECTORY;
+        return this.fileIcons.folderIcon(item.path, { expanded: false, root: true });
       case 'markdown':
         return Icon.MARKDOWN;
       case 'code':

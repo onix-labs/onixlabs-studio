@@ -184,6 +184,7 @@ describe('ApiRequestPanel request kinds (#1673)', () => {
       'tests',
       'scripts',
       'examples',
+      'docs',
       'settings',
     ]);
 
@@ -198,6 +199,7 @@ describe('ApiRequestPanel request kinds (#1673)', () => {
       'tests',
       'scripts',
       'examples',
+      'docs',
       'settings',
     ]);
     expect(panel.shownSection()).toBe('query');

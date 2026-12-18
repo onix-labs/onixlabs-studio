@@ -29,12 +29,13 @@ import type {
   AiProviderInfo,
   AiRevokePermissionGrant,
   AiWorkspaceExclusions,
+  AiWorkspacePermissions,
   AiRunRequest,
-  AiToolPolicy,
   AiRunState,
   AiSteerRequest,
   ClaudeExecutableChoice,
   CodexExecutableChoice,
+  RunPermissions,
   AiSignInProgress,
   AiSignInRequest,
   AiSignInStatus,
@@ -101,6 +102,8 @@ import { sanitizeLanguage, sanitizePromptExtra } from './prompt-guard';
 import { retirementFor, type Retirement } from './live-session-retirement';
 import { checkRunRoot, type OpenRoots, type RunRootCheck } from './run-root-guard';
 import { ExcludedCommandStore } from './excluded-command-store';
+import { WorkspacePermissionStore } from './workspace-permission-store';
+import { WorkspaceRunPermissions, workspaceRunPermissions } from './workspace-run-permissions';
 import { sanitizeExcludedCommands } from '@shared/api/excluded-commands';
 import type { SkillOfferer } from './skills/skill-library';
 import { bindPersona, type PersonaQuestionSource } from './persona/persona-access';
@@ -437,6 +440,12 @@ export class AiManager {
   private readonly exclusions: ExcludedCommandStore = new ExcludedCommandStore();
 
   /**
+   * Holds each workspace's own agent permissions (#1167): read from its `.studio/workspace.json`, with
+   * the widening values this computer's user accepted.
+   */
+  private readonly workspacePermissions: WorkspacePermissionStore = new WorkspacePermissionStore();
+
+  /**
    * Holds the append-only audit log of granted agent actions (#308), created lazily on first grant so
    * `app.getPath` is only read once Electron is ready.
    */
@@ -662,6 +671,27 @@ export class AiManager {
         return this.isExclusionRoot(root)
           ? this.exclusions.reviewShared(root, this.field(request, 'patterns'))
           : Promise.resolve(null);
+      },
+    );
+    ipcMain.handle(
+      AiChannel.GetWorkspacePermissions,
+      (_event: IpcMainInvokeEvent, root: unknown): AiWorkspacePermissions | null =>
+        this.isExclusionRoot(root)
+          ? this.workspacePermissions.describe(root, mayRunIn(this.trust, root))
+          : null,
+    );
+    ipcMain.handle(
+      AiChannel.SetWorkspacePermissionConsent,
+      (_event: IpcMainInvokeEvent, request: unknown): AiWorkspacePermissions | null => {
+        const root: unknown = this.field(request, 'workspaceRoot');
+        return this.isExclusionRoot(root)
+          ? this.workspacePermissions.decide(
+              root,
+              this.field(request, 'accept'),
+              this.field(request, 'forget'),
+              mayRunIn(this.trust, root),
+            )
+          : null;
       },
     );
     ipcMain.on(AiChannel.InputReply, (_event: IpcMainEvent, reply: unknown): void => {
@@ -1140,15 +1170,25 @@ export class AiManager {
     )
       ? request.model
       : provider.defaultModelId;
+    const workspaceTrusted: boolean =
+      request.workspaceRoot !== null && mayRunIn(this.trust, request.workspaceRoot);
+    // The workspace's own permissions (#1167), read here for the run's root whatever the window sent:
+    // what the repository's file narrows always holds, and what it widens only once accepted here.
     // Validate the posture and clamp the token cap; the request comes from the renderer.
-    const permissionPosture: AiPermissionPosture = PERMISSION_POSTURES.includes(
-      request.permissionPosture,
-    )
-      ? request.permissionPosture
-      : 'prompt';
-    const toolPolicies: Readonly<Record<string, AiToolPolicy>> = sanitizeToolPolicies(
-      request.toolPolicies,
-    );
+    const workspace: WorkspaceRunPermissions = workspaceRunPermissions(this.workspacePermissions, {
+      requested: {
+        permissionPosture: PERMISSION_POSTURES.includes(request.permissionPosture)
+          ? request.permissionPosture
+          : 'prompt',
+        toolPolicies: sanitizeToolPolicies(request.toolPolicies),
+      },
+      model: request.permissionModel,
+      root: request.workspaceRoot ?? null,
+      trusted: workspaceTrusted,
+      isOpen: (path: string): boolean => this.openRoots.isWithin(path),
+    });
+    const { permissionPosture, toolPolicies }: RunPermissions = workspace.run;
+    // A workspace's own file never allows a write path (#1167): only Settings does.
     const allowedWritePaths: readonly string[] = sanitizeWritePaths(
       request.allowedWritePaths,
       true,
@@ -1158,14 +1198,16 @@ export class AiManager {
     // outside every agent boundary on the next start.
     const deniedWritePaths: readonly string[] = [
       ...sanitizeWritePaths(request.deniedWritePaths, false),
+      ...sanitizeWritePaths(workspace.lists.deniedWritePaths, false),
       app.getPath('userData'),
     ];
     const allowedNetworkLocations: readonly string[] = sanitizeNetworkLocations(
       request.allowedNetworkLocations,
     );
-    const deniedNetworkLocations: readonly string[] = sanitizeNetworkLocations(
-      request.deniedNetworkLocations,
-    );
+    const deniedNetworkLocations: readonly string[] = sanitizeNetworkLocations([
+      ...sanitizeNetworkLocations(request.deniedNetworkLocations),
+      ...workspace.lists.deniedHosts,
+    ]);
     // Kept apart from the allowed list (#1161): the development hosts, and the hosts the user allowed
     // always for this workspace, only ever widen. A harness whose network is one switch reads a
     // non-empty allowed list as "only these", and must be narrowed only by hosts the user chose.
@@ -1173,6 +1215,7 @@ export class AiManager {
       ...new Set<string>([
         ...sanitizeNetworkLocations(request.developmentHosts),
         ...sanitizeNetworkLocations(this.rules.allowedHosts(request.workspaceRoot ?? null)),
+        ...sanitizeNetworkLocations(workspace.lists.allowedHosts),
       ]),
     ];
     // Excluded commands (#1163): the global list the renderer sends, joined here, in main, with the
@@ -1289,8 +1332,7 @@ export class AiManager {
       requestId: request.requestId,
       prompt: request.prompt,
       workspaceRoot: request.workspaceRoot,
-      workspaceTrusted:
-        request.workspaceRoot !== null && mayRunIn(this.trust, request.workspaceRoot),
+      workspaceTrusted,
       model,
       agentSessionId: request.agentSessionId ?? null,
       effort,

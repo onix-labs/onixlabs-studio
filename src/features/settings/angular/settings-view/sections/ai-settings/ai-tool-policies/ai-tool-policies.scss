@@ -1,6 +1,0 @@
-// Each tool's row is a shared app-setting-row (label + description + control), so its typography
-// matches every other setting. This wrapper only stacks the rows.
-.tool-policies {
-  display: flex;
-  flex-direction: column;
-}

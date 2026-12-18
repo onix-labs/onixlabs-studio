@@ -282,4 +282,46 @@ describe('restoreOverrides', () => {
       'tests.finished': 'popup',
     });
   });
+
+  it('allowEdits_becomesCustom_andThePerToolPoliciesBecomeLevels', () => {
+    // #1168: Allow Edits is Custom with File Edits Allowed, and the policies go once they are read.
+    const result: SettingsOverrides = restoreOverrides({
+      'ai.permissionPosture': 'auto-edits',
+      'ai.toolPolicies': { Bash: 'allow', WebSearch: 'deny' },
+      ...MARKED,
+    });
+
+    expect(result).toEqual({
+      'ai.permissionPosture': 'custom',
+      'ai.permissionLevels': { shell: 'allow', webSearch: 'deny' },
+      ...MARKED,
+    });
+  });
+
+  it('promptAllWithAnExplicitAllow_movesToCustom_soNothingStartsAsking', () => {
+    const result: SettingsOverrides = restoreOverrides({
+      'ai.toolPolicies': { Bash: 'allow' },
+      ...MARKED,
+    });
+
+    expect(result['ai.permissionPosture']).toBe('custom');
+    expect(result['ai.permissionLevels']).toEqual({ fileEdits: 'ask', shell: 'allow' });
+    expect('ai.toolPolicies' in result).toBe(false);
+  });
+
+  it('allowAllWithNoPolicies_isLeftAsItIs', () => {
+    const stored: Record<string, unknown> = { 'ai.permissionPosture': 'auto-all', ...MARKED };
+
+    expect(restoreOverrides(stored)).toEqual(stored);
+  });
+
+  it('agentPermissions_whenMigratedTwice_areTheSame', () => {
+    const once: SettingsOverrides = restoreOverrides({
+      'ai.permissionPosture': 'auto-edits',
+      'ai.toolPolicies': { Write: 'deny' },
+      ...MARKED,
+    });
+
+    expect(restoreOverrides(once)).toEqual(once);
+  });
 });

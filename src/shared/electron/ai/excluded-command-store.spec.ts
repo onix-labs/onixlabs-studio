@@ -8,6 +8,7 @@ import {
   readSharedExclusions,
   sameExclusions,
 } from './excluded-command-store';
+import type { FolderIdentity } from './workspace-permission-store';
 
 const electron: { userData: string } = vi.hoisted(() => ({ userData: '' }));
 
@@ -19,14 +20,27 @@ const ROOT: string = '/work/studio';
 
 describe('ExcludedCommandStore', () => {
   let shared: string[];
+  let folder: string;
 
   beforeEach(() => {
     electron.userData = mkdtempSync(join(tmpdir(), 'excluded-commands-'));
     shared = [];
+    folder = 'folder-1';
   });
 
   afterEach(() => {
     rmSync(electron.userData, { recursive: true, force: true });
+  });
+
+  it('reviewShared_aDifferentFolderAtTheSamePath_mustBeReviewedAgain (#1803)', async () => {
+    // A different checkout cloned where a reviewed one was inherits no review.
+    shared = ['npx ng:*'];
+    await store().reviewShared(ROOT, ['npx ng:*']);
+    expect(await store().applying(ROOT)).toEqual(['npx ng:*']);
+
+    folder = 'folder-2';
+
+    expect(await store().applying(ROOT)).toEqual([]);
   });
 
   /**
@@ -34,7 +48,10 @@ describe('ExcludedCommandStore', () => {
    * @returns Returns the store.
    */
   function store(): ExcludedCommandStore {
-    return new ExcludedCommandStore(() => Promise.resolve([...shared]));
+    return new ExcludedCommandStore(
+      () => Promise.resolve([...shared]),
+      (root: string): FolderIdentity => ({ key: root, identity: folder }),
+    );
   }
 
   it('keepsAWorkspacesPrivateList_acrossALaunch', async () => {
@@ -132,6 +149,15 @@ describe('readSharedExclusions', () => {
   it('readsNothing_withoutAFileOrForARelativeRoot', async () => {
     expect(await readSharedExclusions(root)).toEqual([]);
     expect(await readSharedExclusions('relative/root')).toEqual([]);
+  });
+
+  it('readsNothing_fromAWorkspaceFileThatIsALink (#1167)', async () => {
+    // A committed `.studio/workspace.json -> /dev/zero` must not be read into memory.
+    const { mkdirSync, symlinkSync } = await import('node:fs');
+    mkdirSync(join(root, '.studio'));
+    symlinkSync('/dev/zero', join(root, '.studio', 'workspace.json'));
+
+    expect(await readSharedExclusions(root)).toEqual([]);
   });
 
   it('sameExclusions_comparesAsSets', () => {

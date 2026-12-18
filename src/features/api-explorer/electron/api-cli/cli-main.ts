@@ -2,7 +2,8 @@
 // does, prints a summary, writes the reports asked for, and exits non-zero when a request failed, so
 // a CI step fails with it. It needs no Electron: secrets come from environment variables.
 
-import { dirname, isAbsolute, relative, resolve } from 'node:path';
+import { stat } from 'node:fs/promises';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import {
   API_DOCUMENT_KIND,
   API_DOCUMENT_VERSION,
@@ -11,7 +12,13 @@ import {
   type ApiFolder,
   type ApiRequest,
 } from '@shared/api/api-client-types';
+import {
+  ApiCollectionReadOutcome,
+  isCollectionRootName,
+  OPENCOLLECTION_ROOT_FILE,
+} from '@shared/api/api-collections';
 import { migrateApiDocument } from '@shared/api/api-document-migration';
+import { ApiCollectionChannels } from '@shared/electron/contributions/api-client/collection/collection-store';
 import { DOTENV_FILE_NAME, MAX_DOTENV_BYTES, parseDotenv } from '@shared/api/api-dotenv';
 import type { ApiScriptOutcome, ApiScriptRun } from '@shared/api/api-scripts';
 import type { ApiTransport } from '@shared/electron/contributions/api-client/api-client-transport';
@@ -205,8 +212,10 @@ export async function main(argv: readonly string[], host: CliHost): Promise<numb
  * @throws {@link UnusableError} When the run can't start.
  */
 async function run(options: CliOptions, host: CliHost): Promise<number> {
-  const file: string = resolve(host.cwd, options.file);
-  const document: ApiDocument = parseDocument(await readOrFail(host, file, 'API document'), file);
+  const file: string = await documentPathOf(resolve(host.cwd, options.file));
+  const document: ApiDocument = isCollectionRootName(file)
+    ? await readCollectionOrFail(file)
+    : parseDocument(await readOrFail(host, file, 'API document'), file);
   const environment: ApiEnvironment | null = chooseEnvironment(document, options.env);
   const plan: ApiRunPlan = choosePlan(document, options);
   const data: readonly ApiRunRow[] | undefined =
@@ -271,6 +280,40 @@ async function readOrFail(host: CliHost, path: string, what: string): Promise<st
     return await host.readText(path);
   } catch {
     throw new UnusableError(`The ${what} ${path} couldn't be read.`);
+  }
+}
+
+/**
+ * Finds the file that names a document: the path given, or, for a collection folder (#1675), the
+ * `opencollection.yml` in it, which is where its `.env` is looked for beside, as Studio does.
+ * @param path The path given, absolute.
+ * @returns Returns a promise resolving the document's file.
+ */
+async function documentPathOf(path: string): Promise<string> {
+  try {
+    return (await stat(path)).isDirectory() ? join(path, OPENCOLLECTION_ROOT_FILE) : path;
+  } catch {
+    return path;
+  }
+}
+
+/**
+ * Reads a document saved as an OpenCollection folder (#1675), as Studio opens one.
+ * @param rootFile The folder's `opencollection.yml`.
+ * @returns Returns a promise resolving the document.
+ * @throws {@link UnusableError} When the folder isn't one this build can run.
+ */
+export async function readCollectionOrFail(rootFile: string): Promise<ApiDocument> {
+  const outcome: ApiCollectionReadOutcome = await new ApiCollectionChannels().read(rootFile);
+  switch (outcome.kind) {
+    case 'read':
+      return outcome.document;
+    case 'not-studio':
+      throw new UnusableError(`${dirname(rootFile)} is not an ONIXLabs Studio collection folder.`);
+    case 'newer':
+      throw new UnusableError(`${dirname(rootFile)} was saved by a newer Studio than this runner.`);
+    default:
+      throw new UnusableError(`The collection folder ${dirname(rootFile)} couldn't be read.`);
   }
 }
 

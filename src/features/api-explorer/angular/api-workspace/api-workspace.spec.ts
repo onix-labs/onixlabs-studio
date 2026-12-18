@@ -21,6 +21,7 @@ import { ApiHttp } from '../api-http/api-http';
 import { ApiTls } from '../api-tls/api-tls';
 import { ApiWorkspace, newField } from './api-workspace';
 import type { ApiDotenv } from '@shared/api/api-dotenv';
+import type { ApiCollectionSaveOutcome } from '@shared/api/api-collections';
 import { ApiVariablePrompts } from '../api-variable-prompts/api-variable-prompts';
 import type { ApiOAuth2Outcome, ApiOAuth2Status, ResolvedOAuth2 } from '@shared/api/api-auth-types';
 import type { ApiScriptOutcome, ApiScriptRun, ApiTestReport } from '@shared/api/api-scripts';
@@ -110,6 +111,44 @@ class FakeHttp {
       ...this.answerRun(run),
     });
   }
+
+  /**
+   * Holds the folder the save dialog answers with, or null for a cancelled one (#1675).
+   */
+  public chosenFolder: string | null = null;
+
+  /**
+   * Holds each collection folder saved, with the document saved to it.
+   */
+  public readonly savedCollections: { path: string; document: ApiDocument }[] = [];
+
+  /**
+   * Saves a document to a collection folder, as main does.
+   * @param path The folder's opencollection.yml.
+   * @param document The document.
+   * @returns Returns that it was saved.
+   */
+  public saveCollection(path: string, document: ApiDocument): Promise<ApiCollectionSaveOutcome> {
+    this.savedCollections.push({ path, document });
+    return Promise.resolve({ kind: 'saved', path, written: [], removed: [] });
+  }
+
+  /**
+   * Saves a document to the folder the dialog answers with.
+   * @param document The document.
+   * @returns Returns how it went.
+   */
+  public saveCollectionAs(document: ApiDocument): Promise<ApiCollectionSaveOutcome> {
+    const folder: string | null = this.chooseFolder?.() ?? this.chosenFolder;
+    return folder === null
+      ? Promise.resolve({ kind: 'cancelled' })
+      : this.saveCollection(`${folder}/opencollection.yml`, document);
+  }
+
+  /**
+   * Answers the save dialog from a test's own choice, when it sets one.
+   */
+  public chooseFolder?: () => string | null;
 
   /**
    * Holds the `.env` file beside the document, or null for none.
@@ -213,6 +252,7 @@ describe('ApiWorkspace', () => {
     http = new FakeHttp();
     written = [];
     chosenPath = null;
+    http.chooseFolder = (): string | null => chosenPath;
     writeSucceeds = true;
     allowFiles = true;
     asked = [];
@@ -669,27 +709,45 @@ describe('ApiWorkspace', () => {
       expect(document['folders']).toHaveLength(1);
     });
 
-    it('save_whenUntitled_asksForAFileAndBindsToIt', async () => {
-      chosenPath = '/tmp/new-collection';
+    it('save_whenUntitled_savesAFolderAndBindsToIt (#1675)', async () => {
+      http.chosenFolder = '/tmp/New Collection';
 
       expect(await workspace.save()).toBe(true);
 
-      // The suffix is what routes the file back to this view when it is opened again, so it is added
-      // when the user does not type it.
-      expect(workspace.filePath()).toBe('/tmp/new-collection.api.json');
-      expect(workspace.documentName()).toBe('new-collection.api.json');
+      // An untitled document is saved as an OpenCollection folder, a file for each request, named
+      // by its folder.
+      expect(workspace.filePath()).toBe('/tmp/New Collection/opencollection.yml');
+      expect(workspace.documentName()).toBe('New Collection');
+      expect(workspace.dirty()).toBe(false);
+      expect(written).toHaveLength(0);
     });
 
-    it('saveAs_whenThePathEndsInJson_replacesTheExtensionRatherThanDoublingIt', async () => {
-      chosenPath = '/tmp/orders.json';
+    it('save_whenBoundToAFolder_savesToItAgain', async () => {
+      workspace.load(emptyDocument(), '/tmp/Orders/opencollection.yml');
+      workspace.addCollection('Added');
+
+      expect(await workspace.save()).toBe(true);
+
+      expect(http.savedCollections.map((saved) => saved.path)).toEqual([
+        '/tmp/Orders/opencollection.yml',
+      ]);
+      expect(http.savedCollections[0].document.folders).toHaveLength(1);
+      expect(workspace.dirty()).toBe(false);
+    });
+
+    it('saveAs_fromAFile_savesAFolderBesideIt_andLeavesTheFile', async () => {
+      workspace.load(emptyDocument(), '/tmp/orders.api.json');
+      http.chosenFolder = '/tmp/orders';
 
       expect(await workspace.saveAs()).toBe(true);
 
-      expect(workspace.filePath()).toBe('/tmp/orders.api.json');
+      expect(workspace.filePath()).toBe('/tmp/orders/opencollection.yml');
+      // Nothing was written over the file it came from.
+      expect(written).toHaveLength(0);
     });
 
     it('saveAs_whenTheDialogIsCancelled_changesNothing', async () => {
-      chosenPath = null;
+      http.chosenFolder = null;
 
       expect(await workspace.saveAs()).toBe(false);
 

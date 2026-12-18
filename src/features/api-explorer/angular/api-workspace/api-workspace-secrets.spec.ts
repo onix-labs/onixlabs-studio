@@ -13,6 +13,7 @@ import {
   ResolvedHttpRequest,
 } from '@shared/api/api-client-types';
 import type { ApiDotenv } from '@shared/api/api-dotenv';
+import type { ApiCollectionSaveOutcome } from '@shared/api/api-collections';
 import { FileWriteResult } from '@shared/api/file-channels';
 import { FileSystem } from '@shared/angular/services/file-system/file-system';
 import { Log } from '@shared/angular/services/log/log';
@@ -35,6 +36,32 @@ class FakeHttp {
    * Holds every request handed over, in order.
    */
   public readonly sent: ResolvedHttpRequest[] = [];
+
+  /**
+   * Holds what is told of each collection folder saved: its path, and the document as JSON, which
+   * is what these tests look for a secret's value in.
+   */
+  public onSave: (path: string, content: string) => void = (): void => undefined;
+
+  /**
+   * Saves a document to a collection folder, as main does (#1675).
+   * @param path The folder's opencollection.yml.
+   * @param document The document.
+   * @returns Returns that it was saved.
+   */
+  public saveCollection(path: string, document: ApiDocument): Promise<ApiCollectionSaveOutcome> {
+    this.onSave(path, JSON.stringify(document, null, 2));
+    return Promise.resolve({ kind: 'saved', path, written: [], removed: [] });
+  }
+
+  /**
+   * Saves a document to the folder the save dialog would answer with.
+   * @param document The document.
+   * @returns Returns that it was saved.
+   */
+  public saveCollectionAs(document: ApiDocument): Promise<ApiCollectionSaveOutcome> {
+    return this.saveCollection('/work/shop/opencollection.yml', document);
+  }
 
   /**
    * Holds the secrets kept, by key.
@@ -293,6 +320,9 @@ describe('ApiWorkspace secrets (#1665)', () => {
     globalThis.localStorage?.clear();
     http = new FakeHttp();
     written = [];
+    http.onSave = (path: string, content: string): void => {
+      written.push({ path, content });
+    };
     asked = [];
     allow = true;
     logged = [];
