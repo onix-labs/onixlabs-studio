@@ -70,6 +70,7 @@ import { ApiCookieJars } from './api-client-cookie-jars';
 import { ApiUploadGrants } from './api-client-uploads';
 import { ApiFileDialogs } from './api-client-file-dialogs';
 import { ApiCollectionChannels } from './collection/collection-store';
+import { collectionFolderDialog } from './collection/collection-dialog';
 import { ApiMockServers } from './mock/mock-servers';
 import { ApiGrpcCalls } from './grpc/grpc-calls';
 import { acceptFor, WebSocketSession, webSocketKey } from './api-client-websocket';
@@ -641,7 +642,9 @@ export class ApiClientContribution implements MainContribution {
   /**
    * Holds the channels that save and open a document as an OpenCollection folder (#1675).
    */
-  private readonly collections: ApiCollectionChannels = new ApiCollectionChannels();
+  private readonly collections: ApiCollectionChannels = new ApiCollectionChannels(
+    collectionFolderDialog,
+  );
 
   /**
    * Holds the mock servers serving collections' saved examples on this computer (#1675).

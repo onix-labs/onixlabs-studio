@@ -1,4 +1,7 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { ApiDocument, ApiFolder, ApiRequest } from '@shared/api/api-client-types';
@@ -9,6 +12,7 @@ import {
   type TransportResponse,
 } from '@shared/electron/contributions/api-client/api-client-transport';
 import { runScriptInSandbox } from '@shared/electron/contributions/api-client/api-script-sandbox';
+import { ApiCollectionChannels } from '@shared/electron/contributions/api-client/collection/collection-store';
 import { aRequest } from '../../angular/api-runner/run.testing';
 import { parseCliArgs, type CliCommand, type CliOptions } from './cli-args';
 import {
@@ -16,6 +20,7 @@ import {
   EXIT_PASSED,
   EXIT_UNUSABLE,
   main,
+  readCollectionOrFail,
   settingsOf,
   type CliFileFacts,
   type CliHost,
@@ -915,5 +920,45 @@ describe('cli-main', () => {
       expect(code).toBe(EXIT_FAILED);
       expect(real.files.get('/work/r.xml')).toContain('<failure message="found bob"');
     });
+  });
+});
+
+describe('the runner reading a collection folder (#1675)', () => {
+  let scratch: string;
+
+  beforeEach(() => {
+    scratch = mkdtempSync(join(tmpdir(), 'b1675-cli-'));
+  });
+
+  afterEach(() => {
+    rmSync(scratch, { recursive: true, force: true });
+  });
+
+  it('readCollectionOrFail_readsAFolderStudioSaved', async () => {
+    const document: ApiDocument = {
+      kind: 'onixlabs.studio.api',
+      version: 2,
+      id: 'doc',
+      folders: [{ id: 'shop', parentId: null, name: 'Shop' }],
+      requests: [aRequest({ id: 'ping', parentId: 'shop', name: 'Ping' })],
+      environments: [],
+      activeEnvironmentId: null,
+    };
+    await new ApiCollectionChannels().saveNew(join(scratch, 'Orders'), document);
+
+    const read: ApiDocument = await readCollectionOrFail(
+      join(scratch, 'Orders', 'opencollection.yml'),
+    );
+
+    expect(read.requests.map((request: ApiRequest): string => request.name)).toEqual(['Ping']);
+  });
+
+  it('readCollectionOrFail_ofAnotherToolsFolder_saysItIsntStudios', async () => {
+    mkdirSync(join(scratch, 'Theirs'));
+    writeFileSync(join(scratch, 'Theirs', 'opencollection.yml'), 'opencollection: 1.0.0\n');
+
+    await expect(
+      readCollectionOrFail(join(scratch, 'Theirs', 'opencollection.yml')),
+    ).rejects.toThrow('is not an ONIXLabs Studio collection folder');
   });
 });

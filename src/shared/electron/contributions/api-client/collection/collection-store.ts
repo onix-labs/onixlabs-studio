@@ -10,7 +10,7 @@ import {
 } from 'node:fs/promises';
 import type { Dirent, Stats } from 'node:fs';
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
-import type { IpcMainInvokeEvent, SaveDialogReturnValue, WebContents } from 'electron';
+import type { IpcMainInvokeEvent, WebContents } from 'electron';
 import { ApiClientChannel } from '@shared/api/api-client-channels';
 import { API_DOCUMENT_KIND, ApiDocument } from '@shared/api/api-client-types';
 import {
@@ -22,7 +22,6 @@ import {
 import { migrateApiDocument } from '@shared/api/api-document-migration';
 import { withoutSecretValues } from '@shared/api/api-secrets';
 import { isAbsoluteFilePath } from '@shared/api/api-tls';
-import { showSaveDialog } from '../../../dialog-parent';
 import { isSessionDocument, recordSessionDocument } from '../../../session-documents';
 import type { ContributionContext } from '../../main-contribution';
 import { readYaml } from '../import/yaml-reader';
@@ -79,21 +78,12 @@ export type CollectionFolderPicker = (
 ) => Promise<string | null>;
 
 /**
- * Asks where to save a collection in the system's save dialog.
- * @param sender The window that asked.
- * @param defaultPath The folder suggested.
- * @returns Returns a promise resolving the path chosen, or null when cancelled.
+ * Asks nothing, as the command-line runner — which reads folders and has no dialog — does; the
+ * contribution hands in the system's save dialog (`collection-dialog`).
+ * @returns Returns a promise resolving null, as a cancelled dialog does.
  */
-async function dialogPicker(sender: WebContents, defaultPath: string): Promise<string | null> {
-  const result: SaveDialogReturnValue = await showSaveDialog(sender, undefined, {
-    defaultPath,
-    title: 'Save Collection Folder',
-    buttonLabel: 'Save',
-    properties: ['createDirectory', 'showOverwriteConfirmation'],
-  });
-  return result.canceled || result.filePath === undefined || result.filePath === ''
-    ? null
-    : result.filePath;
+function noPicker(): Promise<string | null> {
+  return Promise.resolve(null);
 }
 
 /**
@@ -195,9 +185,9 @@ export class ApiCollectionChannels {
 
   /**
    * Initializes a new instance of the {@link ApiCollectionChannels} class.
-   * @param pick Asks where to save a new collection; the system's save dialog by default.
+   * @param pick Asks where to save a new collection; nothing by default, for the command line.
    */
-  public constructor(private readonly pick: CollectionFolderPicker = dialogPicker) {}
+  public constructor(private readonly pick: CollectionFolderPicker = noPicker) {}
 
   /**
    * Wires the channels.
