@@ -119,6 +119,21 @@
     }
   }
 
+  <!-- Agent command: which agent program an Agent Client Protocol configuration starts (#813). -->
+  @if (runsLocalAgent()) {
+    <app-setting-row
+      label="Agent Command"
+      description="The command that starts the agent, such as gemini --experimental-acp or goose acp. Leave it empty to use the usual command for this agent. Studio looks for it on your PATH and never downloads one. Takes effect from the next message."
+    >
+      <app-text-field
+        class="conn-editor__wide"
+        [value]="connection().agentCommand ?? ''"
+        placeholder="Usual command"
+        (valueChange)="onAgentCommand($event)"
+      />
+    </app-setting-row>
+  }
+
   <app-setting-row
     label="Models"
     description="The models this configuration can run. Discover asks the provider what it offers now and adds any new models, including ones you said Not now to. Nothing is removed: a model the provider no longer offers is marked, and you can remove it here."
