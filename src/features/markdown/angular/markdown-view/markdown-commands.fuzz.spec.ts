@@ -827,17 +827,24 @@ describe('markdown commands, fuzzed (#1609)', () => {
       ]);
     });
 
-    // Found by longer runs once #1660's faults were mended, and not mended yet. Each is marked as
-    // failing, so the fix that mends it turns it red: change it to `it` with the fix.
-
-    // Superscript then subscript typed at the start of a heading: the save loses the subscript's
-    // text. Seed 1 under STUDIO_FUZZ_RUNS=4. Skipped rather than marked failing: the fault is
-    // intermittent, so the test sometimes passes and an expected failure that passes turns the
-    // suite red (#1724). Change it to `it` with the fix.
-    it.skip('superscriptThenSubscript_inAHeading_survivesASave', async () => {
+    // Superscript then subscript typed at the start of a heading: the save lost the subscript's text.
+    // Typed in a heading, the subscript sits inside the superscript, and a superscript was written
+    // as raw HTML holding only its first run's text. It is now written as tags around everything it
+    // holds. Seed 1 under STUDIO_FUZZ_RUNS=4 (#1724).
+    it('superscriptThenSubscript_inAHeading_survivesASave (#1724)', async () => {
       await run([
         { kind: 'type', text: '^sup^' },
         { kind: 'type', text: '~sub~' },
+      ]);
+    });
+
+    // A subscript typed over text that is partly italic keeps the italic, and the save keeps all of
+    // its text: a subscript of more than one run was saved as its first run alone (#1748).
+    it('subscript_partlyItalic_survivesASave (#1748)', async () => {
+      await run([
+        { kind: 'type', text: '~a' },
+        { kind: 'command', name: 'toggleItalic' },
+        { kind: 'type', text: 'b~' },
       ]);
     });
 
