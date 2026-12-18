@@ -34,6 +34,7 @@ import { ModalContent } from './modal-content';
       [maxHeight]="maxHeight()"
       ariaLabel="Windowed modal"
       (dismiss)="onDismiss()"
+      (closed)="closedCount = closedCount + 1"
     >
       <ng-template appModalContent>
         <p class="modal-content">Body</p>
@@ -60,6 +61,7 @@ class WindowedHost {
     undefined,
   );
   public dismissed: number = 0;
+  public closedCount: number = 0;
 
   public onDismiss(): void {
     this.dismissed += 1;
@@ -368,6 +370,23 @@ describe('Modal', () => {
     fixture.detectChanges();
 
     expect(component.dismissed).toBe(0);
+  });
+
+  it('windowClosed_whateverClosedIt_emitsClosedOnceItHasGone', () => {
+    // A caller opening another modal next waits for this: one opened while this window is still
+    // closing is placed over it and closes with it.
+    component.open.set(true);
+    fixture.detectChanges();
+    expect(component.closedCount).toBe(0);
+
+    component.open.set(false);
+    fixture.detectChanges();
+    component.open.set(true);
+    fixture.detectChanges();
+    windows.notifyClosed();
+    fixture.detectChanges();
+
+    expect(component.closedCount).toBe(2);
   });
 
   describe('placed over another window (#1583)', () => {

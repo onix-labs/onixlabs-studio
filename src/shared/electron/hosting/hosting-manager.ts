@@ -1,6 +1,7 @@
 import { ipcMain, IpcMainInvokeEvent } from 'electron';
 import { ForgeChannel } from '@shared/api/forge-channels';
 import {
+  AddHostResult,
   ForgeAuthStatus,
   ForgeHostAccount,
   ForgeIssue,
@@ -29,7 +30,7 @@ import { logger } from '../logger';
 import { HostingCredentialStore } from './hosting-credential-store';
 import { HostingDescriptor } from './hosting-descriptor';
 import { HostedRepositoryDescription, HostingHost } from './hosting-host';
-import { CustomHosts } from './custom-hosts';
+import { CustomHosts, HostProblem, parseHost } from './custom-hosts';
 import { HostingSettings } from './hosting-settings';
 import { HostingCaller } from './hosting-write-gate';
 
@@ -84,11 +85,8 @@ export class HostingManager {
     ipcMain.handle(ForgeChannel.Hosts, (): Promise<readonly ForgeHostAccount[]> => this.hosts());
     ipcMain.handle(
       ForgeChannel.AddHost,
-      (
-        _event: IpcMainInvokeEvent,
-        pluginId: unknown,
-        host: unknown,
-      ): Promise<ForgeHostAccount | null> => this.addHost(pluginId, host),
+      (_event: IpcMainInvokeEvent, pluginId: unknown, host: unknown): Promise<AddHostResult> =>
+        this.addHost(pluginId, host),
     );
     ipcMain.handle(
       ForgeChannel.RemoveHost,
@@ -480,32 +478,47 @@ export class HostingManager {
   }
 
   /**
-   * Adds an enterprise host for a plugin that accepts them (Add Host in Settings).
+   * Adds an enterprise host for a plugin that accepts them (Add Host in Settings). An address that
+   * cannot be used is refused saying why, and so is one another installed plugin already serves:
+   * adding it here would leave two plugins claiming one host.
    * @param pluginId The untrusted plugin id.
    * @param host The untrusted host name, or a server URL.
-   * @returns Returns the new host's account, or null when the plugin does not accept hosts or the
-   * name is not a host.
+   * @returns Returns the new host's account, or why it was refused.
    */
-  public async addHost(pluginId: unknown, host: unknown): Promise<ForgeHostAccount | null> {
+  public async addHost(pluginId: unknown, host: unknown): Promise<AddHostResult> {
     if (typeof pluginId !== 'string' || typeof host !== 'string') {
-      return null;
+      return { ok: false, reason: 'not-accepted' };
     }
     const descriptor: HostingDescriptor | undefined = this.host
       .preferredOrder()
       .find((candidate: HostingDescriptor): boolean => candidate.id === pluginId);
     if (descriptor?.customHosts !== true) {
-      return null;
+      return { ok: false, reason: 'not-accepted' };
     }
-    const added: string | null = this.customHosts.add(pluginId, host);
+    const parsed: { readonly host: string } | { readonly problem: HostProblem } = parseHost(host);
+    if ('problem' in parsed) {
+      return { ok: false, reason: parsed.problem };
+    }
+    const name: string = parsed.host;
+    const serving: HostingDescriptor | null = this.host.pluginForHost(name);
+    if (serving !== null && serving.id !== pluginId) {
+      return { ok: false, reason: 'served-elsewhere', servedBy: serving.displayName };
+    }
+    if (serving !== null && !this.customHosts.hostsFor(pluginId).includes(name)) {
+      return { ok: false, reason: 'already-listed' };
+    }
+    const added: string | null = this.customHosts.add(pluginId, name);
     if (added === null) {
-      return null;
+      return { ok: false, reason: 'not-a-host' };
     }
     logger.info('HostingManager', `Host ${added} added for ${pluginId}`);
-    return this.account(descriptor, added);
+    return { ok: true, account: await this.account(descriptor, added) };
   }
 
   /**
-   * Removes a host the user added.
+   * Removes a host the user added, with the token Studio saved for it and the sign-in choice made
+   * for it (and for its `www.` alias): adding the host again later starts from nothing rather than
+   * silently signing in with a token the user may have forgotten was kept.
    * @param pluginId The untrusted plugin id.
    * @param host The untrusted host name.
    * @returns Returns true when it was one the user added.
@@ -514,9 +527,14 @@ export class HostingManager {
     if (typeof pluginId !== 'string' || typeof host !== 'string') {
       return false;
     }
-    const removed: boolean = this.customHosts.remove(pluginId, host);
+    const name: string = host.trim().toLowerCase();
+    const removed: boolean = this.customHosts.remove(pluginId, name);
     if (removed) {
-      logger.info('HostingManager', `Host ${host} removed from ${pluginId}`);
+      for (const forgotten of [name, `www.${name}`]) {
+        this.store.clearToken(forgotten);
+        this.settings.setAuth(pluginId, forgotten, null);
+      }
+      logger.info('HostingManager', `Host ${name} removed from ${pluginId}, with its saved token`);
     }
     return removed;
   }

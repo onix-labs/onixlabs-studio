@@ -46,7 +46,10 @@ import { SpellCheckingLanguages } from './sections/spell-checking-languages/spel
 import { SettingsRestart } from '@features/settings/angular/settings-restart';
 import type { ProviderPage } from '@shared/api/ai-types';
 import { AiProviders } from '@shared/angular/services/ai-providers/ai-providers';
-import { installedContributions } from '@shared/api/plugin-channels';
+import {
+  installedContributions,
+  type UnkeyedPluginContribution,
+} from '@shared/api/plugin-channels';
 import { Plugins } from '@shared/angular/services/plugins/plugins';
 import { Icon } from '@shared/angular/icons/icon';
 import { AppIcon } from '@shared/angular/components/icon/app-icon';
@@ -173,6 +176,9 @@ type SettingsSectionId =
   | `ai-provider-${string}`
   | 'source-control'
   | 'vc-hosting'
+  // One per installed hosting plugin, named by its contribution id, so a new provider brings its own
+  // page under Version Control › Hosting with no change to core (#1320).
+  | `hosting-provider-${string}`
   | 'vc-cloning'
   | 'language-providers'
   | 'security'
@@ -530,7 +536,15 @@ export class SettingsView {
       icon: Icon.SOURCE_CONTROL,
       children: [
         { id: 'source-control-general', label: 'General', sectionId: 'source-control' },
-        { id: 'source-control-hosting', label: 'Hosting', sectionId: 'vc-hosting' },
+        {
+          // A branch (#1320): General for what applies to every host, then a page per installed
+          // hosting plugin, added by withHostingPages.
+          id: 'source-control-hosting',
+          label: 'Hosting',
+          children: [
+            { id: 'source-control-hosting-general', label: 'General', sectionId: 'vc-hosting' },
+          ],
+        },
         { id: 'source-control-cloning', label: 'Cloning', sectionId: 'vc-cloning' },
       ],
     },
@@ -704,7 +718,9 @@ export class SettingsView {
       // Leaves before branches: each root's Keyboard leaf comes before its Providers or Languages
       // branch, so the branch's open list of entries never pushes the root's own pages out of sight.
       this.withLanguageProviderPages(
-        this.withProviderPages(this.withKeyboardPages(this.withoutUninstalledPages())),
+        this.withProviderPages(
+          this.withHostingPages(this.withKeyboardPages(this.withoutUninstalledPages())),
+        ),
       ).filter(
         (node: SettingsNavNode): boolean =>
           (node.children?.length ?? 1) > 0 &&
@@ -848,6 +864,40 @@ export class SettingsView {
   }
 
   /**
+   * Puts a page per installed hosting plugin into Version Control › Hosting, after its General page
+   * (#1320).
+   *
+   * On the rule the Providers and Languages branches follow: a provider with no plugin installed is a
+   * plugin to install, not a page with nothing on it, so it gets none. Each page is named by the
+   * plugin's own display name, so a new provider needs no change here.
+   * @param sections The sections.
+   * @returns Returns the sections with the hosting pages added, or unchanged when none is installed.
+   */
+  private withHostingPages(sections: readonly SettingsNavNode[]): readonly SettingsNavNode[] {
+    const pages: readonly SettingsNavNode[] = installedContributions(
+      this.plugins.plugins(),
+      'hosting',
+    ).map((contribution: UnkeyedPluginContribution): SettingsNavNode => ({
+      id: `source-control-hosting-${contribution.id}`,
+      // A contribution read from an older catalogue may lack its display name; its id still reads.
+      label: contribution.displayName || contribution.id,
+      sectionId: `hosting-provider-${contribution.id}`,
+    }));
+    if (pages.length === 0) {
+      return sections;
+    }
+    const withPages: (node: SettingsNavNode) => SettingsNavNode = (
+      node: SettingsNavNode,
+    ): SettingsNavNode =>
+      node.id === 'source-control-hosting'
+        ? { ...node, children: [...(node.children ?? []), ...pages] }
+        : node.children === undefined
+          ? node
+          : { ...node, children: node.children.map(withPages) };
+    return sections.map(withPages);
+  }
+
+  /**
    * Consumes a pending deep-link request (see {@link SettingsNavigation}): when another surface asks to
    * open a specific section, switch to it and clear the request so a later manual change stands.
    */
@@ -876,6 +926,19 @@ export class SettingsView {
     const section: string = this.section();
     return section.startsWith('ai-provider-') ? section.slice('ai-provider-'.length) : null;
   });
+
+  /**
+   * Gets the hosting plugin whose page the selected section names, or null when the selection is not
+   * a hosting plugin's page. Like the AI provider pages they are an open set, resolved by prefix.
+   */
+  protected readonly selectedHostingProvider: Signal<string | null> = computed(
+    (): string | null => {
+      const section: string = this.section();
+      return section.startsWith('hosting-provider-')
+        ? section.slice('hosting-provider-'.length)
+        : null;
+    },
+  );
 
   /**
    * Gets the keyboard catalogue views a capability's Keyboard leaf shows, or null when the selection

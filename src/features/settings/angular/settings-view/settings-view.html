@@ -251,6 +251,10 @@
           @if (selectedProvider(); as providerId) {
             <app-ai-settings view="provider" [providerId]="providerId" />
           }
+          <!-- The hosting plugins' pages are an open set too (#1320): one per installed plugin. -->
+          @if (selectedHostingProvider(); as pluginId) {
+            <app-source-control-settings view="hosting-provider" [hostingPluginId]="pluginId" />
+          }
           @if (selectedKeyboardViews(); as views) {
             <app-keyboard-settings [views]="views" />
           }

@@ -1,5 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import type { AddHostRefusal } from '@shared/api/forge-types';
 import { logger } from '../logger';
 
 /**
@@ -98,18 +99,49 @@ export class CustomHosts {
 }
 
 /**
- * Normalizes a host the user typed: trimmed, lowercased, with any `https://` and trailing path
- * dropped, so a pasted server URL works too.
+ * Names what is wrong with an address typed into Add Host; the subset of {@link AddHostRefusal} the
+ * address alone can show.
+ */
+export type HostProblem = Extract<AddHostRefusal, 'insecure' | 'unicode' | 'port' | 'not-a-host'>;
+
+/**
+ * Reads a host the user typed: trimmed, lowercased, with any `https://` and trailing path dropped, so
+ * a pasted server URL works too. What cannot be used is refused, saying why, rather than quietly
+ * changed into something else: an `http://` address (a token is sent only over HTTPS), a name with
+ * letters outside ASCII (it needs its punycode form), and a port outside 1–65535.
  * @param value The text typed.
- * @returns Returns the host name, or null when it is not one.
+ * @returns Returns the host name, or the problem with it.
+ */
+export function parseHost(
+  value: string,
+): { readonly host: string } | { readonly problem: HostProblem } {
+  const typed: string = value.trim().toLowerCase();
+  if (typed.startsWith('http://')) {
+    return { problem: 'insecure' };
+  }
+  const name: string = typed.replace(/^https:\/\//, '').replace(/\/.*$/, '');
+  // Anything beyond ASCII: an internationalised name, which the plugins and git expect as punycode.
+  if ([...name].some((character: string): boolean => character.charCodeAt(0) > 0x7f)) {
+    return { problem: 'unicode' };
+  }
+  const port: RegExpExecArray | null = /:(\d+)$/.exec(name);
+  if (port !== null) {
+    const number: number = Number(port[1]);
+    if (number < 1 || number > 65535) {
+      return { problem: 'port' };
+    }
+  }
+  return HOST_NAME.test(name) ? { host: name } : { problem: 'not-a-host' };
+}
+
+/**
+ * Normalizes a host the user typed (see {@link parseHost}).
+ * @param value The text typed.
+ * @returns Returns the host name, or null when it is not one Studio can use.
  */
 export function normalizeHost(value: string): string | null {
-  const name: string = value
-    .trim()
-    .toLowerCase()
-    .replace(/^https?:\/\//, '')
-    .replace(/\/.*$/, '');
-  return HOST_NAME.test(name) ? name : null;
+  const parsed: { readonly host: string } | { readonly problem: HostProblem } = parseHost(value);
+  return 'host' in parsed ? parsed.host : null;
 }
 
 /**

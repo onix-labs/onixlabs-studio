@@ -2,6 +2,8 @@ import { signal, WritableSignal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import type { ProviderPage } from '@shared/api/ai-types';
 import type { LspServerSummary } from '@shared/api/lsp-channels';
+import type { PluginSummary } from '@shared/api/plugin-channels';
+import { Plugins } from '@shared/angular/services/plugins/plugins';
 import { AiProviders } from '@shared/angular/services/ai-providers/ai-providers';
 import { LspSettings } from '@shared/angular/services/lsp-settings/lsp-settings';
 
@@ -56,6 +58,90 @@ describe('SettingsView', () => {
     );
     expect(page).not.toBeNull();
     expect(page?.textContent).toContain('Echoes prompts back.');
+  });
+
+  describe('hosting pages', () => {
+    /**
+     * Installs plugins by driving the plugin client's own catalogue signal, as the tree reads it.
+     * @param plugins The plugins, as the catalogue reports them.
+     */
+    function install(plugins: readonly PluginSummary[]): void {
+      (
+        TestBed.inject(Plugins) as unknown as { known: WritableSignal<readonly PluginSummary[]> }
+      ).known.set(plugins);
+    }
+
+    /**
+     * Gets the ids of the rows under Version Control › Hosting, with that branch open.
+     * @returns Returns the row ids.
+     */
+    function hostingRowIds(): readonly string[] {
+      const view: {
+        expandedNodes: WritableSignal<ReadonlySet<string>>;
+        rows: () => readonly TreeRow[];
+      } = component as unknown as {
+        expandedNodes: WritableSignal<ReadonlySet<string>>;
+        rows: () => readonly TreeRow[];
+      };
+      view.expandedNodes.set(new Set<string>(['source-control', 'source-control-hosting']));
+      return view
+        .rows()
+        .map((row: TreeRow): string => row.id)
+        .filter((id: string): boolean => id.startsWith('source-control-hosting'));
+    }
+
+    it('render_withNoHostingPlugin_hostingHoldsOnlyGeneral', () => {
+      // A provider with no plugin installed is a plugin to install, not an empty page (#1320).
+      install([]);
+
+      expect(hostingRowIds()).toEqual(['source-control-hosting', 'source-control-hosting-general']);
+    });
+
+    it('render_eachInstalledHostingPlugin_getsAPageAfterGeneral', () => {
+      // Named by the plugin, so a new provider needs no change to core.
+      install([
+        {
+          id: 'onixlabs.github',
+          name: 'GitHub',
+          description: '',
+          state: 'installed',
+          version: '0.8.0',
+          detail: null,
+          contributions: [
+            { slot: 'hosting', id: 'onixlabs.github', displayName: 'GitHub', priority: 100 },
+          ],
+        },
+        {
+          id: 'example.forgejo',
+          name: 'Forgejo',
+          description: '',
+          state: 'available',
+          version: '0.1.0',
+          detail: null,
+          contributions: [
+            { slot: 'hosting', id: 'example.forgejo', displayName: 'Forgejo', priority: 100 },
+          ],
+        },
+      ] as unknown as readonly PluginSummary[]);
+
+      expect(hostingRowIds()).toEqual([
+        'source-control-hosting',
+        'source-control-hosting-general',
+        'source-control-hosting-onixlabs.github',
+      ]);
+    });
+
+    it('selectedHostingProvider_namesThePluginOfTheSelectedPage', () => {
+      (component as unknown as { section: WritableSignal<string> }).section.set(
+        'hosting-provider-onixlabs.github',
+      );
+
+      expect(
+        (
+          component as unknown as { selectedHostingProvider: () => string | null }
+        ).selectedHostingProvider(),
+      ).toBe('onixlabs.github');
+    });
   });
 
   it('render_artificialIntelligence_carriesNoLinksToTheAiManager', () => {
@@ -315,10 +401,10 @@ describe('SettingsView', () => {
     });
 
     it('search_byAVersionControlSetting_findsThePageItLivesOn', async () => {
-      // Version Control is three pages: General draws several registry sections, Hosting and Cloning
-      // one each.
+      // Version Control is three pages and a branch: General draws several registry sections, Hosting ›
+      // General and Cloning one each.
       expect(await search('shallow clone')).toContain('source-control-cloning');
-      expect(await search('ci runs scope')).toContain('source-control-hosting');
+      expect(await search('ci runs scope')).toContain('source-control-hosting-general');
       const general: readonly string[] = await search('auto fetch');
       expect(general).toContain('source-control-general');
       expect(general).not.toContain('source-control-cloning');
