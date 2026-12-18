@@ -14,9 +14,11 @@
  * Use it in place of
  * Milkdown's: remove `syncListOrderPlugin` from the editor and use this one.
  *
- * Unlike Milkdown's, it also splits a bulleted list where numbered items follow its first (#1775):
- * joining a numbered list onto the bulleted one before it, for one, leaves items that show their
- * numbers but would save as bullets.
+ * Unlike Milkdown's, it also splits a bulleted list where numbered items follow its first (#1775): a
+ * paste or a drop, for one, can leave items that show their numbers but would save as bullets. It
+ * looks at pastes and drops too, so a save straight after one finds the lists already split, and a
+ * split goes into the history with its cause, so one undo takes both back. `listKindsKeymap` keeps
+ * Backspace from joining lists of the two kinds in the first place.
  */
 
 import type { Ctx } from '@milkdown/ctx';
@@ -25,9 +27,18 @@ import {
   listItemSchema,
   orderedListSchema,
 } from '@milkdown/kit/preset/commonmark';
-import type { Node as ProseMirrorNode, NodeType } from '@milkdown/kit/prose/model';
-import { type EditorState, Plugin, PluginKey, type Transaction } from '@milkdown/kit/prose/state';
-import { $prose } from '@milkdown/kit/utils';
+import { isHistoryTransaction } from '@milkdown/kit/prose/history';
+import type { Node as ProseMirrorNode, NodeType, ResolvedPos } from '@milkdown/kit/prose/model';
+import { liftListItem } from '@milkdown/kit/prose/schema-list';
+import {
+  type Command,
+  type EditorState,
+  Plugin,
+  PluginKey,
+  TextSelection,
+  type Transaction,
+} from '@milkdown/kit/prose/state';
+import { $prose, $useKeymap } from '@milkdown/kit/utils';
 import type { $Prose } from '@milkdown/utils';
 
 /**
@@ -127,13 +138,7 @@ function syncListOrder(
   const made: readonly Transaction[] = transactions.filter(
     (transaction: Transaction): boolean => transaction.getMeta('appendedTransaction') === undefined,
   );
-  if (
-    made.length === 0 ||
-    made.some(
-      (transaction: Transaction): boolean =>
-        transaction.getMeta('addToHistory') === false || !transaction.isGeneric,
-    )
-  ) {
+  if (made.length === 0 || made.some(leftAlone)) {
     return null;
   }
   const orderedList: NodeType = orderedListSchema.type(ctx);
@@ -141,6 +146,8 @@ function syncListOrder(
   const listItem: NodeType = listItemSchema.type(ctx);
   const transaction: Transaction = state.tr;
   let changed: boolean = false;
+  // Whether a list was split or changed its kind, rather than only renumbered.
+  let reshaped: boolean = false;
   state.doc.descendants(
     (node: ProseMirrorNode, before: number, parent: ProseMirrorNode | null, index: number) => {
       // A split earlier in the document moves what follows it.
@@ -148,11 +155,13 @@ function syncListOrder(
       if (node.type === bulletList) {
         const first: ProseMirrorNode | null = node.maybeChild(0);
         if (first?.type !== listItem || first.attrs['listType'] !== 'ordered') {
-          changed = splitAtNumberedRuns(transaction, node, before, orderedList) || changed;
+          reshaped = splitAtNumberedRuns(transaction, node, before, orderedList) || reshaped;
           return;
         }
         changed = true;
-        transaction.setNodeMarkup(position, orderedList, { spread: true });
+        reshaped = true;
+        // The list keeps its spacing, as a list split off it does: only its marker changes.
+        transaction.setNodeMarkup(position, orderedList, { spread: node.attrs['spread'] === true });
         // The list's own positions count from just inside it; the document's from its start.
         const inside: number = position + 1;
         node.forEach((child: ProseMirrorNode, offset: number, childIndex: number): void => {
@@ -182,8 +191,84 @@ function syncListOrder(
       }
     },
   );
+  if (reshaped) {
+    // A split moves what follows it, so undo has to take it back with the change that caused it: kept
+    // in the history, an appended transaction joins its cause's step.
+    return transaction;
+  }
+  // Renumbering moves nothing, so it stays out of the history, as Milkdown's does.
   return changed ? transaction.setMeta('addToHistory', false) : null;
 }
+
+/**
+ * Determines whether a change is left as it is: one kept out of the history, an undo or redo, or one
+ * made while a word is being composed. A paste or a drop is not: either can put a numbered item
+ * inside a bulleted list, and a save straight after must not find it there.
+ * @param transaction The change.
+ * @returns Returns true when the lists are left as the change left them.
+ */
+function leftAlone(transaction: Transaction): boolean {
+  return (
+    transaction.getMeta('addToHistory') === false ||
+    isHistoryTransaction(transaction) ||
+    transaction.getMeta('composition') !== undefined
+  );
+}
+
+/**
+ * Lifts a list's first item out into a paragraph when Backspace at its start would join it onto a
+ * list of the other kind just before it. Milkdown's Backspace joins the two lists; a numbered list
+ * joined onto a bulleted one is split straight back by this plugin (#1775), which made Backspace do
+ * nothing, and a bulleted list joined onto a numbered one quietly numbered its items. Lifting the item
+ * out, as markdown editors do, leaves a paragraph a second Backspace joins onto the text above.
+ * @param ctx The editor's context, holding the schema.
+ * @returns Returns the command, which declines anywhere else.
+ */
+function liftAcrossListKinds(ctx: Ctx): Command {
+  return (state: EditorState, dispatch?: (transaction: Transaction) => void): boolean => {
+    const { selection } = state;
+    if (!(selection instanceof TextSelection) || !selection.empty) {
+      return false;
+    }
+    const at: ResolvedPos = selection.$from;
+    const listItem: NodeType = listItemSchema.type(ctx);
+    const kinds: readonly NodeType[] = [bulletListSchema.type(ctx), orderedListSchema.type(ctx)];
+    // At the start of an item's first block, in a list's first item.
+    if (
+      at.depth < 3 ||
+      at.parentOffset !== 0 ||
+      at.index(-1) !== 0 ||
+      at.node(-1).type !== listItem ||
+      at.index(-2) !== 0
+    ) {
+      return false;
+    }
+    const list: ProseMirrorNode = at.node(-2);
+    const before: ProseMirrorNode | null = at.node(-3).maybeChild(at.index(-3) - 1);
+    if (
+      before === null ||
+      !kinds.includes(list.type) ||
+      !kinds.includes(before.type) ||
+      before.type === list.type
+    ) {
+      return false;
+    }
+    return liftListItem(listItem)(state, dispatch);
+  };
+}
+
+/**
+ * The Backspace that lifts a list's first item out rather than join it onto a list of the other kind,
+ * ahead of Milkdown's own Backspace for list items.
+ */
+export const listKindsKeymap: ReturnType<typeof $useKeymap> = $useKeymap('studioListKinds', {
+  LiftAcrossListKinds: {
+    shortcuts: 'Backspace',
+    // Milkdown's list item keymap takes Backspace at the default priority of 50.
+    priority: 60,
+    command: (ctx: Ctx): Command => liftAcrossListKinds(ctx),
+  },
+});
 
 /**
  * The plugin keeping numbered lists' labels in order, with each item changed where it is.

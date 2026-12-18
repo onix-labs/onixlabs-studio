@@ -134,7 +134,10 @@ export const listItemRestoreGuard: MilkdownPlugin = (ctx: Ctx) => {
       ListItemRestoreGuarded,
     ]);
   return async (): Promise<() => void> => {
-    // Views are added once the schema is ready; the state is made after that.
+    // Milkdown's `$view` adds its view in the same turn the schema is ready. The state is only made
+    // after the parser, serialiser and commands, each of which waits for the schema first, so by
+    // then every view is in place; and the editor's view, which reads them, waits for this guard's
+    // timer. The spec's typing case fails if the list item view were ever left unwrapped.
     await ctx.wait(EditorStateReady);
     const id: string = listItemSchema.node.id;
     ctx.update(

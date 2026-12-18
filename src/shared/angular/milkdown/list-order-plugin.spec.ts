@@ -76,6 +76,33 @@ function positionOf(view: EditorView, text: string): number {
 }
 
 /**
+ * Puts the caret at the start of the paragraph holding a piece of text.
+ * @param view The editor's view.
+ * @param text The paragraph's whole text, found once in the document.
+ */
+function placeCaret(view: EditorView, text: string): void {
+  view.dispatch(
+    view.state.tr.setSelection(TextSelection.create(view.state.doc, positionOf(view, text))),
+  );
+}
+
+/**
+ * Presses Backspace in the editor, through its key handlers.
+ * @param view The editor's view.
+ * @returns Returns true when a handler took the key.
+ */
+function pressBackspace(view: EditorView): boolean {
+  const event: KeyboardEvent = new KeyboardEvent('keydown', { key: 'Backspace', keyCode: 8 });
+  return (
+    view.someProp(
+      'handleKeyDown',
+      (handle: (view: EditorView, event: KeyboardEvent) => boolean | void): boolean =>
+        handle(view, event) === true,
+    ) ?? false
+  );
+}
+
+/**
  * A top-level list as the editor shows it: its kind, and the label each item shows.
  */
 interface ListShown {
@@ -175,6 +202,76 @@ describe('listOrderPlugin (#1749)', () => {
       { type: 'ordered_list', labels: ['1.', '2.'] },
     ]);
     expect(editor.crepe.getMarkdown()).toBe('- one\n- two\n\n1. three\n2. four\n');
+    // The split went into the history with the join, so one undo takes both back.
+    expect(editor.crepe.editor.action(callCommand(undoCommand.key))).toBe(true);
+    expect(editor.crepe.getMarkdown()).toBe('- one\n- two\n\n1. three\n2. four\n');
+  });
+
+  it('backspaceAtTheStartOfANumberedListAfterABulletedOne_liftsTheItemIntoAParagraph', async () => {
+    editor = await bootStudioCrepe('- one\n- two\n\n1. three\n2. four\n');
+    const { view }: BootedCrepe = editor;
+    placeCaret(view, 'three');
+
+    expect(pressBackspace(view)).toBe(true);
+
+    expect(editor.crepe.getMarkdown()).toBe('- one\n- two\n\nthree\n\n1. four\n');
+    expect(view.state.selection.$from.parent.textContent).toBe('three');
+    expect(editor.crepe.editor.action(callCommand(undoCommand.key))).toBe(true);
+    expect(editor.crepe.getMarkdown()).toBe('- one\n- two\n\n1. three\n2. four\n');
+  });
+
+  it('backspaceAtTheStartOfABulletedListAfterANumberedOne_liftsTheItemRatherThanNumberIt', async () => {
+    editor = await bootStudioCrepe('1. one\n2. two\n\n- three\n- four\n');
+    const { view }: BootedCrepe = editor;
+    placeCaret(view, 'three');
+
+    expect(pressBackspace(view)).toBe(true);
+
+    expect(editor.crepe.getMarkdown()).toBe('1. one\n2. two\n\nthree\n\n- four\n');
+  });
+
+  it('backspaceAtTheStartOfAListAfterOneOfTheSameKind_isLeftToMilkdown', async () => {
+    editor = await bootStudioCrepe('- one\n- two\n\n* three\n');
+    const { view }: BootedCrepe = editor;
+    placeCaret(view, 'three');
+
+    pressBackspace(view);
+
+    expect(listsShown(view)).toEqual([{ type: 'bullet_list', labels: ['•', '•', '•'] }]);
+  });
+
+  it('aNumberedItemDroppedIntoABulletedList_isSplitOutBeforeTheNextSave_andUndoneInOneStep', async () => {
+    editor = await bootStudioCrepe('1. moved\n\n- one\n- two\n');
+    const { view }: BootedCrepe = editor;
+    const original: string = editor.crepe.getMarkdown();
+    // A drop moves the item in one change, marked as a drop, as ProseMirror's own drop does.
+    const numbered: ProseMirrorNode = view.state.doc.child(0);
+    const transaction: Transaction = view.state.tr.delete(0, numbered.nodeSize);
+    const between: number = 1 + transaction.doc.child(0).child(0).nodeSize;
+    transaction.insert(between, numbered.child(0)).setMeta('uiEvent', 'drop');
+    view.dispatch(transaction);
+
+    expect(editor.crepe.getMarkdown()).toBe('- one\n\n1. moved\n\n- two\n');
+    expect(editor.crepe.editor.action(callCommand(undoCommand.key))).toBe(true);
+    expect(editor.crepe.getMarkdown()).toBe(original);
+  });
+
+  it('aNumberedItemPastedIntoABulletedList_isSplitOutBeforeTheNextSave_andUndoneInOneStep', async () => {
+    editor = await bootStudioCrepe('- one\n- two\n');
+    const { view }: BootedCrepe = editor;
+    const { schema } = view.state;
+    const pasted: ProseMirrorNode = schema.nodes['list_item'].create(
+      { listType: 'ordered', label: '5.' },
+      schema.nodes['paragraph'].create(null, schema.text('pasted')),
+    );
+    const between: number = 1 + view.state.doc.child(0).child(0).nodeSize;
+    view.dispatch(
+      view.state.tr.insert(between, pasted).setMeta('paste', true).setMeta('uiEvent', 'paste'),
+    );
+
+    expect(editor.crepe.getMarkdown()).toBe('- one\n\n5. pasted\n\n- two\n');
+    expect(editor.crepe.editor.action(callCommand(undoCommand.key))).toBe(true);
+    expect(editor.crepe.getMarkdown()).toBe('- one\n- two\n');
   });
 
   it('numberedItemsInsideABulletedList_splitIntoANumberedListKeepingTheirNumbers', async () => {

@@ -29,7 +29,7 @@ import { imageAltPlugin } from './image-alt-plugin';
 import { imageTitlePlugin } from './image-title-plugin';
 import { createLinkOpenPlugin } from './link-open-plugin';
 import { listItemRestoreGuard } from './list-item-restore-guard';
-import { listOrderPlugin } from './list-order-plugin';
+import { listKindsKeymap, listOrderPlugin } from './list-order-plugin';
 import { detectMarkdownConventions, markdownConventionsPlugin } from './markdown-conventions';
 import { markdownEscapesPlugin } from './markdown-escapes';
 import { markdownSaveShapesPlugin } from './markdown-save-shapes';
@@ -329,6 +329,8 @@ export function createStudioCrepe(options: StudioCrepeOptions): Crepe {
   // Removing a plugin before the editor is created takes it out of the store there and then.
   void crepe.editor.remove(syncListOrderPlugin);
   crepe.editor.use(listOrderPlugin);
+  // Backspace lifts a list's first item out rather than join lists of the two kinds (#1775).
+  crepe.editor.use(listKindsKeymap);
   // Crepe's list items put the caret back a frame late, over whatever was typed since (#1774).
   crepe.editor.use(listItemRestoreGuard);
   // The escapes a save needs to read back as itself (#1660). Ahead of the conventions, which wrap the
