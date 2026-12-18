@@ -242,6 +242,46 @@ describe('buildBoard (#1683)', () => {
       expect(cardOf(1, { entries: [entryOf(1, { stage: 'testing' })] })?.stage).toBe('testing');
     });
 
+    it('aClaimStudioFoundFinished_staysMergedOrClosed_onceTheFactsNoLongerReachIt (#1773)', () => {
+      const merged: BoardCard | undefined = cardOf(1, {
+        entries: [
+          entryOf(1, { stage: 'review', note: 'PR open, waiting for CI.', finished: 'merged' }),
+        ],
+      });
+      const closed: BoardCard | undefined = cardOf(2, {
+        entries: [entryOf(2, { stage: 'testing', branch: 'fix/2', finished: 'closed' })],
+      });
+
+      expect(merged?.stage).toBe('merged');
+      expect(merged?.worker).toBeUndefined();
+      expect(merged?.note).toBeUndefined();
+      expect(closed?.stage).toBe('closed');
+    });
+
+    it('aClaimStudioFoundFinished_givesWayToFresherFacts (#1773)', () => {
+      expect(
+        cardOf(1, {
+          pullRequests: [pullRequestOf(9, 'fix/1', 'merged')],
+          entries: [entryOf(1, { stage: 'review', branch: 'fix/1', finished: 'closed' })],
+        })?.stage,
+      ).toBe('merged');
+    });
+
+    it('thePartsOfAnIssueStudioFoundFinished_finishWithIt (#1773)', () => {
+      const board: Board = buildBoard({
+        repository: 'onix-labs/studio',
+        issues: [],
+        pullRequests: [],
+        entries: [entryOf(1, { finished: 'closed' }), entryOf(1, { part: 'A' })],
+        now: NOW,
+      });
+
+      expect(board.cards.map((card: BoardCard): string => card.stage)).toEqual([
+        'closed',
+        'closed',
+      ]);
+    });
+
     it('aClaimedIssueRecentlyUpdatedButOpen_staysAtItsReportedStage_withItsTitle', () => {
       expect(
         cardOf(1, { recentIssues: [issueOf(1)], entries: [entryOf(1, { stage: 'testing' })] }),

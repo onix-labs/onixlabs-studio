@@ -3,7 +3,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { AgentBoardChannel, type AgentBoardSnapshot } from '@shared/api/agent-board-channels';
+import type { HostingParams, HostingResponse } from '@shared/api/hosting-protocol';
 import { AgentBoardStore } from '../../agent-board/agent-board-store';
+import type { BoardHostOp, BoardHostRequest } from '../../agent-board/settle-board';
 import type { ContributionContext, InvokeHandler } from '../main-contribution';
 
 /**
@@ -56,6 +58,58 @@ describe('AgentBoardContribution (#1683)', () => {
       `1 ${AgentBoardChannel.Changed}`,
       `2 ${AgentBoardChannel.Changed}`,
     ]);
+    await store.flush();
+    await rm(folder, { recursive: true, force: true });
+  });
+
+  it('aRead_settlesTheBoardAgainstItsHost_atMostOnceAnInterval (#1773)', async () => {
+    const folder: string = await mkdtemp(join(tmpdir(), 'agent-board-contribution-'));
+    const store: AgentBoardStore = new AgentBoardStore(
+      join(folder, 'boards.json'),
+      (): number => 1,
+    );
+    const handlers: Map<string, InvokeHandler> = new Map<string, InvokeHandler>();
+    const context: Partial<ContributionContext> = {
+      handle: (channel: string, handler: InvokeHandler): void =>
+        void handlers.set(channel, handler),
+    };
+    let clock: number = 0;
+    const contribution: InstanceType<typeof AgentBoardContribution> = new AgentBoardContribution(
+      (): AgentBoardStore => store,
+      (): number => clock,
+    );
+    const asked: string[] = [];
+    // The claimed issue closed long ago: the host's recent issues no longer reach it, and it is
+    // among none of the open ones.
+    const request: BoardHostRequest = <Op extends BoardHostOp>(
+      op: Op,
+      params: HostingParams<Op>,
+    ): Promise<HostingResponse<Op>> => {
+      asked.push(`${params.repository.owner}/${params.repository.name} ${op}`);
+      return Promise.resolve({ id: 1, ok: true, result: [] } as unknown as HostingResponse<Op>);
+    };
+    contribution.activate(context as ContributionContext);
+    const read: (key: unknown) => unknown = (key: unknown): unknown =>
+      handlers.get(AgentBoardChannel.Read)?.({} as never, key);
+    await store.update('github.com/acme/demo', 4, { stage: 'review', worker: 'Agent 1' });
+
+    await read('github.com/acme/demo');
+    expect(asked).toEqual([]);
+
+    contribution.setHosting(request);
+    await read('github.com/acme/demo');
+    await vi.waitFor(async (): Promise<void> => {
+      expect((await store.read('github.com/acme/demo')).entries[0]?.finished).toBe('closed');
+    });
+    expect(asked).toContain('acme/demo listIssues');
+
+    const before: number = asked.length;
+    clock = 60_000;
+    await read('github.com/acme/demo');
+    await read('not-a-repository');
+    expect(asked).toHaveLength(before);
+
+    contribution.dispose();
     await store.flush();
     await rm(folder, { recursive: true, force: true });
   });

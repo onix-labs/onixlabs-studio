@@ -46,22 +46,45 @@ describe('board tools (#1683)', () => {
   let store: AgentBoardStore;
   let audited: string[];
   let closedOnHost: readonly number[] | null;
+  let openOnHost: readonly number[] | null;
   let hostReads: number;
 
   /**
-   * Answers the run's hosting requests: the issues listed in {@link closedOnHost} as closed, or a
-   * refusal while it is null.
+   * Answers the run's hosting requests: its recent issues are those in {@link closedOnHost}, closed, or
+   * a refusal while it is null; its open issues those in {@link openOnHost}, or a refusal while it is
+   * null; and it has no pull requests.
+   * @param op The operation.
+   * @param params Its parameters.
    * @returns Returns the answer.
    */
-  function answer(): Promise<unknown> {
+  function answer(op: string, params: { readonly state?: string }): Promise<unknown> {
     hostReads += 1;
+    const refused: unknown = { id: 1, ok: false, error: 'Not signed in.' };
+    if (op === 'listPullRequests') {
+      return Promise.resolve({ id: 1, ok: true, result: [] });
+    }
+    if (params.state === 'open') {
+      return Promise.resolve(
+        openOnHost === null
+          ? refused
+          : {
+              id: 1,
+              ok: true,
+              result: openOnHost.map((number: number) => ({ number, state: 'open' })),
+            },
+      );
+    }
     return Promise.resolve(
       closedOnHost === null
-        ? { id: 1, ok: false, error: 'Not signed in.' }
+        ? refused
         : {
             id: 1,
             ok: true,
-            result: closedOnHost.map((number: number) => ({ number, state: 'closed' })),
+            result: closedOnHost.map((number: number) => ({
+              number,
+              state: 'closed',
+              updatedAt: '1970-01-01T00:00:00.000Z',
+            })),
           },
     );
   }
@@ -101,6 +124,7 @@ describe('board tools (#1683)', () => {
     store = new AgentBoardStore(join(folder, 'boards.json'), (): number => 1);
     audited = [];
     closedOnHost = null;
+    openOnHost = null;
     hostReads = 0;
   });
 
@@ -272,6 +296,64 @@ describe('board tools (#1683)', () => {
     );
     await run(other, BOARD_UPDATE, { issue: 12, stage: 'testing' });
     expect((await entries())[0]?.conversation).toBe('session-2');
+  });
+
+  describe('finished issues (#1773)', () => {
+    /**
+     * Reads each entry's issue and how it finished.
+     * @returns Returns them, as `issue finished`.
+     */
+    async function finishes(): Promise<readonly string[]> {
+      return (await entries())
+        .map((entry: AgentBoardEntry): string => `${entry.issue} ${entry.finished ?? '-'}`)
+        .sort();
+    }
+
+    it('read_finishesTheCardOfAnIssueTheHostSaysClosed_andLeavesItOut', async () => {
+      const tools: ToolSet = await createBoardTools(contextOf(true), (): AgentBoardStore => store);
+      await run(tools, BOARD_CLAIM, { issue: 12, worker: 'Agent 1', note: 'PR open.' });
+      await run(tools, BOARD_CLAIM, { issue: 13, worker: 'Agent 2' });
+      closedOnHost = [12];
+      openOnHost = [13];
+
+      const lines: readonly string[] = (await run(tools, BOARD_READ, {})).split('\n');
+
+      expect(lines.slice(2)).toEqual(['#13: in-progress, Agent 2']);
+      expect(await finishes()).toEqual(['12 closed', '13 -']);
+    });
+
+    it('read_takesAClaimedIssueMissingFromAllTheOpenOnes_forClosed', async () => {
+      const tools: ToolSet = await createBoardTools(contextOf(true), (): AgentBoardStore => store);
+      await run(tools, BOARD_CLAIM, { issue: 12, worker: 'Agent 1' });
+      await run(tools, BOARD_CLAIM, { issue: 13, worker: 'Agent 2' });
+      // Closed long ago: beyond the recent issues read, and not among the open ones.
+      closedOnHost = [];
+      openOnHost = [13];
+
+      expect(await run(tools, BOARD_READ, {})).not.toContain('#12');
+      expect(await finishes()).toEqual(['12 closed', '13 -']);
+    });
+
+    it('read_whereTheOpenIssuesCannotBeRead_leavesAClaimItCannotPlace', async () => {
+      const tools: ToolSet = await createBoardTools(contextOf(true), (): AgentBoardStore => store);
+      await run(tools, BOARD_CLAIM, { issue: 12, worker: 'Agent 1' });
+      closedOnHost = [];
+
+      expect(await run(tools, BOARD_READ, {})).toContain('#12: in-progress, Agent 1');
+      expect(await finishes()).toEqual(['12 -']);
+    });
+
+    it('aStageReportedAfterwards_putsTheIssueBackToWork', async () => {
+      const tools: ToolSet = await createBoardTools(contextOf(true), (): AgentBoardStore => store);
+      await run(tools, BOARD_CLAIM, { issue: 12, worker: 'Agent 1' });
+      closedOnHost = [12];
+      await run(tools, BOARD_READ, {});
+
+      closedOnHost = null;
+      await run(tools, BOARD_UPDATE, { issue: 12, stage: 'testing' });
+
+      expect(await run(tools, BOARD_READ, {})).toContain('#12: testing, Agent 1');
+    });
   });
 
   it('release_letsTheIssueGo', async () => {

@@ -3,6 +3,7 @@ import { dirname } from 'node:path';
 import {
   type AgentBoardEntry,
   type AgentBoardSnapshot,
+  type BoardFinish,
   BOARD_PART_LIMIT,
   boardWorkKey,
   REPORTED_STAGES,
@@ -28,9 +29,41 @@ export const BOARD_ENTRY_LIMIT: number = 500;
 export const BOARD_DONE_PART_LIMIT: number = 500;
 
 /**
+ * How long an issue's own entry is kept once its work finished (#1773), in milliseconds: long enough
+ * for the card to be seen in Merged or Closed, short enough that the board does not fill with them.
+ */
+export const BOARD_FINISHED_KEEP_MS: number = 7 * 24 * 60 * 60 * 1_000;
+
+/**
  * The highest issue number a board accepts.
  */
 export const BOARD_ISSUE_LIMIT: number = 10_000_000;
+
+/**
+ * Describes an issue whose work the host says finished (#1773).
+ */
+export interface FinishedIssue {
+  /**
+   * Gets the issue's number.
+   */
+  readonly issue: number;
+
+  /**
+   * Gets how its own entry's work finished: merged when a pull request merged it, else closed.
+   */
+  readonly finished: BoardFinish;
+
+  /**
+   * Gets whether the issue itself is closed, which finishes its parts with it; false when only the
+   * pull request for its own entry's branch merged, and the issue stays open.
+   */
+  readonly closed: boolean;
+
+  /**
+   * Gets when it finished, in milliseconds since the epoch, or undefined when the host did not say.
+   */
+  readonly at?: number;
+}
 
 /**
  * Describes a change an agent makes to an issue, or a part of one, on a board. Only what is present
@@ -199,24 +232,51 @@ export class AgentBoardStore {
   }
 
   /**
-   * Finishes the parts of issues the host says are finished (#1756): each part not yet done becomes
-   * done, as its card already shows, so it no longer counts towards {@link BOARD_ENTRY_LIMIT}.
+   * Finishes the work the host says is finished, as its card already shows: each part of a closed issue
+   * not yet done becomes done (#1756), and each issue's own entry not yet finished is marked merged or
+   * closed (#1773). Neither counts towards {@link BOARD_ENTRY_LIMIT} any more, and an issue's own entry
+   * is forgotten once it has been finished for {@link BOARD_FINISHED_KEEP_MS}.
    * @param key The repository's key.
-   * @param issues The issues that are finished: merged or closed.
-   * @returns Returns how many parts it finished.
+   * @param issues The issues whose work finished.
+   * @returns Returns how many entries it finished or forgot.
    */
-  public async settle(key: string, issues: readonly number[]): Promise<number> {
-    const board: Map<string, AgentBoardEntry> | undefined = (await this.load()).get(key);
-    const finished: ReadonlySet<number> = new Set<number>(issues);
+  public async settle(key: string, issues: readonly FinishedIssue[]): Promise<number> {
+    const boards: Map<string, Map<string, AgentBoardEntry>> = await this.load();
+    const board: Map<string, AgentBoardEntry> | undefined = boards.get(key);
+    if (board === undefined) {
+      return 0;
+    }
+    const finished: ReadonlyMap<number, FinishedIssue> = new Map<number, FinishedIssue>(
+      issues.map((issue: FinishedIssue): [number, FinishedIssue] => [issue.issue, issue]),
+    );
     let settled: number = 0;
-    for (const [work, entry] of board ?? []) {
-      if (entry.part !== undefined && entry.stage !== 'done' && finished.has(entry.issue)) {
-        board?.set(work, { ...entry, stage: 'done', updatedAt: this.now() });
+    for (const [work, entry] of board) {
+      const finish: FinishedIssue | undefined = finished.get(entry.issue);
+      if (finish === undefined) {
+        continue;
+      }
+      if (entry.part !== undefined) {
+        if (finish.closed && entry.stage !== 'done') {
+          board.set(work, { ...entry, stage: 'done', updatedAt: this.now() });
+          settled += 1;
+        }
+      } else if (entry.finished === undefined) {
+        // Dated when it finished, where the host said, so work that finished long ago is forgotten at
+        // once rather than kept another week; never before the worker's own last word on it.
+        board.set(work, {
+          ...entry,
+          finished: finish.finished,
+          updatedAt: Math.max(entry.updatedAt, finish.at ?? 0),
+        });
         settled += 1;
       }
     }
-    if (board !== undefined && settled > 0) {
+    settled += forgetFinished(board, this.now());
+    if (settled > 0) {
       forgetOldDoneParts(board);
+      if (board.size === 0) {
+        boards.delete(key);
+      }
       this.changed(key, board);
     }
     return settled;
@@ -277,6 +337,7 @@ export class AgentBoardStore {
         string,
         Map<string, AgentBoardEntry>
       >();
+      let forgotten: number = 0;
       try {
         const raw: unknown = JSON.parse(await readFile(this.file, 'utf8'));
         for (const [key, entries] of Object.entries(isRecord(raw) ? raw : {})) {
@@ -288,6 +349,8 @@ export class AgentBoardStore {
               board.set(boardWorkKey(read.issue, read.part), read);
             }
           }
+          // Work that finished while Studio was closed is forgotten as the boards load.
+          forgotten += forgetFinished(board, this.now());
           if (board.size > 0) {
             boards.set(key, board);
           }
@@ -307,6 +370,9 @@ export class AgentBoardStore {
         }
       }
       this.boards = boards;
+      if (forgotten > 0) {
+        this.save();
+      }
       return boards;
     })();
     return this.loading;
@@ -358,6 +424,9 @@ function applyPatch(entry: AgentBoardEntry, patch: AgentBoardPatch, now: number)
   // Only a part is reported done: the issue's own entry is finished by its pull request or its closing.
   if (patch.stage !== undefined && (patch.stage !== 'done' || entry.part !== undefined)) {
     next.stage = patch.stage;
+    // A stage reported, or a claim, is work on the issue again (#1773): reopened, say, after it closed.
+    // A note alone is only a word about the work that finished.
+    delete next.finished;
   }
   if (patch.worker !== undefined) {
     next.worker = clip(patch.worker) ?? next.worker;
@@ -426,16 +495,33 @@ function partOf(part: string | undefined): string | undefined {
 }
 
 /**
- * Counts a board's entries still being worked: every entry but the parts done.
+ * Counts a board's entries still being worked: every entry but the parts done and the issues finished.
  * @param board The board's entries.
  * @returns Returns the count.
  */
 function liveCount(board: ReadonlyMap<string, AgentBoardEntry>): number {
   let count: number = 0;
   for (const entry of board.values()) {
-    count += isDonePart(entry) ? 0 : 1;
+    count += isDonePart(entry) || entry.finished !== undefined ? 0 : 1;
   }
   return count;
+}
+
+/**
+ * Forgets the issues' own entries finished longer ago than {@link BOARD_FINISHED_KEEP_MS} (#1773).
+ * @param board The board's entries, changed in place.
+ * @param now The time, in milliseconds since the epoch.
+ * @returns Returns how many it forgot.
+ */
+function forgetFinished(board: Map<string, AgentBoardEntry>, now: number): number {
+  let forgotten: number = 0;
+  for (const [work, entry] of board) {
+    if (entry.finished !== undefined && now - entry.updatedAt > BOARD_FINISHED_KEEP_MS) {
+      board.delete(work);
+      forgotten += 1;
+    }
+  }
+  return forgotten;
 }
 
 /**
@@ -508,8 +594,19 @@ function readEntry(value: unknown): AgentBoardEntry | null {
   if (!isRecord(value)) {
     return null;
   }
-  const { issue, part, stage, worker, branch, note, needsYou, blockedBy, conversation, updatedAt } =
-    value;
+  const {
+    issue,
+    part,
+    stage,
+    worker,
+    branch,
+    note,
+    needsYou,
+    blockedBy,
+    conversation,
+    finished,
+    updatedAt,
+  } = value;
   const name: string | undefined = typeof part === 'string' ? partOf(part) : undefined;
   // Only a part may be done; an issue's own entry said to be is not one Studio wrote.
   const reported: ReportedStage | undefined = REPORTED_STAGES.find(
@@ -539,6 +636,8 @@ function readEntry(value: unknown): AgentBoardEntry | null {
     ...(typeof conversation === 'string' && conversationOf(conversation) !== undefined
       ? { conversation }
       : {}),
+    // Only an issue's own entry finishes this way; a part finishes as done.
+    ...(name === undefined && (finished === 'merged' || finished === 'closed') ? { finished } : {}),
   };
 }
 
