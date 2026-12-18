@@ -20,7 +20,7 @@ import { Keybindings } from '@shared/angular/services/keybindings/keybindings';
 import { WorkspaceDocumentCommands } from '@features/workspace/angular/workspace-document-commands/workspace-document-commands';
 import { WORKSPACE_KEYBINDINGS } from '@features/workspace/angular/workspace-keybindings';
 import { DirectoryListing, FileOperationResult } from '@shared/api/workspace-channels';
-import { Documents } from '@shared/angular/services/documents/documents';
+import { CodeDocument, Documents } from '@shared/angular/services/documents/documents';
 import {
   ActiveWorkspace,
   WellDocument,
@@ -890,6 +890,48 @@ describe('DirectoryView', () => {
 
       expect(handled).toBe(true);
       expect(save).toHaveBeenCalledOnce();
+    });
+  });
+
+  describe('closing a well document (#1747)', () => {
+    it('close_releasesTheDocumentAndItsPanelRegistration', async (): Promise<void> => {
+      fixture.componentRef.setInput('isActive', true);
+      fixture.detectChanges();
+      const registry: DockPanelRegistry = fixture.debugElement.injector.get(DockPanelRegistry);
+      const dockState: DockState = fixture.debugElement.injector.get(DockState);
+      const documents: Documents = fixture.debugElement.injector.get(Documents);
+      const id: string = documents.createWellDocument({
+        path: '/ws/README.md',
+        name: 'README.md',
+        extension: '.md',
+        content: '# Read me',
+      });
+      const document: CodeDocument | undefined = documents.get(id);
+      if (document === undefined) {
+        throw new Error('The well document was not created');
+      }
+      // Registered as the file opener registers a document: its dirty marker reads the document.
+      registry.register({
+        id,
+        title: 'README.md',
+        icon: Icon.MARKDOWN,
+        role: 'document',
+        component: StubSelfSavingPanel,
+        dirty: document.dirty,
+      });
+      const well: StackNode | null = firstStackOfRole(dockState.layout(), 'document');
+      if (well === null) {
+        throw new Error('The view has no document well');
+      }
+      dockState.tabInto(well.id, id);
+      await fixture.whenStable();
+
+      dockState.release(id);
+      await fixture.whenStable();
+
+      expect(documents.get(id)).toBeUndefined();
+      // Left registered, the panel's dirty marker would keep the closed document's text alive.
+      expect(registry.has(id)).toBe(false);
     });
   });
 
