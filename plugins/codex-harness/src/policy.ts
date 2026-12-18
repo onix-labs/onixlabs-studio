@@ -6,29 +6,55 @@
 // action to Studio's permission prompt, under the user's posture and per-tool policy, with Studio
 // keeping the audit record.
 //
-// ## The same model as the Claude harness (#1169)
+// ## The one invariant (#1169)
 //
-// The agent permission model (wiki: Decision: the agent permission model) is one model whichever agent
-// runs, so this maps Codex's primitives onto it rather than inventing a second one:
+// ⛔ **Nothing runs or writes outside the sandbox unless Run outside the sandbox granted it.** Every rule
+// below exists to keep that true against what the Codex this plugin bundles (0.162.1) actually does,
+// read from its source rather than from its documentation:
 //
-//   - **Run outside the sandbox** is the permission Codex's requests to leave its sandbox are decided
-//     under: a command it asks to run unsandboxed (`require_escalated`), a sandboxed command it asks to
-//     retry without the sandbox after the sandbox stopped it, and a request for more network. Ask puts
-//     it to the user on the same card the Claude harness uses, Allowed grants it, Denied declines it.
-//     Nothing granted to the shell covers it.
+//   - Under `untrusted`, a command or patch the user approved, which the sandbox then stops, is retried
+//     **with no sandbox and no second approval** (`core/src/tools/orchestrator.rs`, the retry after a
+//     sandbox denial; `should_bypass_approval` returns true once approved). So approving a command is,
+//     in effect, approving it to run outside the sandbox. Every command approval is therefore decided
+//     under Run outside the sandbox, as well as under the shell's own permission.
+//   - A command the model asks to run unsandboxed from the start (`require_escalated`) arrives as an
+//     ordinary approval: its justification is the only trace, and the model words that. So nothing is
+//     read from a reason to let a command off Run outside the sandbox; the reason is read only to say,
+//     in the audit, that a retry certainly left.
+//   - A patch is approved before it runs and, stopped by the sandbox, retried outside it the same way.
+//     Its files are known before it is approved (the file-change item starts first), so a patch is
+//     declined unless every file it touches is inside the write area — following links — and outside
+//     the paths the sandbox keeps read-only. A patch the sandbox lets through is never retried.
+//   - Under `never`, Codex asks nothing, refuses a request to leave the sandbox outright, and retries
+//     nothing (`prompt_is_rejected_by_policy`, `wants_no_sandbox_approval`). That is the one policy
+//     under which the sandbox holds without this harness answering, so it is used where Run outside the
+//     sandbox is Denied and nothing else needs asking: Allow All with no tool Denied.
+//
+// What that costs, stated where it is decided: where Run outside the sandbox is Ask, each command Codex
+// asks about is put on the unsandboxed card rather than the shell's, because a yes may let it leave;
+// where it is Denied under Prompt All or Custom, those commands are declined, and only what Codex runs
+// without asking (its known-safe reads) runs.
+//
+// The rest of the model maps as the design note (Decision: the agent permission model, §6) says:
+//
 //   - **The network** is one switch in Codex, not a host list: on while the user's own allowed list is
-//     empty (the development hosts only ever widen), off once they list hosts, since "only these"
-//     cannot be expressed. A command that needs the network while it is off asks to leave the sandbox,
-//     and the card says Codex cannot limit that to one host.
-//   - **Excluded commands** run outside the sandbox when Codex asks to run them there: Codex has no
-//     list it takes out of the sandbox by itself, so the exclusion answers Codex's request instead, as
-//     the user's standing yes to running that command outside. It still asks as any command does.
-//   - **The audit** records whether each command ran inside the sandbox, as the Claude harness does.
+//     empty (the development hosts only ever widen), off once they list hosts. A request for more of it
+//     is decided under Run outside the sandbox, and the card says Codex cannot limit it to one host.
+//   - **Excluded commands** are the user's standing yes to Run outside the sandbox for one command, so
+//     a command that is exactly one of them is decided under the shell's permission alone.
+//   - **The audit** says a command ran inside the sandbox when it never asked (so could not have left),
+//     outside it when a retry without the sandbox was allowed, and nothing when it cannot be known.
 //
 // ⛔ The write area is a fixed boundary in both harnesses: a request for more folders to write to is
 // declined here rather than put to the user, because widening it is a settings decision, not a prompt.
+//
+// ⚠️ One way out this harness cannot see: the user's own Codex rules (`~/.codex/rules`). A command a rule
+// allows outright runs without asking, and Codex runs it outside the sandbox when every part of it is
+// allowed by a rule. Those rules are the user's own configuration of Codex, outside Studio's settings.
 
-import { excludedCommandsOf, isExcludedCommand } from './excluded-commands';
+import { realpathSync } from 'node:fs';
+import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
+import { excludedCommandOf, excludedCommandsOf } from './excluded-commands';
 import type { TurnRequest } from './protocol';
 
 /**
@@ -49,13 +75,14 @@ export const EDIT_TOOL: string = 'Edit';
 export const RUN_UNSANDBOXED: string = 'Run outside the sandbox';
 
 /**
- * The reason Codex gives when it asks to retry a command the sandbox stopped, without the sandbox. Read
- * because the Codex this plugin bundles (0.162) marks the retry no other way.
+ * The reason the bundled Codex (0.162.1) gives when it asks to retry a command the sandbox stopped,
+ * without the sandbox. Read only for the audit: it marks a run that certainly left the sandbox.
  */
 export const SANDBOX_RETRY_REASON: string = 'command failed; retry without sandbox?';
 
 /**
- * The prefix of the approval id a later Codex gives a retry without the sandbox.
+ * The prefix of the approval id a later Codex gives a retry without the sandbox. Not sent by 0.162.1;
+ * read, like the reason above, only for the audit.
  */
 export const SANDBOX_RETRY_PREFIX: string = 'sandbox-retry:';
 
@@ -63,6 +90,13 @@ export const SANDBOX_RETRY_PREFIX: string = 'sandbox-retry:';
  * The Studio tools a Codex file change stands for, whose policies decide it together.
  */
 const FILE_CHANGE_TOOLS: readonly string[] = ['Write', 'Edit', 'MultiEdit'];
+
+/**
+ * The folder names Codex's sandbox keeps read-only wherever they are (`PROTECTED_METADATA_PATH_NAMES`
+ * in 0.162.1). A patch into one is stopped by the sandbox and then retried outside it, so it is
+ * declined before it starts.
+ */
+const SANDBOX_READ_ONLY_NAMES: readonly string[] = ['.git', '.agents', '.codex', '.aws'];
 
 /**
  * Says why a request for more folders to write to is declined.
@@ -103,12 +137,11 @@ export interface TurnPolicy {
   readonly networkAccess: boolean;
 
   /**
-   * Gets when Codex asks before acting: `untrusted` asks for everything but known-safe reads, and asks
-   * again before retrying a command the sandbox stopped without it, so every question reaches this
-   * harness. It is the policy under every posture: under Allow All this harness answers for the user,
-   * which is how Allow All may leave the sandbox, as it may for Claude, and how a Deny still holds.
+   * Gets when Codex asks before acting. `untrusted` asks for everything but known-safe reads, so the
+   * question reaches Studio's prompt; `never` asks nothing and keeps everything in the sandbox, used
+   * only where nothing would be asked and nothing may leave (see the note at the top).
    */
-  readonly approvalPolicy: 'untrusted';
+  readonly approvalPolicy: 'untrusted' | 'never';
 
   /**
    * Gets whether the web search tool is on.
@@ -125,16 +158,6 @@ export type Decision =
   | { readonly kind: 'ask'; readonly tool: string };
 
 /**
- * Where a command Codex asks to run would run.
- *
- *  - `sandboxed`: inside the sandbox, as every command starts;
- *  - `escalated`: outside it from the start, because the model asked to (`require_escalated`) or for
- *    more than the sandbox gives;
- *  - `retry`: outside it, after the sandbox stopped it.
- */
-export type CommandReach = 'sandboxed' | 'escalated' | 'retry';
-
-/**
  * How this harness answers one command approval, and what the user is shown if they are asked.
  */
 export interface CommandApproval {
@@ -149,13 +172,14 @@ export interface CommandApproval {
   readonly detail: string;
 
   /**
-   * Gets whether the command runs outside the sandbox once accepted.
+   * Gets whether the command ran inside the sandbox once accepted, as far as can be known: false for a
+   * retry without the sandbox, undefined when an approval may or may not have let it leave.
    */
-  readonly outside: boolean;
+  readonly sandboxed: boolean | undefined;
 
   /**
-   * Gets whether it runs outside because the user excluded it, which is what its audit record says
-   * however it was then allowed.
+   * Gets whether it was decided as one of the user's excluded commands, which is what its audit record
+   * says however it was then allowed.
    */
   readonly excluded: boolean;
 }
@@ -181,6 +205,21 @@ export interface PermissionsApproval {
 }
 
 /**
+ * What a file change is known to touch, from the item Codex starts before asking to apply it.
+ */
+export interface FileChangeRequest {
+  /**
+   * Gets the paths it writes, deletes or moves to, as Codex named them; null when Codex has not said.
+   */
+  readonly paths: readonly string[] | null;
+
+  /**
+   * Gets the folder Codex asks to be allowed to write to for the rest of the session, if any.
+   */
+  readonly grantRoot: unknown;
+}
+
+/**
  * Determines whether a turn keeps Codex off its own tools (#965): a terminal's always, and any turn
  * Studio asks it of — a tool view's. Codex cannot drop its shell, so the turn runs read-only, off the
  * network, with every approval declined.
@@ -195,8 +234,9 @@ export function withholdsBuiltInTools(turn: TurnRequest): boolean {
  * Builds the confinement a turn runs under.
  *
  * A chat turn and a confined one are read-only. An agent turn writes inside the workspace and the
- * user's allowed paths, and asks before everything else; this harness answers for the user where their
- * policy or posture already decides.
+ * user's allowed paths. It asks before everything else (`untrusted`) — except under Allow All with Run
+ * outside the sandbox Denied and no tool Denied, where nothing would be asked and nothing may leave,
+ * which is exactly what `never` does.
  * @param turn The turn.
  * @returns Returns the policy.
  */
@@ -207,13 +247,21 @@ export function policyFor(turn: TurnRequest): TurnPolicy {
   // to cannot be expressed and the honest mapping is to fail closed. The trusted hosts only ever widen,
   // so they never turn it off; a deny list alone narrows nothing this harness can act on.
   const networkAccess: boolean = !confined && turn.allowedNetworkLocations.length === 0;
+  const anyToolDenied: boolean = [COMMAND_TOOL, ...FILE_CHANGE_TOOLS].some(
+    (tool: string): boolean => turn.toolPolicies[tool] === 'deny',
+  );
+  const sealed: boolean =
+    !readOnly &&
+    turn.permissionPosture === 'auto-all' &&
+    turn.toolPolicies[RUN_UNSANDBOXED] === 'deny' &&
+    !anyToolDenied;
   return {
     sandbox: readOnly ? 'read-only' : 'workspace-write',
     writableRoots: readOnly
       ? []
       : [...(turn.workspaceRoot === null ? [] : [turn.workspaceRoot]), ...turn.allowedWritePaths],
     networkAccess,
-    approvalPolicy: 'untrusted',
+    approvalPolicy: sealed ? 'never' : 'untrusted',
     webSearch:
       confined || turn.toolPolicies['WebSearch'] === 'deny' || turn.mode === 'chat'
         ? 'disabled'
@@ -222,7 +270,7 @@ export function policyFor(turn: TurnRequest): TurnPolicy {
 }
 
 /**
- * Decides a request to run a shell command inside the sandbox.
+ * Decides the shell's own permission for a command: its level, then the posture.
  * @param turn The turn.
  * @returns Returns the decision.
  */
@@ -248,82 +296,69 @@ export function decideCommand(turn: TurnRequest): Decision {
 }
 
 /**
- * Reads where a command Codex asks to run would run, from its approval request.
- *
- * Codex says it in different ways across versions, so each is read: a later one marks a retry by its
- * approval id, the bundled one by its reason, and a managed-network prompt by naming the host it was
- * stopped at. A command asking to run unsandboxed from the start carries the model's justification as
- * its reason, so a reason that is none of those — and not one of the user's own Codex rules asking for
- * approval, which leaves the sandbox as it was — marks a request to leave it.
- *
- * ⚠️ A model that asks to leave the sandbox with no justification cannot be told apart from an ordinary
- * command here: the app-server sends nothing else that says so. Codex's tool asks the model for one,
- * and the guidance this harness adds asks again.
+ * Determines whether an approval is Codex asking to retry a command without the sandbox, after the
+ * sandbox stopped it: a run that certainly leaves. Read for the audit only — never to let a command
+ * off a permission.
  * @param params The approval request's parameters.
- * @returns Returns where the command would run.
+ * @returns Returns true for a retry without the sandbox.
  */
-export function commandReach(params: Readonly<Record<string, unknown>>): CommandReach {
+export function isSandboxRetry(params: Readonly<Record<string, unknown>>): boolean {
   const approvalId: unknown = params['approvalId'];
-  const reason: unknown = params['reason'];
-  if (
-    (typeof approvalId === 'string' && approvalId.startsWith(SANDBOX_RETRY_PREFIX)) ||
-    reason === SANDBOX_RETRY_REASON ||
-    isPresent(params['networkApprovalContext'])
-  ) {
-    return 'retry';
-  }
-  if (isPresent(params['additionalPermissions'])) {
-    return 'escalated';
-  }
-  if (typeof reason === 'string' && reason.trim().length > 0 && !isCodexRuleReason(reason)) {
-    return 'escalated';
-  }
-  return 'sandboxed';
+  return (
+    params['reason'] === SANDBOX_RETRY_REASON ||
+    (typeof approvalId === 'string' && approvalId.startsWith(SANDBOX_RETRY_PREFIX))
+  );
 }
 
 /**
- * Decides a command approval: inside the sandbox under the shell's permission, outside it under Run
- * outside the sandbox, and an excluded command outside it under the shell's permission again.
+ * Decides a command approval. ⛔ Any command Codex asks about may end up running outside the sandbox —
+ * asked to from the start, or retried there without a second approval once the sandbox stops it — so
+ * every one needs both the shell's permission and Run outside the sandbox. One card asks for both: the
+ * unsandboxed card when Run outside the sandbox needs asking, since a yes there is a yes to the
+ * command, and the shell's card when only the shell does.
  *
- * Why an excluded command asks as a shell command: excluding it is the user's standing yes to running
- * it outside the sandbox, the only permanent grant of that permission there is, so asking again would
- * ask a question they have already answered. In the Claude harness it runs outside without asking to,
- * and asks as any command does; here it leaves only when Codex asks to, and then asks the same way.
+ * A command that is exactly one of the user's excluded commands has Run outside the sandbox from the
+ * exclusion, so only the shell's permission decides it. A request to write to a running process's
+ * input is never one: what it writes is not the command.
+ *
+ * Nothing else in the request is read to let a command off: not its reason, which the model writes,
+ * nor `additionalPermissions`, which the Rust side sends but the generated TypeScript schema omits as
+ * experimental. Every one is decided as though it may leave, because it may.
  * @param turn The turn.
  * @param params The approval request's parameters.
- * @param approvedBefore Whether the same command was already allowed to run inside the sandbox, so a
- *   retry of an excluded one is not asked about twice.
  * @param drawsCard Whether Studio draws the card for a run outside the sandbox.
  * @returns Returns how to answer it.
  */
 export function decideCommandApproval(
   turn: TurnRequest,
   params: Readonly<Record<string, unknown>>,
-  approvedBefore: boolean,
   drawsCard: boolean,
 ): CommandApproval {
   const command: string = typeof params['command'] === 'string' ? params['command'] : '';
   const detail: string = command.length > 0 ? command : textOf(params['reason'], 'a command');
-  const reach: CommandReach = commandReach(params);
-  if (reach === 'sandboxed') {
-    return { decision: decideCommand(turn), detail, outside: false, excluded: false };
+  const sandboxed: boolean | undefined = isSandboxRetry(params) ? false : undefined;
+  const shell: Decision = decideCommand(turn);
+  if (shell.kind === 'decline') {
+    return { decision: shell, detail, sandboxed, excluded: false };
   }
-  if (command.length > 0 && isExcludedCommand(command, excludedCommandsOf(turn))) {
-    const asShell: Decision =
-      reach === 'retry' && approvedBefore && refuseWhenNotActing(turn) === null
-        ? { kind: 'accept', source: 'excluded' }
-        : decideCommand(turn);
+  const kind: unknown = params['kind'];
+  const startsACommand: boolean = kind === undefined || kind === null || kind === 'command';
+  if (startsACommand && excludedCommandOf(command, turn) !== null) {
     return {
-      decision: asShell.kind === 'accept' ? { kind: 'accept', source: 'excluded' } : asShell,
+      decision: shell.kind === 'accept' ? { kind: 'accept', source: 'excluded' } : shell,
       detail,
-      outside: true,
+      sandboxed,
       excluded: true,
     };
   }
+  const outside: Decision = decideUnsandboxed(turn, drawsCard);
+  if (outside.kind !== 'accept') {
+    return { decision: outside, detail, sandboxed, excluded: false };
+  }
   return {
-    decision: decideUnsandboxed(turn, drawsCard),
+    decision: shell.kind === 'accept' ? outside : shell,
     detail,
-    outside: true,
+    sandboxed,
     excluded: false,
   };
 }
@@ -344,14 +379,13 @@ export function unsandboxedAllowed(
 }
 
 /**
- * Decides a request to run outside the sandbox, in the Claude harness's order: a turn that may not act
- * refuses; a Denied shell refuses; a Denied Run outside the sandbox refuses, which leaves the command
- * as the sandbox left it; Allow All, or Allowed outside Prompt All, grants; anything else is put to the
- * user on the card for a run outside the sandbox.
+ * Decides Run outside the sandbox, in the Claude harness's order: a turn that may not act refuses; a
+ * Denied shell refuses; a Denied Run outside the sandbox refuses; a Studio too old to draw its card
+ * refuses; Allow All, or Allowed outside Prompt All, grants; anything else is put to the user on the
+ * card for a run outside the sandbox.
  *
- * A Studio too old to draw that card is not asked: it would draw an ordinary tool card and offer to
- * allow leaving the sandbox always, which is a grant the model rules out. So it is declined there, as
- * this harness always did.
+ * A Studio older than protocol 1.18 is refused before anything grants: it would draw an ordinary tool
+ * card and offer to allow leaving the sandbox always, and it has no audit field to say a run left.
  * @param turn The turn.
  * @param drawsCard Whether Studio draws the card for a run outside the sandbox.
  * @returns Returns the decision.
@@ -374,16 +408,16 @@ export function decideUnsandboxed(turn: TurnRequest, drawsCard: boolean): Decisi
       reason: `Blocked: ${RUN_UNSANDBOXED} is set to Deny in your agent settings.`,
     };
   }
-  if (unsandboxedAllowed(policy, turn.permissionPosture)) {
-    return {
-      kind: 'accept',
-      source: turn.permissionPosture === 'auto-all' ? 'posture' : 'policy',
-    };
-  }
   if (!drawsCard) {
     return {
       kind: 'decline',
       reason: `This version of Studio cannot ask about ${RUN_UNSANDBOXED}, so it is declined.`,
+    };
+  }
+  if (unsandboxedAllowed(policy, turn.permissionPosture)) {
+    return {
+      kind: 'accept',
+      source: turn.permissionPosture === 'auto-all' ? 'posture' : 'policy',
     };
   }
   return { kind: 'ask', tool: RUN_UNSANDBOXED };
@@ -412,11 +446,7 @@ export function decidePermissions(
   const requested: Readonly<Record<string, unknown>> = recordOf(params['permissions']);
   const network: boolean = recordOf(requested['network'])['enabled'] === true;
   if (!network) {
-    return {
-      decision: { kind: 'decline', reason: WRITE_AREA_FIXED },
-      detail: NETWORK_REQUEST_DETAIL,
-      grant: {},
-    };
+    return { decision: { kind: 'decline', reason: WRITE_AREA_FIXED }, detail: '', grant: {} };
   }
   const refusal: Decision | null = refuseWhenNotActing(turn);
   const decision: Decision =
@@ -431,15 +461,45 @@ export function decidePermissions(
 }
 
 /**
- * Decides a request to change files. One Codex request may touch several files, so it is decided by
- * every file tool's policy together: a Deny on any of them refuses it.
+ * Decides a request to change files.
+ *
+ * ⛔ First the boundary, which no level or posture widens: a patch Codex has not said the files of, a
+ * patch asking for a folder to be made writable, and a patch touching anything outside the write area,
+ * on the denied write paths, or in a folder the sandbox keeps read-only, are all declined. Each of those
+ * the sandbox would stop, and Codex would then retry outside it without asking again. Paths are checked
+ * as written and as the links they pass through resolve, since the sandbox checks the latter.
+ *
+ * Then the file tools' policies together (one Codex request may touch several files, so a Deny on any
+ * of them refuses it), then the posture.
  * @param turn The turn.
+ * @param policy The turn's confinement.
+ * @param change What the change is known to touch.
  * @returns Returns the decision.
  */
-export function decideFileChange(turn: TurnRequest): Decision {
+export function decideFileChange(
+  turn: TurnRequest,
+  policy: TurnPolicy,
+  change: FileChangeRequest,
+): Decision {
   const refusal: Decision | null = refuseWhenNotActing(turn);
   if (refusal !== null) {
     return refusal;
+  }
+  if (change.grantRoot !== undefined && change.grantRoot !== null) {
+    return { kind: 'decline', reason: WRITE_AREA_FIXED };
+  }
+  if (change.paths === null || change.paths.length === 0) {
+    return {
+      kind: 'decline',
+      reason: 'Blocked: Codex did not say which files the change touches, so it cannot be checked.',
+    };
+  }
+  const base: string = turn.workspaceRoot ?? policy.writableRoots[0] ?? '';
+  for (const path of change.paths) {
+    const blocked: string | null = writeBlocked(path, base, policy.writableRoots, turn);
+    if (blocked !== null) {
+      return { kind: 'decline', reason: blocked };
+    }
   }
   const policies: readonly ('allow' | 'ask' | 'deny')[] = FILE_CHANGE_TOOLS.map(
     (tool: string): 'allow' | 'ask' | 'deny' => turn.toolPolicies[tool] ?? 'ask',
@@ -456,10 +516,121 @@ export function decideFileChange(turn: TurnRequest): Decision {
   if (turn.permissionPosture === 'auto-all' || turn.permissionPosture === 'auto-edits') {
     return { kind: 'accept', source: 'posture' };
   }
-  if (policies.every((policy: 'allow' | 'ask' | 'deny'): boolean => policy === 'allow')) {
+  if (policies.every((level: 'allow' | 'ask' | 'deny'): boolean => level === 'allow')) {
     return { kind: 'accept', source: 'policy' };
   }
   return { kind: 'ask', tool: EDIT_TOOL };
+}
+
+/**
+ * Reads the paths a file-change item touches: each change's path, and where a move takes it.
+ * @param item The item, as Codex starts it.
+ * @returns Returns the paths, or null when the item does not say.
+ */
+export function fileChangePaths(item: Readonly<Record<string, unknown>>): readonly string[] | null {
+  const changes: unknown = item['changes'];
+  if (!Array.isArray(changes)) {
+    return null;
+  }
+  const paths: string[] = [];
+  for (const entry of changes as readonly unknown[]) {
+    const change: Readonly<Record<string, unknown>> = recordOf(entry);
+    const path: unknown = change['path'];
+    if (typeof path !== 'string' || path.length === 0) {
+      return null;
+    }
+    paths.push(path);
+    const kind: Readonly<Record<string, unknown>> = recordOf(change['kind']);
+    for (const key of ['movePath', 'move_path']) {
+      const moved: unknown = kind[key];
+      if (typeof moved === 'string' && moved.length > 0) {
+        paths.push(moved);
+      }
+    }
+  }
+  return paths;
+}
+
+/**
+ * Says why a write to a path is refused, if it is: outside the write area, on the denied write paths,
+ * or in a folder the sandbox keeps read-only — as written, and as its links resolve.
+ * @param path The path, absolute or relative to the base.
+ * @param base The folder a relative path is resolved against.
+ * @param roots The write area.
+ * @param turn The turn, for its denied write paths.
+ * @returns Returns the reason, or null when the write is inside the boundary.
+ */
+function writeBlocked(
+  path: string,
+  base: string,
+  roots: readonly string[],
+  turn: TurnRequest,
+): string | null {
+  if (path.includes('\0') || (!isAbsolute(path) && base.length === 0)) {
+    return WRITE_AREA_FIXED;
+  }
+  const absolute: string = resolve(base, path);
+  for (const candidate of [absolute, realPathOf(absolute)]) {
+    // A root is matched as written or as its own links resolve (on macOS /tmp is /private/tmp), but the
+    // path must be inside one both as written and as resolved.
+    if (
+      !roots.some(
+        (root: string): boolean =>
+          isWithin(candidate, root) || isWithin(candidate, realPathOf(root)),
+      )
+    ) {
+      return WRITE_AREA_FIXED;
+    }
+    const segments: readonly string[] = candidate.split(sep);
+    const readOnly: string | undefined = SANDBOX_READ_ONLY_NAMES.find((name: string): boolean =>
+      segments.includes(name),
+    );
+    if (readOnly !== undefined) {
+      return `Blocked: Codex's sandbox keeps ${readOnly} folders read-only, so the change is not applied.`;
+    }
+    const denied: string | undefined = turn.deniedWritePaths.find((entry: string): boolean =>
+      isAbsolute(entry) ? isWithin(candidate, entry) : segments.includes(entry),
+    );
+    if (denied !== undefined) {
+      return `Blocked: "${path}" is on your denied write paths and cannot be written to.`;
+    }
+  }
+  return null;
+}
+
+/**
+ * Determines whether a path is a folder or inside it.
+ * @param path The absolute path.
+ * @param folder The folder.
+ * @returns Returns true when it is.
+ */
+function isWithin(path: string, folder: string): boolean {
+  const between: string = relative(resolve(folder), path);
+  return between === '' || (!between.startsWith('..') && !isAbsolute(between));
+}
+
+/**
+ * Resolves the links a path passes through: the deepest part of it that exists, resolved, with the rest
+ * appended. A path that does not exist yet is written through its existing parent, which is where a
+ * link would take it.
+ * @param path The absolute path.
+ * @returns Returns the path as the sandbox sees it.
+ */
+function realPathOf(path: string): string {
+  let existing: string = path;
+  const rest: string[] = [];
+  for (;;) {
+    try {
+      return resolve(realpathSync(existing), ...rest.reverse());
+    } catch {
+      const parent: string = dirname(existing);
+      if (parent === existing) {
+        return path;
+      }
+      rest.push(existing.slice(parent.length).replace(/^[\\/]+/, ''));
+      existing = parent;
+    }
+  }
 }
 
 /**
@@ -478,9 +649,9 @@ export function withSandboxGuidance(instructions: string, turn: TurnRequest): st
   }
   const guidance: string = [
     `The user excluded these commands from your sandbox, because they cannot run inside it: ${excluded.join(', ')}.`,
-    'Run them with `sandbox_permissions` set to "require_escalated" and a justification. They still',
-    'ask for permission as any command does. Do not ask to leave the sandbox for any other command',
-    'because you expect it to fail: try it first, and give a justification whenever you do ask.',
+    'Run each on its own, with no other command joined to it, with `sandbox_permissions` set to',
+    '"require_escalated" and a justification. They still ask for permission as any command does. Do',
+    'not ask to leave the sandbox for any other command because you expect it to fail: try it first.',
   ].join('\n');
   return instructions.length === 0 ? guidance : `${instructions}\n\n${guidance}`;
 }
@@ -507,25 +678,6 @@ function refuseWhenNotActing(turn: TurnRequest): Decision | null {
     };
   }
   return null;
-}
-
-/**
- * Determines whether an approval's reason is one of the user's own Codex rules asking for approval,
- * which Codex words as "`<command>` requires approval…". Such a command stays in the sandbox.
- * @param reason The reason.
- * @returns Returns true when the reason is a rule's.
- */
-function isCodexRuleReason(reason: string): boolean {
-  return reason.startsWith('`') && reason.includes('` requires approval');
-}
-
-/**
- * Determines whether a request parameter carries something: present, and neither null nor undefined.
- * @param value The parameter.
- * @returns Returns true when it does.
- */
-function isPresent(value: unknown): boolean {
-  return value !== null && value !== undefined;
 }
 
 /**
