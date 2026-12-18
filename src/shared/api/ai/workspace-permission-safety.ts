@@ -1,9 +1,11 @@
 // What a workspace's own permissions (#1167) may never do by themselves, whatever the user clicks in
-// the workspace's panel: name a path that isn't what it looks like, open a folder as wide as the home
-// folder or a configuration folder in it, or open a host pattern that covers strangers' hosts. Such a
-// value is refused from a workspace outright; a user who means it sets it in Settings.
+// the workspace's panel: name a path that isn't what it looks like, let agents write anywhere outside
+// the workspace, or open a host pattern that covers strangers' hosts. Such a value is refused from a
+// workspace outright; a user who means it sets it in Settings.
 //
 // Platform-neutral and pure, so the main process (which refuses) and the panel (which says why) agree.
+// Whether a write path really is inside the workspace is decided in the main process, on the disk, with
+// links resolved (`workspace-write-paths.ts`); the check here is only the panel's first answer.
 
 import { AiPermissionPosture, AiToolPolicy } from './ai-run-types';
 import { RunPermissions } from './agent-permissions';
@@ -39,6 +41,14 @@ const SECOND_LEVELS: ReadonlySet<string> = new Set<string>([
  */
 const SHARED_DOMAINS: readonly string[] = [
   'amazonaws.com',
+  's3.amazonaws.com',
+  'storage.googleapis.com',
+  'googleusercontent.com',
+  'githubusercontent.com',
+  'blogspot.com',
+  'azureedge.net',
+  'digitaloceanspaces.com',
+  'supabase.co',
   'cloudfront.net',
   'azurewebsites.net',
   'blob.core.windows.net',
@@ -70,11 +80,6 @@ const SHARED_DOMAINS: readonly string[] = [
   'lhr.life',
   'pinggy.io',
 ];
-
-/**
- * The folders in a home folder that hold an operating system's or applications' own configuration.
- */
-const CONFIGURATION_FOLDERS: ReadonlySet<string> = new Set<string>(['library', 'appdata']);
 
 /**
  * How strict each posture a run carries is, the strictest lowest.
@@ -129,32 +134,19 @@ export function normaliseWritePath(value: string): string | undefined {
 }
 
 /**
- * Determines whether a folder is too wide, or too sensitive, for a workspace to let agents write to:
- * a drive's root, the home folder or any folder holding it, or a hidden or configuration folder in the
- * home folder (`~/.ssh`, `~/.config`, `~/.zshrc`, `~/Library`, `~\AppData`) or anything in one.
- * @param path The normalised absolute path.
- * @param home The user's home folder.
- * @returns Returns true when a workspace may not allow it.
+ * Determines whether a path reads as inside a folder, by its segments once normalised. Only the panel's
+ * first answer: a link on the way can still lead out, which the main process checks on the disk.
+ * @param path The path.
+ * @param folder The folder.
+ * @returns Returns true when the path is the folder or reads as inside it.
  */
-export function isSensitiveWritePath(path: string, home: string): boolean {
-  const target: readonly string[] = comparable(path);
-  const homeSegments: readonly string[] = comparable(home);
-  if (target.length <= 1) {
-    return true;
-  }
-  const isPrefix: (shorter: readonly string[], longer: readonly string[]) => boolean = (
-    shorter: readonly string[],
-    longer: readonly string[],
-  ): boolean =>
-    shorter.every((segment: string, index: number): boolean => segment === longer[index]);
-  if (target.length <= homeSegments.length && isPrefix(target, homeSegments)) {
-    return true;
-  }
-  if (!isPrefix(homeSegments, target)) {
-    return false;
-  }
-  const first: string = target[homeSegments.length];
-  return first.startsWith('.') || CONFIGURATION_FOLDERS.has(first);
+export function isLexicallyInside(path: string, folder: string): boolean {
+  const target: readonly string[] = segmentsOf(path);
+  const container: readonly string[] = segmentsOf(folder);
+  return (
+    target.length >= container.length &&
+    container.every((segment: string, index: number): boolean => segment === target[index])
+  );
 }
 
 /**
@@ -240,19 +232,12 @@ function splitRoot(path: string): {
 }
 
 /**
- * Splits a normalised absolute path into segments compared without regard to case or separator, the
- * root counted as a segment of its own.
+ * Splits a normalised path into its segments, the root counted as a segment of its own.
  * @param path The path.
  * @returns Returns the segments.
  */
-function comparable(path: string): readonly string[] {
+function segmentsOf(path: string): readonly string[] {
   const normalised: string = normaliseWritePath(path) ?? path;
   const { prefix, rest } = splitRoot(normalised);
-  return [
-    prefix.toLowerCase(),
-    ...rest
-      .split(/[\\/]+/)
-      .filter((segment: string): boolean => segment !== '')
-      .map((segment: string): string => segment.toLowerCase()),
-  ];
+  return [prefix, ...rest.split(/[\\/]+/).filter((segment: string): boolean => segment !== '')];
 }

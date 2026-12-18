@@ -33,7 +33,6 @@ describe('WorkspacePermissions', () => {
       accepted: [],
       applying: [],
       refused: [],
-      homeFolder: '/Users/me',
     };
     calls = [];
     writes = true;

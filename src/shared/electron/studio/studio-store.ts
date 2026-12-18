@@ -19,6 +19,7 @@ import {
 import type { BoardConfigRead } from '@shared/api/board-config';
 import { WorkspaceContext } from '../workspace-context';
 import { cachedBoardConfigReader } from './board-config-file';
+import { readBoundedFile, StudioFileRead } from './read-studio-file';
 import { logger } from '../logger';
 
 /**
@@ -95,19 +96,19 @@ export class StudioStore {
    * @param root The candidate workspace root.
    * @returns Returns the snapshot, or null when the root is not open.
    */
-  private async load(root: unknown): Promise<StudioSnapshot | null> {
+  private load(root: unknown): Promise<StudioSnapshot | null> {
     if (typeof root !== 'string' || !this.workspace.isRoot(root)) {
       logger.warn('StudioStore.load', `Rejected load for non-open root ${String(root)}`);
-      return null;
+      return Promise.resolve(null);
     }
     const directory: string = path.join(root, STUDIO_DIR);
     logger.debug('StudioStore.load', `Loading snapshot from ${directory}`);
     const workspace: StudioWorkspace = parseWorkspace(
-      await this.readJson(path.join(directory, STUDIO_WORKSPACE_FILE)),
+      this.readJson(path.join(directory, STUDIO_WORKSPACE_FILE)),
     );
-    const user: StudioUser = parseUser(await this.readJson(path.join(directory, STUDIO_USER_FILE)));
+    const user: StudioUser = parseUser(this.readJson(path.join(directory, STUDIO_USER_FILE)));
     logger.info('StudioStore.load', `Loaded studio snapshot for ${root}`);
-    return { workspace, user };
+    return Promise.resolve({ workspace, user });
   }
 
   /**
@@ -118,7 +119,7 @@ export class StudioStore {
   private async loadBoard(root: unknown): Promise<BoardConfigRead | null> {
     if (typeof root !== 'string' || !this.workspace.isRoot(root)) {
       logger.warn('StudioStore.loadBoard', `Rejected load for non-open root ${String(root)}`);
-      return null;
+      return Promise.resolve(null);
     }
     return this.readBoard(root);
   }
@@ -235,9 +236,15 @@ export class StudioStore {
    * @param file The absolute file path.
    * @returns Returns the parsed value, or null.
    */
-  private async readJson(file: string): Promise<unknown> {
+  private readJson(file: string): unknown {
+    // Why: through the bounded reader (#1167): a committed `.studio` file that is a link (to
+    // `/dev/zero`, say), or one larger than a megabyte, defaults rather than being read.
+    const read: StudioFileRead = readBoundedFile(file);
+    if (read.kind !== 'read') {
+      return null;
+    }
     try {
-      return JSON.parse(await fs.readFile(file, 'utf8'));
+      return JSON.parse(read.text);
     } catch {
       return null;
     }

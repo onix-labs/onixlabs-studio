@@ -29,8 +29,8 @@ export type RowAction =
  * - `allowed`: it applies, letting agents do more.
  * - `denied`: it applies, stopping agents.
  * - `waiting`: the workspace's file widens with it, and it is ignored until accepted here.
- * - `refused`: the workspace's file widens with it, but no workspace may: it is too wide, so it is
- *   ignored, and only Settings can allow it.
+ * - `refused`: the workspace's file widens with it, but no workspace may: a write path outside the
+ *   workspace, or a host pattern too wide. It is ignored, and only Settings can allow it.
  */
 export type RowStatus = 'allowed' | 'denied' | 'waiting' | 'refused';
 

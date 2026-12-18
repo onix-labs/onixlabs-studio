@@ -3,7 +3,7 @@ import { RunPermissions } from './agent-permissions';
 import {
   hasHiddenCharacter,
   isBroadHost,
-  isSensitiveWritePath,
+  isLexicallyInside,
   normaliseWritePath,
   strictestRun,
 } from './workspace-permission-safety';
@@ -51,34 +51,17 @@ describe('hasHiddenCharacter', () => {
   });
 });
 
-describe('isSensitiveWritePath', () => {
-  const home: string = '/Users/me';
-
+describe('isLexicallyInside', () => {
   it.each([
-    '/',
-    'C:\\',
-    '/Users',
-    '/Users/me',
-    '/USERS/ME',
-    '/Users/me/.ssh',
-    '/Users/me/.config/gh',
-    '/Users/me/.zshrc',
-    '/Users/me/Library/Keychains',
-    '/Users/me/projects/../.aws',
-  ])('sensitive_%s', (path: string) => {
-    expect(isSensitiveWritePath(path, home)).toBe(true);
-  });
-
-  it.each(['/Users/me/projects/cache', '/opt/shared', '/Users/other/.ssh', '/tmp/build'])(
-    'notSensitive_%s',
-    (path: string) => {
-      expect(isSensitiveWritePath(path, home)).toBe(false);
-    },
-  );
-
-  it('sensitive_onWindows', () => {
-    expect(isSensitiveWritePath('C:\\Users\\me\\AppData\\Roaming', 'C:\\Users\\me')).toBe(true);
-    expect(isSensitiveWritePath('D:\\cache', 'C:\\Users\\me')).toBe(false);
+    ['/work/ws', '/work/ws', true],
+    ['/work/ws/cache', '/work/ws', true],
+    ['/work/ws/a/../cache', '/work/ws', true],
+    ['/work/ws/../other', '/work/ws', false],
+    ['/work/wsx', '/work/ws', false],
+    ['/Users/me/.ssh', '/work/ws', false],
+    ['C:\\work\\ws\\cache', 'C:\\work\\ws', true],
+  ] as const)('inside_%s_in_%s_is_%s', (path: string, folder: string, inside: boolean) => {
+    expect(isLexicallyInside(path, folder)).toBe(inside);
   });
 });
 
@@ -94,16 +77,28 @@ describe('isBroadHost', () => {
     'trycloudflare.com',
     '*.vercel.app',
     '*.github.io',
+    's3.amazonaws.com',
+    'storage.googleapis.com',
+    '*.storage.googleapis.com',
+    '*.githubusercontent.com',
+    '*.blogspot.com',
+    '*.azureedge.net',
+    '*.digitaloceanspaces.com',
+    '*.supabase.co',
   ])('broad_%s', (host: string) => {
     expect(isBroadHost(host)).toBe(true);
   });
 
-  it.each(['*.example.com', 'api.example.com', 'example.co.uk', 'myapp.vercel.app', 'github.com'])(
-    'notBroad_%s',
-    (host: string) => {
-      expect(isBroadHost(host)).toBe(false);
-    },
-  );
+  it.each([
+    '*.example.com',
+    'api.example.com',
+    'example.co.uk',
+    'myapp.vercel.app',
+    'github.com',
+    'raw.githubusercontent.com',
+  ])('notBroad_%s', (host: string) => {
+    expect(isBroadHost(host)).toBe(false);
+  });
 });
 
 describe('strictestRun', () => {

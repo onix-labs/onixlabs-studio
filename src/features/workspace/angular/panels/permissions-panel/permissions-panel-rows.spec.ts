@@ -174,14 +174,14 @@ describe('pathRows', () => {
         pathRows({
           allowed: ['/opt/global'],
           denied: ['.git'],
-          settings: { allowedWritePaths: ['/opt/shared'], deniedWritePaths: ['.env'] },
+          settings: { allowedWritePaths: ['/work/studio/shared'], deniedWritePaths: ['.env'] },
           applying: [],
           refused: [],
         }),
       ),
     ).toEqual([
       '/opt/global allowed settings []',
-      '/opt/shared waiting workspace [use-here,remove]',
+      '/work/studio/shared waiting workspace [use-here,remove]',
       '.git denied settings []',
       '.env denied workspace [remove]',
     ]);
@@ -193,12 +193,12 @@ describe('pathRows', () => {
         pathRows({
           allowed: [],
           denied: [],
-          settings: { allowedWritePaths: ['/opt/shared'] },
-          applying: [writePathEntry('/opt/shared')],
+          settings: { allowedWritePaths: ['/work/studio/shared'] },
+          applying: [writePathEntry('/work/studio/shared')],
           refused: [],
         }),
       ),
-    ).toEqual(['/opt/shared allowed workspace [remove]']);
+    ).toEqual(['/work/studio/shared allowed workspace [remove]']);
   });
 });
 

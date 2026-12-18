@@ -228,7 +228,7 @@ export {
 export {
   hasHiddenCharacter,
   isBroadHost,
-  isSensitiveWritePath,
+  isLexicallyInside,
   normaliseWritePath,
   strictestRun,
 } from './ai/workspace-permission-safety';

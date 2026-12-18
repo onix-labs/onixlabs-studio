@@ -137,8 +137,9 @@
     <section class="permissions__section">
       <h3 class="permissions__heading">Write Paths</h3>
       <p class="permissions__hint">
-        Agents may write in the workspace. These are folders outside it they may also write to, and
-        paths they may never write to: a full path, a path in the workspace, or a name such as .env.
+        Paths agents may never write to here: a full path, a path in the workspace, or a name such
+        as .env. Agents may already write in the workspace; a folder outside it can only be allowed
+        in Settings, and those are listed here too.
       </p>
       <ng-container
         [ngTemplateOutlet]="list"
@@ -146,7 +147,7 @@
       />
       <div class="permissions__entry">
         <app-text-field
-          placeholder="/Users/me/shared"
+          placeholder=".env"
           ariaLabel="Write path for this workspace"
           [value]="drafts.path()"
           (valueChange)="drafts.path.set($event)"

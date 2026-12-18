@@ -132,6 +132,16 @@ describe('StudioStore', () => {
     expect(snapshot.workspace.runConfigurations).toEqual([]);
   });
 
+  it('load_ofAWorkspaceFileThatIsALink_answersTheDefaults (#1167)', async () => {
+    // A committed `.studio/workspace.json -> /dev/zero` must not be read into memory.
+    fs.mkdirSync(path.join(root, STUDIO_DIR));
+    fs.symlinkSync('/dev/zero', studioFile(STUDIO_WORKSPACE_FILE));
+
+    const snapshot: StudioSnapshot = await invoke(StudioChannel.Load, root);
+
+    expect(snapshot.workspace.runConfigurations).toEqual([]);
+  });
+
   it('save_thenLoad_roundTrips', async () => {
     const before: StudioSnapshot = await invoke(StudioChannel.Load, root);
 

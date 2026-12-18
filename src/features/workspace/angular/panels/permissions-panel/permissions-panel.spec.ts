@@ -22,8 +22,6 @@ import { PermissionsPanel } from './permissions-panel';
 
 const ROOT: string = '/work/studio';
 
-const HOME: string = '/Users/me';
-
 describe('PermissionsPanel (#1167)', () => {
   let fixture: ComponentFixture<PermissionsPanel>;
   let settings: Settings;
@@ -58,7 +56,6 @@ describe('PermissionsPanel (#1167)', () => {
             accepted: applying,
             applying: trusted ? applying : [],
             refused,
-            homeFolder: HOME,
           },
         ],
       ]),
@@ -348,7 +345,7 @@ describe('PermissionsPanel (#1167)', () => {
     workspaceFile({ allowedHosts: ['*.ngrok-free.app'] }, [], true, ['host:*.ngrok-free.app']);
 
     expect(cells('*.ngrok-free.app').slice(1)).toEqual([
-      'Too wide: set it in Settings',
+      'Set it in Settings',
       'This workspace (shared)',
       'Remove',
     ]);
@@ -367,7 +364,7 @@ describe('PermissionsPanel (#1167)', () => {
     expect(element().querySelector('.permissions__error')?.textContent).toContain('Settings');
   });
 
-  it('writePaths_allowingYourSshFolderHere_isRefusedWithAReason', async () => {
+  it('writePaths_allowingAFolderOutsideTheWorkspace_isRefusedWithAReason', async () => {
     workspaceFile({});
     type('Write path for this workspace', '/Users/me/projects/../.ssh');
     const allow: HTMLButtonElement[] = Array.from(
@@ -378,12 +375,12 @@ describe('PermissionsPanel (#1167)', () => {
     await settle();
 
     expect(changes).toEqual([]);
-    expect(element().querySelector('.permissions__error')?.textContent).toContain('home folder');
+    expect(element().querySelector('.permissions__error')?.textContent).toContain('Settings');
   });
 
   it('writePaths_aPathIsNormalisedBeforeItIsWritten', async () => {
     workspaceFile({});
-    type('Write path for this workspace', '/opt/cache/../shared/');
+    type('Write path for this workspace', '/work/studio/cache/../shared/');
     const allow: HTMLButtonElement[] = Array.from(
       element().querySelectorAll<HTMLButtonElement>('button'),
     ).filter((button: HTMLButtonElement): boolean => button.textContent?.trim() === 'Allow Here');
@@ -391,7 +388,7 @@ describe('PermissionsPanel (#1167)', () => {
     allow[1].click();
     await settle();
 
-    expect(changes[0].change.accept).toEqual(['write:/opt/shared']);
+    expect(changes[0].change.accept).toEqual(['write:/work/studio/shared']);
   });
 
   it('edits_areMadeToWhatTheFileHoldsNow', () => {

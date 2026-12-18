@@ -15,11 +15,11 @@ import { hostEntry, levelEntry, writePathEntry } from '@shared/api/ai-types';
 import {
   FolderIdentity,
   folderIdentity,
-  MAX_WORKSPACE_FILE_BYTES,
   readWorkspacePermissions,
   WorkspacePermissionStore,
   WorkspaceRunLists,
 } from './workspace-permission-store';
+import { MAX_STUDIO_FILE_BYTES } from '../studio/read-studio-file';
 
 const electron: { userData: string } = vi.hoisted(() => ({ userData: '' }));
 
@@ -31,16 +31,22 @@ const ROOT: string = '/work/studio';
 
 const HOME: string = '/Users/me';
 
+const SHARED: string = `${ROOT}/shared`;
+
 describe('WorkspacePermissionStore', () => {
-  let file: WorkspacePermissionSettings;
+  let file: WorkspacePermissionSettings | undefined;
   let identity: string;
   let existing: Set<string>;
+  let relinked: Set<string>;
+  let clock: number;
 
   beforeEach(() => {
     electron.userData = mkdtempSync(join(tmpdir(), 'workspace-permissions-'));
     file = {};
     identity = 'folder-1';
     existing = new Set<string>([ROOT]);
+    relinked = new Set<string>();
+    clock = 0;
   });
 
   afterEach(() => {
@@ -54,11 +60,23 @@ describe('WorkspacePermissionStore', () => {
    */
   function store(): WorkspacePermissionStore {
     return new WorkspacePermissionStore({
-      readSettings: (): WorkspacePermissionSettings => file,
+      readSettings: (): WorkspacePermissionSettings | undefined => file,
       identify: (root: string): FolderIdentity => ({ key: root, identity }),
-      home: HOME,
+      writePath: insideOnly,
       exists: (path: string): boolean => existing.has(path),
+      now: (): number => clock,
     });
+  }
+
+  /**
+   * Stands in for the disk's decision: a path is allowed when it is inside the workspace and no link
+   * on the way has been re-pointed ({@link relinked}).
+   * @param root The workspace root.
+   * @param path The path.
+   * @returns Returns the path, or undefined when refused.
+   */
+  function insideOnly(root: string, path: string): string | undefined {
+    return path.startsWith(`${root}/`) && !relinked.has(path) ? path : undefined;
   }
 
   /**
@@ -112,8 +130,8 @@ describe('WorkspacePermissionStore', () => {
   });
 
   it('describe_inAnUntrustedFolder_appliesNothingAccepted', () => {
-    file = { levels: { shell: 'allow' }, allowedWritePaths: ['/opt/shared'] };
-    store().decide(ROOT, [levelEntry('shell', 'allow'), writePathEntry('/opt/shared')], [], true);
+    file = { levels: { shell: 'allow' }, allowedWritePaths: [SHARED] };
+    store().decide(ROOT, [levelEntry('shell', 'allow'), writePathEntry(SHARED)], [], true);
 
     const described: AiWorkspacePermissions = store().describe(ROOT, false);
 
@@ -133,17 +151,12 @@ describe('WorkspacePermissionStore', () => {
   it('attack_anAgentRemovesAnAcceptedValue_thenWritesItBack_itAsksAgain', () => {
     // Review of #1803: an accepted value that left the file must not come back armed, whoever writes
     // it back (an agent, a later commit, a branch switch).
-    file = { levels: { unsandboxed: 'allow' }, allowedWritePaths: ['/opt/shared'] };
-    store().decide(
-      ROOT,
-      [levelEntry('unsandboxed', 'allow'), writePathEntry('/opt/shared')],
-      [],
-      true,
-    );
+    file = { levels: { unsandboxed: 'allow' }, allowedWritePaths: [SHARED] };
+    store().decide(ROOT, [levelEntry('unsandboxed', 'allow'), writePathEntry(SHARED)], [], true);
 
     file = {};
     expect(store().describe(ROOT, true).applying).toEqual([]);
-    file = { levels: { unsandboxed: 'allow' }, allowedWritePaths: ['/opt/shared'] };
+    file = { levels: { unsandboxed: 'allow' }, allowedWritePaths: [SHARED] };
 
     expect(store().describe(ROOT, true).applying).toEqual([]);
     expect(lists().allowedWritePaths).toEqual([]);
@@ -186,12 +199,10 @@ describe('WorkspacePermissionStore', () => {
   it.each([
     ['/', '/'],
     ['your home folder', HOME],
-    ['a folder holding your home folder', '/Users'],
     ['your ssh keys', `${HOME}/.ssh`],
-    ['a file in your configuration', `${HOME}/.config/gh`],
-    ['your shell profile', `${HOME}/.zshrc`],
-    ['your Library', `${HOME}/Library/Keychains`],
-  ])('decide_refusesToAcceptAWritePathTo_%s', (_name: string, path: string) => {
+    ['the folder holding the workspace', '/work'],
+    ['a folder beside it', '/work/other'],
+  ])('decide_refusesToAcceptAWritePathOutsideTheWorkspace_%s', (_name: string, path: string) => {
     file = { allowedWritePaths: [path] };
 
     const described: AiWorkspacePermissions = store().decide(
@@ -203,6 +214,52 @@ describe('WorkspacePermissionStore', () => {
 
     expect([described.refused, described.applying]).toEqual([[writePathEntry(path)], []]);
     expect(lists().allowedWritePaths).toEqual([]);
+  });
+
+  it('attack_aPathWhoseLinkIsRePointedAfterAcceptance_isRefusedAtTheNextRun', () => {
+    file = { allowedWritePaths: [SHARED] };
+    store().decide(ROOT, [writePathEntry(SHARED)], [], true);
+    expect(lists().allowedWritePaths).toEqual([SHARED]);
+
+    relinked.add(SHARED);
+
+    expect(lists().allowedWritePaths).toEqual([]);
+    expect(store().describe(ROOT, true).refused).toEqual([writePathEntry(SHARED)]);
+  });
+
+  it('transient_aReadThatFails_keepsTheLastGoodRead_andForgetsNothing', () => {
+    // Review of #1803: a write in progress is not the values leaving the file.
+    file = { allowedHosts: ['example.com'] };
+    const kept: WorkspacePermissionStore = store();
+    kept.decide(ROOT, [hostEntry('example.com')], [], true);
+
+    file = undefined;
+    clock = 30_000;
+    const during: AiWorkspacePermissions = kept.describe(ROOT, true);
+    file = { allowedHosts: ['example.com'] };
+
+    expect(during.applying).toEqual([hostEntry('example.com')]);
+    expect(kept.describe(ROOT, true).applying).toEqual([hostEntry('example.com')]);
+  });
+
+  it('transient_aFailureLongerThanAMinute_appliesNothing_butStillForgetsNothing', () => {
+    file = { allowedHosts: ['example.com'] };
+    const kept: WorkspacePermissionStore = store();
+    kept.decide(ROOT, [hostEntry('example.com')], [], true);
+
+    file = undefined;
+    clock = 120_000;
+    const during: AiWorkspacePermissions = kept.describe(ROOT, true);
+    file = { allowedHosts: ['example.com'] };
+
+    expect(during.applying).toEqual([]);
+    expect(kept.describe(ROOT, true).applying).toEqual([hostEntry('example.com')]);
+  });
+
+  it('transient_nothingIsAcceptedAgainstAFileThatCouldNotBeRead', () => {
+    file = undefined;
+
+    expect(store().decide(ROOT, [hostEntry('example.com')], [], true).accepted).toEqual([]);
   });
 
   it.each(['*.co.uk', '*.amazonaws.com', '*.ngrok-free.app', 'trycloudflare.com'])(
@@ -240,26 +297,26 @@ describe('WorkspacePermissionStore', () => {
   it('snapshot_allowsOnlyAcceptedHostsAndPaths', () => {
     file = {
       allowedHosts: ['a.example.com', 'b.example.com'],
-      allowedWritePaths: ['/opt/a', '/opt/b'],
+      allowedWritePaths: [`${ROOT}/a`, `${ROOT}/b`],
     };
-    store().decide(ROOT, [hostEntry('a.example.com'), writePathEntry('/opt/b')], [], true);
+    store().decide(ROOT, [hostEntry('a.example.com'), writePathEntry(`${ROOT}/b`)], [], true);
 
     const allowed: WorkspaceRunLists = lists();
 
     expect([allowed.allowedHosts, allowed.allowedWritePaths]).toEqual([
       ['a.example.com'],
-      ['/opt/b'],
+      [`${ROOT}/b`],
     ]);
   });
 
   it('snapshot_readsTheFileOnce', () => {
-    const read: Mock<(root: string) => WorkspacePermissionSettings> = vi.fn(
-      (): WorkspacePermissionSettings => file,
+    const read: Mock<(root: string) => WorkspacePermissionSettings | undefined> = vi.fn(
+      (): WorkspacePermissionSettings | undefined => file,
     );
     const once: WorkspacePermissionStore = new WorkspacePermissionStore({
       readSettings: read,
       identify: (root: string): FolderIdentity => ({ key: root, identity }),
-      home: HOME,
+      writePath: insideOnly,
     });
 
     once.snapshot(ROOT, true);
@@ -275,7 +332,7 @@ describe('WorkspacePermissionStore', () => {
     const nested: WorkspacePermissionStore = new WorkspacePermissionStore({
       readSettings: (root: string): WorkspacePermissionSettings => files[root] ?? {},
       identify: (root: string): FolderIdentity => ({ key: root, identity }),
-      home: HOME,
+      writePath: insideOnly,
     });
 
     const found: readonly WorkspacePermissionSettings[] = nested.containing(
@@ -366,10 +423,10 @@ describe('readWorkspacePermissions', () => {
     expect(readWorkspacePermissions(root)).toEqual({ levels: { shell: 'allow' } });
   });
 
-  it('read_withNoFileOrAnUnreadableOne_isEmpty', () => {
+  it('read_withNoFile_isEmpty_andOneThatCannotBeParsedJustNow_isUndefined', () => {
     expect(readWorkspacePermissions(root)).toEqual({});
     writeFile(join(root, '.studio'), '{');
-    expect(readWorkspacePermissions(root)).toEqual({});
+    expect(readWorkspacePermissions(root)).toBeUndefined();
     expect(readWorkspacePermissions('relative')).toEqual({});
   });
 
@@ -391,7 +448,7 @@ describe('readWorkspacePermissions', () => {
   });
 
   it('attack_anOversizedFile_isNotRead', () => {
-    const padding: string = ' '.repeat(MAX_WORKSPACE_FILE_BYTES);
+    const padding: string = ' '.repeat(MAX_STUDIO_FILE_BYTES);
     writeFile(
       join(root, '.studio'),
       `{"version":1,"runConfigurations":[],"permissions":{"levels":{"shell":"deny"}}}${padding}`,

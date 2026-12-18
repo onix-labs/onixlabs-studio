@@ -34,7 +34,7 @@ workspace under `permissions`:
     "levels": { "shell": "allow", "fileEdits": "ask" },
     "allowedHosts": ["api.example.com"],
     "deniedHosts": ["uploads.example.com"],
-    "allowedWritePaths": ["/opt/shared-cache"],
+    "allowedWritePaths": ["/Users/me/projects/app/.cache"],
     "deniedWritePaths": [".env", "src/generated"]
   }
 }
@@ -44,7 +44,8 @@ workspace under `permissions`:
   `unsandboxed`, `webFetch`, `localNetwork`, `dockerSocket`, `certificateChecks`, `webSearch` and
   `codeHostWrites`. A permission left out uses the level in Settings.
 - **`allowedHosts`** / **`deniedHosts`**: hosts sandboxed commands reach without asking, or never.
-- **`allowedWritePaths`**: folders outside the workspace agents may also write to, as full paths.
+- **`allowedWritePaths`**: folders agents may write to, as full paths. Only a folder inside the
+  workspace itself can be allowed here; a folder anywhere else can only be allowed in Settings.
 - **`deniedWritePaths`**: paths agents may never write to: a full path, a path in the workspace, or a
   name matched anywhere (`.env`).
 
@@ -62,16 +63,22 @@ working in the folder. Studio therefore never lets it widen anything by itself:
   - in this folder: the same place on disk, the same folder there and, for a Git checkout, the same
     repository. A different checkout made at the same path inherits nothing;
   - while the folder is trusted.
-- Some values are too wide for any workspace to allow, so they never apply from this file, even with
-  Use Here. If you mean one, set it in Settings instead:
-  - a folder that is `/`, your home folder or one holding it, or a hidden or configuration folder in
-    your home folder (`~/.ssh`, `~/.config`, `~/.zshrc`, `~/Library`) or anything in one;
-  - a host pattern covering hosts anyone can set up: a public suffix such as `*.co.uk`, or a cloud,
-    hosting or tunnelling domain such as `*.amazonaws.com`, `*.vercel.app` or `*.ngrok-free.app`.
+- Some values never apply from this file, even with Use Here. The panel shows them as "Set it in
+  Settings": if you mean one, set it there instead.
+  - **A write path outside the workspace.** Studio checks this on the disk at the start of every run,
+    and refuses the path if any link lies on the way, or if it is written in any form other than the
+    one the disk resolves it to (`/tmp` for `/private/tmp`, `/Volumes/Macintosh HD/…`, or on Windows
+    an 8.3 name, `\\?\` or `\\localhost\C$`). A path is inside only if, walking up from it on the
+    disk, Studio reaches the workspace's own folder.
+  - **A host pattern covering hosts anyone can set up.** This means a public suffix such as `*.co.uk`,
+    or a cloud, hosting, storage or tunnelling domain such as `*.amazonaws.com`, `s3.amazonaws.com`,
+    `*.vercel.app`, `*.githubusercontent.com` or `*.ngrok-free.app`.
 - Paths are read as they resolve (`..` taken out). A path or host holding an invisible or
   direction-changing character is dropped.
-- Studio reads the file only if it is a plain file of at most 1 MB in a plain `.studio` folder, not a
-  link. It won't save through a `.studio` that is a link.
+- Studio reads `.studio` files only if each is a plain file of at most 1 MB in a plain `.studio`
+  folder, neither a link. It won't save through a `.studio` that is a link. If the file can't be read
+  for a moment, for example while it is being written, the last good read stands in for up to a
+  minute, and nothing you chose is forgotten because of it.
 
 Commands excluded from the sandbox stay in `excludedCommands`, as before.
 

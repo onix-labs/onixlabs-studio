@@ -134,6 +134,15 @@ describe('readSharedExclusions', () => {
     expect(await readSharedExclusions('relative/root')).toEqual([]);
   });
 
+  it('readsNothing_fromAWorkspaceFileThatIsALink (#1167)', async () => {
+    // A committed `.studio/workspace.json -> /dev/zero` must not be read into memory.
+    const { mkdirSync, symlinkSync } = await import('node:fs');
+    mkdirSync(join(root, '.studio'));
+    symlinkSync('/dev/zero', join(root, '.studio', 'workspace.json'));
+
+    expect(await readSharedExclusions(root)).toEqual([]);
+  });
+
   it('sameExclusions_comparesAsSets', () => {
     expect(sameExclusions(['a:*', 'b'], ['b', 'a:*'])).toBe(true);
     expect(sameExclusions(['a:*'], ['a:*', 'b'])).toBe(false);

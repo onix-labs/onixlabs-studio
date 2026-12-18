@@ -959,7 +959,11 @@ describe('AiManager', () => {
     });
 
     it('workspacePermissions_whatTheFileWidens_appliesOnlyOnceAcceptedHere', async () => {
-      commitPermissions({ allowedHosts: ['api.example.com'], allowedWritePaths: ['/opt/shared'] });
+      const cache: string = path.join(root, 'cache');
+      commitPermissions({
+        allowedHosts: ['api.example.com'],
+        allowedWritePaths: [cache, '/opt/shared'],
+      });
 
       const before: AgentRunContext = await contextOf();
 
@@ -968,13 +972,14 @@ describe('AiManager', () => {
 
       await invoke(AiChannel.SetWorkspacePermissionConsent, {
         workspaceRoot: root,
-        accept: ['host:api.example.com', 'write:/opt/shared'],
+        accept: ['host:api.example.com', `write:${cache}`, 'write:/opt/shared'],
         forget: [],
       });
       const after: AgentRunContext = await contextOf({ requestId: 'r2' });
 
       expect(after.trustedNetworkLocations).toEqual(['api.example.com']);
-      expect(after.allowedWritePaths).toEqual(['/opt/shared']);
+      // A folder outside the workspace is never allowed from its file: only Settings can (#1803).
+      expect(after.allowedWritePaths).toEqual([cache]);
     });
 
     it('workspacePermissions_inAnUntrustedFolder_nothingWidens_evenAccepted', async () => {

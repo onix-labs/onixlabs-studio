@@ -1,30 +1,20 @@
 import { app } from 'electron';
 import {
-  closeSync,
-  constants,
   existsSync,
-  fstatSync,
   lstatSync,
   mkdirSync,
-  openSync,
   readFileSync,
-  readSync,
   realpathSync,
   Stats,
   writeFileSync,
 } from 'node:fs';
-import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import type { AiWorkspacePermissions, WorkspacePermissionSettings } from '@shared/api/ai-types';
-import {
-  hostEntry,
-  isBroadHost,
-  isSensitiveWritePath,
-  wideningEntries,
-  writePathEntry,
-} from '@shared/api/ai-types';
-import { parseWorkspace, STUDIO_DIR, STUDIO_WORKSPACE_FILE } from '@shared/api/studio';
+import { hostEntry, isBroadHost, wideningEntries, writePathEntry } from '@shared/api/ai-types';
+import { parseWorkspace, STUDIO_WORKSPACE_FILE } from '@shared/api/studio';
 import { logger } from '@shared/electron/logger';
+import { readStudioFile, StudioFileRead } from '../studio/read-studio-file';
+import { workspaceWritePath } from './workspace-write-paths';
 
 /**
  * The file (under userData) the acceptances live in.
@@ -37,10 +27,15 @@ const STORE_FILE: string = 'agent-workspace-permissions.json';
 const MAX_ACCEPTED: number = 1000;
 
 /**
- * The largest `.studio/workspace.json` read for permissions, bounding what a repository can make the
- * main process parse on every run.
+ * How long, in milliseconds, the last good read of a workspace's file stands in for a read that failed
+ * (a write in progress, a passing I/O error), rather than the failure being read as the values gone.
  */
-export const MAX_WORKSPACE_FILE_BYTES: number = 1024 * 1024;
+const TRANSIENT_MS: number = 60_000;
+
+/**
+ * The largest `.git/config` read to tell one checkout from another.
+ */
+const MAX_GIT_CONFIG_BYTES: number = 65_536;
 
 /**
  * How many folders above a run's root are looked at for an open workspace's narrowing.
@@ -109,9 +104,10 @@ export interface FolderIdentity {
  */
 export interface WorkspacePermissionStoreOptions {
   /**
-   * Reads a workspace's permissions from its file.
+   * Reads a workspace's permissions from its file: empty when there is none, undefined when it could
+   * not be read just now.
    */
-  readonly readSettings?: (root: string) => WorkspacePermissionSettings;
+  readonly readSettings?: (root: string) => WorkspacePermissionSettings | undefined;
 
   /**
    * Identifies a folder, or answers undefined when it no longer exists.
@@ -119,9 +115,15 @@ export interface WorkspacePermissionStoreOptions {
   readonly identify?: (root: string) => FolderIdentity | undefined;
 
   /**
-   * Gets the user's home folder.
+   * Decides the path to hand the write gate for a write path a workspace allows, or undefined when a
+   * workspace may not allow it ({@link workspaceWritePath}).
    */
-  readonly home?: string;
+  readonly writePath?: (root: string, path: string) => string | undefined;
+
+  /**
+   * Gets the time now, in milliseconds.
+   */
+  readonly now?: () => number;
 
   /**
    * Determines whether a folder an acceptance was kept for still exists.
@@ -150,7 +152,8 @@ interface StoredWorkspace {
  * - the folder is the one the user accepted in: the same real path, the same folder on disk, and for a
  *   Git checkout the same repository, so a different checkout made at the same path inherits nothing;
  * - the folder is trusted;
- * - the value is not one a workspace may never widen to ({@link isBroadHost}, {@link isSensitiveWritePath}).
+ * - the value is not one a workspace may never widen to: a write path that is not inside the workspace
+ *   itself, links resolved ({@link workspaceWritePath}), or a host pattern too wide ({@link isBroadHost}).
  *
  * Best-effort like the other agent stores: a corrupt or unwritable file forgets, which only narrows.
  */
@@ -168,7 +171,7 @@ export class WorkspacePermissionStore {
   /**
    * Holds how a workspace's file is read.
    */
-  private readonly readSettings: (root: string) => WorkspacePermissionSettings;
+  private readonly readSettings: (root: string) => WorkspacePermissionSettings | undefined;
 
   /**
    * Holds how a folder is identified.
@@ -176,9 +179,22 @@ export class WorkspacePermissionStore {
   private readonly identify: (root: string) => FolderIdentity | undefined;
 
   /**
-   * Holds the user's home folder.
+   * Holds how a write path a workspace allows is decided.
    */
-  private readonly home: string;
+  private readonly writePath: (root: string, path: string) => string | undefined;
+
+  /**
+   * Holds the clock.
+   */
+  private readonly now: () => number;
+
+  /**
+   * Holds each workspace's last good read, and when it was made, by root.
+   */
+  private readonly lastRead: Map<
+    string,
+    { readonly settings: WorkspacePermissionSettings; readonly at: number }
+  > = new Map<string, { readonly settings: WorkspacePermissionSettings; readonly at: number }>();
 
   /**
    * Holds how a kept folder is checked for.
@@ -192,7 +208,8 @@ export class WorkspacePermissionStore {
   public constructor(options: WorkspacePermissionStoreOptions = {}) {
     this.readSettings = options.readSettings ?? readWorkspacePermissions;
     this.identify = options.identify ?? folderIdentity;
-    this.home = options.home ?? homedir();
+    this.writePath = options.writePath ?? workspaceWritePath;
+    this.now = options.now ?? Date.now;
     this.exists = options.exists ?? existsSync;
   }
 
@@ -203,7 +220,8 @@ export class WorkspacePermissionStore {
    * @returns Returns the workspace's permissions.
    */
   public describe(root: string, trusted: boolean): AiWorkspacePermissions {
-    return this.view(root, trusted, this.readSettings(root));
+    const read: WorkspaceRead = this.read(root);
+    return this.view(root, trusted, read.settings, read.transient);
   }
 
   /**
@@ -224,9 +242,11 @@ export class WorkspacePermissionStore {
           applying.has(hostEntry(host)),
         ),
         deniedWritePaths: deniedPathsFor(root, settings),
-        allowedWritePaths: (settings.allowedWritePaths ?? []).filter(
-          (path: string): boolean => isAbsolute(path) && applying.has(writePathEntry(path)),
-        ),
+        // Decided afresh for every run, so a link re-pointed since the user accepted a path refuses it.
+        allowedWritePaths: (settings.allowedWritePaths ?? [])
+          .filter((path: string): boolean => applying.has(writePathEntry(path)))
+          .map((path: string): string | undefined => this.writePath(root, path))
+          .filter((path: string | undefined): path is string => path !== undefined),
       },
     };
   }
@@ -250,7 +270,7 @@ export class WorkspacePermissionStore {
       if (parent === current || !isOpen(parent)) {
         break;
       }
-      const settings: WorkspacePermissionSettings = this.readSettings(parent);
+      const settings: WorkspacePermissionSettings = this.read(parent).settings;
       if (Object.keys(settings).length > 0) {
         found.push({ ...settings, root: parent });
       }
@@ -276,13 +296,17 @@ export class WorkspacePermissionStore {
     trusted: boolean,
   ): AiWorkspacePermissions {
     this.ensureLoaded();
-    const settings: WorkspacePermissionSettings = this.readSettings(root);
+    const read: WorkspaceRead = this.read(root);
+    const settings: WorkspacePermissionSettings = read.settings;
     const folder: FolderIdentity | undefined = this.identify(root);
     if (folder === undefined) {
-      return this.view(root, trusted, settings);
+      return this.view(root, trusted, settings, read.transient);
     }
-    const present: ReadonlySet<string> = new Set<string>(wideningEntries(settings));
-    const refused: ReadonlySet<string> = new Set<string>(this.refusedOf(settings));
+    // Why: a file that could not be read just now has no values to accept against.
+    const present: ReadonlySet<string> = new Set<string>(
+      read.transient ? [] : wideningEntries(settings),
+    );
+    const refused: ReadonlySet<string> = new Set<string>(this.refusedOf(root, settings));
     const kept: StoredWorkspace | undefined = this.current(folder);
     const entries: Set<string> = new Set<string>(kept?.accepted ?? []);
     for (const entry of strings(forget)) {
@@ -300,7 +324,7 @@ export class WorkspacePermissionStore {
       }
     }
     this.keep(folder, entries);
-    return this.view(root, trusted, settings);
+    return this.view(root, trusted, settings, read.transient);
   }
 
   /**
@@ -309,20 +333,23 @@ export class WorkspacePermissionStore {
    * @param root The workspace root.
    * @param trusted Whether the user trusts the folder.
    * @param settings The workspace's settings, as just read.
+   * @param transient Whether the file could not be read just now, so the settings are the last good
+   * read's and nothing is forgotten for it.
    * @returns Returns the workspace's permissions.
    */
   private view(
     root: string,
     trusted: boolean,
     settings: WorkspacePermissionSettings,
+    transient: boolean,
   ): AiWorkspacePermissions {
     this.ensureLoaded();
     const present: readonly string[] = wideningEntries(settings);
-    const refused: readonly string[] = this.refusedOf(settings);
+    const refused: readonly string[] = this.refusedOf(root, settings);
     const folder: FolderIdentity | undefined = this.identify(root);
     const kept: StoredWorkspace | undefined =
       folder === undefined ? undefined : this.current(folder);
-    if (folder !== undefined && kept !== undefined) {
+    if (folder !== undefined && kept !== undefined && !transient) {
       const still: Set<string> = new Set<string>(
         [...kept.accepted].filter((entry: string): boolean => present.includes(entry)),
       );
@@ -342,20 +369,45 @@ export class WorkspacePermissionStore {
       accepted,
       applying: trusted ? accepted : [],
       refused,
-      homeFolder: this.home,
     };
   }
 
   /**
-   * Lists the widening values in a workspace's settings that a workspace may never allow.
+   * Reads a workspace's file, standing the last good read in for one that failed just now.
+   * @param root The workspace root.
+   * @returns Returns the settings, and whether they are the last good read's.
+   */
+  private read(root: string): WorkspaceRead {
+    const settings: WorkspacePermissionSettings | undefined = this.readSettings(root);
+    if (settings !== undefined) {
+      if (this.lastRead.size > 256) {
+        this.lastRead.clear();
+      }
+      this.lastRead.set(root, { settings, at: this.now() });
+      return { settings, transient: false };
+    }
+    const last:
+      { readonly settings: WorkspacePermissionSettings; readonly at: number } | undefined =
+      this.lastRead.get(root);
+    logger.warn('WorkspacePermissionStore', `Could not read ${root}'s permissions just now`);
+    return {
+      settings: last !== undefined && this.now() - last.at <= TRANSIENT_MS ? last.settings : {},
+      transient: true,
+    };
+  }
+
+  /**
+   * Lists the widening values in a workspace's settings that a workspace may never allow: a host pattern
+   * too wide, and a write path not inside the workspace itself.
+   * @param root The workspace root.
    * @param settings The settings.
    * @returns Returns the entries.
    */
-  private refusedOf(settings: WorkspacePermissionSettings): readonly string[] {
+  private refusedOf(root: string, settings: WorkspacePermissionSettings): readonly string[] {
     return [
       ...(settings.allowedHosts ?? []).filter(isBroadHost).map(hostEntry),
       ...(settings.allowedWritePaths ?? [])
-        .filter((path: string): boolean => isSensitiveWritePath(path, this.home))
+        .filter((path: string): boolean => this.writePath(root, path) === undefined)
         .map(writePathEntry),
     ];
   }
@@ -468,41 +520,26 @@ export class WorkspacePermissionStore {
 }
 
 /**
- * Reads the agent permissions a workspace's `.studio/workspace.json` holds, through the same defensive
- * parser every save goes through. Only a plain file in a plain `.studio` folder is read: a link (which
- * could point anywhere, or at a file that changes under it) or a file over
- * {@link MAX_WORKSPACE_FILE_BYTES} reads as no permissions at all.
+ * Reads the agent permissions a workspace's `.studio/workspace.json` holds, through the bounded reader
+ * every committed `.studio` file goes through ({@link readStudioFile}) and the same defensive parser
+ * every save goes through. A file that is missing, a link, or not a plain file of a sane size holds no
+ * permissions; one that could not be read or parsed just now (a write in progress) answers undefined, so
+ * the last good read stands in for it rather than its values being read as gone.
  * @param root The workspace root.
- * @returns Returns the permissions, empty when there is no file or it cannot be read.
+ * @returns Returns the permissions, or undefined when they could not be read just now.
  */
-export function readWorkspacePermissions(root: string): WorkspacePermissionSettings {
-  if (!isAbsolute(root)) {
+export function readWorkspacePermissions(root: string): WorkspacePermissionSettings | undefined {
+  const read: StudioFileRead = readStudioFile(root, STUDIO_WORKSPACE_FILE);
+  if (read.kind === 'failed') {
+    return undefined;
+  }
+  if (read.kind !== 'read') {
     return {};
   }
-  const folder: string = join(root, STUDIO_DIR);
-  const file: string = join(folder, STUDIO_WORKSPACE_FILE);
-  let descriptor: number | undefined;
   try {
-    if (!lstatSync(folder).isDirectory()) {
-      return {};
-    }
-    // Why: opened without following a link, then checked on the descriptor itself, so the file cannot
-    // be swapped for a link or a larger file between the check and the read.
-    descriptor = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-    const stats: Stats = fstatSync(descriptor);
-    if (!stats.isFile() || stats.size > MAX_WORKSPACE_FILE_BYTES) {
-      logger.warn('WorkspacePermissionStore', `Ignored ${file}: not a plain file of a sane size`);
-      return {};
-    }
-    const buffer: Buffer = Buffer.alloc(stats.size);
-    const read: number = readSync(descriptor, buffer, 0, stats.size, 0);
-    return parseWorkspace(JSON.parse(buffer.toString('utf8', 0, read))).permissions ?? {};
+    return parseWorkspace(JSON.parse(read.text)).permissions ?? {};
   } catch {
-    return {};
-  } finally {
-    if (descriptor !== undefined) {
-      closeSync(descriptor);
-    }
+    return undefined;
   }
 }
 
@@ -536,12 +573,17 @@ function repositoryOrigin(root: string): string {
   try {
     const stats: Stats = lstatSync(dotGit);
     if (stats.isFile()) {
-      return readFileSync(dotGit, 'utf8').trim().slice(0, 1024);
+      return stats.size > 4096 ? 'checkout' : readFileSync(dotGit, 'utf8').trim();
     }
     if (!stats.isDirectory()) {
       return '';
     }
-    const config: string = readFileSync(join(dotGit, 'config'), 'utf8').slice(0, 65_536);
+    const configPath: string = join(dotGit, 'config');
+    const configStats: Stats = lstatSync(configPath);
+    if (!configStats.isFile() || configStats.size > MAX_GIT_CONFIG_BYTES) {
+      return 'checkout';
+    }
+    const config: string = readFileSync(configPath, 'utf8');
     const section: string = config.split(/^[ \t]*\[remote "origin"\][ \t]*$/m)[1] ?? '';
     const origin: string | undefined = /^[ \t]*url[ \t]*=([^\n]*)$/m.exec(
       section.split(/^[ \t]*\[/m)[0],
@@ -574,4 +616,19 @@ function strings(value: unknown): readonly string[] {
   return Array.isArray(value)
     ? value.filter((entry: unknown): entry is string => typeof entry === 'string' && entry !== '')
     : [];
+}
+
+/**
+ * Defines one read of a workspace's file.
+ */
+interface WorkspaceRead {
+  /**
+   * Gets the settings read, or the last good read's when this one failed.
+   */
+  readonly settings: WorkspacePermissionSettings;
+
+  /**
+   * Gets a value indicating whether the file could not be read just now.
+   */
+  readonly transient: boolean;
 }

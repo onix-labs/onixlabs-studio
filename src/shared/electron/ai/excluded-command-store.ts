@@ -3,8 +3,9 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
 import type { AiWorkspaceExclusions } from '@shared/api/ai-types';
 import { sanitizeExcludedCommands } from '@shared/api/excluded-commands';
-import { parseWorkspace, STUDIO_DIR, STUDIO_WORKSPACE_FILE } from '@shared/api/studio';
+import { parseWorkspace, STUDIO_WORKSPACE_FILE } from '@shared/api/studio';
 import { logger } from '@shared/electron/logger';
+import { readStudioFile, StudioFileRead } from '../studio/read-studio-file';
 
 /**
  * The file (under userData) the per-workspace exclusions live in.
@@ -225,8 +226,11 @@ export function readSharedExclusions(root: string): Promise<readonly string[]> {
   try {
     // Read synchronously, as the other agent stores are: a small file, once per run, and an await on
     // the thread pool here would delay every run's start behind disk I/O for nothing.
-    const text: string = readFileSync(join(root, STUDIO_DIR, STUDIO_WORKSPACE_FILE), 'utf8');
-    return Promise.resolve(parseWorkspace(JSON.parse(text)).excludedCommands ?? []);
+    // Why: through the bounded reader (#1167), so a committed link to `/dev/zero` is not read.
+    const read: StudioFileRead = readStudioFile(root, STUDIO_WORKSPACE_FILE);
+    return Promise.resolve(
+      read.kind === 'read' ? (parseWorkspace(JSON.parse(read.text)).excludedCommands ?? []) : [],
+    );
   } catch {
     return Promise.resolve([]);
   }

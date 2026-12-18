@@ -29,7 +29,6 @@ describe('workspaceRunPermissions (#1167)', () => {
     store = new WorkspacePermissionStore({
       readSettings: (root: string): WorkspacePermissionSettings => files[root] ?? {},
       identify: (root: string): FolderIdentity => ({ key: root, identity: 'one' }),
-      home: '/Users/me',
     });
   });
 

@@ -16,7 +16,7 @@ import {
   hostEntry,
   isAbsoluteAnywhere,
   isBroadHost,
-  isSensitiveWritePath,
+  isLexicallyInside,
   levelEntry,
   normaliseWritePath,
   writePathEntry,
@@ -58,10 +58,10 @@ const BROAD_HOST: string =
   'That pattern covers hosts anyone can set up, so a workspace can’t allow it. If you mean it, add it in Settings.';
 
 /**
- * The message shown for a folder too wide or too sensitive for a workspace to allow.
+ * The message shown for a folder outside the workspace, which a workspace can't allow.
  */
-const SENSITIVE_PATH: string =
-  'That folder is your home folder, holds it, or holds settings or keys, so a workspace can’t allow it. If you mean it, add it in Settings.';
+const OUTSIDE_PATH: string =
+  'A workspace can only let agents write inside itself. For a folder anywhere else, add it in Settings.';
 
 /**
  * Makes the changes the workspace's Security & Permissions panel (#1167) offers: a permission's level,
@@ -329,13 +329,14 @@ export class PermissionsPanelEdits {
       return Promise.resolve(
         this.fail(
           'path',
-          'A folder agents may also write to must be a full path, such as /Users/me/shared.',
+          'A folder agents may also write to must be a full path inside this workspace.',
         ),
       );
     }
-    const home: string | undefined = this.permissions.of(root)?.homeFolder;
-    if (as === 'allow' && (home === undefined || isSensitiveWritePath(path, home))) {
-      return Promise.resolve(this.fail('path', SENSITIVE_PATH));
+    // Only the panel's first answer: the main process decides on the disk, with links resolved, and
+    // refuses a path that leads out of the workspace however it is written.
+    if (as === 'allow' && !isLexicallyInside(path, root)) {
+      return Promise.resolve(this.fail('path', OUTSIDE_PATH));
     }
     return this.change(
       'path',

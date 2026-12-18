@@ -40,7 +40,7 @@ export const STATUS_NAMES: Readonly<Record<RowStatus, string>> = {
   allowed: 'Allowed',
   denied: 'Denied',
   waiting: 'Not used here yet',
-  refused: 'Too wide: set it in Settings',
+  refused: 'Set it in Settings',
 };
 
 /**
