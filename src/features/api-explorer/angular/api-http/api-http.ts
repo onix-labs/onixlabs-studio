@@ -22,6 +22,7 @@ import {
   ResolvedHttpRequest,
 } from '@shared/api/api-client-types';
 import type { ApiCollectionSaveOutcome } from '@shared/api/api-collections';
+import type { ApiMockRoute, ApiMockServer } from '@shared/api/api-mocks';
 import type { ApiCookie } from '@shared/api/api-cookies';
 import { ApiDotenv } from '@shared/api/api-dotenv';
 import type { ApiImportOutcome } from '@shared/api/api-import-types';
@@ -105,6 +106,28 @@ export class ApiHttp {
         suggested,
       ) ?? Promise.resolve({ kind: 'cancelled' })
     );
+  }
+
+  /**
+   * Starts a mock server answering with a collection's examples on 127.0.0.1 (#1675).
+   * @param routes Its routes.
+   * @returns Returns a promise resolving the server; it rejects outside the desktop application,
+   * where there is nothing to serve from.
+   */
+  public startMock(routes: readonly ApiMockRoute[]): Promise<ApiMockServer> {
+    return (
+      this.bridge?.invoke<ApiMockServer>(ApiClientChannel.MockStart, routes) ??
+      Promise.reject(new Error('Mock servers run only in the desktop application'))
+    );
+  }
+
+  /**
+   * Stops a mock server.
+   * @param id Its id.
+   * @returns Returns a promise resolving once stopped.
+   */
+  public async stopMock(id: string): Promise<void> {
+    await this.bridge?.invoke<void>(ApiClientChannel.MockStop, id);
   }
 
   /**

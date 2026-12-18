@@ -70,6 +70,7 @@ import { ApiCookieJars } from './api-client-cookie-jars';
 import { ApiUploadGrants } from './api-client-uploads';
 import { ApiFileDialogs } from './api-client-file-dialogs';
 import { ApiCollectionChannels } from './collection/collection-store';
+import { ApiMockServers } from './mock/mock-servers';
 import { ApiGrpcCalls } from './grpc/grpc-calls';
 import { acceptFor, WebSocketSession, webSocketKey } from './api-client-websocket';
 import { ApiOAuth2Tokens, isAllowedEndpoint } from './auth/oauth2-tokens';
@@ -643,6 +644,11 @@ export class ApiClientContribution implements MainContribution {
   private readonly collections: ApiCollectionChannels = new ApiCollectionChannels();
 
   /**
+   * Holds the mock servers serving collections' saved examples on this computer (#1675).
+   */
+  private readonly mocks: ApiMockServers = new ApiMockServers(whenWindowGoes);
+
+  /**
    * Initializes a new instance of the {@link ApiClientContribution} class.
    * @param transport Sends a request and reads its response; by default Node's client, reading
    * certificate files from disk and their passphrases from {@link passphrases}, and proxy passwords
@@ -874,6 +880,7 @@ export class ApiClientContribution implements MainContribution {
     this.grpc.activate(context);
     this.fileDialogs.activate(context);
     this.collections.activate(context);
+    this.mocks.activate(context);
 
     context.handle(
       ApiClientChannel.Dotenv,
@@ -981,6 +988,7 @@ export class ApiClientContribution implements MainContribution {
     this.sockets.clear();
     this.byteChannels.dispose();
     this.grpc.dispose();
+    this.mocks.dispose();
   }
 
   /**

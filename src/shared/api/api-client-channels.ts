@@ -176,6 +176,18 @@ export enum ApiClientChannel {
   SaveCollectionAs = 'api-client:save-collection-as',
 
   /**
+   * Starts a mock server answering with a collection's saved examples on `127.0.0.1` (invoke). Takes
+   * a list of `ApiMockRoute`; resolves an `ApiMockServer`. It runs until stopped, or until the
+   * window that started it closes or reloads.
+   */
+  MockStart = 'api-client:mock-start',
+
+  /**
+   * Stops a mock server by its id (invoke).
+   */
+  MockStop = 'api-client:mock-stop',
+
+  /**
    * Gets a new OAuth 2.0 token for a resolved request whose signing is OAuth 2.0, whatever is kept
    * (invoke): the Get New Token button. Resolves an `ApiOAuth2Outcome` — the token's status, never
    * the token — or why there is none. Cancelled by the request's id through {@link Cancel}.
