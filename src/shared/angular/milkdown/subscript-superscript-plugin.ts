@@ -73,6 +73,18 @@ const PHRASING_PARENTS: ReadonlySet<string> = new Set<string>([
 ]);
 
 /**
+ * Holds the kinds of mdast node that are marks in the editor, which a subscript covering just what one
+ * covers is written inside (see {@link makesAMark}).
+ */
+const SAME_SPAN_MARKS: ReadonlySet<string> = new Set<string>([
+  'emphasis',
+  'strong',
+  'delete',
+  'link',
+  'linkReference',
+]);
+
+/**
  * Defines the type of the mdast node that holds a subscript's or superscript's plain text.
  */
 type PlainTextType = 'subSupText';
@@ -203,15 +215,16 @@ function transformInlineHtml(
 
 /**
  * Gets whether what stands between a pair of tags makes a subscript or superscript. A pair with
- * nothing between stays the raw HTML it is. So does a pair around one thing that is not text, such as
- * `<sub>*b*</sub>` or `<sub>$x$</sub>`: the editor holds a mark that covers just what another covers
- * without saying which is outside, so it would write `*<sub>b</sub>*`, and a file that saved
- * unchanged would not.
+ * nothing between stays the raw HTML it is. So does a pair around nothing but one run of bold, italic,
+ * strikethrough or a link, such as `<sub>*b*</sub>`: the editor holds a mark that covers just what
+ * another covers without saying which is outside, and writes the other outside (`*<sub>b</sub>*`), so
+ * a file that saved unchanged would not. Code or maths alone (`<sub>`x`</sub>`) is held inside, as
+ * the editor writes it.
  * @param between The nodes between the tags.
  * @returns Returns true when they make one.
  */
 function makesAMark(between: readonly RootContent[]): boolean {
-  return between.length > 1 || (between.length === 1 && between[0].type === 'text');
+  return between.length > 1 || (between.length === 1 && !SAME_SPAN_MARKS.has(between[0].type));
 }
 
 /**

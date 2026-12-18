@@ -56,7 +56,9 @@ async function saveAndReopen(
   const first: BootedCrepe = await bootStudioCrepe('');
   const schema: Schema = first.view.state.schema;
   const inline: ProseMirrorNode[] = runs.map(([text, names]: Run): ProseMirrorNode => {
-    const marks: Mark[] = names.map((name: string): Mark => schema.marks[name].create());
+    const marks: Mark[] = names.map((name: string): Mark =>
+      schema.marks[name].create(name === 'link' ? { href: 'x' } : null),
+    );
     return text === '<br>'
       ? schema.nodes['hardbreak'].create(null, null, marks)
       : schema.text(text, marks);
@@ -273,6 +275,33 @@ describe('subscript and superscript', () => {
       expect(result.reshown).toBe(result.shown);
       expect(result.resaved).toBe(result.saved);
     });
+
+    // A subscript over just what another mark covers: the save must open as both again. Found by the
+    // editor soak with seed 1609: `<sub>`bravo`</sub>` reopened as raw HTML, its tags shown as text.
+    it.each([
+      [['emphasis'], 'a *<sub>b</sub>*\n'],
+      [['strong'], 'a **<sub>b</sub>**\n'],
+      [['strike_through'], 'a ~~<sub>b</sub>~~\n'],
+      [['link'], 'a [<sub>b</sub>](x)\n'],
+      [['inlineCode'], 'a <sub>`b`</sub>\n'],
+      [['strike_through', 'emphasis'], 'a *~~<sub>b</sub>~~*\n'],
+      [['strike_through', 'inlineCode'], 'a ~~<sub>`b`</sub>~~\n'],
+    ])(
+      'save_aSubscriptOverJustWhat%jCovers_reopensAsBoth',
+      async (others: readonly string[], saved: string) => {
+        const result: SavedAndReopened = await saveAndReopen('paragraph', [
+          ['a ', []],
+          ['b', ['subscript', ...others]],
+        ]);
+
+        expect(result.saved).toBe(saved);
+        expect(markedRuns(result.reopened)).toEqual([
+          'a []',
+          `b[${[...others, 'subscript'].sort().join(',')}]`,
+        ]);
+        expect(result.resaved).toBe(result.saved);
+      },
+    );
 
     // Spaces at a subscript's edges stay inside its tags, where the editor shows them; moved out, as
     // they are for bold, they were written twice.
