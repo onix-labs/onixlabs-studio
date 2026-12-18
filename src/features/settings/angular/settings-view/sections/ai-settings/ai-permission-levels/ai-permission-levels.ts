@@ -13,7 +13,7 @@ import type {
   PermissionLevel,
   PermissionLevels,
 } from '@shared/api/ai-types';
-import { AGENT_PERMISSIONS, decidePermission } from '@shared/api/ai-types';
+import { AGENT_PERMISSIONS, permissionOutcome } from '@shared/api/ai-types';
 
 /**
  * The three levels each permission can be set to, from the most to the least permissive.
@@ -104,21 +104,26 @@ export class AiPermissionLevels {
 
   /**
    * Says what a permission comes to under the posture in force: whether an agent goes ahead, asks, or
-   * is refused. A permission that opens part of the sandbox has no prompt, so for it the answers are
+   * is refused. Worked out from what a run carries and the gates' own rules, so it never says more than
+   * the gates do. A permission that opens part of the sandbox has no prompt, so for it the answers are
    * open or closed.
    * @param permission The permission.
    * @returns Returns the answer, in the user's words.
    */
   protected outcome(permission: AgentPermission): string {
-    const decision: PermissionLevel = decidePermission(
+    const decision: PermissionLevel = permissionOutcome(
       this.posture(),
       this.levels(),
       permission.id,
+      {
+        deniedTools: this.settings.aiDeniedTools(),
+        autoAllowSandboxedShell: this.settings.get('ai.autoAllowSandboxedShell'),
+      },
     );
     if (decision === 'deny') {
       return 'Refused';
     }
-    if (permission.opensSandbox) {
+    if (permission.gate === 'sandbox') {
       return decision === 'allow' ? 'Open' : 'Closed';
     }
     return decision === 'allow' ? 'Without asking' : 'Asks first';

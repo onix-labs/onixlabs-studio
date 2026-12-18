@@ -881,6 +881,7 @@ export interface SettingsValues {
   readonly 'ai.permissionPosture': AgentPosture;
   readonly 'ai.remoteControlPosture': AiRemoteControlPosture;
   readonly 'ai.permissionLevels': StoredPermissionLevels;
+  readonly 'ai.deniedTools': readonly string[];
   readonly 'ai.blockHostCommandLine': boolean;
   readonly 'ai.requireOsSandbox': boolean;
   readonly 'ai.autoAllowSandboxedShell': boolean;
@@ -5148,6 +5149,15 @@ export const SETTINGS_REGISTRY: readonly SectionDef[] = [
         default: {},
       },
       {
+        key: 'ai.deniedTools',
+        title: 'Denied Tools',
+        description:
+          'Tools denied by an earlier version that no permission covers, kept so no Deny is lost. ' +
+          'Written by the settings migration, never by hand.',
+        control: { kind: 'custom', component: 'ai-permission-levels' },
+        default: [],
+      },
+      {
         key: 'ai.blockHostCommandLine',
         title: "Keep Agents off the Code Host's Command-Line Tool",
         description:
@@ -5232,8 +5242,8 @@ export const SETTINGS_REGISTRY: readonly SectionDef[] = [
         description:
           'Commands that run outside the OS sandbox in every workspace, such as a toolchain that ' +
           'crashes inside it (e.g. npx ng:*, dotnet:*). They still ask for permission as any ' +
-          'command does; only the sandbox is removed. Claude runs them outside the sandbox ' +
-          'every time; Codex only when it asks to run one there.',
+          'command does; only the sandbox is removed. Claude agents only: Codex cannot take one ' +
+          'command out of its sandbox.',
         control: { kind: 'custom', component: 'ai-excluded-commands' },
         default: [],
       },

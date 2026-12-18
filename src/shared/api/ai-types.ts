@@ -191,7 +191,8 @@ export type {
   AgentPermission,
   AgentPermissionId,
   AgentPosture,
-  MigratedPermissions,
+  OutcomeContext,
+  PermissionGate,
   PermissionLevel,
   PermissionLevels,
   RunPermissions,
@@ -199,12 +200,13 @@ export type {
 } from './ai/agent-permissions';
 export {
   AGENT_PERMISSIONS,
-  decidePermission,
   mergePermissionLevels,
-  migratePermissions,
+  permissionOutcome,
   readPosture,
   runPermissions,
 } from './ai/agent-permissions';
+export type { LegacyPermissions, MigratedPermissions } from './ai/agent-permission-migration';
+export { migratePermissions } from './ai/agent-permission-migration';
 export type {
   AiRunState,
   AiEventBase,

@@ -1,8 +1,9 @@
 // The agent permission model (#1158, #1168): the permissions a user sets a level for, the posture that
-// sits over them, how a workspace's levels merge with the global ones, the order a decision is made in,
+// sits over them, how a workspace's levels merge with the global ones, what each comes to at the gates,
 // and how all of that becomes the posture and per-tool policies a run carries. Platform-neutral and
 // pure, so Settings, the run request and the workspace's own Security & Permissions panel (#1167) read
-// one model rather than three copies of it.
+// one model rather than three copies of it. The migration from earlier builds is beside it, in
+// `agent-permission-migration.ts`.
 //
 // The run request keeps the shape the gates and harnesses already read — a posture of `prompt`,
 // `auto-edits` or `auto-all` and a sparse map of per-tool policies — so a level reaches every harness
@@ -16,7 +17,27 @@ import {
   LOCAL_NETWORK,
   RUN_UNSANDBOXED,
 } from './ai-tool-policy';
-import { DELETE_PATH } from './ai-tool-surface';
+import {
+  COMMIT_EDIT_PREVIEW,
+  CREATE_FILE,
+  CREATE_FOLDER,
+  DELETE_BINARY_BYTES,
+  DELETE_PATH,
+  EDIT_ACTIVE_DOCUMENT,
+  EDIT_DOCUMENT,
+  INSERT_ACTIVE_DOCUMENT,
+  INSERT_BINARY_BYTES,
+  OPEN_TERMINAL,
+  PATCH_BINARY_BYTES,
+  PREVIEW_ACTIVE_DOCUMENT_EDIT,
+  RENAME_PATH,
+  REPLACE_ACTIVE_DOCUMENT,
+  REPLACE_DOCUMENT,
+  RUN_ACTIVE_DOCUMENT,
+  RUN_CONTAINER,
+  WRITE_BINARY_ASSEMBLY,
+  WRITE_TERMINAL_INPUT,
+} from './ai-tool-surface';
 
 /**
  * Specifies the posture every agent answers to, chosen on the Mission Control ribbon (D1).
@@ -51,6 +72,17 @@ export type AgentPermissionId =
   | 'codeHostWrites';
 
 /**
+ * Specifies how a permission is decided at the gate, which is what its outcome is worked out from.
+ *
+ * - `edits`: the file-editing tools, which Allow Edits (`auto-edits`) also allows.
+ * - `shell`: the shell, which Auto-Allow Sandboxed Shell Commands also allows.
+ * - `unsandboxed`: running outside the sandbox, whose Allowed only counts off Prompt All.
+ * - `sandbox`: a part of the sandbox opened when a session starts, with no prompt of its own.
+ * - `tool`: any other tool: its policy, then Allow All.
+ */
+export type PermissionGate = 'edits' | 'shell' | 'unsandboxed' | 'sandbox' | 'tool';
+
+/**
  * Describes one permission: what it is called, what it covers and which per-tool policies carry it to a
  * run.
  */
@@ -66,15 +98,22 @@ export interface AgentPermission {
   readonly label: string;
 
   /**
-   * Gets a short, plain description of what the permission lets an agent do.
+   * Gets a short, plain description of what the permission lets an agent do, and where it stops.
    */
   readonly description: string;
 
   /**
    * Gets the names the gates know the permission by: the tools it covers, or the name a permission
-   * that is not a tool is decided under.
+   * that is not a tool is decided under. Each level, Allowed included, is sent under these.
    */
   readonly tools: readonly string[];
+
+  /**
+   * Gets Studio's own tools that do the same kind of thing and are refused when the permission is
+   * Denied. Allowed does not reach them: they keep asking, as they did before the permission existed,
+   * so setting a level never lets more run unasked than it says.
+   */
+  readonly deniedAlso: readonly string[];
 
   /**
    * Gets the level the permission has until the user sets one.
@@ -82,11 +121,9 @@ export interface AgentPermission {
   readonly defaultLevel: PermissionLevel;
 
   /**
-   * Gets a value indicating whether the permission opens part of the OS sandbox when a session starts,
-   * rather than being asked about at the moment of use. Such a permission has no prompt, so its Ask
-   * keeps it closed, and an explicit Allowed opens it under every posture (ruled on #1162).
+   * Gets how the permission is decided at the gate.
    */
-  readonly opensSandbox: boolean;
+  readonly gate: PermissionGate;
 }
 
 /**
@@ -116,18 +153,19 @@ export interface RunPermissions {
 }
 
 /**
- * Defines the outcome of a migration from the per-tool policies and three postures of earlier builds.
+ * Defines what else, beside the posture and levels, decides what a permission comes to at the gate.
  */
-export interface MigratedPermissions {
+export interface OutcomeContext {
   /**
-   * Gets the posture the user now has.
+   * Gets the tools denied outright that are not part of any permission (kept from an earlier build).
    */
-  readonly posture: AgentPosture;
+  readonly deniedTools?: readonly string[];
 
   /**
-   * Gets the levels the user now has, only those that differ from the defaults.
+   * Gets a value indicating whether Auto-Allow Sandboxed Shell Commands is on, which lets a shell
+   * command that stays in the sandbox run without asking under every posture.
    */
-  readonly levels: StoredPermissionLevels;
+  readonly autoAllowSandboxedShell?: boolean;
 }
 
 /**
@@ -144,44 +182,65 @@ export const AGENT_PERMISSIONS: readonly AgentPermission[] = [
     id: 'fileEdits',
     label: 'File Edits',
     description:
-      "Create, change and overwrite files, and change an open document without showing the change first. Studio's own tools for creating and renaming files still ask.",
+      'Create, change and overwrite files. Allowed also changes an open document without showing the change first. Studio’s own tools for creating, renaming and changing files still ask unless this is Denied, which refuses them too.',
     tools: EDIT_TOOLS,
+    deniedAlso: [
+      EDIT_ACTIVE_DOCUMENT,
+      INSERT_ACTIVE_DOCUMENT,
+      REPLACE_ACTIVE_DOCUMENT,
+      PREVIEW_ACTIVE_DOCUMENT_EDIT,
+      COMMIT_EDIT_PREVIEW,
+      EDIT_DOCUMENT,
+      REPLACE_DOCUMENT,
+      CREATE_FILE,
+      CREATE_FOLDER,
+      RENAME_PATH,
+      PATCH_BINARY_BYTES,
+      INSERT_BINARY_BYTES,
+      DELETE_BINARY_BYTES,
+      WRITE_BINARY_ASSEMBLY,
+    ],
     defaultLevel: 'allow',
-    opensSandbox: false,
+    gate: 'edits',
   },
   {
     id: 'deleteFiles',
     label: 'Deleting Files',
     description: 'Delete a file or folder through Studio.',
     tools: [DELETE_PATH],
+    deniedAlso: [],
     defaultLevel: 'ask',
-    opensSandbox: false,
+    gate: 'tool',
   },
   {
     id: 'shell',
     label: 'Shell Commands',
-    description: 'Run a shell command inside the OS sandbox.',
+    description:
+      'Run a shell command inside the OS sandbox. Studio’s own terminal, run and container tools still ask unless this is Denied, which refuses them too. For Codex, Allowed also lets Codex run a command again outside its sandbox without asking.',
     tools: ['Bash'],
+    deniedAlso: [OPEN_TERMINAL, WRITE_TERMINAL_INPUT, RUN_ACTIVE_DOCUMENT, RUN_CONTAINER],
     defaultLevel: 'ask',
-    opensSandbox: false,
+    gate: 'shell',
   },
   {
     id: 'unsandboxed',
     label: 'Run Outside the Sandbox',
     description:
-      'Run a shell command without the OS sandbox, so it can reach any file and any host. Nothing allowed for shell commands covers it. Denied runs the command inside the sandbox instead.',
+      'Run a shell command without the OS sandbox, so it can reach any file and any host. For Claude, nothing allowed for Shell Commands covers it, and Allowed counts only under Custom with File Edits Allowed, or under Allow All. Denied runs the command inside the sandbox instead. For Codex, see Shell Commands.',
     tools: [RUN_UNSANDBOXED],
+    deniedAlso: [],
     defaultLevel: 'ask',
-    opensSandbox: false,
+    gate: 'unsandboxed',
   },
   {
     id: 'webFetch',
     label: 'Fetch Web Pages',
     description:
-      'Read a web page. Which hosts shell commands reach without asking is set by the host lists below. Codex cannot limit its network to some hosts: it has one switch, so any host list turns its network off.',
+      'Read a web page. Claude only: Codex has no such tool. Which hosts shell commands reach without asking is set by the host lists below. Codex cannot limit its network to some hosts: it has one switch, so any host list turns its network off.',
     tools: ['WebFetch'],
+    deniedAlso: [],
     defaultLevel: 'ask',
-    opensSandbox: false,
+    gate: 'tool',
   },
   {
     id: 'localNetwork',
@@ -189,8 +248,9 @@ export const AGENT_PERMISSIONS: readonly AgentPermission[] = [
     description:
       'Let sandboxed commands bind and connect to ports on this machine, which reaches anything listening here. There is no prompt for it: Ask keeps it closed, except under Allow All while Run Outside the Sandbox is not Denied. Allowed opens it under every posture. Applies to Claude on macOS.',
     tools: [LOCAL_NETWORK],
+    deniedAlso: [],
     defaultLevel: 'ask',
-    opensSandbox: true,
+    gate: 'sandbox',
   },
   {
     id: 'dockerSocket',
@@ -198,8 +258,9 @@ export const AGENT_PERMISSIONS: readonly AgentPermission[] = [
     description:
       "Let sandboxed commands reach the container engine, which can read and change whatever a container can mount. There is no prompt for it: Ask keeps it closed, except under Allow All while Run Outside the Sandbox is not Denied. Allowed opens it under every posture. Finds Docker Desktop's socket and DOCKER_HOST. Applies to Claude on macOS.",
     tools: [DOCKER_SOCKET],
+    deniedAlso: [],
     defaultLevel: 'ask',
-    opensSandbox: true,
+    gate: 'sandbox',
   },
   {
     id: 'certificateChecks',
@@ -207,16 +268,19 @@ export const AGENT_PERMISSIONS: readonly AgentPermission[] = [
     description:
       "Let sandboxed commands ask macOS's certificate trust service to check secure connections. Go tools such as gh, terraform and gcloud fail every request without it. It is also a way out of the sandbox that its network rules cannot see. There is no prompt for it: Ask keeps it closed, except under Allow All while Run Outside the Sandbox is not Denied. Allowed opens it under every posture. Applies to Claude on macOS.",
     tools: [CERTIFICATE_CHECKS],
+    deniedAlso: [],
     defaultLevel: 'ask',
-    opensSandbox: true,
+    gate: 'sandbox',
   },
   {
     id: 'webSearch',
     label: 'Web Search',
-    description: 'Search the web.',
+    description:
+      'Search the web. For Codex only Denied has an effect: Codex never asks before it searches.',
     tools: ['WebSearch'],
+    deniedAlso: [],
     defaultLevel: 'ask',
-    opensSandbox: false,
+    gate: 'tool',
   },
   {
     id: 'codeHostWrites',
@@ -224,8 +288,9 @@ export const AGENT_PERMISSIONS: readonly AgentPermission[] = [
     description:
       'Change things on the code host through Studio, such as opening an issue or re-running a check.',
     tools: [CODE_HOST_WRITES],
+    deniedAlso: [],
     defaultLevel: 'ask',
-    opensSandbox: false,
+    gate: 'tool',
   },
 ];
 
@@ -240,12 +305,34 @@ const LEVELS: readonly PermissionLevel[] = ['allow', 'ask', 'deny'];
 const POSTURES: readonly AgentPosture[] = ['prompt', 'custom', 'auto-all'];
 
 /**
- * Reads a stored posture, falling back to Prompt All for anything that is not one.
+ * Reads a stored posture, falling back to Prompt All for anything that is not one, so a corrupt value
+ * is never read as more than the strictest posture.
  * @param value The stored value.
  * @returns Returns the posture.
  */
 export function readPosture(value: unknown): AgentPosture {
   return POSTURES.includes(value as AgentPosture) ? (value as AgentPosture) : 'prompt';
+}
+
+/**
+ * Reads a stored level, if it is one.
+ * @param value The stored value.
+ * @returns Returns the level, or undefined when the value is not one.
+ */
+export function readLevel(value: unknown): PermissionLevel | undefined {
+  return LEVELS.includes(value as PermissionLevel) ? (value as PermissionLevel) : undefined;
+}
+
+/**
+ * Picks the strictest of several levels: Denied over Ask over Allowed.
+ * @param levels The levels.
+ * @returns Returns the strictest.
+ */
+export function strictestLevel(levels: readonly PermissionLevel[]): PermissionLevel {
+  if (levels.includes('deny')) {
+    return 'deny';
+  }
+  return levels.includes('ask') ? 'ask' : 'allow';
 }
 
 /**
@@ -268,100 +355,81 @@ export function mergePermissionLevels(global: unknown, workspace?: unknown): Per
 }
 
 /**
- * Decides what an agent's use of a permission comes to, in the design note's order (§3): Denied, then
- * the posture's end (Prompt All asks, Allow All allows), then the permission's level. The fixed
- * boundaries come before all of this and a remembered grant after it; both are the gates' business.
+ * Turns a posture and levels into what a run carries: the posture the gates read and the per-tool
+ * policies. Custom with File Edits Allowed is today's `auto-edits`, so a fresh install's Custom behaves
+ * exactly as Allow Edits did (D1). Prompt All sends no Allowed (D4), except for a part of the sandbox,
+ * which has no prompt to fall back on. A Denied permission also refuses Studio's own tools of its kind.
+ * @param posture The posture; anything that is not one is read as Prompt All.
+ * @param levels Every permission's level.
+ * @param deniedTools Tools denied outright that are not part of any permission.
+ * @returns Returns the run's posture and per-tool policies.
+ */
+export function runPermissions(
+  posture: AgentPosture,
+  levels: PermissionLevels,
+  deniedTools: readonly string[] = [],
+): RunPermissions {
+  const read: AgentPosture = readPosture(posture);
+  const toolPolicies: Record<string, AiToolPolicy> = {};
+  for (const tool of deniedTools) {
+    toolPolicies[tool] = 'deny';
+  }
+  for (const permission of AGENT_PERMISSIONS) {
+    const sent: AiToolPolicy = sentPolicy(read, permission, levels[permission.id]);
+    if (sent === 'ask') {
+      continue;
+    }
+    for (const tool of sent === 'deny'
+      ? [...permission.tools, ...permission.deniedAlso]
+      : permission.tools) {
+      toolPolicies[tool] = sent;
+    }
+  }
+  return { permissionPosture: wirePosture(read, levels), toolPolicies };
+}
+
+/**
+ * Works out what a permission comes to at the gate — whether an agent goes ahead, asks, or is refused
+ * — from exactly what a run carries and the rules the gates apply to it, so what Settings says can
+ * never be more than what the gates do. A remembered permission can still let a prompt be skipped.
  * @param posture The posture.
  * @param levels Every permission's level.
  * @param id The permission.
+ * @param context What else decides it.
  * @returns Returns `deny`, `ask` or `allow`.
  */
-export function decidePermission(
+export function permissionOutcome(
   posture: AgentPosture,
   levels: PermissionLevels,
   id: AgentPermissionId,
+  context: OutcomeContext = {},
 ): PermissionLevel {
-  const level: PermissionLevel = levels[id];
+  const run: RunPermissions = runPermissions(posture, levels, context.deniedTools);
   const permission: AgentPermission = permissionById(id);
-  if (level === 'deny') {
+  const policy: AiToolPolicy = strictestLevel(
+    permission.tools.map((tool: string): AiToolPolicy => run.toolPolicies[tool] ?? 'ask'),
+  );
+  const wire: AiPermissionPosture = run.permissionPosture;
+  if (policy === 'deny') {
     return 'deny';
   }
-  if (posture === 'prompt') {
-    return permission.opensSandbox && level === 'allow' ? 'allow' : 'ask';
+  switch (permission.gate) {
+    case 'edits':
+      return wire !== 'prompt' || policy === 'allow' ? 'allow' : 'ask';
+    case 'shell':
+      return context.autoAllowSandboxedShell === true || wire === 'auto-all' || policy === 'allow'
+        ? 'allow'
+        : 'ask';
+    case 'unsandboxed':
+      return wire === 'auto-all' || (wire !== 'prompt' && policy === 'allow') ? 'allow' : 'ask';
+    case 'sandbox':
+      return policy === 'allow' ||
+        (wire === 'auto-all' && run.toolPolicies[RUN_UNSANDBOXED] !== 'deny')
+        ? 'allow'
+        : 'ask';
+    default:
+      return wire === 'auto-all' || policy === 'allow' ? 'allow' : 'ask';
   }
-  if (posture === 'auto-all') {
-    // Allow All gives away a part of the sandbox only because it could leave the sandbox anyway, so
-    // with leaving Denied an Ask stays closed (ruled on #1162).
-    return permission.opensSandbox && level === 'ask' && levels.unsandboxed === 'deny'
-      ? 'ask'
-      : 'allow';
-  }
-  return level;
-}
-
-/**
- * Turns a posture and levels into what a run carries: the posture the gates read and the per-tool
- * policies. Custom with File Edits Allowed is today's `auto-edits`, so a fresh install's Custom behaves
- * exactly as Allow Edits did (D1). Prompt All sends no Allowed (D4), except for a permission that opens
- * part of the sandbox, which has no prompt to fall back on.
- * @param posture The posture.
- * @param levels Every permission's level.
- * @returns Returns the run's posture and per-tool policies.
- */
-export function runPermissions(posture: AgentPosture, levels: PermissionLevels): RunPermissions {
-  const toolPolicies: Record<string, AiToolPolicy> = {};
-  for (const permission of AGENT_PERMISSIONS) {
-    const sent: AiToolPolicy = sentPolicy(posture, permission, levels[permission.id]);
-    if (sent !== 'ask') {
-      for (const tool of permission.tools) {
-        toolPolicies[tool] = sent;
-      }
-    }
-  }
-  return { permissionPosture: wirePosture(posture, levels), toolPolicies };
-}
-
-/**
- * Carries the settings of an earlier build — three postures and a policy per tool — into a posture and
- * levels, without changing what any agent may do (§6):
- *
- * - Allow Edits becomes Custom with File Edits Allowed: the same behaviour.
- * - Prompt All stays Prompt All, unless an explicit Allow was set on a permission with a prompt. Prompt
- *   All no longer honours one (D4), so that user moves to Custom with the same levels, which is exactly
- *   what they had: everything not Allowed asks.
- * - Allow All stays Allow All.
- * - The four edit tools become File Edits at the strictest of their policies; every other tool's policy
- *   becomes its permission's level.
- * @param posture The stored posture.
- * @param policies The stored per-tool policies.
- * @returns Returns the posture and the levels that differ from the defaults.
- */
-export function migratePermissions(posture: unknown, policies: unknown): MigratedPermissions {
-  const stored: Readonly<Record<string, PermissionLevel>> = storedPolicies(policies);
-  // An unset posture is the default, Prompt All, and is migrated as one.
-  const legacy: unknown = posture === 'auto-edits' ? posture : readPosture(posture);
-  const promptWithAllow: boolean =
-    legacy === 'prompt' &&
-    AGENT_PERMISSIONS.some(
-      (permission: AgentPermission): boolean =>
-        !permission.opensSandbox &&
-        permission.tools.some((tool: string): boolean => stored[tool] === 'allow'),
-    );
-  const migrated: AgentPosture =
-    legacy === 'auto-edits' || promptWithAllow ? 'custom' : readPosture(legacy);
-  const levels: Partial<Record<AgentPermissionId, PermissionLevel>> = {};
-  for (const permission of AGENT_PERMISSIONS) {
-    // Under Prompt All a tool with no policy asked, and Custom must keep it asking; elsewhere an unset
-    // tool has the permission's default, which for File Edits is what Allow Edits did.
-    const unset: PermissionLevel = promptWithAllow ? 'ask' : permission.defaultLevel;
-    const level: PermissionLevel = strictest(
-      permission.tools.map((tool: string): PermissionLevel => stored[tool] ?? unset),
-    );
-    if (level !== permission.defaultLevel) {
-      levels[permission.id] = level;
-    }
-  }
-  return { posture: migrated, levels };
 }
 
 /**
@@ -383,8 +451,7 @@ function storedLevel(stored: unknown, id: AgentPermissionId): PermissionLevel | 
   if (typeof stored !== 'object' || stored === null) {
     return undefined;
   }
-  const value: unknown = (stored as Record<string, unknown>)[id];
-  return LEVELS.includes(value as PermissionLevel) ? (value as PermissionLevel) : undefined;
+  return readLevel((stored as Record<string, unknown>)[id]);
 }
 
 /**
@@ -403,11 +470,11 @@ function sentPolicy(
     return level;
   }
   if (posture === 'prompt') {
-    return permission.opensSandbox ? 'allow' : 'ask';
+    return permission.gate === 'sandbox' ? 'allow' : 'ask';
   }
   // Allowed file edits travel as the posture, `auto-edits`, which is also what lets a document edit
   // skip its preview; sending them as policies as well would only change the audit log's wording.
-  return permission.id === 'fileEdits' ? 'ask' : 'allow';
+  return permission.gate === 'edits' ? 'ask' : 'allow';
 }
 
 /**
@@ -421,35 +488,4 @@ function wirePosture(posture: AgentPosture, levels: PermissionLevels): AiPermiss
     return levels.fileEdits === 'allow' ? 'auto-edits' : 'prompt';
   }
   return posture;
-}
-
-/**
- * Reads the stored per-tool policies of an earlier build, dropping anything malformed and every Ask,
- * which an earlier build never kept but treated as no policy at all.
- * @param policies The stored value.
- * @returns Returns the policies.
- */
-function storedPolicies(policies: unknown): Readonly<Record<string, PermissionLevel>> {
-  if (typeof policies !== 'object' || policies === null || Array.isArray(policies)) {
-    return {};
-  }
-  const result: Record<string, PermissionLevel> = {};
-  for (const [tool, value] of Object.entries(policies as Record<string, unknown>)) {
-    if (value === 'allow' || value === 'deny') {
-      result[tool] = value;
-    }
-  }
-  return result;
-}
-
-/**
- * Picks the strictest of several levels: Denied over Ask over Allowed.
- * @param levels The levels.
- * @returns Returns the strictest.
- */
-function strictest(levels: readonly PermissionLevel[]): PermissionLevel {
-  if (levels.includes('deny')) {
-    return 'deny';
-  }
-  return levels.includes('ask') ? 'ask' : 'allow';
 }

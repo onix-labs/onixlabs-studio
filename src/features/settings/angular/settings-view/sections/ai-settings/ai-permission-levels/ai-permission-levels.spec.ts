@@ -93,6 +93,22 @@ describe('AiPermissionLevels', () => {
     expect(outcome('Shell Commands')).toBe('Asks first');
   });
 
+  it('outcome_neverClaimsMoreThanTheGateDoes', () => {
+    // Run Outside Allowed counts only while File Edits is Allowed under Custom (the gate's rule).
+    settings.setAiPermissionPosture('custom');
+    pick('File Edits', 'Ask');
+    pick('Run Outside the Sandbox', 'Allowed');
+
+    expect(outcome('Run Outside the Sandbox')).toBe('Asks first');
+  });
+
+  it('outcome_withAutoAllowSandboxedShell_saysTheShellRunsWithoutAsking', () => {
+    settings.set('ai.autoAllowSandboxedShell', true);
+    fixture.detectChanges();
+
+    expect(outcome('Shell Commands')).toBe('Without asking');
+  });
+
   it('outcome_forAPartOfTheSandbox_isOpenOrClosed', () => {
     expect(outcome('Docker Socket')).toBe('Closed');
 

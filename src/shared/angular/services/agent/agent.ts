@@ -1571,7 +1571,11 @@ export class Agent {
    * @returns Returns the run's posture and policies.
    */
   private runPermissions(): RunPermissions {
-    return runPermissions(this.settings.aiPermissionPosture(), this.settings.aiPermissionLevels());
+    return runPermissions(
+      this.settings.aiPermissionPosture(),
+      this.settings.aiPermissionLevels(),
+      this.settings.aiDeniedTools(),
+    );
   }
 
   /**

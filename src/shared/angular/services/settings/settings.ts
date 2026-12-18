@@ -8,7 +8,7 @@ import {
   Signal,
   WritableSignal,
 } from '@angular/core';
-import { AGENT_PERMISSIONS, mergePermissionLevels } from '@shared/api/ai-types';
+import { AGENT_PERMISSIONS, mergePermissionLevels, readPosture } from '@shared/api/ai-types';
 import type {
   AgentPermission,
   AgentPermissionId,
@@ -1252,9 +1252,18 @@ export class Settings {
   );
 
   /**
-   * Gets the posture every agent answers to: Prompt All, Custom or Allow All.
+   * Gets the posture every agent answers to: Prompt All, Custom or Allow All. A stored value that is
+   * none of them reads as Prompt All, the strictest.
    */
-  public readonly aiPermissionPosture: Signal<AgentPosture> = this.value('ai.permissionPosture');
+  public readonly aiPermissionPosture: Signal<AgentPosture> = computed((): AgentPosture =>
+    readPosture(this.read('ai.permissionPosture')),
+  );
+
+  /**
+   * Gets the tools denied by an earlier version that no permission covers (#1168), kept so that no
+   * Deny is lost in the migration.
+   */
+  public readonly aiDeniedTools: Signal<readonly string[]> = this.value('ai.deniedTools');
 
   /**
    * Gets how much a remote peer may do on an agent exposed via Remote Control. An agent's own control

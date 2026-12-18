@@ -111,6 +111,7 @@ const AI_PAGE_KEYS: Readonly<Partial<Record<SettingsSectionId, ReadonlySet<strin
     'ai.permissionPosture',
     'ai.remoteControlPosture',
     'ai.permissionLevels',
+    'ai.deniedTools',
     'ai.blockHostCommandLine',
     'ai.requireOsSandbox',
     'ai.autoAllowSandboxedShell',

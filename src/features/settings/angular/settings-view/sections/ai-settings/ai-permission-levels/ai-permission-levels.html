@@ -1,6 +1,6 @@
 <app-setting-row
   label="Permissions"
-  description="What agents may do, each Allowed, Ask or Denied. Custom uses these levels as set. Prompt All asks for everything not Denied, and Allow All allows everything not Denied. The last column says what each comes to now."
+  description="What agents may do, each Allowed, Ask or Denied. Custom uses these levels as set. Prompt All asks for everything not Denied, and Allow All allows everything not Denied. The last column says what each comes to now, for Claude. A permission remembered from a prompt still runs without asking, even under Prompt All."
 />
 
 <app-table class="permission-levels" rowSize="comfortable" [columns]="columns()" [rows]="rows()">

@@ -2,11 +2,10 @@ import { describe, expect, it } from 'vitest';
 import {
   AGENT_PERMISSIONS,
   AgentPermission,
-  decidePermission,
+  AgentPosture,
   mergePermissionLevels,
-  MigratedPermissions,
-  migratePermissions,
   PermissionLevels,
+  permissionOutcome,
   readPosture,
   RunPermissions,
   runPermissions,
@@ -36,7 +35,10 @@ describe('AGENT_PERMISSIONS', () => {
 
   it('names_neverShareATool', () => {
     const tools: string[] = AGENT_PERMISSIONS.flatMap(
-      (permission: AgentPermission): readonly string[] => permission.tools,
+      (permission: AgentPermission): readonly string[] => [
+        ...permission.tools,
+        ...permission.deniedAlso,
+      ],
     );
 
     expect(new Set(tools).size).toBe(tools.length);
@@ -48,6 +50,7 @@ describe('readPosture', () => {
     expect(readPosture('custom')).toBe('custom');
     expect(readPosture('auto-all')).toBe('auto-all');
     expect(readPosture('auto-edits')).toBe('prompt');
+    expect(readPosture('auto_all')).toBe('prompt');
     expect(readPosture(undefined)).toBe('prompt');
   });
 });
@@ -79,52 +82,6 @@ describe('mergePermissionLevels', () => {
   });
 });
 
-describe('decidePermission', () => {
-  it('decide_whenDenied_refusesUnderEveryPosture', () => {
-    const denied: PermissionLevels = levels({ shell: 'deny' });
-
-    expect(decidePermission('prompt', denied, 'shell')).toBe('deny');
-    expect(decidePermission('custom', denied, 'shell')).toBe('deny');
-    expect(decidePermission('auto-all', denied, 'shell')).toBe('deny');
-  });
-
-  it('decide_underPromptAll_asksEvenWhenAllowed', () => {
-    // D4: Prompt All means what it says.
-    expect(decidePermission('prompt', levels({ shell: 'allow' }), 'shell')).toBe('ask');
-  });
-
-  it('decide_underPromptAll_opensAnAllowedPartOfTheSandbox', () => {
-    // Ruled on #1162 (#1439): it has no prompt, so Allowed opens it under every posture.
-    expect(decidePermission('prompt', levels({ dockerSocket: 'allow' }), 'dockerSocket')).toBe(
-      'allow',
-    );
-  });
-
-  it('decide_underCustom_usesTheLevel', () => {
-    const set: PermissionLevels = levels({ shell: 'allow' });
-
-    expect(decidePermission('custom', set, 'shell')).toBe('allow');
-    expect(decidePermission('custom', set, 'webSearch')).toBe('ask');
-  });
-
-  it('decide_underAllowAll_allowsWhatIsNotDenied', () => {
-    expect(decidePermission('auto-all', DEFAULTS, 'unsandboxed')).toBe('allow');
-  });
-
-  it('decide_underAllowAll_keepsAnAskedPartOfTheSandboxClosed_whenLeavingItIsDenied', () => {
-    const set: PermissionLevels = levels({ unsandboxed: 'deny' });
-
-    expect(decidePermission('auto-all', set, 'localNetwork')).toBe('ask');
-    expect(
-      decidePermission(
-        'auto-all',
-        levels({ unsandboxed: 'deny', localNetwork: 'allow' }),
-        'localNetwork',
-      ),
-    ).toBe('allow');
-  });
-});
-
 describe('runPermissions', () => {
   it('run_underCustomWithTheDefaults_isExactlyAllowEdits', () => {
     const run: RunPermissions = runPermissions('custom', DEFAULTS);
@@ -138,16 +95,32 @@ describe('runPermissions', () => {
     expect(run).toEqual({ permissionPosture: 'prompt', toolPolicies: {} });
   });
 
-  it('run_whenFileEditsDenied_deniesEveryEditTool', () => {
+  it('run_whenFileEditsDenied_deniesTheEditToolsAndStudiosOwn', () => {
     const run: RunPermissions = runPermissions('custom', levels({ fileEdits: 'deny' }));
 
     expect(run.permissionPosture).toBe('prompt');
-    expect(run.toolPolicies).toEqual({
-      Write: 'deny',
-      Edit: 'deny',
-      MultiEdit: 'deny',
-      NotebookEdit: 'deny',
+    expect(run.toolPolicies['Write']).toBe('deny');
+    expect(run.toolPolicies['NotebookEdit']).toBe('deny');
+    expect(run.toolPolicies['edit_active_document']).toBe('deny');
+    expect(run.toolPolicies['create_file']).toBe('deny');
+  });
+
+  it('run_whenShellDenied_deniesStudiosTerminalAndRunTools', () => {
+    const run: RunPermissions = runPermissions('custom', levels({ shell: 'deny' }));
+
+    expect(run.toolPolicies).toMatchObject({
+      Bash: 'deny',
+      open_terminal: 'deny',
+      write_terminal_input: 'deny',
+      run_active_document: 'deny',
+      run_container: 'deny',
     });
+  });
+
+  it('run_whenShellAllowed_leavesStudiosTerminalAndRunToolsAsking', () => {
+    const run: RunPermissions = runPermissions('custom', levels({ shell: 'allow' }));
+
+    expect(run.toolPolicies).toEqual({ Bash: 'allow' });
   });
 
   it('run_underCustom_sendsEachLevelUnderItsToolsNames', () => {
@@ -184,98 +157,90 @@ describe('runPermissions', () => {
       toolPolicies: { 'Run outside the sandbox': 'deny' },
     });
   });
+
+  it('run_whenThePostureIsNotOne_isPromptAll', () => {
+    // A corrupt stored value must not send Allowed levels that main would then read under Prompt All.
+    const run: RunPermissions = runPermissions(
+      'auto_all' as AgentPosture,
+      levels({ shell: 'allow' }),
+    );
+
+    expect(run).toEqual({ permissionPosture: 'prompt', toolPolicies: {} });
+  });
+
+  it('run_carriesTheToolsDeniedOutright', () => {
+    const run: RunPermissions = runPermissions('auto-all', DEFAULTS, ['mcp__other__tool']);
+
+    expect(run.toolPolicies).toEqual({ mcp__other__tool: 'deny' });
+  });
 });
 
-describe('migratePermissions', () => {
-  /**
-   * Migrates, then turns the result into what a run would carry, which is what must not change.
-   * @param posture The stored posture.
-   * @param policies The stored per-tool policies.
-   * @returns Returns what a run carries after the migration.
-   */
-  function runAfter(posture: unknown, policies: unknown): RunPermissions {
-    const migrated: MigratedPermissions = migratePermissions(posture, policies);
-    return runPermissions(migrated.posture, mergePermissionLevels(migrated.levels));
-  }
+describe('permissionOutcome', () => {
+  it('outcome_whenDenied_refusesUnderEveryPosture', () => {
+    const denied: PermissionLevels = levels({ shell: 'deny' });
 
-  it('migrate_allowEdits_becomesCustomWithNothingStored', () => {
-    expect(migratePermissions('auto-edits', undefined)).toEqual({ posture: 'custom', levels: {} });
+    expect(permissionOutcome('prompt', denied, 'shell')).toBe('deny');
+    expect(permissionOutcome('custom', denied, 'shell')).toBe('deny');
+    expect(permissionOutcome('auto-all', denied, 'shell')).toBe('deny');
   });
 
-  it('migrate_allowEdits_sendsWhatItSentBefore', () => {
-    const policies: Record<string, string> = { Bash: 'allow', WebFetch: 'deny' };
-
-    expect(runAfter('auto-edits', policies)).toEqual({
-      permissionPosture: 'auto-edits',
-      toolPolicies: policies,
-    });
+  it('outcome_underPromptAll_asksEvenWhenAllowed', () => {
+    // D4: Prompt All means what it says.
+    expect(permissionOutcome('prompt', levels({ shell: 'allow' }), 'shell')).toBe('ask');
+    expect(permissionOutcome('prompt', DEFAULTS, 'fileEdits')).toBe('ask');
   });
 
-  it('migrate_promptAllWithNoAllow_staysPromptAll', () => {
-    expect(migratePermissions('prompt', { WebSearch: 'deny' })).toEqual({
-      posture: 'prompt',
-      levels: { webSearch: 'deny' },
-    });
+  it('outcome_underPromptAll_opensAnAllowedPartOfTheSandbox', () => {
+    // Ruled on #1162 (#1439): it has no prompt, so Allowed opens it under every posture.
+    expect(permissionOutcome('prompt', levels({ dockerSocket: 'allow' }), 'dockerSocket')).toBe(
+      'allow',
+    );
   });
 
-  it('migrate_anUnsetPosture_isPromptAll', () => {
-    expect(migratePermissions(undefined, { Bash: 'allow' }).posture).toBe('custom');
+  it('outcome_underCustom_usesTheLevel', () => {
+    const set: PermissionLevels = levels({ shell: 'allow' });
+
+    expect(permissionOutcome('custom', set, 'shell')).toBe('allow');
+    expect(permissionOutcome('custom', set, 'webSearch')).toBe('ask');
+    expect(permissionOutcome('custom', set, 'fileEdits')).toBe('allow');
   });
 
-  it('migrate_promptAllWithAnAllow_movesToCustom_andSendsWhatItSentBefore', () => {
-    // D4 stops Prompt All honouring an Allow; Custom with the same levels is what this user had.
-    const policies: Record<string, string> = { Bash: 'allow', 'Run outside the sandbox': 'deny' };
+  it('outcome_runOutsideAllowed_asksWhileFileEditsIsNotAllowed', () => {
+    // The gate honours it only off the wire's Prompt All, which Custom sends unless File Edits is
+    // Allowed; the table must not say otherwise.
+    const set: PermissionLevels = levels({ fileEdits: 'ask', unsandboxed: 'allow' });
 
-    const migrated: MigratedPermissions = migratePermissions('prompt', policies);
-
-    expect(migrated.posture).toBe('custom');
-    expect(migrated.levels.fileEdits).toBe('ask');
-    expect(runAfter('prompt', policies)).toEqual({
-      permissionPosture: 'prompt',
-      toolPolicies: policies,
-    });
+    expect(permissionOutcome('custom', set, 'unsandboxed')).toBe('ask');
+    expect(permissionOutcome('custom', levels({ unsandboxed: 'allow' }), 'unsandboxed')).toBe(
+      'allow',
+    );
   });
 
-  it('migrate_promptAllWithOnlyAnOpenedSandbox_staysPromptAll', () => {
-    // An Allowed part of the sandbox still opens under Prompt All, so nothing needs to move.
-    const policies: Record<string, string> = { 'Docker socket': 'allow' };
-
-    expect(migratePermissions('prompt', policies).posture).toBe('prompt');
-    expect(runAfter('prompt', policies)).toEqual({
-      permissionPosture: 'prompt',
-      toolPolicies: policies,
-    });
+  it('outcome_underAllowAll_allowsWhatIsNotDenied', () => {
+    expect(permissionOutcome('auto-all', DEFAULTS, 'unsandboxed')).toBe('allow');
   });
 
-  it('migrate_allowAll_staysAllowAll_withItsDenials', () => {
-    const policies: Record<string, string> = { WebSearch: 'deny', 'Local network': 'allow' };
-
-    expect(runAfter('auto-all', policies)).toEqual({
-      permissionPosture: 'auto-all',
-      toolPolicies: policies,
-    });
-  });
-
-  it('migrate_editToolsThatDisagree_takeTheStrictest', () => {
-    expect(migratePermissions('auto-edits', { Write: 'deny' }).levels.fileEdits).toBe('deny');
-    expect(migratePermissions('prompt', { Write: 'allow', Edit: 'allow' }).levels.fileEdits).toBe(
+  it('outcome_underAllowAll_keepsAnAskedPartOfTheSandboxClosed_whenLeavingItIsDenied', () => {
+    expect(permissionOutcome('auto-all', levels({ unsandboxed: 'deny' }), 'localNetwork')).toBe(
       'ask',
     );
     expect(
-      migratePermissions('prompt', {
-        Write: 'allow',
-        Edit: 'allow',
-        MultiEdit: 'allow',
-        NotebookEdit: 'allow',
-      }).levels.fileEdits,
-    ).toBeUndefined();
+      permissionOutcome(
+        'auto-all',
+        levels({ unsandboxed: 'deny', localNetwork: 'allow' }),
+        'localNetwork',
+      ),
+    ).toBe('allow');
   });
 
-  it('migrate_whenPoliciesAreMalformed_ignoresThem', () => {
-    expect(migratePermissions('auto-all', ['Bash'])).toEqual({ posture: 'auto-all', levels: {} });
-    expect(migratePermissions('auto-all', { Bash: 'sometimes', '': 'deny' })).toEqual({
-      posture: 'auto-all',
-      levels: {},
-    });
+  it('outcome_autoAllowSandboxedShell_runsTheShellWithoutAskingEvenUnderPromptAll', () => {
+    expect(permissionOutcome('prompt', DEFAULTS, 'shell', { autoAllowSandboxedShell: true })).toBe(
+      'allow',
+    );
+    expect(
+      permissionOutcome('prompt', levels({ shell: 'deny' }), 'shell', {
+        autoAllowSandboxedShell: true,
+      }),
+    ).toBe('deny');
   });
 });
