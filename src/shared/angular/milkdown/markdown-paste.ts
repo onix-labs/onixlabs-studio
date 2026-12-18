@@ -42,6 +42,7 @@ const OPEN_PARAGRAPH_DEPTH: number = 1;
  * Inserts plain text at the selection, replacing it. In a paragraph, list item or quote a line break
  * is a soft break and the text goes in as it is, except that in a paragraph a blank line starts a new
  * paragraph: the save would otherwise write it as `&#xA;&#xA;` to keep it inside the one paragraph.
+ * A table cell holds a single paragraph, so there the text goes in whole.
  * A heading cannot hold a line break — the save would split it into a heading and a paragraph
  * (#1660) — so there each further line starts a new paragraph, blank lines between them dropped, as
  * a paste of plain text does. A code block takes the text whole.
@@ -55,7 +56,12 @@ export function insertPlainText(view: EditorView, text: string): void {
   const paragraph: NodeType | undefined = state.schema.nodes['paragraph'];
   const lines: string[] =
     parent === paragraph ? text.replace(CRLF, '\n').split(BLANK_LINES) : text.split(LINE_BREAKS);
-  if (lines.length === 1 || parent.spec.code === true || paragraph === undefined) {
+  if (
+    lines.length === 1 ||
+    parent.spec.code === true ||
+    paragraph === undefined ||
+    (parent === paragraph && !holdsMoreParagraphs($from, paragraph))
+  ) {
     view.dispatch(state.tr.insertText(text.replace(CRLF, '\n')).scrollIntoView());
     return;
   }
@@ -69,6 +75,21 @@ export function insertPlainText(view: EditorView, text: string): void {
     OPEN_PARAGRAPH_DEPTH,
   );
   view.dispatch(state.tr.replaceSelection(slice).scrollIntoView());
+}
+
+/**
+ * Tells whether the block holding the caret's paragraph can hold two paragraphs where that one is. A
+ * table cell holds exactly one, so text pasted there keeps its blank lines inside the cell rather than
+ * splitting the table.
+ * @param $from The caret's place, inside a paragraph.
+ * @param paragraph The paragraph type.
+ * @returns Returns true when the paragraph can become two.
+ */
+function holdsMoreParagraphs($from: ResolvedPos, paragraph: NodeType): boolean {
+  const index: number = $from.index(-1);
+  return $from
+    .node(-1)
+    .canReplace(index, index + 1, Fragment.from([paragraph.create(), paragraph.create()]));
 }
 
 /**
