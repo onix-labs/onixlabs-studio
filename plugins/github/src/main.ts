@@ -24,6 +24,10 @@ import {
 /**
  * The capabilities this plugin offers. Agent tools are not among them yet: how GitHub's tools reach
  * agents is decided with #836.
+ *
+ * `projects` (#1681) is answered below but not yet offered: it is declared here, in plugin.json and in
+ * the curated index together, by the release that publishes it (0.9.0), so the published 0.8.0 and the
+ * index that pins it never claim it. The host offers only what both the manifest and this list name.
  */
 const CAPABILITIES: readonly HostingCapability[] = [
   'accounts',
@@ -43,7 +47,6 @@ const CAPABILITIES: readonly HostingCapability[] = [
   'ciRuns',
   'ciRerun',
   'ciCancel',
-  'projects',
 ];
 
 /**
