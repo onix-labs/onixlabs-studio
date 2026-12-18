@@ -40,6 +40,12 @@ export type ApiCollectionReadOutcome =
        * Gets the document.
        */
       readonly document: ApiDocument;
+
+      /**
+       * Gets the paths, within the folder, of the YAML files left out: too big, not YAML this reads,
+       * or past the most a folder is read for. They are never written over or removed.
+       */
+      readonly skipped: readonly string[];
     }
   | {
       /**

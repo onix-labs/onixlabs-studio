@@ -1,4 +1,14 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -55,7 +65,7 @@ describe('ApiCollectionChannels', () => {
   let channels: ApiCollectionChannels;
 
   beforeEach(() => {
-    scratch = mkdtempSync(join(tmpdir(), 'b1675-store-'));
+    scratch = realpathSync(mkdtempSync(join(tmpdir(), 'b1675-store-')));
     channels = new ApiCollectionChannels();
   });
 
@@ -160,16 +170,141 @@ describe('ApiCollectionChannels', () => {
     expect((await channels.saveNew(join(scratch, 'Busy'), DOCUMENT)).kind).toBe('occupied');
   });
 
-  it('fails to open a folder with a file it can’t read, rather than leaving a request out', async () => {
+  it('leaves out a file it can’t read, lists it, and never removes it', async () => {
     const folder: string = join(scratch, 'Orders');
     await channels.saveNew(folder, DOCUMENT);
     writeFileSync(join(folder, 'Shop', 'First.yml'), 'http: [unclosed\n');
+    const reader: ApiCollectionChannels = new ApiCollectionChannels();
+
+    const read: ApiCollectionReadOutcome = await reader.read(join(folder, 'opencollection.yml'));
+    expect(read).toMatchObject({ kind: 'read', skipped: ['Shop/First.yml'] });
+    if (read.kind === 'read') {
+      // Saved without it: the broken file isn't the collection's as read, so it stays.
+      expect((await reader.write(folder, read.document)).kind).toBe('saved');
+    }
+
+    expect(text('Orders/Shop/First.yml')).toBe('http: [unclosed\n');
+  });
+
+  it('never writes through a folder that is a link out of the collection (MUST 1)', async () => {
+    const outside: string = join(scratch, 'outside');
+    mkdirSync(outside);
+    const folder: string = join(scratch, 'Orders');
+    mkdirSync(folder);
+    // A cloned folder: its root names it, and a link stands where the collection's folder would go.
+    writeFileSync(
+      join(folder, 'opencollection.yml'),
+      'extensions:\n  studio:\n    kind: onixlabs.studio.api\n    version: 2\n',
+    );
+    symlinkSync(outside, join(folder, 'Shop'));
+    const reader: ApiCollectionChannels = new ApiCollectionChannels();
+    await reader.read(join(folder, 'opencollection.yml'));
+
+    const outcome: ApiCollectionSaveOutcome = await reader.write(folder, DOCUMENT);
+
+    expect(outcome.kind).toBe('failed');
+    expect(readdirSync(outside)).toEqual([]);
+  });
+
+  it('never writes through a link put inside a folder of the collection', async () => {
+    const outside: string = join(scratch, 'outside');
+    mkdirSync(outside);
+    const folder: string = join(scratch, 'Orders');
+    await channels.saveNew(folder, DOCUMENT);
+    rmSync(join(folder, 'Shop', 'First.yml'));
+    symlinkSync(join(outside, 'stolen.yml'), join(folder, 'Shop', 'First.yml'));
+
+    const outcome: ApiCollectionSaveOutcome = await channels.write(folder, {
+      ...DOCUMENT,
+      requests: [
+        { ...request('a', 'First'), url: 'https://example.com/changed' },
+        DOCUMENT.requests[1],
+      ],
+    });
+
+    expect(outcome.kind).toBe('failed');
+    expect(readdirSync(outside)).toEqual([]);
+  });
+
+  it('never adopts, writes over or removes an OpenAPI description or a Spring application.yml (MUST 2)', async () => {
+    const folder: string = join(scratch, 'Orders');
+    await channels.saveNew(folder, DOCUMENT);
+    mkdirSync(join(folder, 'specs'));
+    const openApi: string = [
+      'openapi: 3.0.0',
+      'info:',
+      '  title: Pets',
+      '  version: "1"',
+      'paths: {}',
+      '',
+    ].join('\n');
+    const spring: string = [
+      'info:',
+      '  app:',
+      '    name: orders',
+      'http:',
+      '  encoding:',
+      '    charset: UTF-8',
+      'server:',
+      '  port: 8080',
+      '',
+    ].join('\n');
+    writeFileSync(join(folder, 'specs', 'openapi.yml'), openApi);
+    writeFileSync(join(folder, 'Shop', 'application.yml'), spring);
+    const reader: ApiCollectionChannels = new ApiCollectionChannels();
+
+    const read: ApiCollectionReadOutcome = await reader.read(join(folder, 'opencollection.yml'));
+    expect(
+      read.kind === 'read' && read.document.requests.map((item: ApiRequest) => item.name),
+    ).toEqual(['First', 'Second']);
+    if (read.kind === 'read') {
+      await reader.write(folder, read.document);
+    }
+
+    expect(text('Orders/specs/openapi.yml')).toBe(openApi);
+    expect(text('Orders/Shop/application.yml')).toBe(spring);
+    expect(existsSync(join(folder, 'specs', 'Untitled.yml'))).toBe(false);
+  });
+
+  it('doesn’t look in node_modules, and a broken file there is no matter', async () => {
+    const folder: string = join(scratch, 'Orders');
+    await channels.saveNew(folder, DOCUMENT);
+    mkdirSync(join(folder, 'node_modules', 'pkg'), { recursive: true });
+    writeFileSync(
+      join(folder, 'node_modules', 'pkg', 'x.yml'),
+      'info:\n  type: http\n  seq: 1\nhttp: {}\n',
+    );
 
     const read: ApiCollectionReadOutcome = await new ApiCollectionChannels().read(
       join(folder, 'opencollection.yml'),
     );
 
-    expect(read.kind).toBe('failed');
+    expect(read).toMatchObject({ kind: 'read', skipped: [] });
+    expect(read.kind === 'read' && read.document.requests).toHaveLength(2);
+  });
+
+  it('won’t Save As over a folder holding another collection open this session (SHOULD 4)', async () => {
+    const folder: string = join(scratch, 'Orders');
+    await channels.saveNew(folder, DOCUMENT);
+
+    const other: ApiCollectionSaveOutcome = await channels.saveNew(folder, {
+      ...DOCUMENT,
+      id: 'another-document',
+    });
+    const same: ApiCollectionSaveOutcome = await channels.saveNew(folder, DOCUMENT);
+
+    expect(other.kind).toBe('occupied');
+    expect(same.kind).toBe('saved');
+    expect(text('Orders/Shop/First.yml')).toContain('name: First');
+  });
+
+  it('leaves no temporary file behind', async () => {
+    const folder: string = join(scratch, 'Orders');
+    await channels.saveNew(folder, DOCUMENT);
+
+    expect(
+      readdirSync(join(folder, 'Shop')).filter((name: string) => name.endsWith('.tmp')),
+    ).toEqual([]);
   });
 
   it('declines a folder of another tool’s', async () => {

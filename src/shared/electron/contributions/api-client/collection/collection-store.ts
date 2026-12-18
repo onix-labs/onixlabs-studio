@@ -1,15 +1,18 @@
+import { randomUUID } from 'node:crypto';
+import { constants, type Dirent, type Stats } from 'node:fs';
 import {
   lstat,
   mkdir,
+  open,
   readdir,
-  readFile,
+  realpath,
   rename,
   rmdir,
   unlink,
   writeFile,
+  type FileHandle,
 } from 'node:fs/promises';
-import type { Dirent, Stats } from 'node:fs';
-import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, extname, join } from 'node:path';
 import type { IpcMainInvokeEvent, WebContents } from 'electron';
 import { ApiClientChannel } from '@shared/api/api-client-channels';
 import { API_DOCUMENT_KIND, ApiDocument } from '@shared/api/api-client-types';
@@ -25,7 +28,7 @@ import { isAbsoluteFilePath } from '@shared/api/api-tls';
 import { isSessionDocument, recordSessionDocument } from '../../../session-documents';
 import type { ContributionContext } from '../../main-contribution';
 import { readYaml } from '../import/yaml-reader';
-import { asObject, prop, sanitize, Untrusted } from '../import/untrusted';
+import { asObject, prop, sanitize, textOf, Untrusted } from '../import/untrusted';
 import {
   COLLECTION_FILE_EXTENSION,
   CollectionFile,
@@ -36,9 +39,38 @@ import {
 } from './collection-format';
 
 /**
- * The most files a collection folder is read with.
+ * The most entries — files and folders — looked at in a collection folder; past it the rest is
+ * left out, so a folder at the top of a large repository can't keep a read going.
  */
-export const MAX_COLLECTION_FILES: number = 5000;
+export const MAX_ENTRIES_VISITED: number = 20_000;
+
+/**
+ * Folders that hold tools' own files, never a collection's, and are never looked in.
+ */
+const SKIPPED_FOLDERS: ReadonlySet<string> = new Set<string>([
+  'node_modules',
+  'bower_components',
+  'vendor',
+  'dist',
+  'build',
+  'out',
+  'target',
+  'bin',
+  'obj',
+  'coverage',
+  '__pycache__',
+  'venv',
+]);
+
+/**
+ * The item types a request file names, each with its details under a key of the same name.
+ */
+const REQUEST_TYPES: ReadonlySet<string> = new Set<string>([
+  'http',
+  'graphql',
+  'websocket',
+  'grpc',
+]);
 
 /**
  * The largest one file of a collection may be, in bytes.
@@ -59,12 +91,6 @@ const MAX_FOLDER_DEPTH: number = 32;
  * The longest path accepted from the renderer.
  */
 const MAX_PATH_LENGTH: number = 4096;
-
-/**
- * The keys a file has to be a request of a collection's rather than some other YAML file that
- * happens to be in the folder.
- */
-const ITEM_KEYS: readonly string[] = ['info', 'http', 'graphql', 'websocket', 'grpc'];
 
 /**
  * Asks the user where to save a collection.
@@ -150,6 +176,74 @@ async function statOf(path: string): Promise<Stats | null> {
 }
 
 /**
+ * Reads a file without following a link at its end, so a file swapped for a link after the folder
+ * was listed is refused rather than read wherever it points.
+ * @param path The file.
+ * @returns Returns a promise resolving its text.
+ */
+async function readNoFollow(path: string): Promise<string> {
+  const handle: FileHandle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  try {
+    return await handle.readFile('utf8');
+  } finally {
+    await handle.close();
+  }
+}
+
+/**
+ * Splits a path within a collection into its parts, refusing one that could leave it.
+ * @param path The path, `/` between parts.
+ * @returns Returns the parts.
+ */
+function partsOf(path: string): readonly string[] {
+  const parts: readonly string[] = path.split('/');
+  for (const part of parts) {
+    if (
+      part === '' ||
+      part === '.' ||
+      part === '..' ||
+      part.includes('\\') ||
+      part.includes('\0') ||
+      part.includes(':')
+    ) {
+      throw new Error(`${path} is outside the collection`);
+    }
+  }
+  return parts;
+}
+
+/**
+ * Determines whether a file is one of a collection's, written by Studio: the collection's own
+ * `opencollection.yml` (whose moniker the reader checks), a folder's `folder.yml` saying it is one,
+ * or a request file that names its type, has that type's details, and carries the order or the
+ * details Studio always writes. Anything else that happens to be YAML — an OpenAPI description, a
+ * Spring `application.yml` — is not the collection's, however much it looks like it.
+ * @param path Its path within the folder.
+ * @param name Its name.
+ * @param value What it holds.
+ * @returns Returns true when it is.
+ */
+export function isCollectionFile(path: string, name: string, value: Untrusted): boolean {
+  if (path === OPENCOLLECTION_ROOT_FILE) {
+    return asObject(value) !== undefined;
+  }
+  const info: Untrusted | undefined = prop(value, 'info');
+  const type: string | undefined = textOf(info, 'type');
+  const marked: boolean =
+    typeof prop(info, 'seq') === 'number' ||
+    asObject(prop(prop(value, 'extensions'), 'studio') ?? null) !== undefined;
+  if (name === FOLDER_FILE) {
+    return type === 'folder' && marked;
+  }
+  return (
+    type !== undefined &&
+    REQUEST_TYPES.has(type) &&
+    asObject(prop(value, type) ?? null) !== undefined &&
+    marked
+  );
+}
+
+/**
  * The files of a collection folder as read: their values, and which they are.
  */
 interface ScannedFolder {
@@ -162,6 +256,11 @@ interface ScannedFolder {
    * Gets each file's text as read, by its path within the folder, so an unchanged one isn't written.
    */
   readonly texts: Map<string, string>;
+
+  /**
+   * Gets the YAML files left out, by their paths within the folder.
+   */
+  readonly skipped: readonly string[];
 }
 
 /**
@@ -175,13 +274,28 @@ interface ScannedFolder {
  * file of the user's that happens to be in the folder is never read as a request, never written
  * over, and never removed. A new folder is chosen in main's own save dialog, so the renderer can't
  * name a place to write.
+ *
+ * A folder can come from anywhere — a cloned repository — so nothing in it is trusted to stay where
+ * it says: no link is followed, every folder on the way to a file written is checked to be a real
+ * folder inside the collection, created one at a time, and checked again just before the file
+ * lands; and a file is written through a temporary file of a random name, created only if nothing is
+ * there.
  */
 export class ApiCollectionChannels {
   /**
-   * Holds, for each collection folder by its resolved path, the files of it this session read or
-   * wrote: the only ones a later save may remove.
+   * Holds, for each collection folder by its real path, the files of it this session read as the
+   * collection's or wrote: the only ones a later save may remove.
    */
   private readonly owned: Map<string, Set<string>> = new Map<string, Set<string>>();
+
+  /**
+   * Holds, for each collection folder by its real path, the id of the document read from it or saved
+   * to it this session, so Save As can tell the same document from another one.
+   */
+  private readonly documents: Map<string, string | undefined> = new Map<
+    string,
+    string | undefined
+  >();
 
   /**
    * Initializes a new instance of the {@link ApiCollectionChannels} class.
@@ -206,7 +320,7 @@ export class ApiCollectionChannels {
           path,
           outcome: outcome.kind,
           ...(outcome.kind === 'read'
-            ? { requests: outcome.document.requests.length }
+            ? { requests: outcome.document.requests.length, skipped: outcome.skipped }
             : { detail: outcome.detail }),
         });
         return outcome;
@@ -271,38 +385,47 @@ export class ApiCollectionChannels {
    * @returns Returns a promise resolving how it went.
    */
   public async read(rootFile: string): Promise<ApiCollectionReadOutcome> {
-    const folder: string = dirname(rootFile);
+    let root: string;
     let scanned: ScannedFolder;
     try {
-      scanned = await this.scan(folder);
+      root = await realpath(dirname(rootFile));
+      scanned = await this.scan(root);
     } catch (error: unknown) {
       return { kind: 'failed', detail: error instanceof Error ? error.message : String(error) };
+    }
+    if (!scanned.values.has(OPENCOLLECTION_ROOT_FILE)) {
+      return { kind: 'failed', detail: `${OPENCOLLECTION_ROOT_FILE} couldn’t be read` };
     }
     const read: ApiDocument | CollectionReadError = readCollectionFiles(scanned.values);
     if (typeof read === 'string') {
       return { kind: read };
     }
-    this.owned.set(resolve(folder), new Set<string>(scanned.values.keys()));
-    return { kind: 'read', document: migrateApiDocument(read) };
+    this.owned.set(root, new Set<string>(scanned.values.keys()));
+    this.documents.set(root, read.id);
+    return { kind: 'read', document: migrateApiDocument(read), skipped: scanned.skipped };
   }
 
   /**
    * Reads every file of a collection folder that is the collection's: its `opencollection.yml`, each
-   * folder's `folder.yml`, and each file that reads as a request. Links are not followed, and a file
-   * that isn't YAML this reads fails the whole read, so a request is never quietly left out — and
-   * then removed by the next save.
-   * @param folder The collection folder.
+   * folder's `folder.yml`, and each request file Studio wrote (see {@link isCollectionFile}). Links
+   * are not followed; hidden folders and those that hold tools' own files (`node_modules` and the
+   * like) are not entered; and a YAML file that is too big, isn't YAML this reads, or comes past the
+   * most a folder is read for, is left out and listed — never fatal, and never written over or
+   * removed, since only the files read as the collection's may be.
+   * @param root The collection folder, its real path.
    * @returns Returns a promise resolving the files.
    */
-  private async scan(folder: string): Promise<ScannedFolder> {
+  private async scan(root: string): Promise<ScannedFolder> {
     const values: Map<string, Untrusted> = new Map<string, Untrusted>();
     const texts: Map<string, string> = new Map<string, string>();
+    const skipped: string[] = [];
     let total: number = 0;
+    let visited: number = 0;
     const visit: (directory: string, depth: number) => Promise<void> = async (
       directory: string,
       depth: number,
     ): Promise<void> => {
-      const entries: readonly Dirent[] = await readdir(join(folder, directory), {
+      const entries: readonly Dirent[] = await readdir(join(root, directory), {
         withFileTypes: true,
       });
       for (const entry of entries) {
@@ -311,8 +434,14 @@ export class ApiCollectionChannels {
           continue;
         }
         const path: string = directory === '' ? entry.name : `${directory}/${entry.name}`;
+        visited += 1;
+        if (visited > MAX_ENTRIES_VISITED) {
+          skipped.push(path);
+          return;
+        }
+        // A link — to a folder or a file — is never followed: Dirent reports it as a link.
         if (entry.isDirectory()) {
-          if (depth < MAX_FOLDER_DEPTH) {
+          if (depth < MAX_FOLDER_DEPTH && !SKIPPED_FOLDERS.has(entry.name.toLowerCase())) {
             await visit(path, depth + 1);
           }
           continue;
@@ -323,51 +452,56 @@ export class ApiCollectionChannels {
         if (directory === '' && entry.name !== OPENCOLLECTION_ROOT_FILE) {
           continue;
         }
-        const stats: Stats = await lstat(join(folder, path));
-        total += stats.size;
-        if (
-          stats.size > MAX_COLLECTION_FILE_BYTES ||
-          total > MAX_COLLECTION_BYTES ||
-          values.size >= MAX_COLLECTION_FILES
-        ) {
-          throw new Error(`${path} makes the collection too big to open`);
+        const value: { readonly text: string; readonly value: Untrusted } | null =
+          await this.readEntry(root, path, total);
+        if (value === null) {
+          skipped.push(path);
+          continue;
         }
-        const text: string = await readFile(join(folder, path), 'utf8');
-        let value: Untrusted;
-        try {
-          value = sanitize(readYaml(text));
-        } catch (error: unknown) {
-          throw new Error(`${path}: ${error instanceof Error ? error.message : String(error)}`, {
-            cause: error,
-          });
-        }
-        if (this.isCollectionFile(path, entry.name, value)) {
-          values.set(path, value);
-          texts.set(path, text);
+        if (isCollectionFile(path, entry.name, value.value)) {
+          total += value.text.length;
+          values.set(path, value.value);
+          texts.set(path, value.text);
         }
       }
     };
     await visit('', 0);
-    return { values, texts };
+    return { values, texts, skipped };
   }
 
   /**
-   * Determines whether a file in a collection folder is one of the collection's.
-   * @param path Its path within the folder.
-   * @param name Its name.
-   * @param value What it holds.
-   * @returns Returns true when it is.
+   * Reads one YAML file of a folder, or nothing when it is too big, isn't one this reads, or would
+   * take the folder past what is read of it.
+   * @param root The collection folder, its real path.
+   * @param path The file's path within it.
+   * @param total How much of the folder has been read so far.
+   * @returns Returns a promise resolving the file's text and value, or null.
    */
-  private isCollectionFile(path: string, name: string, value: Untrusted): boolean {
-    if (path === OPENCOLLECTION_ROOT_FILE || name === FOLDER_FILE) {
-      return asObject(value) !== undefined;
+  private async readEntry(
+    root: string,
+    path: string,
+    total: number,
+  ): Promise<{ readonly text: string; readonly value: Untrusted } | null> {
+    try {
+      const stats: Stats = await lstat(join(root, path));
+      if (
+        !stats.isFile() ||
+        stats.size > MAX_COLLECTION_FILE_BYTES ||
+        total + stats.size > MAX_COLLECTION_BYTES
+      ) {
+        return null;
+      }
+      const text: string = await readNoFollow(join(root, path));
+      return { text, value: sanitize(readYaml(text)) };
+    } catch {
+      return null;
     }
-    return ITEM_KEYS.some((key: string): boolean => prop(value, key) !== undefined);
   }
 
   /**
-   * Saves a document to a folder chosen for it: a new one, an empty one, or one this session already
-   * holds as a collection. A folder with anything else in it is left alone.
+   * Saves a document to a folder chosen for it: a new one, an empty one, or the one this session
+   * read or saved the same document in. A folder with anything else in it — another collection
+   * included — is left alone.
    * @param folder The folder.
    * @param document The document.
    * @returns Returns a promise resolving how it went.
@@ -375,13 +509,18 @@ export class ApiCollectionChannels {
   public async saveNew(folder: string, document: ApiDocument): Promise<ApiCollectionSaveOutcome> {
     const found: Stats | null = await statOf(folder);
     if (found !== null && !found.isDirectory()) {
-      return { kind: 'occupied', detail: 'a file has that name' };
+      return { kind: 'occupied', detail: 'something that isn’t a folder has that name' };
     }
-    if (found !== null && !this.owned.has(resolve(folder))) {
-      const entries: readonly string[] = (await readdir(folder)).filter(
+    if (found !== null) {
+      const root: string = await realpath(folder);
+      const same: boolean =
+        this.documents.has(root) &&
+        document.id !== undefined &&
+        this.documents.get(root) === document.id;
+      const entries: readonly string[] = (await readdir(root)).filter(
         (entry: string): boolean => !entry.startsWith('.'),
       );
-      if (entries.length > 0) {
+      if (!same && entries.length > 0) {
         return { kind: 'occupied', detail: 'the folder has other files in it' };
       }
     }
@@ -398,38 +537,27 @@ export class ApiCollectionChannels {
    * @returns Returns a promise resolving how it went.
    */
   public async write(folder: string, document: ApiDocument): Promise<ApiCollectionSaveOutcome> {
-    const root: string = resolve(folder);
     try {
-      let owned: Set<string> | undefined = this.owned.get(root);
-      const onDisk: Map<string, string> = new Map<string, string>();
-      if ((await statOf(root)) !== null) {
-        const scanned: ScannedFolder = await this.scan(root);
-        for (const [path, text] of scanned.texts) {
-          onDisk.set(path, text);
-        }
-        owned ??= new Set<string>(scanned.values.keys());
-      }
-      owned ??= new Set<string>();
+      await mkdir(folder, { recursive: true });
+      const root: string = await realpath(folder);
+      const scanned: ScannedFolder = await this.scan(root);
+      const owned: Set<string> = this.owned.get(root) ?? new Set<string>(scanned.values.keys());
       const files: readonly CollectionFile[] = collectionFiles(
         withoutSecretValues(document),
         basename(root),
       );
       for (const file of files) {
-        const target: string = this.inside(root, file.path);
-        if (!owned.has(file.path) && (await statOf(target)) !== null) {
+        const state: 'missing' | 'file' = await this.stateOf(root, file.path);
+        if (state === 'file' && !owned.has(file.path)) {
           return { kind: 'occupied', detail: `${file.path} isn’t one of the collection’s files` };
         }
       }
       const written: string[] = [];
       for (const file of files) {
-        if (onDisk.get(file.path) === file.content) {
+        if (owned.has(file.path) && scanned.texts.get(file.path) === file.content) {
           continue;
         }
-        const target: string = this.inside(root, file.path);
-        await mkdir(dirname(target), { recursive: true });
-        const temporary: string = `${target}.${process.pid}.tmp`;
-        await writeFile(temporary, file.content, 'utf8');
-        await rename(temporary, target);
+        await this.writeFile(root, file.path, file.content);
         written.push(file.path);
       }
       const kept: ReadonlySet<string> = new Set<string>(
@@ -437,13 +565,13 @@ export class ApiCollectionChannels {
       );
       const removed: string[] = [];
       for (const path of [...owned].sort()) {
-        if (!kept.has(path) && (await statOf(this.inside(root, path)))?.isFile() === true) {
-          await unlink(this.inside(root, path));
+        if (!kept.has(path) && (await this.removeFile(root, path))) {
           removed.push(path);
         }
       }
       await this.removeEmptyFolders(root, removed);
       this.owned.set(root, new Set<string>(kept));
+      this.documents.set(root, document.id);
       const rootFile: string = join(root, OPENCOLLECTION_ROOT_FILE);
       recordSessionDocument(rootFile);
       return { kind: 'saved', path: rootFile, written, removed };
@@ -453,9 +581,122 @@ export class ApiCollectionChannels {
   }
 
   /**
-   * Removes the folders the removed files leave empty, deepest first. Only an empty folder goes: one
-   * with anything of the user's in it stays.
-   * @param root The collection folder.
+   * Walks the folders on the way to a path within the collection, one at a time, checking that each
+   * is a real folder and not a link, and creating a missing one when asked.
+   * @param root The collection folder, its real path.
+   * @param parts The folders' names, outermost first.
+   * @param create Whether a missing folder is made.
+   * @returns Returns a promise resolving the innermost folder's path, or null when one is missing
+   * and none is made.
+   */
+  private async folderWithin(
+    root: string,
+    parts: readonly string[],
+    create: boolean,
+  ): Promise<string | null> {
+    let current: string = root;
+    for (const part of parts) {
+      const next: string = join(current, part);
+      let stats: Stats | null = await statOf(next);
+      if (stats === null) {
+        if (!create) {
+          return null;
+        }
+        try {
+          // One level at a time, never recursively: a link put in the way is found, not followed.
+          await mkdir(next);
+        } catch {
+          // Made meanwhile: checked as anything already there is.
+        }
+        stats = await statOf(next);
+      }
+      if (stats === null || stats.isSymbolicLink() || !stats.isDirectory()) {
+        throw new Error(`${part} isn’t a folder of the collection`);
+      }
+      current = next;
+    }
+    return current;
+  }
+
+  /**
+   * Says what is at a path within the collection: nothing, or a file. A link, or anything but a file,
+   * on the way or at the end, is refused.
+   * @param root The collection folder, its real path.
+   * @param path The path within it.
+   * @returns Returns a promise resolving what is there.
+   */
+  private async stateOf(root: string, path: string): Promise<'missing' | 'file'> {
+    const parts: readonly string[] = partsOf(path);
+    const folder: string | null = await this.folderWithin(root, parts.slice(0, -1), false);
+    if (folder === null) {
+      return 'missing';
+    }
+    const stats: Stats | null = await statOf(join(folder, parts[parts.length - 1]));
+    if (stats === null) {
+      return 'missing';
+    }
+    if (stats.isSymbolicLink() || !stats.isFile()) {
+      throw new Error(`${path} isn’t a file of the collection`);
+    }
+    return 'file';
+  }
+
+  /**
+   * Writes one file within the collection: into a temporary file of a random name that is created
+   * only when nothing is there, then renamed over the file once the folders on the way are checked
+   * again.
+   * @param root The collection folder, its real path.
+   * @param path The file's path within it.
+   * @param content Its text.
+   */
+  private async writeFile(root: string, path: string, content: string): Promise<void> {
+    const parts: readonly string[] = partsOf(path);
+    const name: string = parts[parts.length - 1];
+    const folder: string = (await this.folderWithin(root, parts.slice(0, -1), true)) ?? root;
+    const temporary: string = join(folder, `.${name}.${randomUUID()}.tmp`);
+    await writeFile(temporary, content, { encoding: 'utf8', flag: 'wx' });
+    try {
+      // Checked again just before the file lands: the folders are still real ones inside the
+      // collection, and what is at the file's name is still a file, or nothing.
+      const again: string | null = await this.folderWithin(root, parts.slice(0, -1), false);
+      if (again !== folder) {
+        throw new Error(`${path} moved while it was being saved`);
+      }
+      await this.stateOf(root, path);
+      await rename(temporary, join(folder, name));
+    } catch (error: unknown) {
+      await unlink(temporary).catch((): void => undefined);
+      throw error;
+    }
+  }
+
+  /**
+   * Removes one file of the collection's, when it is still a file inside it.
+   * @param root The collection folder, its real path.
+   * @param path The file's path within it.
+   * @returns Returns a promise resolving true when it was removed.
+   */
+  private async removeFile(root: string, path: string): Promise<boolean> {
+    try {
+      if ((await this.stateOf(root, path)) !== 'file') {
+        return false;
+      }
+      const parts: readonly string[] = partsOf(path);
+      const folder: string | null = await this.folderWithin(root, parts.slice(0, -1), false);
+      if (folder === null) {
+        return false;
+      }
+      await unlink(join(folder, parts[parts.length - 1]));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Removes the folders the removed files leave empty, deepest first. Only an empty, real folder
+   * inside the collection goes: one with anything of the user's in it stays.
+   * @param root The collection folder, its real path.
    * @param removed The paths removed, within it.
    */
   private async removeEmptyFolders(root: string, removed: readonly string[]): Promise<void> {
@@ -471,25 +712,13 @@ export class ApiCollectionChannels {
     );
     for (const path of deepestFirst) {
       try {
-        await rmdir(this.inside(root, path));
+        const folder: string | null = await this.folderWithin(root, partsOf(path), false);
+        if (folder !== null) {
+          await rmdir(folder);
+        }
       } catch {
-        // Not empty, or already gone: either way it stays as it is.
+        // Not empty, not a folder, or already gone: either way it stays as it is.
       }
     }
-  }
-
-  /**
-   * Resolves a path within a collection folder, refusing one that would leave it.
-   * @param root The collection folder, resolved.
-   * @param path The path within it, `/` between parts.
-   * @returns Returns the absolute path.
-   */
-  private inside(root: string, path: string): string {
-    const target: string = resolve(root, ...path.split('/'));
-    const within: string = relative(root, target);
-    if (within === '' || within.startsWith('..') || within.split(sep).includes('..')) {
-      throw new Error(`${path} is outside the collection`);
-    }
-    return target;
   }
 }
