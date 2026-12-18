@@ -1,0 +1,88 @@
+{
+  "id": "onixlabs.acp-harness",
+  "name": "Agent Client Protocol",
+  "description": "Runs any agent that speaks the Agent Client Protocol — Gemini CLI, Goose and others — in its own process, over Studio's agent protocol.",
+  "version": "0.1.0",
+  "apiVersion": "1.12.0",
+  "detail": "Starts the agent you name, on your machine, and holds its session open across turns. Streams its replies, reasoning, tool calls and plans into the transcript, and puts every permission it asks for to Studio's permission card under your posture and per-tool settings. Its file writes go through Studio and stay inside the workspace and your allowed write paths. Gives the agent Studio's own tools. Never downloads an agent: install the one you want first, and sign in with its own command.",
+  "provision": {
+    "kind": "npm",
+    "lockfileUrl": "https://raw.githubusercontent.com/onix-labs/onixlabs-studio/main/src/shared/electron/contributions/plugins/lockfiles/onixlabs.acp-harness.lock.json",
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "executablePath": "node_modules/@onixlabs/acp-harness/main.js"
+  },
+  "contributes": {
+    "agentHarnesses": [
+      {
+        "id": "onixlabs.acp-harness",
+        "displayName": "Agent Client Protocol",
+        "priority": 100,
+        "connectionAuths": ["acp-agent"],
+        "command": {
+          "kind": "node"
+        },
+        "entryPoint": "node_modules/@onixlabs/acp-harness/main.js",
+        "sessionModel": "live-harness",
+        "providers": [
+          {
+            "kind": "gemini-cli",
+            "company": "Gemini CLI",
+            "description": "Run Google's Gemini CLI as an agent, through the Agent Client Protocol.",
+            "authMethods": [
+              {
+                "auth": "acp-agent",
+                "buttonLabel": "Gemini CLI",
+                "defaultDisplayName": "Gemini CLI",
+                "hint": "Runs `gemini --experimental-acp` from your PATH. Install the Gemini CLI and sign in with it first."
+              }
+            ],
+            "models": [
+              {
+                "id": "default",
+                "label": "Agent's choice"
+              }
+            ]
+          },
+          {
+            "kind": "goose",
+            "company": "Goose",
+            "description": "Run Goose as an agent, through the Agent Client Protocol.",
+            "authMethods": [
+              {
+                "auth": "acp-agent",
+                "buttonLabel": "Goose",
+                "defaultDisplayName": "Goose",
+                "hint": "Runs `goose acp` from your PATH. Install Goose and configure its provider first."
+              }
+            ],
+            "models": [
+              {
+                "id": "default",
+                "label": "Agent's choice"
+              }
+            ]
+          },
+          {
+            "kind": "acp-agent",
+            "company": "Other ACP Agent",
+            "description": "Run any other agent that speaks the Agent Client Protocol, by its command.",
+            "authMethods": [
+              {
+                "auth": "acp-agent",
+                "buttonLabel": "Command",
+                "defaultDisplayName": "ACP Agent",
+                "hint": "Runs the command you set below. Install the agent and sign in with it first."
+              }
+            ],
+            "models": [
+              {
+                "id": "default",
+                "label": "Agent's choice"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}
