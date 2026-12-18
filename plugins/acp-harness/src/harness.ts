@@ -661,11 +661,12 @@ export class AcpHarness {
     const usage: ContextUsage | null = this.translator.usage;
     // Reported once: a turn whose agent says nothing of its usage reports none, rather than the last.
     this.translator.usage = null;
-    if (usage !== null && usage.used > 0) {
+    const used: number = usage?.used ?? 0;
+    if (usage !== null && used > 0) {
       this.emit({
         requestId: turn.requestId,
         kind: 'usage',
-        inputTokens: usage.used,
+        inputTokens: used,
         outputTokens: 0,
         costUsd: usage.costUsd,
         ...(usage.size > 0 ? { contextWindow: usage.size } : {}),

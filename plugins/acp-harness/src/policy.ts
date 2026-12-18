@@ -36,9 +36,10 @@ export const RUN_UNSANDBOXED: string = 'Run outside the sandbox';
 const SHELL_TOOL: string = 'Bash';
 
 /**
- * The permission card's name for fetching a web page, matching Studio's gateable tool list.
+ * The name the Web Fetch permission's level is sent under, which decides an agent's fetch as it
+ * decides Studio's own.
  */
-export const FETCH_TOOL: string = 'WebFetch';
+const FETCH_POLICY: string = 'WebFetch';
 
 /**
  * The prefix of the permissions only an ACP agent asks under. Studio remembers a grant for one for the
@@ -57,6 +58,12 @@ export const CHANGE_FILES: string = `${PERMISSION_PREFIX}change files`;
  * the same decision as editing one.
  */
 export const DELETE_FILES: string = `${PERMISSION_PREFIX}delete files`;
+
+/**
+ * The permission an agent's fetch is asked under. ACP-specific, so a grant is remembered for the
+ * session at most and never becomes a tool-wide "Always" for another harness's `WebFetch`.
+ */
+export const FETCH_TOOL: string = `${PERMISSION_PREFIX}fetch web pages`;
 
 /**
  * The Studio tools a file change stands for — the File Edits permission's tools — whose policies decide
@@ -326,9 +333,13 @@ export function decideChange(turn: TurnRequest, paths: readonly string[], tool: 
 function decideDeletion(turn: TurnRequest, paths: readonly string[]): Decision {
   const policy: 'allow' | 'ask' | 'deny' = turn.toolPolicies[DELETE_TOOL] ?? 'ask';
   if (policy === 'deny') {
-    return { kind: 'decline', reason: 'Blocked: Delete Files is set to Denied in your agent settings.' };
+    return {
+      kind: 'decline',
+      reason: 'Blocked: Delete Files is set to Denied in your agent settings.',
+    };
   }
-  if (policy === 'allow') {
+  // As Studio's gate counts it: Prompt All asks for everything not Denied, an Allowed level included.
+  if (policy === 'allow' && turn.permissionPosture !== 'prompt') {
     return { kind: 'accept', source: 'policy' };
   }
   if (turn.permissionPosture === 'auto-all') {
@@ -372,11 +383,11 @@ export function decideFetch(turn: TurnRequest, url: string | null): Decision {
       reason: `Blocked: ${host} is not on your allowed network locations.`,
     };
   }
-  const policy: 'allow' | 'ask' | 'deny' = turn.toolPolicies[FETCH_TOOL] ?? 'ask';
+  const policy: 'allow' | 'ask' | 'deny' = turn.toolPolicies[FETCH_POLICY] ?? 'ask';
   if (policy === 'deny') {
     return {
       kind: 'decline',
-      reason: `Blocked: ${FETCH_TOOL} is set to Deny in your agent settings.`,
+      reason: 'Blocked: Web Fetch is set to Denied in your agent settings.',
     };
   }
   if (policy === 'allow') {

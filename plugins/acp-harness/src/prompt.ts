@@ -66,7 +66,7 @@ export function promptBlocks(
   const blocks: Record<string, unknown>[] = [];
   // ACP has no stable way to hand a session standing instructions, so they ride in the prompt, which
   // every agent reads.
-  if (instructions !== null && instructions.length > 0) {
+  if (instructions !== null && instructions !== '') {
     blocks.push({ type: 'text', text: `${INSTRUCTIONS_HEADING}\n\n${instructions}` });
   }
   blocks.push({ type: 'text', text: promptText(turn) });

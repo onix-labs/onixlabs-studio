@@ -49,6 +49,7 @@ describe('a network host (#1161)', () => {
     // An unconfined agent's permissions (#813): the session at most, whatever the name goes on to say.
     expect(permissionRuleScope('ACP: change files', '/ws/a.ts')).toBe('session');
     expect(permissionRuleScope('ACP: Goose action', 'Think')).toBe('session');
+    expect(permissionRuleScope('ACP: fetch web pages', 'https://example.com/')).toBe('session');
     expect(permissionRuleKey('SandboxNetworkAccess', '')).toBeNull();
   });
 

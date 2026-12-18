@@ -13,6 +13,7 @@ import {
   decideFetch,
   decideToolCall,
   DELETE_FILES,
+  FETCH_TOOL,
   hostMatches,
   hostOf,
   permissionName,
@@ -120,7 +121,7 @@ describe('decideToolCall', () => {
     });
     expect(
       decideToolCall(turn(), request({ kind: 'fetch', url: 'https://example.com/a' })),
-    ).toMatchObject({ tool: 'WebFetch' });
+    ).toMatchObject({ tool: FETCH_TOOL });
   });
 
   it('asksAboutAnUncoveredKindUnderTheAgentsName_neverUnderItsOwnTitle', () => {
@@ -248,8 +249,16 @@ describe('a deletion', () => {
       decideChange(turn({ permissionPosture: 'auto-edits' }), ['/ws/a'], DELETE_FILES),
     ).toEqual({ kind: 'ask', tool: DELETE_FILES, detail: '/ws/a' });
     expect(
-      decideChange(turn({ toolPolicies: { delete_path: 'allow' } }), ['/ws/a'], DELETE_FILES),
+      decideChange(
+        turn({ permissionPosture: 'auto-edits', toolPolicies: { delete_path: 'allow' } }),
+        ['/ws/a'],
+        DELETE_FILES,
+      ),
     ).toEqual({ kind: 'accept', source: 'policy' });
+    // Prompt All asks for everything not Denied, an Allowed level included, as Studio's gate does.
+    expect(
+      decideChange(turn({ toolPolicies: { delete_path: 'allow' } }), ['/ws/a'], DELETE_FILES),
+    ).toEqual({ kind: 'ask', tool: DELETE_FILES, detail: '/ws/a' });
     expect(
       decideChange(
         turn({ permissionPosture: 'auto-all', toolPolicies: { delete_path: 'deny' } }),
@@ -313,9 +322,25 @@ describe('decideFetch', () => {
     });
     expect(decideFetch(turn(), 'https://a.org/x')).toEqual({
       kind: 'ask',
-      tool: 'WebFetch',
+      tool: FETCH_TOOL,
       detail: 'https://a.org/x',
     });
+  });
+});
+
+describe('the name a fetch is asked under', () => {
+  it('isACPSpecific_soAGrantIsRememberedForTheSessionAtMost', () => {
+    expect(FETCH_TOOL).toBe('ACP: fetch web pages');
+    expect(FETCH_TOOL.startsWith('ACP: ')).toBe(true);
+  });
+
+  it('stillFollowsTheWebFetchLevel', () => {
+    expect(
+      decideFetch(
+        turn({ permissionPosture: 'auto-all', toolPolicies: { WebFetch: 'deny' } }),
+        'https://a.org',
+      ),
+    ).toMatchObject({ kind: 'decline', reason: expect.stringContaining('Web Fetch') as unknown });
   });
 });
 
@@ -400,7 +425,7 @@ describe('permissionName', () => {
     expect(permissionName('edit', 'Goose')).toBe(CHANGE_FILES);
     expect(permissionName('move', 'Goose')).toBe(CHANGE_FILES);
     expect(permissionName('delete', 'Goose')).toBe(DELETE_FILES);
-    expect(permissionName('fetch', 'Goose')).toBe('WebFetch');
+    expect(permissionName('fetch', 'Goose')).toBe(FETCH_TOOL);
     expect(permissionName('think', 'Goose')).toBe(agentActionName('Goose'));
   });
 });
