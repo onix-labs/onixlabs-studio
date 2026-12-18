@@ -1,4 +1,5 @@
 import { signal, Signal, WritableSignal } from '@angular/core';
+import type { BoardProjectChoice, BoardProjectStatus } from '@shared/api/agent-board-channels';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Agent } from '@shared/angular/services/agent/agent';
 import { AgentHost, AgentHosts } from '@shared/angular/services/agent-hosts/agent-hosts';
@@ -17,6 +18,7 @@ import {
 import { Shell } from '@shared/angular/services/shell/shell';
 import { SHELL_WINDOW, Tabs } from '@shared/angular/services/tabs/tabs';
 import { WorkspaceBoard } from '../../workspace-board/workspace-board';
+import { WorkspaceBoardProject } from '../../workspace-board/workspace-board-project';
 import { BoardPanel } from './board-panel';
 
 /**
@@ -251,5 +253,133 @@ describe('BoardPanel (#1680)', () => {
 
     show({ conversation: 'closed-session' });
     expect(labels()).toEqual([]);
+  });
+});
+
+describe('BoardPanel: the GitHub project (#1681)', () => {
+  let fixture: ComponentFixture<BoardPanel>;
+  let status: WritableSignal<BoardProjectStatus>;
+  let choices: WritableSignal<readonly BoardProjectChoice[] | null>;
+  let calls: string[];
+
+  /**
+   * Opens the menu of where the board is kept and reads it.
+   * @returns Returns its items' labels.
+   */
+  function openMenu(): readonly string[] {
+    (fixture.nativeElement as HTMLElement)
+      .querySelector<HTMLButtonElement>('.board__project button')
+      ?.click();
+    fixture.detectChanges();
+    return [...document.querySelectorAll<HTMLButtonElement>('.app-menu-panel__item')].map(
+      (item: HTMLButtonElement): string => item.textContent?.trim() ?? '',
+    );
+  }
+
+  /**
+   * Chooses an item from the open menu.
+   * @param label The item's label.
+   */
+  function choose(label: string): void {
+    [...document.querySelectorAll<HTMLButtonElement>('.app-menu-panel__item')]
+      .find((item: HTMLButtonElement): boolean => item.textContent?.trim() === label)
+      ?.click();
+    fixture.detectChanges();
+  }
+
+  beforeEach(() => {
+    status = signal<BoardProjectStatus>({ state: 'unlinked' });
+    choices = signal<readonly BoardProjectChoice[] | null>(null);
+    calls = [];
+    const project: Partial<WorkspaceBoardProject> = {
+      status,
+      choices,
+      busy: signal<boolean>(false),
+      error: signal<string | null>(null),
+      listProjects: (): Promise<void> => Promise.resolve(void calls.push('list')),
+      create: (): Promise<void> => Promise.resolve(void calls.push('create')),
+      accept: (): Promise<void> => Promise.resolve(void calls.push('accept')),
+      link: (choice: BoardProjectChoice | null): Promise<void> =>
+        Promise.resolve(void calls.push(`link ${choice === null ? 'none' : choice.number}`)),
+    };
+    TestBed.configureTestingModule({
+      providers: [
+        {
+          provide: WorkspaceBoard,
+          useValue: {
+            board: signal<Board>({
+              repository: 'octo/app',
+              columns: DEFAULT_BOARD_COLUMNS,
+              cards: [],
+            }),
+            attach: (): (() => void) => (): void => undefined,
+          },
+        },
+        { provide: WorkspaceBoardProject, useValue: project },
+        {
+          provide: Shell,
+          useValue: {
+            openExternal: (url: string): Promise<void> => Promise.resolve(void calls.push(url)),
+          },
+        },
+        { provide: AgentHosts, useValue: { hosts: signal<readonly AgentHost[]>([]) } },
+        { provide: SHELL_WINDOW, useValue: 'main' },
+        { provide: Tabs, useValue: {} },
+        { provide: DockReveal, useValue: {} },
+      ],
+    });
+    fixture = TestBed.createComponent(BoardPanel);
+    fixture.componentRef.setInput('panel', { id: 'board' });
+    fixture.detectChanges();
+  });
+
+  afterEach(() => {
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+  });
+
+  it('menu_unlinked_offersToCreateOrLink_andListsTheProjectsAsItOpens', () => {
+    expect(openMenu()).toEqual(['Create a GitHub project', 'Link to a GitHub project']);
+    expect(calls).toEqual(['list']);
+
+    choose('Create a GitHub project');
+
+    expect(calls).toEqual(['list', 'create']);
+  });
+
+  it('menu_linked_offersToOpenOrUnlinkTheProject', () => {
+    status.set({
+      state: 'synced',
+      title: 'App board',
+      url: 'https://github.com/orgs/octo/projects/3',
+    });
+    fixture.detectChanges();
+
+    expect(openMenu()).toEqual(['Open on GitHub', 'Unlink from GitHub']);
+    choose('Open on GitHub');
+    openMenu();
+    choose('Unlink from GitHub');
+
+    expect(calls).toEqual(['https://github.com/orgs/octo/projects/3', 'link none']);
+  });
+
+  it('menu_awaiting_offersToUseTheCommittedProjectHere', () => {
+    status.set({
+      state: 'awaiting',
+      awaiting: { owner: 'octo', number: 3, public: false },
+      problem: 'Studio sends nothing to it from this computer until you choose to use it.',
+    });
+    fixture.detectChanges();
+
+    expect(openMenu()).toEqual(['Use this project here', 'Unlink from GitHub']);
+    choose('Use this project here');
+
+    expect(calls).toEqual(['accept']);
+  });
+
+  it('menu_awaitingAPublicProject_saysItIsPublic', () => {
+    status.set({ state: 'awaiting', awaiting: { owner: 'octo', number: 3, public: true } });
+    fixture.detectChanges();
+
+    expect(openMenu()[0]).toBe('Use this public project anyway');
   });
 });

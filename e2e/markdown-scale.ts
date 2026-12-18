@@ -98,14 +98,21 @@ export async function timeToReady(
 }
 
 /**
- * Closes a document's tab and waits for it to go.
+ * Closes a saved document's tab and waits for it to go. A tab showing unsaved changes would ask
+ * whether to save them, in a native box the page cannot see, and stay open: that fails here, by name,
+ * rather than as a tab that will not go.
  * @param page The main application window.
  * @param name The name on the tab.
  */
 export async function closeDocument(page: Page, name: string): Promise<void> {
-  await documentTab(page, name).hover();
-  await documentTab(page, name).getByRole('button', { name: 'Close', exact: true }).click();
-  await expect(documentTab(page, name)).toBeHidden();
+  const tab: Locator = documentTab(page, name);
+  await expect(
+    tab.locator('.dock-tab__dirty'),
+    `${name} shows unsaved changes again after it was saved, so closing it would ask to save them`,
+  ).toBeHidden();
+  await tab.hover();
+  await tab.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(tab, `${name} did not close`).toBeHidden({ timeout: 15_000 });
 }
 
 /**

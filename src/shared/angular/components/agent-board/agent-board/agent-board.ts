@@ -1,4 +1,4 @@
-import { CdkContextMenuTrigger } from '@angular/cdk/menu';
+import { CdkContextMenuTrigger, CdkMenuTrigger } from '@angular/cdk/menu';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -75,6 +75,7 @@ export interface BoardCardChoice {
     Alert,
     Button,
     CdkContextMenuTrigger,
+    CdkMenuTrigger,
     Chip,
     Menu,
     MenuSubject,
@@ -113,6 +114,35 @@ export class AgentBoard {
    * Emits a command chosen from a card's menu, with the card.
    */
   public readonly cardChosen: OutputEmitterRef<BoardCardChoice> = output<BoardCardChoice>();
+
+  /**
+   * Gets what the menu of where the board is kept offers (#1681) — creating, linking or unlinking a
+   * GitHub project — or null where the surface offers none, and where the board is kept is only shown.
+   * The choice comes back through {@link projectChosen}.
+   */
+  public readonly projectMenu: InputSignal<readonly MenuItem[] | null> = input<
+    readonly MenuItem[] | null
+  >(null);
+
+  /**
+   * Emits the identifier of a command chosen from the menu of where the board is kept.
+   */
+  public readonly projectChosen: OutputEmitterRef<string> = output<string>();
+
+  /**
+   * Emits when the menu of where the board is kept opens, so the surface can list what it offers.
+   */
+  public readonly projectMenuOpened: OutputEmitterRef<void> = output<void>();
+
+  /**
+   * Gets the label of the button saying where the board is kept, while it is kept in Studio alone.
+   */
+  protected readonly studioBoardLabel: string = $localize`:Toolbar button on the agent work board saying the board is kept in Studio alone, not on GitHub:Studio board`;
+
+  /**
+   * Gets the tooltip of the button saying where the board is kept.
+   */
+  protected readonly projectTooltip: string = $localize`:Tooltip of the agent work board's button that links the board to a GitHub project:Keep this board in step with a GitHub project`;
 
   /**
    * Builds a card's menu for the menu, from the card it opened on. Bound as a value, so `this` stays

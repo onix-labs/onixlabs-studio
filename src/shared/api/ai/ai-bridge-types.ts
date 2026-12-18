@@ -2,6 +2,7 @@
 // platform-neutral (types only) so both the Electron back-end and the Angular front-end can import it.
 
 import type { AgentSurface } from './ai-tool-surface';
+import type { WorkspacePermissionSettings } from './workspace-permissions';
 
 /**
  * Says which run a capability request comes from: the tab (or workspace view) the agent is docked
@@ -184,6 +185,67 @@ export interface AiSetWorkspaceExclusions {
    * Gets the new list.
    */
   readonly patterns: readonly string[];
+}
+
+/**
+ * Describes a workspace's own agent permissions as this computer applies them (#1167): what its
+ * `.studio/workspace.json` sets, and which of the values that would widen the global permissions the
+ * user here has accepted.
+ */
+export interface AiWorkspacePermissions {
+  /**
+   * Gets the workspace these are for.
+   */
+  readonly workspaceRoot: string;
+
+  /**
+   * Gets a value indicating whether the user trusts the folder. Nothing in an untrusted folder's file
+   * widens anything, accepted or not.
+   */
+  readonly trusted: boolean;
+
+  /**
+   * Gets what the workspace's file sets, read defensively; empty when it sets nothing.
+   */
+  readonly settings: WorkspacePermissionSettings;
+
+  /**
+   * Gets the widening values in the file that the user here has accepted for the folder.
+   */
+  readonly accepted: readonly string[];
+
+  /**
+   * Gets the widening values that apply: those accepted, while the folder is trusted.
+   */
+  readonly applying: readonly string[];
+
+  /**
+   * Gets the widening values in the file that a workspace may never allow, accepted or not: a write
+   * path that is not inside the workspace itself, links resolved, or a host pattern covering strangers'
+   * hosts. A user who means one sets it in Settings.
+   */
+  readonly refused: readonly string[];
+}
+
+/**
+ * Asks the main process to accept, or stop accepting, widening values of a workspace's own permissions
+ * for the folder on this computer (#1167).
+ */
+export interface AiWorkspacePermissionConsent {
+  /**
+   * Gets the workspace.
+   */
+  readonly workspaceRoot: string;
+
+  /**
+   * Gets the values to accept. Only those the workspace's file holds right now are recorded.
+   */
+  readonly accept: readonly string[];
+
+  /**
+   * Gets the values to stop accepting.
+   */
+  readonly forget: readonly string[];
 }
 
 /**

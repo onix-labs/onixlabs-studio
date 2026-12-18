@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import type { ApiExample } from '@shared/api/api-client-bytes';
 import type { HttpAuth, HttpBody, HttpField, HttpMethod } from '@shared/api/api-client-types';
 import type { ApiImportResult } from '@shared/api/api-import-types';
 import {
@@ -72,6 +74,26 @@ const MAX_SAMPLE_NODES: number = 2_000;
  * How many properties of one object a made example writes.
  */
 const MAX_SAMPLE_PROPERTIES: number = 100;
+
+/**
+ * How many of an operation's responses are kept as its request's examples.
+ */
+const MAX_RESPONSE_EXAMPLES: number = 5;
+
+/**
+ * The longest name an example kept from a response is given.
+ */
+const MAX_EXAMPLE_NAME: number = 120;
+
+/**
+ * Determines whether a content type is one whose example is kept as text: JSON, XML or text.
+ * @param type The content type.
+ * @returns Returns true when it is.
+ */
+function isTextType(type: string): boolean {
+  const lower: string = type.toLowerCase();
+  return lower.includes('json') || lower.includes('xml') || lower.startsWith('text/');
+}
 
 /**
  * The header parameters OpenAPI says are ignored, being set by other means.
@@ -414,9 +436,109 @@ class OpenApiReader {
         body,
         auth: this.auth(value, where),
         description: textOf(value, 'description') ?? '',
+        ...this.responseExamples(value, where),
       }),
       where,
     );
+  }
+
+  /**
+   * Reads the responses an operation describes as the request's examples (#1675), so a mock server
+   * can answer with them: for each status, the example its content gives, or one made from its
+   * schema. The successful ones come first, since a mock answers with a request's first example.
+   * @param operation The operation.
+   * @param where Where it is.
+   * @returns Returns `{ examples }`, or nothing when it describes no response with a body.
+   */
+  private responseExamples(
+    operation: Untrusted,
+    where: readonly string[],
+  ): { readonly examples?: readonly ApiExample[] } {
+    const responses: Untrusted | undefined = prop(operation, 'responses');
+    const statuses: readonly string[] = keysOf(responses)
+      .filter((key: string): boolean => /^[1-5]\d\d$/.test(key))
+      .sort(
+        (a: string, b: string): number =>
+          Number(!a.startsWith('2')) - Number(!b.startsWith('2')) || Number(a) - Number(b),
+      )
+      .slice(0, MAX_RESPONSE_EXAMPLES);
+    const examples: ApiExample[] = [];
+    for (const status of statuses) {
+      const response: Untrusted | undefined = this.refs.resolve(prop(responses, status), where);
+      const made: { readonly type: string; readonly example: Untrusted } | undefined = this.swagger
+        ? this.swaggerResponse(operation, response, where)
+        : this.openApiResponse(response, where);
+      if (made === undefined) {
+        continue;
+      }
+      const body: string =
+        typeof made.example === 'string' ? made.example : this.jsonOf(made.example);
+      const said: string = textOf(response, 'description') ?? '';
+      examples.push({
+        id: randomUUID(),
+        name: said === '' ? status : `${status} ${said}`.slice(0, MAX_EXAMPLE_NAME),
+        savedAt: 0,
+        status: Number(status),
+        statusText: '',
+        headers: { 'content-type': made.type },
+        body,
+      });
+    }
+    return examples.length === 0 ? {} : { examples };
+  }
+
+  /**
+   * Reads an OpenAPI 3 response's example: of the content type a client most likely asks for.
+   * @param response The response.
+   * @param where Where it is.
+   * @returns Returns the content type and example, or undefined for a response without one.
+   */
+  private openApiResponse(
+    response: Untrusted | undefined,
+    where: readonly string[],
+  ): { readonly type: string; readonly example: Untrusted } | undefined {
+    const content: Untrusted | undefined = prop(response, 'content');
+    const types: readonly string[] = keysOf(content).filter(isTextType);
+    if (types.length === 0) {
+      return undefined;
+    }
+    const type: string = pickMediaType(types);
+    const media: Untrusted | undefined = prop(content, type);
+    const example: Untrusted | undefined =
+      prop(media, 'example') ??
+      this.firstExample(prop(media, 'examples'), where) ??
+      this.sample(prop(media, 'schema'), where);
+    return example === undefined ? undefined : { type, example };
+  }
+
+  /**
+   * Reads a Swagger 2.0 response's example: the one it gives for a type the operation produces, or
+   * one made from its schema, as JSON.
+   * @param operation The operation, which says what it produces.
+   * @param response The response.
+   * @param where Where it is.
+   * @returns Returns the content type and example, or undefined for a response without one.
+   */
+  private swaggerResponse(
+    operation: Untrusted,
+    response: Untrusted | undefined,
+    where: readonly string[],
+  ): { readonly type: string; readonly example: Untrusted } | undefined {
+    const given: Untrusted | undefined = prop(response, 'examples');
+    const type: string | undefined = keysOf(given).find(isTextType);
+    if (type !== undefined) {
+      return { type, example: prop(given, type) ?? null };
+    }
+    const produces: readonly string[] = asArray(
+      prop(operation, 'produces') ?? prop(this.root, 'produces'),
+    ).flatMap((value: Untrusted): string[] => {
+      const text: string | undefined = asText(value);
+      return text === undefined || !isTextType(text) ? [] : [text];
+    });
+    const example: Untrusted | undefined = this.sample(prop(response, 'schema'), where);
+    return example === undefined
+      ? undefined
+      : { type: produces.length > 0 ? pickMediaType(produces) : 'application/json', example };
   }
 
   /**

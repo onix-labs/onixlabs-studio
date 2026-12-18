@@ -6,6 +6,9 @@ import { DropdownOption } from '@shared/angular/components/forms/dropdown/dropdo
 import { Notifications } from '@shared/angular/services/notifications/notifications';
 import { ExplorerExclusions } from '@shared/angular/services/explorer-filter/explorer-exclusions';
 import { SearchFileFilter } from '@shared/api/search-channels';
+import { FileIconSet } from '@shared/angular/services/file-icons/file-icon-set';
+import { FILE_ICON_THEME } from '@shared/angular/services/file-icons/file-icons';
+import { UniformFileIconSet } from '@shared/angular/services/file-icons/file-icons.testing';
 import { SearchAdapter, SearchReplaceOutcome } from './search-adapter';
 import { SearchView } from './search-view';
 import { SearchViewState } from './search-view-state';
@@ -181,12 +184,17 @@ describe('SearchView (#1007)', () => {
   let fixture: ComponentFixture<SearchView>;
   let adapter: FakeAdapter;
   let host: HTMLElement;
+  let theme: WritableSignal<FileIconSet | undefined>;
 
   beforeEach(async () => {
     adapter = new FakeAdapter();
+    theme = signal<FileIconSet | undefined>(undefined);
     await TestBed.configureTestingModule({
       imports: [SearchView],
-      providers: [{ provide: Notifications, useValue: { notify: (): void => undefined } }],
+      providers: [
+        { provide: Notifications, useValue: { notify: (): void => undefined } },
+        { provide: FILE_ICON_THEME, useValue: theme },
+      ],
     }).compileComponents();
     fixture = TestBed.createComponent(SearchView);
     fixture.componentRef.setInput('adapter', adapter);
@@ -279,6 +287,22 @@ describe('SearchView (#1007)', () => {
     expect(host.querySelector('.search-view__results .tree-row.active')).toBe(
       host.querySelectorAll('.search-view__results .tree-row')[2],
     );
+  });
+
+  it('aResultFile_wearsItsFileIcon_andRedrawsWhenTheThemeChanges', async () => {
+    adapter.matches.set([
+      { line: 2, column: 3, before: 'a ', text: 'todo', after: '', file: '/ws/src/a.ts' },
+    ]);
+    await fixture.whenStable();
+    const before: boolean = host.querySelector('.search-view__results .ph-file-ts') !== null;
+
+    theme.set(new UniformFileIconSet());
+    await fixture.whenStable();
+
+    expect([before, host.querySelector('.search-view__results .ph-sparkle') !== null]).toEqual([
+      true,
+      true,
+    ]);
   });
 
   it('aNewRevision_searchesAgain_onlyOnceSomethingHasBeenSearchedFor', async () => {

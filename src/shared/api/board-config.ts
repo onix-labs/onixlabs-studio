@@ -1,7 +1,8 @@
 /**
  * A team's agent work board settings (#1680), committed beside `workspace.json` as `.studio/board.json`:
  * which columns the board has, what each is called and which of Studio's fixed stages it holds, and
- * how many sub-agents may work in the repository at once. Kept platform-neutral, so the main process
+ * how many sub-agents may work in the repository at once, and the GitHub project the board is kept in
+ * step with (#1681), if any. Kept platform-neutral, so the main process
  * (which reads the file, for the window and for the agents' board tools) and the window share one
  * reading of it.
  *
@@ -34,6 +35,21 @@ export const BOARD_STAGES: readonly BoardStage[] = [
 ];
 
 /**
+ * Each stage's name, as Studio's own column for it is titled, and as a project's column for it is named
+ * unless the team says otherwise (#1681).
+ */
+export const BOARD_STAGE_NAMES: Readonly<Record<BoardStage, string>> = {
+  open: 'Open',
+  'in-progress': 'In Progress',
+  testing: 'Testing',
+  done: 'Done',
+  'pull-request': 'Pull Request',
+  review: 'Review',
+  merged: 'Merged',
+  closed: 'Closed',
+};
+
+/**
  * The name of the board settings file, in the workspace's `.studio` folder.
  */
 export const STUDIO_BOARD_FILE: string = 'board.json';
@@ -57,7 +73,28 @@ export const BOARD_AGENT_LIMIT_MAX: number = 50;
 /**
  * The settings the file may hold.
  */
-const SETTINGS: readonly string[] = ['version', 'columns', 'maxAgents'];
+const SETTINGS: readonly string[] = ['version', 'columns', 'maxAgents', 'project'];
+
+/**
+ * The fields the project setting may hold.
+ */
+const PROJECT_SETTINGS: readonly string[] = ['owner', 'number', 'statuses'];
+
+/**
+ * The longest a project column's (Status option's) name may be, in characters.
+ */
+export const BOARD_STATUS_NAME_LIMIT: number = 100;
+
+/**
+ * The highest project number accepted.
+ */
+const PROJECT_NUMBER_MAX: number = 1_000_000;
+
+/**
+ * Matches an account's login on the host: letters, digits and dashes, not starting with a dash, as
+ * GitHub's are. Plain, so it cannot backtrack.
+ */
+const OWNER_LOGIN: RegExp = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/;
 
 /**
  * The fields a column may hold.
@@ -80,6 +117,28 @@ export interface BoardColumnConfig {
 }
 
 /**
+ * Describes the project board on the host a team's board is kept in step with (#1681): which one, and
+ * which of its columns (Status values, on GitHub) each of Studio's stages goes to.
+ */
+export interface BoardProjectConfig {
+  /**
+   * Gets the login of the account that owns the project.
+   */
+  readonly owner: string;
+
+  /**
+   * Gets the project's number within that account.
+   */
+  readonly number: number;
+
+  /**
+   * Gets the column each stage goes to, by the column's name, for the stages the team names. A stage
+   * left out goes to the column named as Studio's own column holding it is.
+   */
+  readonly statuses?: Readonly<Partial<Record<BoardStage, string>>>;
+}
+
+/**
  * Describes a team's board settings, as far as the file sets them.
  */
 export interface BoardConfig {
@@ -93,6 +152,12 @@ export interface BoardConfig {
    * limit.
    */
   readonly maxAgents?: number;
+
+  /**
+   * Gets the project on the host the board is kept in step with (#1681), or undefined when it is kept
+   * in Studio alone.
+   */
+  readonly project?: BoardProjectConfig;
 }
 
 /**
@@ -179,10 +244,94 @@ function readConfig(raw: unknown): BoardConfig {
   const maxAgents: number | undefined = Object.hasOwn(raw, 'maxAgents')
     ? readMaxAgents(raw['maxAgents'])
     : undefined;
+  const project: BoardProjectConfig | undefined = Object.hasOwn(raw, 'project')
+    ? readProject(raw['project'])
+    : undefined;
   return {
     ...(columns === undefined ? {} : { columns }),
     ...(maxAgents === undefined ? {} : { maxAgents }),
+    ...(project === undefined ? {} : { project }),
   };
+}
+
+/**
+ * Reads the project the board is kept in step with (#1681).
+ * @param value What the file holds for it.
+ * @returns Returns the project.
+ * @throws {@link BoardConfigProblem} When it breaks the schema.
+ */
+function readProject(value: unknown): BoardProjectConfig {
+  if (!isRecord(value)) {
+    throw new BoardConfigProblem('Its "project" must be an object, with an owner and a number.');
+  }
+  rejectUnknown(
+    value,
+    PROJECT_SETTINGS,
+    (key: string): string => `Its "project" has an unknown field "${key}".`,
+  );
+  const owner: unknown = value['owner'];
+  if (typeof owner !== 'string' || !OWNER_LOGIN.test(owner)) {
+    throw new BoardConfigProblem(
+      'Its "project" needs the "owner" of the project: the account\'s login, such as "octo-org".',
+    );
+  }
+  const number: unknown = value['number'];
+  if (
+    typeof number !== 'number' ||
+    !Number.isInteger(number) ||
+    number < 1 ||
+    number > PROJECT_NUMBER_MAX
+  ) {
+    throw new BoardConfigProblem(
+      'Its "project" needs the project\'s "number", the whole number at the end of its address.',
+    );
+  }
+  const statuses: Readonly<Partial<Record<BoardStage, string>>> | undefined = Object.hasOwn(
+    value,
+    'statuses',
+  )
+    ? readStatuses(value['statuses'])
+    : undefined;
+  return { owner, number, ...(statuses === undefined ? {} : { statuses }) };
+}
+
+/**
+ * Reads which column of the project each stage goes to.
+ * @param value What the file holds for them.
+ * @returns Returns the columns, by stage.
+ * @throws {@link BoardConfigProblem} When they break the schema.
+ */
+function readStatuses(value: unknown): Readonly<Partial<Record<BoardStage, string>>> {
+  if (!isRecord(value)) {
+    throw new BoardConfigProblem(
+      'Its project\'s "statuses" must be an object naming a column for each stage it sets.',
+    );
+  }
+  rejectUnknown(
+    value,
+    BOARD_STAGES,
+    (key: string): string =>
+      `Its project's "statuses" names an unknown stage "${key}". The stages are ${BOARD_STAGES.join(', ')}.`,
+  );
+  const statuses: Partial<Record<BoardStage, string>> = {};
+  for (const stage of BOARD_STAGES) {
+    if (!Object.hasOwn(value, stage)) {
+      continue;
+    }
+    const status: unknown = value[stage];
+    const name: string = typeof status === 'string' ? status.trim() : '';
+    if (
+      name.length === 0 ||
+      /[\p{Cc}\p{Cf}]/u.test(name) ||
+      [...name].length > BOARD_STATUS_NAME_LIMIT
+    ) {
+      throw new BoardConfigProblem(
+        `Its project's column for "${stage}" must be one line of 1 to ${BOARD_STATUS_NAME_LIMIT} characters.`,
+      );
+    }
+    statuses[stage] = name;
+  }
+  return statuses;
 }
 
 /**

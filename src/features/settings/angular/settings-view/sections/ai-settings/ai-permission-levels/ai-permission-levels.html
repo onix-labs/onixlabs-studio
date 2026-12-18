@@ -1,0 +1,38 @@
+<app-setting-row
+  label="Permissions"
+  description="What agents may do, each Allowed, Ask or Denied. Custom uses these levels as set. Prompt All asks for everything not Denied, and Allow All allows everything not Denied. The last column says what each comes to now, for Claude. A permission remembered from a prompt still runs without asking, even under Prompt All."
+/>
+
+<app-table class="permission-levels" rowSize="comfortable" [columns]="columns()" [rows]="rows()">
+  <ng-template appTableRow let-row>
+    <td class="permission-levels__permission">
+      <span class="permission-levels__label">{{ row.data.label }}</span>
+      <span class="permission-levels__description">{{ row.data.description }}</span>
+    </td>
+    <td>
+      <app-button-group
+        [options]="levelOptions"
+        [value]="levelOf(row.data)"
+        [ariaLabel]="'Level for ' + row.data.label"
+        (valueChange)="setLevel(row.data, $event)"
+      />
+    </td>
+    <td class="permission-levels__outcome">{{ outcome(row.data) }}</td>
+  </ng-template>
+</app-table>
+
+@if (deniedTools().length) {
+  <ul class="permission-levels__denied" aria-label="Tools also denied">
+    @for (tool of deniedTools(); track tool) {
+      <li class="permission-levels__denied-item">
+        <span>Also denied, kept from an earlier version: {{ tool }}</span>
+        <app-button
+          size="small"
+          label="Remove"
+          [ariaLabel]="'Stop denying ' + tool"
+          (click)="removeDenied(tool)"
+        />
+      </li>
+    }
+  </ul>
+}

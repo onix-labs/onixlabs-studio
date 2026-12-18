@@ -2,6 +2,7 @@ import {
   ChangeDetectionStrategy,
   Component,
   computed,
+  inject,
   input,
   InputSignal,
   output,
@@ -14,8 +15,8 @@ import { Chip } from '@shared/angular/components/chip/chip';
 import { AppIcon } from '@shared/angular/components/icon/app-icon';
 import { TreeRow, TreeView } from '@shared/angular/components/tree-view/tree-view';
 import { FindResultItem } from '@shared/angular/components/find-panel/find-adapter';
-import { fileIconFor } from '@shared/angular/icons/file-icon';
 import { Icon } from '@shared/angular/icons/icon';
+import { FileIcons } from '@shared/angular/services/file-icons/file-icons';
 
 /**
  * The most result rows rendered at once. Beyond this the list adds nothing to navigate by and every
@@ -108,6 +109,11 @@ export class SearchResultsTree {
    * Emits the index in {@link items} of the match the user clicked.
    */
   public readonly chosen: OutputEmitterRef<number> = output<number>();
+
+  /**
+   * Holds the icon service each result file is drawn from, as the File Explorer draws it.
+   */
+  private readonly fileIcons: FileIcons = inject(FileIcons);
 
   /**
    * Holds the files whose matches are folded away. Every file starts open: the matches are what was
@@ -231,6 +237,6 @@ export class SearchResultsTree {
    * @returns Returns the icon.
    */
   protected fileIcon(file: string): Icon {
-    return fileIconFor(file);
+    return this.fileIcons.fileIcon(file);
   }
 }

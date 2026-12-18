@@ -19,6 +19,8 @@ import type {
   AiRevokePermissionGrant,
   AiSetWorkspaceExclusions,
   AiWorkspaceExclusions,
+  AiWorkspacePermissionConsent,
+  AiWorkspacePermissions,
   AiRunRequest,
   AiSetConnectionKeyRequest,
   AiSteerRequest,
@@ -100,6 +102,12 @@ function createClient(bridge: Bridge): AiClient {
       request: AiSetWorkspaceExclusions,
     ): Promise<AiWorkspaceExclusions | null> =>
       bridge.invoke(AiChannel.ReviewSharedExclusions, request),
+    getWorkspacePermissions: (workspaceRoot: string): Promise<AiWorkspacePermissions | null> =>
+      bridge.invoke(AiChannel.GetWorkspacePermissions, workspaceRoot),
+    setWorkspacePermissionConsent: (
+      request: AiWorkspacePermissionConsent,
+    ): Promise<AiWorkspacePermissions | null> =>
+      bridge.invoke(AiChannel.SetWorkspacePermissionConsent, request),
     respondInput: (reply: AiInputReply): void => {
       bridge.send(AiChannel.InputReply, reply);
     },

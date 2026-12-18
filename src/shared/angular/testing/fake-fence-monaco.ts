@@ -211,6 +211,7 @@ export class FakeFenceMonaco {
       getContentHeight: (): number => 10,
       getContainerDomNode: (): HTMLElement => host,
       layout: (): void => undefined,
+      updateOptions: (): void => undefined,
       createContextKey: (): void => undefined,
       onDidChangeModelContent: (listener: (event: unknown) => void): FakeDisposable =>
         register('change', listener),

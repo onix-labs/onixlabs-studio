@@ -278,6 +278,70 @@ export function seedFakeHarness(userDataDir: string): void {
 }
 
 /**
+ * Holds the fake hosting plugin's identifier (#1679).
+ */
+export const FAKE_HOSTING_ID: string = 'e2e.hosting';
+
+/**
+ * Holds the host the fake hosting plugin serves: a made-up one, so nothing is ever asked of a real host.
+ */
+export const FAKE_HOST: string = 'forge.e2e.invalid';
+
+/**
+ * Seeds the fake hosting plugin (`fake-hosting.mjs`), serving {@link FAKE_HOST}, as an installed
+ * plugin, filed the way {@link seedFakeHarness} files the harness. Returns its install record rather
+ * than writing `plugins.json`, so a suite can install it beside others.
+ * @param userDataDir The isolated userData directory.
+ * @returns Returns its record for `plugins.json`.
+ */
+export function seedFakeHosting(userDataDir: string): Readonly<Record<string, string>> {
+  const manifestDir: string = path.join(userDataDir, 'plugins', FAKE_HOSTING_ID);
+  fs.mkdirSync(manifestDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(manifestDir, 'plugin.json'),
+    JSON.stringify({
+      id: FAKE_HOSTING_ID,
+      name: 'E2E Hosting',
+      description: 'A hosting plugin with two issues and no network, for end-to-end tests.',
+      version: '1.0.0',
+      apiVersion: '1.34.0',
+      provision: {
+        kind: 'npm',
+        lockfileUrl: 'https://example.invalid/never-published.lock.json',
+        sha256: '0'.repeat(64),
+        executablePath: 'hosting.mjs',
+      },
+      contributes: {
+        hosting: [
+          {
+            id: FAKE_HOSTING_ID,
+            displayName: 'E2E Hosting',
+            priority: 100,
+            hosts: [FAKE_HOST],
+            capabilities: ['pullRequests', 'issues'],
+            command: { kind: 'node' },
+            entryPoint: 'hosting.mjs',
+          },
+        ],
+      },
+      requires: [],
+    }),
+  );
+  const installDir: string = path.join(
+    userDataDir,
+    'lsp-servers',
+    FAKE_HOSTING_ID,
+    '1.0.0',
+    `${process.platform}-${process.arch}`,
+  );
+  const entryPoint: string = path.join(installDir, 'hosting.mjs');
+  fs.mkdirSync(installDir, { recursive: true });
+  fs.copyFileSync(path.join(__dirname, 'fake-hosting.mjs'), entryPoint);
+  fs.writeFileSync(path.join(installDir, '.studio-install-complete'), new Date(0).toISOString());
+  return { id: FAKE_HOSTING_ID, version: '1.0.0', installedPath: entryPoint };
+}
+
+/**
  * Holds the fake language server's plugin identifier.
  */
 export const FAKE_LANGUAGE_SERVER_ID: string = 'e2e.language-server';

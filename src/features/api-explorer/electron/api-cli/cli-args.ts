@@ -1,6 +1,6 @@
 // The command line the API runner (#1670) is called with:
 //
-//   studio-api run <file.api.json> [--env <name>] [--folder <name>] [--iterations <n>]
+//   studio-api run <file.api.json | folder> [--env <name>] [--folder <name>] [--iterations <n>]
 //     [--data <file.csv|file.json>] [--delay <ms>] [--bail] [--tag <tag>]…
 //     [--junit <path>] [--json <path>] [--html <path>] [--insecure] [--cacert <path>]…
 //     [--timeout <seconds>] [--env-var <NAME>]… [--dotenv | --dotenv-file <path>]
@@ -12,7 +12,7 @@
  */
 export const USAGE: string = `Runs an ONIXLabs Studio API collection and reports how its requests and checks went.
 
-Usage: studio-api run <file.api.json> [options]
+Usage: studio-api run <file.api.json | collection folder> [options]
 
 Options:
   --env <name>         Run against the environment with this name (or id). By default, the

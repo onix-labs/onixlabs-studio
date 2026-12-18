@@ -1,3 +1,4 @@
+import type { Node as ProseMirrorNode } from '@milkdown/kit/prose/model';
 import { TextSelection } from '@milkdown/kit/prose/state';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { bootStudioCrepe } from '../testing/boot-studio-crepe';
@@ -103,4 +104,30 @@ describe('insertPlainText (#1660)', () => {
 
     expect(booted.view.state.doc.firstChild?.textContent).toBe('a\nb\nx');
   });
+
+  // A table cell holds a single paragraph: a blank line in the paste must not split the table.
+  it.each([
+    ['a body cell', '| h |\n| - |\n| aXb |\n'],
+    ['a header cell', '| aXb |\n| - |\n| c |\n'],
+  ])(
+    'insertPlainText_blankLinesIn%s_keepTheTableWhole',
+    async (_cell: string, markdown: string) => {
+      editor = await bootStudioCrepe(markdown);
+      const { view }: BootedCrepe = editor;
+      let at: number = -1;
+      view.state.doc.descendants((node: ProseMirrorNode, position: number): void => {
+        if (at < 0 && node.isText && node.text?.includes('X') === true) {
+          at = position + node.text.indexOf('X');
+        }
+      });
+      view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, at, at + 1)));
+      const blocks: number = view.state.doc.childCount;
+
+      insertPlainText(view, 'p1\n\np2');
+
+      expect(view.state.doc.childCount).toBe(blocks);
+      expect(view.state.doc.firstChild?.type.name).toBe('table');
+      expect(view.state.doc.firstChild?.textContent).toContain('ap1\n\np2b');
+    },
+  );
 });

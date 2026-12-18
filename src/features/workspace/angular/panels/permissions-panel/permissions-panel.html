@@ -1,0 +1,223 @@
+@if (root()) {
+  <div class="permissions">
+    <section class="permissions__live" aria-label="Agents in this workspace">
+      <span class="permissions__posture">Posture: {{ posture() }}</span>
+      <span class="permissions__live-counts">{{ live() }}</span>
+    </section>
+
+    @if (applied()?.trusted === false) {
+      <p class="permissions__notice" role="status">
+        This folder isn’t trusted, so nothing in its settings that lets agents do more applies here,
+        even what you set. What it limits still applies.
+      </p>
+    } @else if (waitingCount() > 0) {
+      <p class="permissions__notice" role="status">
+        This workspace’s shared settings ask for {{ waitingCount() }}
+        {{ waitingCount() === 1 ? 'thing' : 'things' }} that would let agents do more. They came
+        with the folder, so each is ignored until you choose Use Here.
+      </p>
+    }
+
+    <section class="permissions__section">
+      <h3 class="permissions__heading">Permissions</h3>
+      <p class="permissions__hint">
+        Each permission’s level here. Default uses the level from Settings. A level stricter than
+        the default always applies; one that lets agents do more applies once you set it or use it
+        here.
+      </p>
+      <app-table
+        class="permissions__table"
+        rowSize="comfortable"
+        [columns]="levelColumns"
+        [rows]="levelRows()"
+      >
+        <ng-template appTableRow let-row>
+          <td class="permissions__wrap">
+            <span class="permissions__label">{{ permission(row.data.id).label }}</span>
+          </td>
+          <td>
+            <app-button-group
+              [options]="optionsFor(row.data)"
+              [value]="pickerValue(row.data)"
+              [ariaLabel]="'Level in this workspace for ' + permission(row.data.id).label"
+              (valueChange)="setLevel(row.data, $event)"
+            />
+          </td>
+          <td class="permissions__muted">{{ levelName(row.data) }}</td>
+          <td class="permissions__wrap">
+            @if (row.data.ignored) {
+              <span class="permissions__muted">Ignored: set it in Settings</span>
+              <app-button
+                size="small"
+                label="Remove"
+                [ariaLabel]="'Remove this workspace’s level for ' + permission(row.data.id).label"
+                (click)="setLevel(row.data, 'default')"
+              />
+            } @else if (row.data.waiting) {
+              <span class="permissions__muted">{{ outcome(row.data) }}</span>
+              <app-button
+                size="small"
+                label="Use Here"
+                [ariaLabel]="'Use this workspace’s level for ' + permission(row.data.id).label"
+                (click)="useLevelHere(row.data)"
+              />
+            } @else {
+              <span>{{ outcome(row.data) }}</span>
+            }
+          </td>
+        </ng-template>
+      </app-table>
+      @if (edits.error()?.list === 'levels') {
+        <p class="permissions__error" role="alert">{{ edits.error()?.text }}</p>
+      }
+    </section>
+
+    <section class="permissions__section">
+      <h3 class="permissions__heading">Excluded Commands</h3>
+      <p class="permissions__hint">
+        Commands that always run outside the OS sandbox here. They still ask for permission as any
+        command does. Excluding a command is the only way to let it run unsandboxed every time.
+      </p>
+      <div class="permissions__entry">
+        <app-text-field
+          placeholder="npx ng test"
+          ariaLabel="Command to check"
+          [value]="command()"
+          (valueChange)="command.set($event)"
+        />
+      </div>
+      @if (explanation(); as why) {
+        <p class="permissions__why" role="status">
+          @if (why.unsandboxed) {
+            Runs outside the sandbox here: excluded by {{ why.row?.value }} ({{
+              sourceName(why.row!)
+            }}).
+          } @else if (why.row) {
+            Runs inside the sandbox: the repository's {{ why.row.value }} applies only once allowed
+            in Settings.
+          } @else {
+            Runs inside the sandbox: no excluded command matches it.
+          }
+        </p>
+      }
+      <ng-container
+        [ngTemplateOutlet]="list"
+        [ngTemplateOutletContext]="{
+          kind: 'exclusion',
+          rows: exclusionRows(),
+          empty: 'No excluded commands.',
+        }"
+      />
+      <div class="permissions__entry">
+        <app-text-field
+          placeholder="dotnet:*"
+          ariaLabel="Command to exclude in this workspace, for you"
+          [value]="drafts.exclusion()"
+          (valueChange)="drafts.exclusion.set($event)"
+          (enter)="add('exclusion', 'allow')"
+        />
+        <app-button label="Exclude for Me" (click)="add('exclusion', 'allow')" />
+      </div>
+    </section>
+
+    <section class="permissions__section">
+      <h3 class="permissions__heading">Network</h3>
+      <p class="permissions__hint">
+        Hosts sandboxed commands reach without asking, and hosts they may never reach. Local Network
+        and Docker Socket are in the table above.
+      </p>
+      <ng-container
+        [ngTemplateOutlet]="list"
+        [ngTemplateOutletContext]="{ kind: 'host', rows: hostRows(), empty: 'No hosts.' }"
+      />
+      <div class="permissions__entry">
+        <app-text-field
+          placeholder="api.example.com"
+          ariaLabel="Host for this workspace"
+          [value]="drafts.host()"
+          (valueChange)="drafts.host.set($event)"
+          (enter)="add('host', 'allow')"
+        />
+        <app-button label="Allow Here" (click)="add('host', 'allow')" />
+        <app-button label="Deny Here" (click)="add('host', 'deny')" />
+      </div>
+    </section>
+
+    <section class="permissions__section">
+      <h3 class="permissions__heading">Write Paths</h3>
+      <p class="permissions__hint">
+        Paths agents may never write to here: a full path, a path in the workspace, or a name such
+        as .env. Agents may already write in the workspace; extra folders can only be allowed in
+        Settings, and those are listed here too.
+      </p>
+      <ng-container
+        [ngTemplateOutlet]="list"
+        [ngTemplateOutletContext]="{ kind: 'path', rows: pathRows(), empty: 'No write paths.' }"
+      />
+      <div class="permissions__entry">
+        <app-text-field
+          placeholder=".env"
+          ariaLabel="Write path for this workspace"
+          [value]="drafts.path()"
+          (valueChange)="drafts.path.set($event)"
+          (enter)="add('path', 'deny')"
+        />
+        <app-button label="Deny Here" (click)="add('path', 'deny')" />
+      </div>
+    </section>
+
+    <section class="permissions__section">
+      <h3 class="permissions__heading">Remembered Here</h3>
+      <p class="permissions__hint">
+        What you told a prompt to allow in this workspace. These run without asking. Revoke one and
+        its next use asks again.
+      </p>
+      <app-table
+        class="permissions__table"
+        [columns]="grantColumns"
+        [rows]="grantRows()"
+        emptyText="Nothing remembered for this workspace."
+      >
+        <ng-template appTableRow let-row>
+          <td [title]="describeGrant(row.data)">{{ describeGrant(row.data) }}</td>
+          <td>{{ granted(row.data) }}</td>
+          <td>
+            <app-button
+              size="small"
+              label="Revoke"
+              [ariaLabel]="'Revoke ' + describeGrant(row.data)"
+              (click)="revoke(row.data)"
+            />
+          </td>
+        </ng-template>
+      </app-table>
+    </section>
+  </div>
+} @else {
+  <p class="permissions__none">Open a folder to see what agents may do in it.</p>
+}
+
+<ng-template #list let-kind="kind" let-rows="rows" let-empty="empty">
+  <app-table class="permissions__table" [columns]="listColumns" [rows]="rows" [emptyText]="empty">
+    <ng-template appTableRow let-row>
+      <td class="permissions__value" [title]="row.data.value">{{ row.data.value }}</td>
+      <td [class.permissions__muted]="row.data.status === 'waiting'">
+        {{ statusName(kind, row.data) }}
+      </td>
+      <td class="permissions__muted">{{ sourceName(row.data) }}</td>
+      <td class="permissions__actions">
+        @for (action of row.data.actions; track action) {
+          <app-button
+            size="small"
+            [label]="actionLabel(action)"
+            [ariaLabel]="actionLabel(action) + ' ' + row.data.value"
+            (click)="act(kind, row.data, action)"
+          />
+        }
+      </td>
+    </ng-template>
+  </app-table>
+  @if (edits.error()?.list === kind) {
+    <p class="permissions__error" role="alert">{{ edits.error()?.text }}</p>
+  }
+</ng-template>

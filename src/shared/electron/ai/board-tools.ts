@@ -8,7 +8,7 @@ import {
   type ReportedStage,
 } from '@shared/api/agent-board-channels';
 import type { BoardConfigRead } from '@shared/api/board-config';
-import type { HostedIssue, HostingResponse } from '@shared/api/hosting-protocol';
+import type { HostingParams, HostingResponse } from '@shared/api/hosting-protocol';
 import { logger } from '@shared/electron/logger';
 import { readBoardConfigFile } from '../studio/board-config-file';
 import { agentBoards } from '../agent-board/agent-boards';
@@ -18,6 +18,7 @@ import {
   BOARD_ENTRY_LIMIT,
   BOARD_ISSUE_LIMIT,
 } from '../agent-board/agent-board-store';
+import { type BoardHostOp, settleBoard } from '../agent-board/settle-board';
 import type { AgentHosting, AgentRunContext } from './agent-provider';
 
 /**
@@ -47,9 +48,14 @@ export const BOARD_RELEASE: string = 'board_release';
 const PART_INPUT_LIMIT: number = 1_000;
 
 /**
- * How many of the repository's recently updated issues are read to learn which parts' issues finished.
+ * How long, in milliseconds, a settling a board read started stands for the reads after it (#1773).
  */
-const SETTLE_READ_LIMIT: number = 100;
+const READ_SETTLE_FRESH_MS: number = 90_000;
+
+/**
+ * The longest, in milliseconds, a board read waits for its settling before describing the board.
+ */
+const READ_SETTLE_WAIT_MS: number = 3_000;
 
 /**
  * What precedes the board when it is read: the notes on it are other agents' words.
@@ -178,7 +184,7 @@ export async function createBoardTools(
       inputSchema: z.object({}),
       execute: async (): Promise<string> => {
         const limit: number | undefined = await agentLimitOf(context, readSettings);
-        await settleFinished(hosting, store, key);
+        await settleForRead(hosting, store, key);
         return [describeLimit(limit), describeBoard(await store.read(key))].join('\n');
       },
     }),
@@ -328,51 +334,84 @@ async function write(
 }
 
 /**
- * Finishes the parts of issues the host says are closed (#1756) — a merged pull request closes its
- * issue — so the board's count of parts done matches what the cards show, and finished parts stop
- * counting towards the board's limit. The host is asked only while some part is not done, for its
- * recently updated issues; a host that cannot answer leaves the board as it was.
+ * Finishes the work on the board its host says has finished (#1756, #1773), through the run's own
+ * hosting: see {@link settleBoard}.
  * @param hosting The run's hosting.
  * @param store The store of boards.
  * @param key The repository's key.
- * @returns Returns how many parts it finished.
+ * @returns Returns how many entries were finished or forgotten.
  */
-async function settleFinished(
+function settleFinished(
   hosting: AgentHosting,
   store: AgentBoardStore,
   key: string,
 ): Promise<number> {
-  const waiting: ReadonlySet<number> = new Set<number>(
-    (await store.read(key)).entries
-      .filter(
-        (entry: AgentBoardEntry): boolean => entry.part !== undefined && entry.stage !== 'done',
-      )
-      .map((entry: AgentBoardEntry): number => entry.issue),
+  return settleBoard(
+    <Op extends BoardHostOp>(op: Op, params: HostingParams<Op>): Promise<HostingResponse<Op>> =>
+      hosting.request(op, params),
+    hosting.repository,
+    store,
+    key,
   );
-  if (waiting.size === 0) {
-    return 0;
+}
+
+/**
+ * Describes the last settling a read of a board started.
+ */
+interface ReadSettle {
+  /**
+   * Gets when it started, in milliseconds since the epoch.
+   */
+  readonly at: number;
+
+  /**
+   * Gets the settling, settled once it has.
+   */
+  readonly running: Promise<unknown>;
+}
+
+/**
+ * Holds, for each store and board, the last settling a read started, so agents reading the board often
+ * do not each ask the host again.
+ */
+const readSettles: WeakMap<AgentBoardStore, Map<string, ReadSettle>> = new WeakMap<
+  AgentBoardStore,
+  Map<string, ReadSettle>
+>();
+
+/**
+ * Settles a board before a read describes it, at most once every {@link READ_SETTLE_FRESH_MS}, waiting
+ * for it no longer than {@link READ_SETTLE_WAIT_MS}: a slow host leaves the read to describe the board
+ * as it stands, and the settling finishes behind it.
+ * @param hosting The run's hosting.
+ * @param store The store of boards.
+ * @param key The repository's key.
+ * @returns Returns a promise that resolves once settled, or once the wait is over.
+ */
+async function settleForRead(
+  hosting: AgentHosting,
+  store: AgentBoardStore,
+  key: string,
+): Promise<void> {
+  let settles: Map<string, ReadSettle> | undefined = readSettles.get(store);
+  if (settles === undefined) {
+    settles = new Map<string, ReadSettle>();
+    readSettles.set(store, settles);
   }
-  try {
-    const response: HostingResponse<'listIssues'> = await hosting.request('listIssues', {
-      repository: hosting.repository,
-      state: 'all',
-      brief: true,
-      limit: SETTLE_READ_LIMIT,
-    });
-    if (!response.ok) {
-      logger.debug('board-tools', `Could not read which issues finished: ${response.error}`);
-      return 0;
-    }
-    const finished: readonly number[] = response.result
-      .filter(
-        (issue: HostedIssue): boolean => issue.state === 'closed' && waiting.has(issue.number),
-      )
-      .map((issue: HostedIssue): number => issue.number);
-    return finished.length === 0 ? 0 : await store.settle(key, finished);
-  } catch (error: unknown) {
-    logger.error('board-tools', 'Could not read which issues finished', error);
-    return 0;
+  const now: number = store.time();
+  let last: ReadSettle | undefined = settles.get(key);
+  if (last === undefined || now - last.at >= READ_SETTLE_FRESH_MS) {
+    last = { at: now, running: settleFinished(hosting, store, key) };
+    settles.set(key, last);
   }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    last.running,
+    new Promise<void>((resolve: () => void): void => {
+      timer = setTimeout(resolve, READ_SETTLE_WAIT_MS);
+    }),
+  ]);
+  clearTimeout(timer);
 }
 
 /**
@@ -438,10 +477,15 @@ function describeLimit(limit: number | undefined): string {
  * @returns Returns the description.
  */
 function describeBoard(board: AgentBoardSnapshot): string {
-  if (board.entries.length === 0) {
+  // An issue whose work finished is nobody's work any more (#1773): it is left out, or an agent reading
+  // the board would see agents at work that stopped long ago.
+  const working: readonly AgentBoardEntry[] = board.entries.filter(
+    (entry: AgentBoardEntry): boolean => entry.finished === undefined,
+  );
+  if (working.length === 0) {
     return 'Nobody has claimed an issue on the board.';
   }
-  const lines: readonly string[] = board.entries.map((entry: AgentBoardEntry): string =>
+  const lines: readonly string[] = working.map((entry: AgentBoardEntry): string =>
     [
       `${describeWork(entry.issue, entry.part)}: ${entry.stage}, ${entry.worker}`,
       entry.branch === undefined ? '' : `, on ${entry.branch}`,
@@ -450,7 +494,7 @@ function describeBoard(board: AgentBoardSnapshot): string {
       describeBlockers(entry, ' Blocked by '),
     ].join(''),
   );
-  return [BOARD_PREAMBLE, ...lines, ...describeParts(board.entries)].join('\n');
+  return [BOARD_PREAMBLE, ...lines, ...describeParts(working)].join('\n');
 }
 
 /**

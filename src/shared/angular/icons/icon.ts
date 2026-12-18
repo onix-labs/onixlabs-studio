@@ -1211,6 +1211,11 @@ export class Icon {
   public static readonly BOARD: Icon = new Icon('ph-duotone ph-kanban');
 
   /**
+   * Gets the workspace's Security & Permissions panel icon (#1167).
+   */
+  public static readonly SECURITY_PERMISSIONS: Icon = new Icon('ph-duotone ph-shield-check');
+
+  /**
    * Gets the GitHub mark, beside a board kept in a GitHub project.
    */
   public static readonly GITHUB: Icon = new Icon('ph-duotone ph-github-logo');
@@ -1341,9 +1346,9 @@ export class Icon {
   public static readonly PERMISSION_PROMPT: Icon = new Icon('ph-duotone ph-hand-palm');
 
   /**
-   * Gets the auto-allow-file-edits icon, shown on the `auto-edits` permission posture.
+   * Gets the per-permission-levels icon, shown on the `custom` permission posture.
    */
-  public static readonly PERMISSION_EDITS: Icon = new Icon('ph-duotone ph-pencil-line');
+  public static readonly PERMISSION_CUSTOM: Icon = new Icon('ph-duotone ph-sliders');
 
   /**
    * Gets the auto-allow-everything icon, shown on the `auto-all` permission posture.

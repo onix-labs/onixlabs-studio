@@ -802,6 +802,11 @@ function createPlugin(declined: ReorderDeclined | undefined): Plugin<ReorderStat
     },
 
     view(view: EditorView): PluginView {
+      // Crepe's block handle marks the editor as not dragging on every key press, and its theme
+      // styles every element under an editor that is. The first press of a document's life added
+      // the mark, which restyled the whole document: over half a second in a 1 MB one (#1747).
+      // Marked from the start, before anything is styled, that press changes nothing.
+      view.dom.dataset['dragging'] ??= 'false';
       // Block-plugin's grip is appended to view.dom.parentElement, so dragstart on the grip never
       // bubbles into view.dom. Listen on the editor's own document instead — the global document is
       // the main window's, which never sees the drags of a modal-hosted editor.

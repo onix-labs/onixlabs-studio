@@ -1,6 +1,6 @@
 import { ChipTone } from '@shared/angular/components/chip/chip';
 import { boardWorkKey } from '@shared/api/agent-board-channels';
-import { BOARD_STAGES, type BoardStage } from '@shared/api/board-config';
+import { BOARD_STAGE_NAMES, BOARD_STAGES, type BoardStage } from '@shared/api/board-config';
 
 export type { BoardStage };
 
@@ -200,6 +200,12 @@ export interface Board {
   readonly project?: string;
 
   /**
+   * Gets what keeps the GitHub project from matching the board (#1681), in a sentence, or undefined when
+   * nothing does.
+   */
+  readonly projectProblem?: string;
+
+  /**
    * Gets the board's columns, in order.
    */
   readonly columns: readonly BoardColumn[];
@@ -235,16 +241,7 @@ export function boardCardKey(card: BoardCard): string {
 /**
  * The name each stage is shown by, in the order work moves through them.
  */
-export const BOARD_STAGE_TITLES: Readonly<Record<BoardStage, string>> = {
-  open: 'Open',
-  'in-progress': 'In Progress',
-  testing: 'Testing',
-  done: 'Done',
-  'pull-request': 'Pull Request',
-  review: 'Review',
-  merged: 'Merged',
-  closed: 'Closed',
-};
+export const BOARD_STAGE_TITLES: Readonly<Record<BoardStage, string>> = BOARD_STAGE_NAMES;
 
 /**
  * The tone each stage is shown in.

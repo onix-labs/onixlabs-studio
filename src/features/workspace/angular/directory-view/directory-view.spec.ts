@@ -20,7 +20,7 @@ import { Keybindings } from '@shared/angular/services/keybindings/keybindings';
 import { WorkspaceDocumentCommands } from '@features/workspace/angular/workspace-document-commands/workspace-document-commands';
 import { WORKSPACE_KEYBINDINGS } from '@features/workspace/angular/workspace-keybindings';
 import { DirectoryListing, FileOperationResult } from '@shared/api/workspace-channels';
-import { Documents } from '@shared/angular/services/documents/documents';
+import { CodeDocument, Documents } from '@shared/angular/services/documents/documents';
 import {
   ActiveWorkspace,
   WellDocument,
@@ -35,6 +35,8 @@ import { DiffOpener } from '@shared/angular/services/diffs/diff-opener';
 import { Diffs } from '@shared/angular/services/diffs/diffs';
 import { DockPanelRegistry } from '@shared/angular/services/dock-layout/dock-panel-registry';
 import { DockState } from '@shared/angular/services/dock-layout/dock-state';
+import { DockFloating } from '@shared/angular/services/dock-layout/dock-floating';
+import { PopoutPanels } from '@shared/angular/services/dock-layout/popout-panels';
 import { IssueOpener } from '@shared/angular/services/issues/issue-opener';
 import { IssueStore } from '@shared/angular/services/issues/issue-store';
 
@@ -890,6 +892,94 @@ describe('DirectoryView', () => {
 
       expect(handled).toBe(true);
       expect(save).toHaveBeenCalledOnce();
+    });
+  });
+
+  describe('closing a well document (#1747)', () => {
+    let registry: DockPanelRegistry;
+    let dockState: DockState;
+    let documents: Documents;
+    let id: string;
+
+    /**
+     * Activates the view and opens a well document in it, registered as the file opener registers
+     * one: its dirty marker reads the document.
+     */
+    beforeEach(async (): Promise<void> => {
+      fixture.componentRef.setInput('isActive', true);
+      fixture.detectChanges();
+      registry = fixture.debugElement.injector.get(DockPanelRegistry);
+      dockState = fixture.debugElement.injector.get(DockState);
+      documents = fixture.debugElement.injector.get(Documents);
+      id = documents.createWellDocument({
+        path: '/ws/README.md',
+        name: 'README.md',
+        extension: '.md',
+        content: '# Read me',
+      });
+      const document: CodeDocument | undefined = documents.get(id);
+      if (document === undefined) {
+        throw new Error('The well document was not created');
+      }
+      registry.register({
+        id,
+        title: 'README.md',
+        icon: Icon.MARKDOWN,
+        role: 'document',
+        component: StubSelfSavingPanel,
+        dirty: document.dirty,
+      });
+      const well: StackNode | null = firstStackOfRole(dockState.layout(), 'document');
+      if (well === null) {
+        throw new Error('The view has no document well');
+      }
+      dockState.tabInto(well.id, id);
+      await fixture.whenStable();
+    });
+
+    it('close_releasesTheDocumentAndItsPanelRegistration', async (): Promise<void> => {
+      dockState.release(id);
+      await fixture.whenStable();
+
+      expect(documents.get(id)).toBeUndefined();
+      // Left registered, the panel's dirty marker would keep the closed document's text alive.
+      expect(registry.has(id)).toBe(false);
+    });
+
+    it('anEditedDocument_leavingTheLayoutUnclosed_staysRegistered_andIsPutBack', async (): Promise<void> => {
+      documents.setContent(id, '# Edited');
+
+      // Undone away, say: it leaves the layout without the user closing it.
+      dockState.removeFromLayout(id);
+      await fixture.whenStable();
+
+      expect(documents.get(id)).toBeDefined();
+      expect(registry.has(id)).toBe(true);
+      expect(collectPanelIds(dockState.layout())).toContain(id);
+    });
+
+    it('aFloatingDocument_keepsItsDocumentAndRegistration', async (): Promise<void> => {
+      fixture.debugElement.injector
+        .get(DockFloating)
+        .float(id, { left: 10, top: 10, width: 400, height: 300 });
+      await fixture.whenStable();
+
+      expect(collectPanelIds(dockState.layout())).not.toContain(id);
+      expect(documents.get(id)).toBeDefined();
+      expect(registry.has(id)).toBe(true);
+    });
+
+    it('aPoppedOutDocument_keepsItsDocumentAndRegistration', async (): Promise<void> => {
+      const popouts: PopoutPanels = fixture.debugElement.injector.get(PopoutPanels);
+      vi.spyOn(popouts, 'isPopped').mockImplementation(
+        (panelId: string): boolean => panelId === id,
+      );
+
+      dockState.removeFromLayout(id);
+      await fixture.whenStable();
+
+      expect(documents.get(id)).toBeDefined();
+      expect(registry.has(id)).toBe(true);
     });
   });
 
