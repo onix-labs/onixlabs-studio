@@ -3,8 +3,9 @@
 // than an import, as for the protocol: a harness is a separate program whose contract with Studio is
 // the wire. Kept behaviourally identical, so one list excludes the same commands whichever agent runs.
 //
-// Codex cannot take one command out of its sandbox on its own (#1169): an excluded command leaves it
-// only when Codex asks to run it outside, and the exclusion is what answers that request.
+// An excluded command runs outside Codex's sandbox when Codex asks to run it there (#1169): the
+// exclusion is what answers that request, so it is decided as a shell command rather than as a run
+// outside the sandbox.
 
 /**
  * Holds the longest pattern accepted.

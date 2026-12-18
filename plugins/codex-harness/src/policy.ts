@@ -20,9 +20,9 @@
 //     empty (the development hosts only ever widen), off once they list hosts, since "only these"
 //     cannot be expressed. A command that needs the network while it is off asks to leave the sandbox,
 //     and the card says Codex cannot limit that to one host.
-//   - **Excluded commands** have no Codex equivalent: Codex cannot take one command out of its sandbox.
-//     So an excluded command leaves it only when Codex asks to, and the exclusion answers that request
-//     as the user's standing yes to running it outside. It still asks as any command does.
+//   - **Excluded commands** run outside the sandbox when Codex asks to run them there: Codex has no
+//     list it takes out of the sandbox by itself, so the exclusion answers Codex's request instead, as
+//     the user's standing yes to running that command outside. It still asks as any command does.
 //   - **The audit** records whether each command ran inside the sandbox, as the Claude harness does.
 //
 // ⛔ The write area is a fixed boundary in both harnesses: a request for more folders to write to is
