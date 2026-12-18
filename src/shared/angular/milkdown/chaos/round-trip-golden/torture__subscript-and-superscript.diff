@@ -1,0 +1,13 @@
+Index: torture/subscript-and-superscript
+===================================================================
+--- torture/subscript-and-superscript	as written
++++ torture/subscript-and-superscript	as saved
+@@ -6,6 +6,6 @@
+ 
+ | a<sub>b</sub> | <sup>c</sup>d |
+-| - | - |
+-| 1 | 2 |
++| ------------- | ------------- |
++| 1             | 2             |
+ 
+ - [ ] al<sub>café </sub>
