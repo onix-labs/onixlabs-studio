@@ -4,12 +4,12 @@ Studio keeps a workspace's settings in a `.studio` folder at the workspace's roo
 team's and are committed with the repository; others are one person's and stay out of it. Don't ignore
 the whole folder in `.gitignore`: ignore only the per-person files.
 
-| File                          | Whose        | Committed | What it holds                                                        |
-| ----------------------------- | ------------ | --------- | -------------------------------------------------------------------- |
-| `.studio/workspace.json`      | The team's   | Yes       | Run configurations, and the commands and files agents skip           |
-| `.studio/workspace.user.json` | One person's | No        | Which run configuration, target and build were last chosen           |
-| `.studio/board.json`          | The team's   | Yes       | The agent work board's columns, and how many agents may work at once |
-| `.studio/worktrees/`          | One person's | No        | The worktrees Studio makes, each excluded in its own clone           |
+| File                          | Whose        | Committed | What it holds                                                          |
+| ----------------------------- | ------------ | --------- | ---------------------------------------------------------------------- |
+| `.studio/workspace.json`      | The team's   | Yes       | Run configurations, and the commands and files agents skip             |
+| `.studio/workspace.user.json` | One person's | No        | Which run configuration, target and build were last chosen             |
+| `.studio/board.json`          | The team's   | Yes       | The agent work board's columns, its agent limit and its GitHub project |
+| `.studio/worktrees/`          | One person's | No        | The worktrees Studio makes, each excluded in its own clone             |
 
 Studio adds `.studio/*.user.json` to the root `.gitignore` the first time it saves the per-person file
 (Settings can turn that off). What the agents' board tools record about the work (who claimed which
@@ -67,6 +67,69 @@ Every setting is optional.
 - **`maxAgents`**: how many agents may work this repository's issues at once, from 1 to 50. The board's
   toolbar shows it ("3 of 4 agents working"), and agents are told it when they read the board, so the
   agent in charge keeps the agents it starts within it. Leave it out for no limit.
+- **`project`**: the GitHub project the board is kept in step with, so it can be watched from anywhere
+  (see below). Leave it out to keep the board in Studio alone.
+
+### Keeping the board on a GitHub project
+
+The board's toolbar button (**Studio board** until a project is linked) creates a GitHub project for
+the repository, with the board's columns as its Status values, or links one of the repository owner's
+existing projects. Either writes the link into `board.json`, to be committed like the rest of it:
+
+```json
+{
+  "version": 1,
+  "project": {
+    "owner": "onix-labs",
+    "number": 7,
+    "statuses": { "open": "Todo", "merged": "Done", "closed": "Done" }
+  }
+}
+```
+
+- **`owner`** and **`number`**: the project's address, `github.com/orgs/<owner>/projects/<number>`.
+  Only a project of the account that owns the repository is kept in step: the link is committed, so a
+  link to anyone else's project is refused rather than sent the repository's work.
+- **`statuses`** (optional): the project column (Status value) each stage goes to, for a project whose
+  columns are named differently. A stage left out goes to the column named like the board's own column
+  holding it. Several stages may share one column.
+
+**A committed link does nothing on its own.** Anyone who can push can change `board.json`, so Studio
+sends nothing to a project until you agree to it on your own computer: creating or linking the project
+from the board does that, and a link that arrived with the repository shows as a warning, with **Use
+this project here** in the board's GitHub button. That choice is kept in Studio's own data folder, for
+that folder, repository and project; a different project asks again. Studio also sends nothing from a
+folder you haven't trusted, and if the project is public while the repository is private it says so and
+waits for **Use this public project anyway**.
+
+Once agreed, while the workspace is open, Studio keeps the cards its own agents are working: it puts
+each where the board has it, a moment after an agent moves it, and gives it the fields **Agent**,
+**Branch**, **Pull request**, **Note** and **Needs you** (adding them to the project if it lacks them).
+Each open issue gets a card, placed in its column if it has none; parts of an issue share their issue's
+card. Several people's Studios can keep one project: each keeps only its own agents' cards, and clears
+only what it wrote itself. Once a minute Studio reads the project for moves made on GitHub:
+
+- a card no agent of yours is working is left where it was put;
+- a card one of your agents is working is moved back, with a note saying why. An agent is stopped by
+  telling it, not by moving its card.
+
+A card an agent lets go of without finishing stays in its last column, losing only the fields Studio
+wrote. If agents on two computers work the same issue, the second Studio finds the first one's words on
+the card, leaves it alone and says so, rather than the two overwriting each other. Studio remembers
+which cards it keeps (in its own data folder), so work that finished while it was closed still reaches
+its last column.
+
+Agents' notes and **Needs you** text reach the project through this sync, as the user's own writes, even
+when an agent's run is not allowed to write to GitHub itself: link a project only where that is wanted.
+
+A big project is read less often: each read waits ten seconds per hundred cards after the one before,
+so no project costs more than 360 pages an hour of GitHub's shared GraphQL allowance, and a small one is
+read once a minute. If GitHub asks Studio to slow down, it waits as long as GitHub says (five minutes
+when it doesn't say).
+
+GitHub Projects needs the `project` permission on your GitHub sign-in. If it is missing, the board says
+so: for the GitHub CLI's login, run `gh auth refresh -s project`; for a token, give it the `project`
+scope.
 
 ### When the file has a problem
 

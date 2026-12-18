@@ -5,6 +5,7 @@ import type { HostingListOptions } from './protocol';
 import { Clock, EtagCache, RateLimitLedger } from './budget';
 import { GitHubAuth, ResolvedCredential } from './auth';
 import { debug } from './log';
+import { GitHubProjects } from './projects';
 import {
   HostedAccount,
   HostedAuthStatus,
@@ -437,6 +438,14 @@ export class GitHubHosting {
   private readonly hosts: Map<string, HostState> = new Map<string, HostState>();
 
   /**
+   * Gets the client of GitHub Projects (#1681), which speaks GraphQL through this client's credential.
+   */
+  public readonly projects: GitHubProjects = new GitHubProjects(
+    (host: string, query: string, variables: Readonly<Record<string, unknown>>) =>
+      this.graphql(host, query, variables),
+  );
+
+  /**
    * Initializes the client.
    * @param http The fetch used to reach the API.
    * @param auth Resolves each host's credential.
@@ -675,6 +684,9 @@ export class GitHubHosting {
           // is offered on the pull requests of a repository with Issues turned off too.
           ...(canTriage ? (['editIssue'] as const) : []),
           ...(canPush ? (['ciRerun', 'ciCancel', 'editPullRequest'] as const) : []),
+          // Adding the repository's issues to a project, and linking a new one to it, takes push; the
+          // project's own permissions, and the sign-in's `project` scope, are GitHub's to judge.
+          ...(issues && canPush ? (['projects'] as const) : []),
           ...(issues && canPush && raw.owner?.type === 'Organization'
             ? (['issueTypes'] as const)
             : []),
@@ -1638,10 +1650,16 @@ export class GitHubHosting {
     if (Array.isArray(answer.errors) && answer.errors.length > 0) {
       const first: { readonly message?: unknown; readonly type?: unknown } =
         (answer.errors[0] as { readonly message?: unknown; readonly type?: unknown } | null) ?? {};
+      if (asString(first.type) === 'RATE_LIMITED') {
+        return rateLimited(null);
+      }
       return {
         ok: false,
         error: asString(first.message, 'GitHub refused the change.'),
-        ...(asString(first.type) === 'FORBIDDEN' ? { code: 'forbidden' as const } : {}),
+        // A sign-in without a scope the request needs (`project`, say) is refused as one not allowed.
+        ...(asString(first.type) === 'FORBIDDEN' || asString(first.type) === 'INSUFFICIENT_SCOPES'
+          ? { code: 'forbidden' as const }
+          : {}),
       };
     }
     return { ok: true, result: answer.data ?? null };
@@ -1680,7 +1698,12 @@ export class GitHubHosting {
       return { ok: false, error: messageOf(error) };
     }
     if (!response.ok) {
-      return failure(response.status, credential.mode);
+      // A write refused for going too fast (a secondary limit) says when to try again; GitHub asks that
+      // nothing more is sent until then (#1681).
+      const until: number | null = retryAfter(response, this.now());
+      return until !== null && (response.status === 429 || response.status === 403)
+        ? rateLimited(until)
+        : failure(response.status, credential.mode);
     }
     try {
       return { ok: true, result: response.status === 204 ? null : await response.json() };
@@ -2168,11 +2191,32 @@ function notSignedIn(host: string, choice: HostingAuthMode | undefined): Outcome
 }
 
 /**
+ * Reads when GitHub says to try again after refusing a request for going too fast: its Retry-After
+ * header, in seconds, or failing that the time its rate limit resets, when none of it is left.
+ * @param response The response.
+ * @param now The time now, in epoch milliseconds.
+ * @returns Returns when to try again, in epoch milliseconds, or null when it does not say.
+ */
+function retryAfter(response: HttpResponse, now: number): number | null {
+  const seconds: number = Number.parseInt(response.header('retry-after') ?? '', 10);
+  if (Number.isFinite(seconds) && seconds >= 0) {
+    return now + seconds * 1000;
+  }
+  const reset: number = Number.parseInt(response.header('x-ratelimit-reset') ?? '', 10);
+  return response.header('x-ratelimit-remaining') === '0' && Number.isFinite(reset)
+    ? reset * 1000
+    : null;
+}
+
+/**
  * Builds the failure for an exhausted budget.
- * @param until When it resets, in epoch milliseconds.
+ * @param until When it resets, in epoch milliseconds, or null when GitHub did not say.
  * @returns Returns the failure.
  */
-function rateLimited(until: number): Outcome<never> {
+function rateLimited(until: number | null): Outcome<never> {
+  if (until === null) {
+    return { ok: false, error: 'GitHub’s rate limit is exhausted.', code: 'rate-limited' };
+  }
   return {
     ok: false,
     error: 'GitHub’s rate limit is exhausted.',

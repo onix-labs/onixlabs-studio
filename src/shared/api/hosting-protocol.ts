@@ -51,7 +51,11 @@
 // additions: a 1.7 plugin sends neither, and pull requests link by branch name alone, as before. It also
 // adds the list option `brief`, which leaves out checks and blockers for a list read only for its states;
 // a 1.7 plugin reads them anyway.
-export const HOSTING_PROTOCOL_VERSION: string = '1.8';
+// 1.9 (#1681) adds project boards (GitHub Projects): `listProjects`, `readProject`, `createProject`,
+// `addProjectFields`, `addProjectItem` and `setProjectItemFields`, all behind the `projects`
+// capability, so Studio can show its agent work board on the host. Studio asks only a plugin that
+// declares it, so a 1.8 plugin is still understood.
+export const HOSTING_PROTOCOL_VERSION: string = '1.9';
 
 /**
  * Names one optional capability a hosting plugin can advertise.
@@ -153,6 +157,13 @@ export type HostingCapability =
   | 'ciCancel'
 
   /**
+   * Listing, reading and creating project boards, adding fields and items to them, and setting their
+   * items' fields (since protocol 1.9). On GitHub, Projects; the sign-in needs the `project`
+   * permission.
+   */
+  | 'projects'
+
+  /**
    * Offering agents tools of the plugin's own describing — the host-specific layer.
    */
   | 'agentTools';
@@ -180,6 +191,7 @@ export const HOSTING_CAPABILITIES: readonly HostingCapability[] = [
   'ciRuns',
   'ciRerun',
   'ciCancel',
+  'projects',
   'agentTools',
 ];
 
@@ -795,6 +807,187 @@ export interface HostingAgentTool {
 }
 
 /**
+ * Names a project board by its owning account and its number there, as its address does
+ * (`github.com/orgs/<owner>/projects/<number>`) (since protocol 1.9).
+ */
+export interface HostedProjectRef {
+  /**
+   * Gets the login of the account that owns it: an organisation or a person.
+   */
+  readonly owner: string;
+
+  /**
+   * Gets its number within that account.
+   */
+  readonly number: number;
+}
+
+/**
+ * Describes a project board (since protocol 1.9).
+ */
+export interface HostedProject extends HostedProjectRef {
+  /**
+   * Gets the host's identifier for it, which the requests that change it name.
+   */
+  readonly id: string;
+
+  /**
+   * Gets its title.
+   */
+  readonly title: string;
+
+  /**
+   * Gets the URL of its page in a browser.
+   */
+  readonly url: string;
+
+  /**
+   * Gets whether it is closed.
+   */
+  readonly closed: boolean;
+
+  /**
+   * Gets whether anyone may see it, or undefined when the host does not say. Studio will not show a
+   * private repository's work on a public project unless the user says so.
+   */
+  readonly public?: boolean;
+}
+
+/**
+ * Names the kinds of project field Studio reads and writes: a choice of one of several options, a line
+ * of text, or any other kind, which Studio leaves alone.
+ */
+export type HostedProjectFieldKind = 'singleSelect' | 'text' | 'other';
+
+/**
+ * Describes one of a single-select field's options.
+ */
+export interface HostedProjectOption {
+  /**
+   * Gets the host's identifier for it.
+   */
+  readonly id: string;
+
+  /**
+   * Gets its name, as the board shows it.
+   */
+  readonly name: string;
+}
+
+/**
+ * Describes one of a project board's fields.
+ */
+export interface HostedProjectField {
+  /**
+   * Gets the host's identifier for it.
+   */
+  readonly id: string;
+
+  /**
+   * Gets its name.
+   */
+  readonly name: string;
+
+  /**
+   * Gets its kind.
+   */
+  readonly kind: HostedProjectFieldKind;
+
+  /**
+   * Gets its options, for a single-select field.
+   */
+  readonly options?: readonly HostedProjectOption[];
+}
+
+/**
+ * Describes one of a project board's items: a card.
+ */
+export interface HostedProjectItem {
+  /**
+   * Gets the host's identifier for it.
+   */
+  readonly id: string;
+
+  /**
+   * Gets the number of the issue it holds, when it holds one of the repository the board was read for;
+   * absent for a draft, a pull request or another repository's issue, which Studio leaves alone.
+   */
+  readonly issue?: number;
+
+  /**
+   * Gets its values of the fields Studio reads, by field name: a single-select field's option name, or
+   * a text field's text. A field with no value is absent.
+   */
+  readonly values: Readonly<Record<string, string>>;
+}
+
+/**
+ * Describes a project board as read: what it is, its fields, and its items.
+ */
+export interface HostedProjectBoard {
+  /**
+   * Gets the board.
+   */
+  readonly project: HostedProject;
+
+  /**
+   * Gets its fields.
+   */
+  readonly fields: readonly HostedProjectField[];
+
+  /**
+   * Gets the identifier of the single-select field the host draws its columns by (Status, on GitHub),
+   * or undefined when it has none.
+   */
+  readonly statusField?: string;
+
+  /**
+   * Gets its items, as many as the plugin read.
+   */
+  readonly items: readonly HostedProjectItem[];
+
+  /**
+   * Gets false when the board holds more items than the plugin read, so an issue missing from
+   * {@link items} may only be beyond them; absent when every item was read.
+   */
+  readonly complete?: boolean;
+
+  /**
+   * Gets whether the repository the board was read for is private, or undefined when the host does not
+   * say.
+   */
+  readonly repositoryPrivate?: boolean;
+}
+
+/**
+ * Describes a value to give one field of a project item: one of a single-select field's options, or a
+ * text field's text, null to clear it.
+ */
+export type HostedProjectFieldValue =
+  | {
+      /**
+       * Gets the field's identifier.
+       */
+      readonly field: string;
+
+      /**
+       * Gets the identifier of the option to choose.
+       */
+      readonly option: string;
+    }
+  | {
+      /**
+       * Gets the field's identifier.
+       */
+      readonly field: string;
+
+      /**
+       * Gets the text to set, or null to clear the field.
+       */
+      readonly text: string | null;
+    };
+
+/**
  * Describes why a request failed, when the reason is one a surface handles differently from a plain
  * failure.
  *
@@ -1020,6 +1213,70 @@ export interface HostingOperations {
   readonly cancelCiRun: { readonly params: RunParams; readonly result: Done };
 
   /**
+   * Lists the open project boards a repository's work could be shown on: those linked to it, and its
+   * owner's (1.9, #1681). Gated by `projects`.
+   */
+  readonly listProjects: {
+    readonly params: RepositoryParams;
+    readonly result: readonly HostedProject[];
+  };
+
+  /**
+   * Reads a project board: its fields, and its items with the values of their single-select and text
+   * fields (1.9, #1681). An item holding one of the repository's issues names it. Gated by `projects`.
+   */
+  readonly readProject: {
+    readonly params: RepositoryParams & { readonly project: HostedProjectRef };
+    readonly result: HostedProjectBoard;
+  };
+
+  /**
+   * Creates a project board under the repository's owner, linked to the repository, whose columns
+   * (Status, on GitHub) are `statuses` in order (1.9, #1681). Gated by `projects`.
+   */
+  readonly createProject: {
+    readonly params: RepositoryParams & {
+      readonly title: string;
+      readonly statuses: readonly string[];
+    };
+    readonly result: HostedProject;
+  };
+
+  /**
+   * Adds text fields to a project board, by name; a name it already has is left as it is (1.9, #1681).
+   * The result is every field the board then has. Gated by `projects`.
+   */
+  readonly addProjectFields: {
+    readonly params: RepositoryParams & {
+      readonly projectId: string;
+      readonly names: readonly string[];
+    };
+    readonly result: readonly HostedProjectField[];
+  };
+
+  /**
+   * Adds one of the repository's issues to a project board; an issue already on it answers with its
+   * item (1.9, #1681). Gated by `projects`.
+   */
+  readonly addProjectItem: {
+    readonly params: IssueParams & { readonly projectId: string };
+    readonly result: HostedProjectItem;
+  };
+
+  /**
+   * Sets fields of one of a project board's items, leaving the others as they are (1.9, #1681). Gated
+   * by `projects`.
+   */
+  readonly setProjectItemFields: {
+    readonly params: RepositoryParams & {
+      readonly projectId: string;
+      readonly item: string;
+      readonly values: readonly HostedProjectFieldValue[];
+    };
+    readonly result: Done;
+  };
+
+  /**
    * Lists the tools the plugin offers agents, for a repository or for none.
    */
   readonly listAgentTools: {
@@ -1104,6 +1361,12 @@ export const HOSTING_REPOSITORY_OPS: readonly HostingOp[] = [
   'removeSubIssue',
   'createPullRequest',
   'updatePullRequest',
+  'listProjects',
+  'readProject',
+  'createProject',
+  'addProjectFields',
+  'addProjectItem',
+  'setProjectItemFields',
 ];
 
 /**
@@ -1123,6 +1386,10 @@ export const HOSTING_WRITE_OPS: readonly HostingOp[] = [
   'removeSubIssue',
   'createPullRequest',
   'updatePullRequest',
+  'createProject',
+  'addProjectFields',
+  'addProjectItem',
+  'setProjectItemFields',
 ];
 
 /**
@@ -1142,6 +1409,8 @@ export const HOSTING_READ_OPS: readonly HostingOp[] = [
   'listCiRuns',
   'listLabels',
   'listIssueTypes',
+  'listProjects',
+  'readProject',
   'listAgentTools',
 ];
 
@@ -1170,6 +1439,12 @@ export const HOSTING_OP_CAPABILITY: Readonly<Partial<Record<HostingOp, HostingCa
   removeSubIssue: 'editSubIssues',
   createPullRequest: 'createPullRequest',
   updatePullRequest: 'editPullRequest',
+  listProjects: 'projects',
+  readProject: 'projects',
+  createProject: 'projects',
+  addProjectFields: 'projects',
+  addProjectItem: 'projects',
+  setProjectItemFields: 'projects',
   listAgentTools: 'agentTools',
   invokeAgentTool: 'agentTools',
 };

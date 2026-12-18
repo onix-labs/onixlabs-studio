@@ -227,8 +227,13 @@ import { isTestAdapterCapability, TestAdapterCapability } from './test-adapter-p
  * index replaces Monaco's built-in one and core's for its language; a sideloaded one may only bring a
  * language Studio did not know, with its file endings and display name. Adds only, on the same terms as every minor
  * before it; the rule that a manifest contributing nothing is refused now counts grammars.
+ *
+ * `1.36.0` moves the hosting protocol to 1.9 (#1681), with the manifest's shape unchanged: the closed
+ * list of hosting capabilities gains `projects`, so Studio can keep a project board on the host (GitHub
+ * Projects) in step with its agent work board. A manifest declaring it is refused by an older build,
+ * which is why this is a version. Adds only.
  */
-export const PLUGIN_API_VERSION: string = '1.35.0';
+export const PLUGIN_API_VERSION: string = '1.36.0';
 
 /**
  * Matches a plain three-part semver. Deliberately strict and deliberately local: the rule below is the
