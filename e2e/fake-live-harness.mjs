@@ -14,6 +14,8 @@
 //                   output arrive while the turn is still running.
 //   - `pid`       — reports its process id, then waits, so a suite can kill it mid-turn.
 //   - `stubborn`  — ignores Stop, the way a wedged harness would, and never finishes.
+//   - `tool <name> <json>` — runs one named Studio tool with the given input, the way a model's tool
+//                   call arrives, and reports what it answered (#1679).
 //   - anything else — echoes the prompt back and finishes at once.
 //
 // While a file named `hold-ready` sits beside this script the handshake waits for it to go, which lets a
@@ -51,6 +53,31 @@ function untilStopped(requestId) {
 }
 
 /**
+ * Holds what to do with the answer to each question in flight, by call id.
+ * @type {Map<string, (answer: object) => void>}
+ */
+const awaiting = new Map();
+
+/**
+ * Holds the next question's call id.
+ */
+let nextCall = 1;
+
+/**
+ * Asks Studio a blocking question and resolves with its answer.
+ * @param {string} requestId The run the question belongs to.
+ * @param {object} request The question.
+ * @returns {Promise<object>} Resolves with the answer.
+ */
+function ask(requestId, request) {
+  const callId = `call-${nextCall++}`;
+  return new Promise((resolve) => {
+    awaiting.set(callId, resolve);
+    send({ type: 'request', callId, requestId, request });
+  });
+}
+
+/**
  * Runs one turn.
  * @param {{ requestId: string, prompt: string }} turn The turn envelope.
  */
@@ -70,6 +97,19 @@ async function runTurn(turn) {
   if (prompt === 'pid') {
     say(`pid:${process.pid}:`);
     await untilStopped(requestId);
+    send({ type: 'turn.completed', requestId, sessionId: 'fake-live-session' });
+    return;
+  }
+  const tool = /^tool (\S+)(?: (.+))?$/.exec(prompt);
+  if (tool !== null) {
+    const listed = await ask(requestId, { kind: 'tools' });
+    const offered = listed.tools.some((t) => t.name === tool[1]);
+    const ran = await ask(requestId, {
+      kind: 'tool',
+      name: tool[1],
+      input: tool[2] === undefined ? {} : JSON.parse(tool[2]),
+    });
+    say(`offered: ${offered} | ran: ${ran.error ?? ran.result}`);
     send({ type: 'turn.completed', requestId, sessionId: 'fake-live-session' });
     return;
   }
@@ -108,7 +148,7 @@ function announceReady() {
 
 /**
  * Handles one message from Studio.
- * @param {{ type: string, turn?: object }} message The message.
+ * @param {{ type: string, turn?: object, callId?: string, answer?: object }} message The message.
  */
 function receive(message) {
   switch (message.type) {
@@ -118,6 +158,12 @@ function receive(message) {
     case 'turn.start':
       void runTurn(message.turn);
       break;
+    case 'answer': {
+      const resolve = awaiting.get(message.callId);
+      awaiting.delete(message.callId);
+      resolve?.(message.answer);
+      break;
+    }
     case 'turn.abort':
       stoppable.get(message.requestId)?.();
       stoppable.delete(message.requestId);
