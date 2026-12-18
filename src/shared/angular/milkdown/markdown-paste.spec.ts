@@ -109,21 +109,25 @@ describe('insertPlainText (#1660)', () => {
   it.each([
     ['a body cell', '| h |\n| - |\n| aXb |\n'],
     ['a header cell', '| aXb |\n| - |\n| c |\n'],
-  ])('insertPlainText_blankLinesIn%s_keepTheTableWhole', async (_cell: string, markdown: string) => {
-    editor = await bootStudioCrepe(markdown);
-    const { view }: BootedCrepe = editor;
-    let at: number = -1;
-    view.state.doc.descendants((node: ProseMirrorNode, position: number): void => {
-      if (at < 0 && node.isText && node.text?.includes('X') === true) {
-        at = position + node.text.indexOf('X');
-      }
-    });
-    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, at, at + 1)));
+  ])(
+    'insertPlainText_blankLinesIn%s_keepTheTableWhole',
+    async (_cell: string, markdown: string) => {
+      editor = await bootStudioCrepe(markdown);
+      const { view }: BootedCrepe = editor;
+      let at: number = -1;
+      view.state.doc.descendants((node: ProseMirrorNode, position: number): void => {
+        if (at < 0 && node.isText && node.text?.includes('X') === true) {
+          at = position + node.text.indexOf('X');
+        }
+      });
+      view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, at, at + 1)));
+      const blocks: number = view.state.doc.childCount;
 
-    insertPlainText(view, 'p1\n\np2');
+      insertPlainText(view, 'p1\n\np2');
 
-    expect(view.state.doc.childCount).toBe(1);
-    expect(view.state.doc.firstChild?.type.name).toBe('table');
-    expect(view.state.doc.textContent).toContain('ap1\n\np2b');
-  });
+      expect(view.state.doc.childCount).toBe(blocks);
+      expect(view.state.doc.firstChild?.type.name).toBe('table');
+      expect(view.state.doc.firstChild?.textContent).toContain('ap1\n\np2b');
+    },
+  );
 });
