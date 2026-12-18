@@ -1,4 +1,6 @@
 import { computed, effect, inject, Service, signal, Signal, WritableSignal } from '@angular/core';
+import type { WorkspacePermissionSettings } from '@shared/api/ai-types';
+import { compactWorkspacePermissions } from '@shared/api/ai-types';
 import { Bridge } from '@shared/api/bridge';
 import { DirectoryChangeEvent } from '@shared/api/file-channels';
 import { StudioChannel } from '@shared/api/studio-channels';
@@ -169,6 +171,37 @@ export class StudioConfig {
    */
   public saveExcludedCommands(patterns: readonly string[]): Promise<void> {
     return this.saveWorkspace(withList(this.current().workspace, 'excludedCommands', patterns));
+  }
+
+  /**
+   * Gets the agent permissions the focused workspace sets for itself (#1167), as its file holds them.
+   * Which of them apply is the main process's to say: what widens only once accepted on this computer.
+   */
+  public readonly workspacePermissions: Signal<WorkspacePermissionSettings | undefined> = computed(
+    (): WorkspacePermissionSettings | undefined => this.current().workspace.permissions,
+  );
+
+  /**
+   * Replaces the focused workspace's agent permissions, preserving the rest of the shared
+   * configuration, and persists to `workspace.json`.
+   * @param permissions The new permissions; empty ones remove the field.
+   * @returns Returns a promise resolving to whether the file was written.
+   */
+  public async saveWorkspacePermissions(
+    permissions: WorkspacePermissionSettings,
+  ): Promise<boolean> {
+    const compact: WorkspacePermissionSettings = compactWorkspacePermissions(permissions);
+    const next: { -readonly [K in keyof StudioWorkspace]: StudioWorkspace[K] } = {
+      ...this.current().workspace,
+    };
+    if (Object.keys(compact).length === 0) {
+      Reflect.deleteProperty(next, 'permissions');
+    } else {
+      next.permissions = compact;
+    }
+    this.current.set({ workspace: next, user: this.current().user });
+    this.log.info('StudioConfig', 'Saved workspace permissions');
+    return this.persist(StudioChannel.SaveWorkspace, next);
   }
 
   /**
@@ -363,20 +396,22 @@ export class StudioConfig {
    * write does not trigger a reload of what we just wrote.
    * @param channel The save channel.
    * @param payload The shared or user configuration to write.
+   * @returns Returns a promise resolving to whether the file was written.
    */
   private async persist(
     channel: StudioChannel,
     payload: StudioWorkspace | StudioUser,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const root: string | null = this.activeWorkspace.rootPath();
     if (this.bridge === undefined || root === null) {
-      return;
+      return false;
     }
     this.suppressReloadUntil = Date.now() + SELF_WRITE_GUARD_MS;
     const saved: boolean = await this.bridge.invoke<boolean>(channel, root, payload);
     if (!saved) {
       this.log.error('StudioConfig', `Could not save the configuration in '${root}'`);
     }
+    return saved;
   }
 
   /**

@@ -1211,6 +1211,11 @@ export class Icon {
   public static readonly BOARD: Icon = new Icon('ph-duotone ph-kanban');
 
   /**
+   * Gets the workspace's Security & Permissions panel icon (#1167).
+   */
+  public static readonly SECURITY_PERMISSIONS: Icon = new Icon('ph-duotone ph-shield-check');
+
+  /**
    * Gets the GitHub mark, beside a board kept in a GitHub project.
    */
   public static readonly GITHUB: Icon = new Icon('ph-duotone ph-github-logo');

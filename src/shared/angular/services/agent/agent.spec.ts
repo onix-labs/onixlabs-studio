@@ -21,6 +21,7 @@ import { Notification, Notifications } from '@shared/angular/services/notificati
 import { Settings } from '@shared/angular/services/settings/settings';
 import { Tab } from '@shared/angular/services/tabs/tab';
 import { Tabs } from '@shared/angular/services/tabs/tabs';
+import { WorkspacePermissions } from '@shared/angular/services/workspace-permissions/workspace-permissions';
 import { ADOPTION_DEADLINE_MS, Agent, AgentItem, STREAM_FLUSH_MS } from './agent';
 import { ProposedChanges } from './proposed-changes';
 import {
@@ -1519,6 +1520,38 @@ describe('Agent', () => {
     settings.setAiPermissionLevel('shell', 'allow');
     settings.setAiPermissionLevel('webSearch', 'deny');
     settings.setAiPermissionPosture('custom');
+
+    agent.send('hi');
+
+    expect(runCalls[0].toolPolicies).toEqual({ Bash: 'allow', WebSearch: 'deny' });
+  });
+
+  /**
+   * Puts the agent in a workspace whose file Allows the shell and Denies web search (#1167), with the
+   * values accepted here given.
+   * @param applying The widening values accepted here.
+   * @returns Returns the spy standing in for the workspace's layer.
+   */
+  function inWorkspace(applying: readonly string[]): MockInstance<WorkspacePermissions['layer']> {
+    TestBed.inject(Settings).setAiPermissionPosture('custom');
+    vi.spyOn(agent, 'runWorkspaceRoot').mockReturnValue('/work/studio');
+    return vi.spyOn(TestBed.inject(WorkspacePermissions), 'layer').mockReturnValue({
+      settings: { levels: { shell: 'allow', webSearch: 'deny' } },
+      applying,
+    });
+  }
+
+  it('send_inAWorkspace_itsNarrowingLevelsApply_andItsWideningOnesWaitUntilAccepted', () => {
+    const layer: MockInstance<WorkspacePermissions['layer']> = inWorkspace([]);
+
+    agent.send('hi');
+
+    expect(layer).toHaveBeenCalledWith('/work/studio');
+    expect(runCalls[0].toolPolicies).toEqual({ WebSearch: 'deny' });
+  });
+
+  it('send_inAWorkspace_aWideningLevelAcceptedHere_applies', () => {
+    inWorkspace(['level:shell:allow']);
 
     agent.send('hi');
 

@@ -173,6 +173,7 @@ export {
 export type {
   AiPermissionPosture,
   AiToolPolicy,
+  AiPermissionModel,
   AiRunRequest,
   AiImageRef,
   AgentMode,
@@ -205,6 +206,31 @@ export {
   readPosture,
   runPermissions,
 } from './ai/agent-permissions';
+export type {
+  LevelSource,
+  WorkspaceLevel,
+  WorkspacePermissionLayer,
+  WorkspacePermissionSettings,
+} from './ai/workspace-permissions';
+export {
+  compactWorkspacePermissions,
+  hostEntry,
+  isAbsoluteAnywhere,
+  isSettingsOnly,
+  isWider,
+  levelEntry,
+  narrowRunPermissions,
+  parseWorkspacePermissions,
+  resolveWorkspaceLevels,
+  wideningEntries,
+  workspaceLevels,
+} from './ai/workspace-permissions';
+export {
+  hasHiddenCharacter,
+  isBroadHost,
+  normaliseWritePath,
+  strictestRun,
+} from './ai/workspace-permission-safety';
 export type { LegacyPermissions, MigratedPermissions } from './ai/agent-permission-migration';
 export { migratePermissions } from './ai/agent-permission-migration';
 export type {
@@ -243,6 +269,8 @@ export type {
   AiRevokePermissionGrant,
   AiSetWorkspaceExclusions,
   AiWorkspaceExclusions,
+  AiWorkspacePermissionConsent,
+  AiWorkspacePermissions,
   AiInputReply,
   AiEditDecision,
   AiEditDecisionReply,

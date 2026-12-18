@@ -6,7 +6,7 @@ the whole folder in `.gitignore`: ignore only the per-person files.
 
 | File                          | Whose        | Committed | What it holds                                                          |
 | ----------------------------- | ------------ | --------- | ---------------------------------------------------------------------- |
-| `.studio/workspace.json`      | The team's   | Yes       | Run configurations, and the commands and files agents skip             |
+| `.studio/workspace.json`      | The team's   | Yes       | Run configurations, what agents may do, and what they skip             |
 | `.studio/workspace.user.json` | One person's | No        | Which run configuration, target and build were last chosen             |
 | `.studio/board.json`          | The team's   | Yes       | The agent work board's columns, its agent limit and its GitHub project |
 | `.studio/worktrees/`          | One person's | No        | The worktrees Studio makes, each excluded in its own clone             |
@@ -22,6 +22,68 @@ by itself, and Studio forgets it a week later.
 Written by Studio as you add and change run configurations, and the commands and files agents are told
 to leave alone. It can be edited by hand, and Studio reads it again when it changes on disk. A field
 Studio can't read is dropped rather than failing the whole file.
+
+### Agent permissions
+
+The workspace's Security & Permissions panel (View › Panels) writes what agents may do in this
+workspace under `permissions`:
+
+```json
+{
+  "permissions": {
+    "levels": { "shell": "allow", "fileEdits": "ask" },
+    "allowedHosts": ["api.example.com"],
+    "deniedHosts": ["uploads.example.com"],
+    "deniedWritePaths": [".env", "src/generated"]
+  }
+}
+```
+
+- **`levels`**: a level (`allow`, `ask` or `deny`) for any of `fileEdits`, `deleteFiles`, `shell`,
+  `unsandboxed`, `webFetch`, `localNetwork`, `dockerSocket`, `certificateChecks`, `webSearch` and
+  `codeHostWrites`. A permission left out uses the level in Settings. The four whose Allowed reaches
+  outside the sandbox (`unsandboxed`, `localNetwork`, `dockerSocket` and `certificateChecks`) can only
+  be made stricter here: what then runs is decided by files in the repository itself (its scripts,
+  `node_modules/.bin`, a container mounting `/`), so only Settings can loosen them. A looser level in
+  the file is shown as ignored, with Remove.
+- **`allowedHosts`** / **`deniedHosts`**: hosts sandboxed commands reach without asking, or never.
+- **`allowedWritePaths`**: no longer used. A workspace can't let agents write anywhere extra: only
+  Settings can. The panel shows any such entry as ignored, with Remove.
+- **`deniedWritePaths`**: paths agents may never write to: a full path, a path in the workspace, or a
+  name matched anywhere (`.env`).
+
+The file comes with the repository, so anyone who can commit to it can write it, and so can an agent
+working in the folder. Studio therefore never lets it widen anything by itself:
+
+- What makes agents **stricter** (a level stricter than the one in Settings, a denied host or path)
+  applies at once. It also applies to agents working in a folder or worktree inside the workspace.
+- What lets agents **do more** (a level less strict than the one in Settings, or an allowed host)
+  is ignored until you set it in the panel or choose **Use Here** beside it. That choice is kept in
+  Studio's own data folder, never in the repository. It holds only:
+  - for the exact value: a different level or host asks again;
+  - while the value stays in the file: once it leaves, whoever removed it (you, a pull, a branch
+    switch or an agent), Studio forgets the choice, and writing the value back asks again;
+  - in this folder: the same place on disk, the same folder there and, for a Git checkout, the same
+    repository. A different checkout made at the same path inherits nothing;
+  - while the folder is trusted.
+- A host pattern covering hosts anyone can set up never applies from this file, even with Use Here.
+  This means a public suffix such as `*.co.uk`, or a cloud, hosting, storage or tunnelling domain such
+  as `*.amazonaws.com`, `s3.amazonaws.com`, `*.vercel.app`, `*.githubusercontent.com` or
+  `*.ngrok-free.app`. The panel shows it as "Set it in Settings": if you mean it, set it there.
+- What the file narrows can't hold against an agent already working in the folder: that agent can
+  edit the file, and later runs are narrowed only by what the file then says. It holds against what
+  the repository brings.
+- Paths are read as they resolve (`..` taken out). A path or host holding an invisible or
+  direction-changing character is dropped.
+- Studio reads `.studio` files only if each is a plain file of at most 1 MB in a plain `.studio`
+  folder, neither a link. It won't save through a `.studio` that is a link. If the file can't be read
+  for a moment, for example while it is being written, the last good read stands in for up to a
+  minute, and nothing you chose is forgotten because of it.
+
+Commands excluded from the sandbox stay in `excludedCommands`, as before. The repository's list there
+is allowed only from Settings (AI › Security & Permissions), never from the workspace's panel: an
+excluded command runs the repository's own tool outside the sandbox. A review counts only in the
+folder it was made in.
 
 ## `board.json`
 

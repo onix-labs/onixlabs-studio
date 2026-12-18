@@ -1,0 +1,103 @@
+// The Security & Permissions dock panel body (#1167). The dock supplies the title bar; the body
+// scrolls as one page of sections, each table growing with its rows rather than scrolling inside the
+// page, as the Security page in Settings does. Colours come from the shipped dock tokens.
+:host {
+  display: block;
+  block-size: 100%;
+  min-block-size: 0;
+  overflow: auto;
+  color: var(--dock-tab-foreground-color--active);
+  font-size: 0.8rem;
+}
+
+.permissions {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding: 0.5rem 0.75rem 1rem;
+
+  &__live {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem 1rem;
+    padding-block-end: 0.5rem;
+    border-block-end: 1px solid var(--dock-border-color);
+  }
+
+  &__posture {
+    font-weight: 600;
+  }
+
+  &__notice {
+    margin: 0;
+    padding: 0.4rem 0.5rem;
+    border: 1px solid var(--warning-color);
+    border-radius: 4px;
+  }
+
+  &__section {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+  }
+
+  &__heading {
+    margin: 0;
+    font-size: 0.85rem;
+    font-weight: 600;
+  }
+
+  &__hint,
+  &__muted {
+    color: var(--form-muted-foreground-color);
+  }
+
+  &__hint,
+  &__why,
+  &__error {
+    margin: 0;
+  }
+
+  &__error {
+    color: var(--error-color);
+  }
+
+  &__table {
+    display: block;
+  }
+
+  // Why: the shared table keeps every cell to one ellipsed line (`.table-row td`); a permission's
+  // name and what it comes to here are read whole, so these cells wrap without restyling the table.
+  & td.permissions__wrap {
+    overflow: visible;
+    text-overflow: clip;
+    white-space: normal;
+  }
+
+  &__label {
+    display: block;
+  }
+
+  &__actions {
+    display: flex;
+    gap: 0.25rem;
+    justify-content: flex-end;
+  }
+
+  &__entry {
+    display: flex;
+    gap: 0.5rem;
+    align-items: center;
+
+    app-text-field {
+      flex: 1 1 auto;
+      min-inline-size: 8rem;
+      max-inline-size: 24rem;
+    }
+  }
+
+  &__none {
+    margin: 0;
+    padding: 0.75rem;
+  }
+}
