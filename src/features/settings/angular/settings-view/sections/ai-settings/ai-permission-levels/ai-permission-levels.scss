@@ -1,0 +1,25 @@
+// The permission table sits in the Security page's flow, so it grows with its rows rather than
+// scrolling inside the page. A permission's description wraps under its name: it says what the
+// permission lets an agent do, which is the point of reading the table at all.
+.permission-levels {
+  display: block;
+  margin-block-end: 12px;
+
+  &__permission {
+    white-space: normal;
+  }
+
+  &__label {
+    display: block;
+  }
+
+  &__description {
+    display: block;
+    font-size: 0.75rem;
+    color: var(--settings-muted-foreground-color);
+  }
+
+  &__outcome {
+    color: var(--settings-muted-foreground-color);
+  }
+}

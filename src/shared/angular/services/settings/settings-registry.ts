@@ -9,11 +9,11 @@ import { SYSTEM_BROWSER } from '@shared/api/browsers';
 import { DEVELOPMENT_HOSTS } from '@shared/api/network-locations';
 import type { ApiClientCertificate, ApiFileUse } from '@shared/api/api-client-types';
 import type {
+  AgentPosture,
   AiConnection,
-  AiPermissionPosture,
   AiRemoteControlPosture,
-  AiToolPolicy,
   ClaudeExecutableMode,
+  StoredPermissionLevels,
   CodexExecutableMode,
 } from '@shared/api/ai-types';
 import { DEFAULT_CONNECTION_ID, SEED_CONNECTIONS } from '@shared/api/ai-types';
@@ -878,9 +878,9 @@ export interface SettingsValues {
   readonly 'ai.autoScroll': boolean;
   readonly 'ai.conversationTextSize': ConversationTextSize;
   readonly 'ai.reportBackgroundTasks': boolean;
-  readonly 'ai.permissionPosture': AiPermissionPosture;
+  readonly 'ai.permissionPosture': AgentPosture;
   readonly 'ai.remoteControlPosture': AiRemoteControlPosture;
-  readonly 'ai.toolPolicies': Readonly<Record<string, AiToolPolicy>>;
+  readonly 'ai.permissionLevels': StoredPermissionLevels;
   readonly 'ai.blockHostCommandLine': boolean;
   readonly 'ai.requireOsSandbox': boolean;
   readonly 'ai.autoAllowSandboxedShell': boolean;
@@ -5110,13 +5110,15 @@ export const SETTINGS_REGISTRY: readonly SectionDef[] = [
       {
         key: 'ai.permissionPosture',
         title: 'Permission Posture',
-        description: 'How much the agent may do without asking first.',
+        description:
+          'How much agents may do without asking first. Prompt All asks for everything not ' +
+          'Denied; Custom uses the level of each permission; Allow All allows everything not Denied.',
         control: {
           kind: 'select',
           options: [
-            { value: 'prompt', label: 'Ask every time' },
-            { value: 'auto-edits', label: 'Auto-allow file edits' },
-            { value: 'auto-all', label: 'Auto-allow everything' },
+            { value: 'prompt', label: 'Prompt All' },
+            { value: 'custom', label: 'Custom' },
+            { value: 'auto-all', label: 'Allow All' },
           ],
         },
         default: 'prompt',
@@ -5137,12 +5139,12 @@ export const SETTINGS_REGISTRY: readonly SectionDef[] = [
         default: 'control',
       },
       {
-        key: 'ai.toolPolicies',
-        title: 'Tool Permissions',
+        key: 'ai.permissionLevels',
+        title: 'Permissions',
         description:
-          'Default allow/ask/deny per tool. Deny blocks a tool even when the posture would ' +
-          'auto-allow it; Allow skips the prompt; Ask uses the posture above.',
-        control: { kind: 'custom', component: 'ai-tool-policies' },
+          'What agents may do, each Allowed, Ask or Denied. Custom uses these levels as set; ' +
+          'under Prompt All and Allow All, Denied still stands.',
+        control: { kind: 'custom', component: 'ai-permission-levels' },
         default: {},
       },
       {

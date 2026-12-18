@@ -1,3 +1,5 @@
+import { migratePermissions } from '@shared/api/ai-types';
+import type { MigratedPermissions } from '@shared/api/ai-types';
 import type {
   AiSettings,
   ApplicationSettings,
@@ -159,6 +161,9 @@ function migrateAiConnections(overrides: SettingsOverrides): SettingsOverrides {
   migrateFinishNotifications(result, 'notifications.agentFinished', ['agent']);
   migrateFinishNotifications(result, 'notifications.runFinished', ['run', 'build']);
 
+  // Allow Edits and the per-tool policies became Custom and a level per permission (#1168).
+  migrateAgentPermissions(result);
+
   // Line height stopped being something a language can override: it is a multiple of the font size,
   // and the font is global. A stored override would sit there unseen, so it goes.
   dropLanguageOverride(result, 'lineHeight');
@@ -219,6 +224,40 @@ function migrateFinishNotifications(
     }
   }
   overrides['notifications.types'] = types;
+}
+
+/**
+ * Carries the agent permissions of an earlier build — the Allow Edits posture and a policy per tool —
+ * into a posture and a level per permission (#1168), without changing what any agent may do, then
+ * removes the per-tool policies. Runs once: after it, neither `auto-edits` nor `ai.toolPolicies` is
+ * stored, and a profile without them is left exactly as it is.
+ * @param overrides The override map, updated in place.
+ */
+function migrateAgentPermissions(overrides: Record<string, unknown>): void {
+  const posture: unknown = overrides['ai.permissionPosture'];
+  if (!('ai.toolPolicies' in overrides) && posture !== 'auto-edits') {
+    return;
+  }
+  const migrated: MigratedPermissions = migratePermissions(posture, overrides['ai.toolPolicies']);
+  delete overrides['ai.toolPolicies'];
+  if (migrated.posture === 'prompt') {
+    delete overrides['ai.permissionPosture'];
+  } else {
+    overrides['ai.permissionPosture'] = migrated.posture;
+  }
+  // Levels the user set since win: they were chosen under the new model, the policies under the old.
+  const stored: unknown = overrides['ai.permissionLevels'];
+  const levels: Record<string, unknown> = {
+    ...migrated.levels,
+    ...(typeof stored === 'object' && stored !== null && !Array.isArray(stored)
+      ? (stored as Record<string, unknown>)
+      : {}),
+  };
+  if (Object.keys(levels).length === 0) {
+    delete overrides['ai.permissionLevels'];
+  } else {
+    overrides['ai.permissionLevels'] = levels;
+  }
 }
 
 /**

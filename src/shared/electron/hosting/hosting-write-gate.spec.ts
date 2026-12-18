@@ -28,6 +28,24 @@ describe('hostingWriteDecision', () => {
     ).toBe('allow');
   });
 
+  it('readsCodeHostWrites_whenTheToolHasNoPolicyOfItsOwn', () => {
+    expect(
+      hostingWriteDecision('hosting_rerun_ci_run', 'auto-all', { 'Code-host writes': 'deny' }),
+    ).toBe('deny');
+    expect(
+      hostingWriteDecision('hosting_rerun_ci_run', 'prompt', { 'Code-host writes': 'allow' }),
+    ).toBe('allow');
+  });
+
+  it('letsTheToolsOwnPolicyWin_overCodeHostWrites', () => {
+    expect(
+      hostingWriteDecision('hosting_rerun_ci_run', 'prompt', {
+        hosting_rerun_ci_run: 'deny',
+        'Code-host writes': 'allow',
+      }),
+    ).toBe('deny');
+  });
+
   it('ignoresAPolicyForAnotherTool', () => {
     expect(
       hostingWriteDecision('hosting_cancel_ci_run', 'prompt', { hosting_rerun_ci_run: 'allow' }),

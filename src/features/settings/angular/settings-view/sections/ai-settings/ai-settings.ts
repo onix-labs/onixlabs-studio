@@ -16,7 +16,7 @@ import { Settings } from '@shared/angular/services/settings/settings';
 import { SettingControl } from '../../setting-control/setting-control';
 import { AiProviderConfigurations } from './ai-provider-configurations/ai-provider-configurations';
 import { AiRemoteNotifications } from './ai-remote-notifications/ai-remote-notifications';
-import { AiToolPolicies } from './ai-tool-policies/ai-tool-policies';
+import { AiPermissionLevels } from './ai-permission-levels/ai-permission-levels';
 import { AiExcludedCommands } from './ai-excluded-commands/ai-excluded-commands';
 import { AiNetworkLocations } from './ai-network-locations/ai-network-locations';
 import { AiRememberedGrants } from './ai-remembered-grants/ai-remembered-grants';
@@ -42,7 +42,7 @@ export type AiSettingsView = 'general' | 'security' | 'provider';
     SettingControl,
     AiProviderConfigurations,
     AiRemoteNotifications,
-    AiToolPolicies,
+    AiPermissionLevels,
     AiNetworkLocations,
     AiExcludedCommands,
     AiRememberedGrants,

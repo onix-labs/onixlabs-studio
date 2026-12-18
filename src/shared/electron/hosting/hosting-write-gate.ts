@@ -1,4 +1,5 @@
 import type { AiPermissionPosture, AiToolPolicy } from '@shared/api/ai-types';
+import { CODE_HOST_WRITES } from '@shared/api/ai-types';
 import type { HostedRepositoryRef, HostingOp } from '@shared/api/hosting-protocol';
 import { ISSUE_TYPE_NAME_LIMIT } from '@shared/api/hosting-protocol';
 
@@ -40,7 +41,9 @@ export type HostingWriteDecision = 'allow' | 'ask' | 'deny';
 /**
  * Decides what happens to an agent's write to a host.
  *
- * - An explicit per-tool policy wins: `deny` refuses and `allow` sends, whatever the posture.
+ * - An explicit per-tool policy wins: `deny` refuses and `allow` sends, whatever the posture. With none
+ *   for the write's own tool, the level of Code-Host Writes stands in (#1168), so one setting covers
+ *   every write however many tools the plugins offer.
  * - Otherwise `auto-all` sends without asking.
  * - Every other posture asks — including `auto-edits`, which allows *file* edits, and a write to a host
  *   is not one.
@@ -54,7 +57,7 @@ export function hostingWriteDecision(
   posture: AiPermissionPosture,
   policies: Readonly<Record<string, AiToolPolicy>>,
 ): HostingWriteDecision {
-  const policy: AiToolPolicy | undefined = policies[tool];
+  const policy: AiToolPolicy | undefined = policies[tool] ?? policies[CODE_HOST_WRITES];
   if (policy === 'deny') {
     return 'deny';
   }
