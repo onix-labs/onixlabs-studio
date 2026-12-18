@@ -151,7 +151,15 @@ describe('ApiRequestPanel gRPC and SOAP (#1673)', () => {
   it('makesAGrpcRequest_withItsOwnSections_andCallsFromTheToolStrip', () => {
     panel.setKind('grpc');
     expect(panel.request()?.grpc).toEqual(EMPTY_GRPC);
-    expect(sections()).toEqual(['message', 'service', 'auth', 'metadata', 'variables', 'settings']);
+    expect(sections()).toEqual([
+      'message',
+      'service',
+      'auth',
+      'metadata',
+      'variables',
+      'docs',
+      'settings',
+    ]);
     expect(panel.action().label).toBe('Call');
     expect(panel.responseVisible()).toBe(false);
 
@@ -181,6 +189,7 @@ describe('ApiRequestPanel gRPC and SOAP (#1673)', () => {
       'variables',
       'tests',
       'scripts',
+      'docs',
       'settings',
     ]);
     panel.send();
