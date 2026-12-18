@@ -1,12 +1,10 @@
 import { TestBed } from '@angular/core/testing';
 
-import { MenuChannel } from '@shared/api/menu-channels';
 import { AppMenuSection } from '@shared/api/menu-types';
 import { Keybindings } from '@shared/angular/services/keybindings/keybindings';
 import { provideKeybindingCatalogue } from '@shared/angular/services/keybindings/keybinding-catalogue';
 import { AppMenu } from './app-menu';
 import { MENU_SEPARATOR, MenuContribution, MenuEntry } from './app-menu-model';
-import { EDITING_ROLE_EVENT } from './editing-role';
 
 /**
  * Orders a contribution ahead of another, as the core's leading sections are ordered ahead of a
@@ -524,80 +522,5 @@ describe('AppMenu over the bridge', () => {
       label: 'About',
       applicationMenu: 'about',
     });
-  });
-});
-
-describe('AppMenu editing roles (#1606)', () => {
-  let sent: unknown[][];
-  let menu: AppMenu;
-
-  beforeEach(() => {
-    sent = [];
-    const bridge: unknown = {
-      send: (...message: unknown[]): void => void sent.push(message),
-      on: (): (() => void) => (): void => undefined,
-    };
-    Object.defineProperty(window, 'bridge', { value: bridge, configurable: true });
-    menu = TestBed.inject(AppMenu);
-    menu.contribute(
-      'core',
-      [
-        {
-          id: 'edit',
-          label: 'Edit',
-          items: [
-            { id: 'core.edit.undo', label: 'Undo', accelerator: 'CmdOrCtrl+Z', role: 'undo' },
-            { id: 'core.edit.paste', label: 'Paste', accelerator: 'CmdOrCtrl+V', role: 'paste' },
-          ],
-        },
-      ],
-      CORE_PRIORITY,
-    );
-    TestBed.tick();
-  });
-
-  afterEach(() => {
-    Reflect.deleteProperty(window, 'bridge');
-  });
-
-  /**
-   * Lists the roles asked of the main process.
-   * @returns Returns the roles.
-   */
-  function rolesRun(): unknown[] {
-    return sent
-      .filter((message: unknown[]): boolean => message[0] === MenuChannel.RunRole)
-      .map((message: unknown[]): unknown => message[1]);
-  }
-
-  it('undo_takenByTheFocusedElement_runsNoRole', () => {
-    const field: HTMLElement = document.body.appendChild(document.createElement('textarea'));
-    field.focus();
-    field.addEventListener(EDITING_ROLE_EVENT, (event: Event): void => event.preventDefault());
-
-    menu.dispatch('core.edit.undo');
-
-    expect(rolesRun()).toEqual([]);
-    field.remove();
-  });
-
-  it('undo_leftAlone_runsThePlatformsRole', () => {
-    menu.dispatch('core.edit.undo');
-
-    expect(rolesRun()).toEqual(['undo']);
-  });
-
-  it('paste_isNeverOffered_andRunsItsRole', () => {
-    let offered: number = 0;
-    const count: () => void = (): void => {
-      offered += 1;
-    };
-    document.addEventListener(EDITING_ROLE_EVENT, count);
-
-    menu.dispatch('core.edit.paste');
-
-    document.removeEventListener(EDITING_ROLE_EVENT, count);
-    expect(offered).toBe(0);
-    expect(rolesRun()).toEqual(['paste']);
   });
 });

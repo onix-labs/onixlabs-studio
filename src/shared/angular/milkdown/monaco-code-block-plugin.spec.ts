@@ -931,7 +931,12 @@ describe('MonacoCodeBlock node view', () => {
       expect(api.models[0]?.disposed).toBe(true);
     });
 
-    it('pressingTheCode_thenPlacingTheCaretElsewhereWhileMonacoLoads_leavesTheKeyboardThere (#1749)', async () => {
+    /**
+     * Presses the fence's code with Monaco still loading, then runs what happens before it loads.
+     * @param meanwhile What happens while Monaco loads.
+     * @returns Returns the editor that mounted.
+     */
+    async function pressWhileMonacoLoads(meanwhile: () => void): Promise<FakeEditor | undefined> {
       let finishLoad: (loaded: FakeMonacoApi) => void = (): void => undefined;
       await boot(
         'Before\n\n```ts\ncode\n```\n',
@@ -948,20 +953,40 @@ describe('MonacoCodeBlock node view', () => {
       part('.milkdown-monaco-code-block__body').dispatchEvent(
         new MouseEvent('mousedown', { bubbles: true, cancelable: true }),
       );
-      const text: Node | null = part('p').firstChild;
-      if (text === null) {
-        throw new Error('The paragraph has no text');
-      }
-      view.dom.focus();
-      document.getSelection()?.collapse(text, 2);
-
+      meanwhile();
       finishLoad(api);
       await vi.waitFor((): void => {
         expect(api.editors).toHaveLength(1);
       });
       await Promise.resolve();
+      return api.editors[0];
+    }
 
-      expect(document.activeElement).not.toBe(api.editors[0]?.surface);
+    it('pressingTheCode_thenAKeyElsewhereWhileMonacoLoads_leavesTheKeyboardThere (#1749)', async () => {
+      const live: FakeEditor | undefined = await pressWhileMonacoLoads((): void => {
+        view.dom.focus();
+        view.dom.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      });
+
+      expect(document.activeElement).not.toBe(live?.surface);
+    });
+
+    it('pressingTheCode_thenAPointerElsewhereWhileMonacoLoads_leavesTheKeyboardThere (#1749)', async () => {
+      const live: FakeEditor | undefined = await pressWhileMonacoLoads((): void => {
+        part('p').dispatchEvent(new Event('pointerdown', { bubbles: true }));
+      });
+
+      expect(document.activeElement).not.toBe(live?.surface);
+    });
+
+    it('pressingTheCode_thenTheDocumentChangingWhileMonacoLoads_stillTakesTheKeyboard (#1749)', async () => {
+      // A change to the document can rewrite the text the window's caret is in; it is no sign that
+      // the user has gone elsewhere.
+      const live: FakeEditor | undefined = await pressWhileMonacoLoads((): void => {
+        view.dispatch(view.state.tr.insertText('!', 2));
+      });
+
+      expect(document.activeElement).toBe(live?.surface);
     });
 
     it('editorDestroyed_whileMonacoLoads_buildsNothing', async () => {
