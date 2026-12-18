@@ -29,7 +29,6 @@ import {
 } from '@milkdown/kit/preset/commonmark';
 import { isHistoryTransaction } from '@milkdown/kit/prose/history';
 import type { Node as ProseMirrorNode, NodeType, ResolvedPos } from '@milkdown/kit/prose/model';
-import { liftListItem } from '@milkdown/kit/prose/schema-list';
 import {
   type Command,
   type EditorState,
@@ -220,7 +219,9 @@ function leftAlone(transaction: Transaction): boolean {
  * list of the other kind just before it. Milkdown's Backspace joins the two lists; a numbered list
  * joined onto a bulleted one is split straight back by this plugin (#1775), which made Backspace do
  * nothing, and a bulleted list joined onto a numbered one quietly numbered its items. Lifting the item
- * out, as markdown editors do, leaves a paragraph a second Backspace joins onto the text above.
+ * out, as markdown editors do, leaves a paragraph between the two lists, at the lists' own level: a
+ * second Backspace is then ProseMirror's join, which wraps the paragraph in a new last item of the
+ * list above rather than joining its text onto that item's.
  * @param ctx The editor's context, holding the schema.
  * @returns Returns the command, which declines anywhere else.
  */
@@ -253,7 +254,24 @@ function liftAcrossListKinds(ctx: Ctx): Command {
     ) {
       return false;
     }
-    return liftListItem(listItem)(state, dispatch);
+    if (dispatch !== undefined) {
+      // The item's blocks go just before its list, in whatever holds the list: the document, a quote
+      // or an outer item. ProseMirror's own lift would move a nested item into the outer list instead,
+      // splitting it and the lists around it.
+      const item: ProseMirrorNode = at.node(-1);
+      const listStart: number = at.before(-2);
+      const transaction: Transaction = state.tr;
+      if (list.childCount === 1) {
+        transaction.replaceWith(listStart, listStart + list.nodeSize, item.content);
+      } else {
+        const itemStart: number = at.before(-1);
+        transaction.delete(itemStart, itemStart + item.nodeSize).insert(listStart, item.content);
+      }
+      // Just inside the lifted paragraph, where the caret was.
+      transaction.setSelection(TextSelection.create(transaction.doc, listStart + 1));
+      dispatch(transaction.scrollIntoView());
+    }
+    return true;
   };
 }
 

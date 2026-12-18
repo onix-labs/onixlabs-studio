@@ -220,6 +220,35 @@ describe('listOrderPlugin (#1749)', () => {
     expect(editor.crepe.getMarkdown()).toBe('- one\n- two\n\n1. three\n2. four\n');
   });
 
+  it('backspaceInANestedNumberedListAfterABulletedOne_makesAParagraphInTheOuterItem', async () => {
+    const nested: string = '- outer\n  - inner one\n  1. inner two\n  2. inner three\n- after\n';
+    editor = await bootStudioCrepe(nested);
+    const { view }: BootedCrepe = editor;
+    const original: string = editor.crepe.getMarkdown();
+    placeCaret(view, 'inner two');
+
+    expect(pressBackspace(view)).toBe(true);
+
+    // The outer list stays one list of two items; only the inner lists change.
+    const outer: ProseMirrorNode = view.state.doc.child(0);
+    expect(outer.type.name).toBe('bullet_list');
+    expect(outer.childCount).toBe(2);
+    const blocks: string[] = [];
+    outer.child(0).forEach((block: ProseMirrorNode): void => {
+      blocks.push(`${block.type.name}:${block.textContent}`);
+    });
+    expect(blocks).toEqual([
+      'paragraph:outer',
+      'bullet_list:inner one',
+      'paragraph:inner two',
+      'ordered_list:inner three',
+    ]);
+    expect(outer.child(1).textContent).toBe('after');
+    expect(view.state.selection.$from.parent.textContent).toBe('inner two');
+    expect(editor.crepe.editor.action(callCommand(undoCommand.key))).toBe(true);
+    expect(editor.crepe.getMarkdown()).toBe(original);
+  });
+
   it('backspaceAtTheStartOfABulletedListAfterANumberedOne_liftsTheItemRatherThanNumberIt', async () => {
     editor = await bootStudioCrepe('1. one\n2. two\n\n- three\n- four\n');
     const { view }: BootedCrepe = editor;
