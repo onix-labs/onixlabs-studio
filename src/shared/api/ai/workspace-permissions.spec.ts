@@ -13,6 +13,7 @@ import {
 import {
   hostEntry,
   isAbsoluteAnywhere,
+  isSettingsOnly,
   isWider,
   levelEntry,
   narrowRunPermissions,
@@ -138,6 +139,7 @@ describe('resolveWorkspaceLevels', () => {
       effective: 'ask',
       source: 'global',
       waiting: false,
+      ignored: false,
     });
   });
 
@@ -233,6 +235,86 @@ describe('resolveWorkspaceLevels', () => {
     );
 
     expect(levels.shell).toBe('ask');
+  });
+});
+
+describe('permissions only Settings may widen (fourth review of #1803)', () => {
+  const settingsOnly: readonly AgentPermissionId[] = [
+    'unsandboxed',
+    'localNetwork',
+    'dockerSocket',
+    'certificateChecks',
+  ];
+
+  it('settingsOnly_areThoseWhoseAllowedReachesOutsideTheSandbox', () => {
+    expect(
+      AGENT_PERMISSIONS.filter((permission: AgentPermission): boolean =>
+        isSettingsOnly(permission.id),
+      ).map((permission: AgentPermission): AgentPermissionId => permission.id),
+    ).toEqual(settingsOnly);
+  });
+
+  it.each(settingsOnly)(
+    'attack_aCommittedAllowedFor_%s_neverApplies_acceptedOrNot',
+    (id: AgentPermissionId) => {
+      const resolved: WorkspaceLevel = find(
+        resolveWorkspaceLevels(
+          DEFAULTS,
+          layer({ levels: { [id]: 'allow' } }, [levelEntry(id, 'allow')]),
+        ),
+        id,
+      );
+
+      expect([resolved.effective, resolved.ignored, resolved.waiting]).toEqual([
+        'ask',
+        true,
+        false,
+      ]);
+      expect(wideningEntries({ levels: { [id]: 'allow' } })).toEqual([]);
+    },
+  );
+
+  it('settingsOnly_aCommittedAskOverADeniedDefault_isIgnoredToo', () => {
+    const resolved: WorkspaceLevel = find(
+      resolveWorkspaceLevels(
+        mergePermissionLevels({ unsandboxed: 'deny' }),
+        layer({ levels: { unsandboxed: 'ask' } }, [levelEntry('unsandboxed', 'ask')]),
+      ),
+      'unsandboxed',
+    );
+
+    expect([resolved.effective, resolved.ignored]).toEqual(['deny', true]);
+  });
+
+  it.each(settingsOnly)('settingsOnly_%s_canStillBeNarrowedByTheFile', (id: AgentPermissionId) => {
+    const resolved: WorkspaceLevel = find(
+      resolveWorkspaceLevels(
+        mergePermissionLevels({ [id]: 'allow' }),
+        layer({ levels: { [id]: 'deny' } }),
+      ),
+      id,
+    );
+
+    expect([resolved.effective, resolved.source, resolved.ignored]).toEqual([
+      'deny',
+      'workspace',
+      false,
+    ]);
+  });
+
+  it('settingsOnly_anAllowedInTheFile_neverReachesARunsPolicies', () => {
+    const levels: PermissionLevels = workspaceLevels(
+      DEFAULTS,
+      layer({ levels: { unsandboxed: 'allow', dockerSocket: 'allow' } }, [
+        levelEntry('unsandboxed', 'allow'),
+        levelEntry('dockerSocket', 'allow'),
+      ]),
+    );
+
+    const run: RunPermissions = runPermissions('custom', levels);
+
+    expect(run.toolPolicies['Run outside the sandbox']).toBeUndefined();
+    expect(run.toolPolicies['Docker socket']).toBeUndefined();
   });
 });
 

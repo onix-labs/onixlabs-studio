@@ -216,6 +216,7 @@ export {
   compactWorkspacePermissions,
   hostEntry,
   isAbsoluteAnywhere,
+  isSettingsOnly,
   isWider,
   levelEntry,
   narrowRunPermissions,

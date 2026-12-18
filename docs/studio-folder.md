@@ -41,7 +41,11 @@ workspace under `permissions`:
 
 - **`levels`**: a level (`allow`, `ask` or `deny`) for any of `fileEdits`, `deleteFiles`, `shell`,
   `unsandboxed`, `webFetch`, `localNetwork`, `dockerSocket`, `certificateChecks`, `webSearch` and
-  `codeHostWrites`. A permission left out uses the level in Settings.
+  `codeHostWrites`. A permission left out uses the level in Settings. The four whose Allowed reaches
+  outside the sandbox (`unsandboxed`, `localNetwork`, `dockerSocket` and `certificateChecks`) can only
+  be made stricter here: what then runs is decided by files in the repository itself (its scripts,
+  `node_modules/.bin`, a container mounting `/`), so only Settings can loosen them. A looser level in
+  the file is shown as ignored, with Remove.
 - **`allowedHosts`** / **`deniedHosts`**: hosts sandboxed commands reach without asking, or never.
 - **`allowedWritePaths`**: no longer used. A workspace can't let agents write anywhere extra: only
   Settings can. The panel shows any such entry as ignored, with Remove.
@@ -76,7 +80,10 @@ working in the folder. Studio therefore never lets it widen anything by itself:
   for a moment, for example while it is being written, the last good read stands in for up to a
   minute, and nothing you chose is forgotten because of it.
 
-Commands excluded from the sandbox stay in `excludedCommands`, as before.
+Commands excluded from the sandbox stay in `excludedCommands`, as before. The repository's list there
+is allowed only from Settings (AI › Security & Permissions), never from the workspace's panel: an
+excluded command runs the repository's own tool outside the sandbox. A review counts only in the
+folder it was made in.
 
 ## `board.json`
 

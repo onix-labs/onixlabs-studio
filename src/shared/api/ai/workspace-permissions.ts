@@ -118,6 +118,12 @@ export interface WorkspaceLevel {
    * accepted on this computer, so it is ignored.
    */
   readonly waiting: boolean;
+
+  /**
+   * Gets a value indicating whether the workspace's level would widen a permission only Settings may
+   * widen ({@link isSettingsOnly}), so it is ignored, accepted or not.
+   */
+  readonly ignored: boolean;
 }
 
 /**
@@ -216,6 +222,22 @@ export function compactWorkspacePermissions(
 }
 
 /**
+ * Determines whether only Settings may widen a permission: one whose Allowed reaches outside the
+ * sandbox (Run Outside the Sandbox, and the parts of the sandbox a command can be let through: Local
+ * Network, Docker Socket and Certificate Checks). What then runs is decided, use by use, by files the
+ * repository controls (its package scripts, `node_modules/.bin`, a container mounting `/`), so the
+ * repository's own file may narrow these but never widen them, accepted or not.
+ * @param id The permission.
+ * @returns Returns true when only Settings may widen it.
+ */
+export function isSettingsOnly(id: AgentPermissionId): boolean {
+  const gate: string | undefined = AGENT_PERMISSIONS.find(
+    (permission: AgentPermission): boolean => permission.id === id,
+  )?.gate;
+  return gate === 'unsandboxed' || gate === 'sandbox';
+}
+
+/**
  * Lists the values in a workspace's settings that could widen what agents may do, each named as its
  * acceptance is kept: every level that is not Denied (whether it widens depends on the global level at
  * the time) and every allowed host. Allowed write paths are not among them: they never apply.
@@ -228,7 +250,10 @@ export function wideningEntries(settings: WorkspacePermissionSettings | undefine
   }
   const levels: string[] = AGENT_PERMISSIONS.flatMap((permission: AgentPermission): string[] => {
     const level: PermissionLevel | undefined = readLevel(settings.levels?.[permission.id]);
-    return level === undefined || level === 'deny' ? [] : [levelEntry(permission.id, level)];
+    // Why: a permission only Settings may widen is never a value to accept, so none is ever kept.
+    return level === undefined || level === 'deny' || isSettingsOnly(permission.id)
+      ? []
+      : [levelEntry(permission.id, level)];
   });
   return [...levels, ...(settings.allowedHosts ?? []).map(hostEntry)];
 }
@@ -257,6 +282,18 @@ export function resolveWorkspaceLevels(
         effective: globalLevel,
         source: 'global',
         waiting: false,
+        ignored: false,
+      };
+    }
+    if (isSettingsOnly(id) && isWider(workspace, globalLevel)) {
+      return {
+        id,
+        global: globalLevel,
+        workspace,
+        effective: globalLevel,
+        source: 'global',
+        waiting: false,
+        ignored: true,
       };
     }
     const accepted: boolean =
@@ -270,6 +307,7 @@ export function resolveWorkspaceLevels(
           effective: workspace,
           source: 'workspace',
           waiting: false,
+          ignored: false,
         }
       : {
           id,
@@ -278,6 +316,7 @@ export function resolveWorkspaceLevels(
           effective: globalLevel,
           source: 'global',
           waiting: true,
+          ignored: false,
         };
   });
 }

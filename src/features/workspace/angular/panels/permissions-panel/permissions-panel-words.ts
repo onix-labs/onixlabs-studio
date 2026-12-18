@@ -51,6 +51,6 @@ export const EXCLUSION_STATUS_NAMES: Readonly<Record<RowStatus, string>> = {
   allowed: 'Runs unsandboxed',
   denied: 'Runs unsandboxed',
   waiting: 'Not used here yet',
-  refused: 'Not used here yet',
+  refused: 'Not used yet: allow it in Settings',
   ignored: 'Not used here yet',
 };

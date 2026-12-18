@@ -82,6 +82,18 @@ describe('workspaceRunPermissions (#1167)', () => {
     expect(result.run.toolPolicies['Bash']).toBe('allow');
   });
 
+  it('aWindowSendingRunOutsideTheSandboxAllowedFromTheFile_isHeldBack', () => {
+    // Fourth review of #1803: a window that merged an old acceptance still cannot widen the run.
+    files[ROOT] = { levels: { unsandboxed: 'allow' } };
+    const model: AiPermissionModel = { posture: 'custom', levels: {}, deniedTools: [] };
+    const sent: RunPermissions = {
+      permissionPosture: 'auto-edits',
+      toolPolicies: { 'Run outside the sandbox': 'allow' },
+    };
+
+    expect(work(sent, model).run.toolPolicies['Run outside the sandbox']).toBeUndefined();
+  });
+
   it('aWindowStricterThanTheMainProcess_staysStrict', () => {
     const model: AiPermissionModel = { posture: 'auto-all', levels: {}, deniedTools: [] };
 

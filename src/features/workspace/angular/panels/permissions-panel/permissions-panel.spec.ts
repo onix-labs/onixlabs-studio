@@ -251,6 +251,48 @@ describe('PermissionsPanel (#1167)', () => {
     expect(decisions).toEqual([{ root: ROOT, accept: ['level:shell:allow'] }]);
   });
 
+  it('levels_runOutsideTheSandbox_offersNoAllowed_onlySettingsCanTurnItOn', () => {
+    // Fourth review of #1803: what then runs is decided by files the repository controls.
+    const options: readonly string[] = Array.from(
+      row('Run Outside the Sandbox').querySelectorAll<HTMLButtonElement>('button[role="radio"]'),
+    ).map((button: HTMLButtonElement): string => button.textContent?.trim() ?? '');
+
+    expect(options).toEqual(['Default', 'Ask', 'Denied']);
+  });
+
+  it('levels_aCommittedAllowedForDockerSocket_isIgnored_andCanBeRemoved', () => {
+    workspaceFile({ levels: { dockerSocket: 'allow' } }, ['level:dockerSocket:allow']);
+
+    expect(cells('Docker Socket')[3]).toBe('Ignored: set it in SettingsRemove');
+
+    click('Docker Socket', 'Remove');
+
+    expect(changes[0].change).toEqual({
+      settings: { levels: {} },
+      accept: [],
+      forget: ['level:dockerSocket:allow'],
+    });
+  });
+
+  it('exclusions_theRepositorysListIsNotOneClickAway_itNeedsSettings', () => {
+    exclusions.set(
+      new Map<string, AiWorkspaceExclusions>([
+        [
+          ROOT,
+          { workspaceRoot: ROOT, private: [], shared: ['npm run e2e:*'], sharedReviewed: false },
+        ],
+      ]),
+    );
+    fixture.detectChanges();
+
+    expect(cells('npm run e2e:*')).toEqual([
+      'npm run e2e:*',
+      'Not used yet: allow it in Settings',
+      'This workspace (shared)',
+      'Remove',
+    ]);
+  });
+
   it('levels_aCommittedLevelThatNarrows_appliesAtOnce', () => {
     workspaceFile({ levels: { fileEdits: 'deny' } });
 

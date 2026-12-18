@@ -69,7 +69,7 @@ function summary(rows: readonly ListRow[]): readonly string[] {
 }
 
 describe('exclusionRows', () => {
-  it('rows_listTheGlobal_thenThisUsers_thenTheRepositorysWaitingUntilAllowed', () => {
+  it('rows_listTheGlobal_thenThisUsers_thenTheRepositorys_whichOnlySettingsCanAllow', () => {
     expect(
       summary(
         exclusionRows(['make build'], exclusions({ private: ['npx ng:*'], shared: ['dotnet:*'] })),
@@ -77,7 +77,7 @@ describe('exclusionRows', () => {
     ).toEqual([
       'make build allowed settings []',
       'npx ng:* allowed private [remove]',
-      'dotnet:* waiting workspace [allow-shared,remove]',
+      'dotnet:* refused workspace [remove]',
     ]);
   });
 

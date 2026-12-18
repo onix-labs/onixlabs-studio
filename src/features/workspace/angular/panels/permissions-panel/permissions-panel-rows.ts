@@ -18,10 +18,8 @@ import { excludedCommandMatches } from '@shared/api/excluded-commands';
  * - `use-here`: accept a widening value the workspace's file holds, on this computer.
  * - `deny-here`: deny, in this workspace, something allowed in every workspace.
  * - `allow-again`: stop denying it in this workspace.
- * - `allow-shared`: allow the repository's shared excluded commands, as reviewed.
  */
-export type RowAction =
-  'remove' | 'revoke' | 'use-here' | 'deny-here' | 'allow-again' | 'allow-shared';
+export type RowAction = 'remove' | 'revoke' | 'use-here' | 'deny-here' | 'allow-again';
 
 /**
  * Specifies what a row's value comes to in this workspace.
@@ -176,14 +174,10 @@ export function exclusionRows(
     ...(lists?.private ?? []).map((pattern: string): ListRow =>
       row('exclusion', pattern, 'allowed', 'private', ['remove']),
     ),
+    // Why: the repository's list is allowed only in Settings, never one click away here: an excluded
+    // command runs the repository's own tool outside the sandbox.
     ...(lists?.shared ?? []).map((pattern: string): ListRow =>
-      row(
-        'exclusion',
-        pattern,
-        reviewed ? 'allowed' : 'waiting',
-        'workspace',
-        reviewed ? ['remove'] : ['allow-shared', 'remove'],
-      ),
+      row('exclusion', pattern, reviewed ? 'allowed' : 'refused', 'workspace', ['remove']),
     ),
   ];
 }

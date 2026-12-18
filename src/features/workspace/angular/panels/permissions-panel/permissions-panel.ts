@@ -47,6 +47,7 @@ import type {
 } from '@shared/api/ai-types';
 import {
   AGENT_PERMISSIONS,
+  isSettingsOnly,
   levelEntry,
   permissionOutcome,
   resolveWorkspaceLevels,
@@ -85,6 +86,13 @@ const LEVEL_OPTIONS: readonly ButtonGroupOption[] = [
   { value: 'ask', label: 'Ask' },
   { value: 'deny', label: 'Denied' },
 ];
+
+/**
+ * The options for a permission only Settings may widen: the workspace can only narrow it.
+ */
+const NARROWING_OPTIONS: readonly ButtonGroupOption[] = LEVEL_OPTIONS.filter(
+  (option: ButtonGroupOption): boolean => option.value !== 'allow',
+);
 
 /**
  * The columns of the permission table.
@@ -412,6 +420,16 @@ export class PermissionsPanel {
   }
 
   /**
+   * Gets the levels a permission can be set to here: for one only Settings may widen, Default, Ask and
+   * Denied, since an Allowed from a workspace would never apply.
+   * @param level The permission's level here.
+   * @returns Returns the options.
+   */
+  protected optionsFor(level: WorkspaceLevel): readonly ButtonGroupOption[] {
+    return isSettingsOnly(level.id) ? NARROWING_OPTIONS : this.levelOptions;
+  }
+
+  /**
    * Gets the value a permission's level picker shows.
    * @param level The permission's level here.
    * @returns Returns the workspace's level, or the default marker.
@@ -548,7 +566,6 @@ export class PermissionsPanel {
       case 'revoke':
         return 'Revoke';
       case 'use-here':
-      case 'allow-shared':
         return 'Use Here';
       case 'deny-here':
         return 'Deny Here';

@@ -198,6 +198,24 @@ describe('WorkspacePermissionStore', () => {
     expect(Object.keys(lists())).not.toContain('allowedWritePaths');
   });
 
+  it('attack_anOlderAcceptanceOfRunOutsideTheSandbox_isDropped_andNeverApplies', () => {
+    // Fourth review of #1803: only Settings may turn on what reaches outside the sandbox.
+    file = { levels: { unsandboxed: 'allow', dockerSocket: 'allow' } };
+    writeFileSync(
+      join(electron.userData, 'agent-workspace-permissions.json'),
+      JSON.stringify({
+        workspaces: {
+          [ROOT]: { identity, accepted: ['level:unsandboxed:allow', 'level:dockerSocket:allow'] },
+        },
+      }),
+    );
+
+    const described: AiWorkspacePermissions = store().describe(ROOT, true);
+
+    expect([described.accepted, described.applying]).toEqual([[], []]);
+    expect(store().decide(ROOT, ['level:unsandboxed:allow'], [], true).accepted).toEqual([]);
+  });
+
   it('attack_anOlderAcceptanceOfAWritePath_neverApplies', () => {
     file = { allowedWritePaths: [SHARED] };
     writeFileSync(

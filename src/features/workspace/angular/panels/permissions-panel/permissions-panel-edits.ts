@@ -13,6 +13,7 @@ import type {
 } from '@shared/api/ai-types';
 import {
   hasHiddenCharacter,
+  isSettingsOnly,
   hostEntry,
   isBroadHost,
   levelEntry,
@@ -103,6 +104,13 @@ export class PermissionsPanelEdits {
     next: PermissionLevel | undefined,
   ): Promise<void> {
     const id: AgentPermissionId = level.id;
+    if (next === 'allow' && isSettingsOnly(id)) {
+      this.fail(
+        'levels',
+        'Only Settings can allow this: what then runs outside the sandbox is decided by files in the repository.',
+      );
+      return;
+    }
     await this.change('levels', root, (current: WorkspacePermissionSettings) => {
       const levels: Partial<Record<AgentPermissionId, PermissionLevel>> = { ...current.levels };
       const previous: PermissionLevel | undefined = levels[id];
@@ -154,7 +162,7 @@ export class PermissionsPanelEdits {
       return;
     }
     if (list === 'exclusion') {
-      await this.actOnExclusion(root, row, action);
+      await this.removeExclusion(root, row);
       return;
     }
     // Why: only a host is ever accepted; a write path a workspace's file allows never applies.
@@ -220,18 +228,16 @@ export class PermissionsPanelEdits {
   }
 
   /**
-   * Does what an excluded command's button says.
+   * Removes an excluded command: the only thing its button does here, since the repository's list is
+   * allowed only in Settings.
    * @param root The workspace root.
    * @param row The row.
-   * @param action The action.
    * @returns Returns a promise that settles once it is done.
    */
-  private async actOnExclusion(root: string, row: ListRow, action: RowAction): Promise<void> {
+  private async removeExclusion(root: string, row: ListRow): Promise<void> {
     const lists: { readonly private: readonly string[]; readonly shared: readonly string[] } =
       this.exclusions.of(root) ?? { private: [], shared: [] };
-    if (action === 'allow-shared') {
-      await this.exclusions.review(root, lists.shared);
-    } else if (row.source === 'private') {
+    if (row.source === 'private') {
       await this.exclusions.setPrivate(root, without(lists.private, row.value));
     } else if (row.source === 'workspace') {
       await this.exclusions.setShared(without(lists.shared, row.value));
@@ -334,7 +340,7 @@ export class PermissionsPanelEdits {
    * @param text What went wrong.
    * @returns Returns false, that nothing was added.
    */
-  private fail(list: PanelList, text: string): boolean {
+  private fail(list: PanelList | 'levels', text: string): boolean {
     this.errorState.set({ list, text });
     return false;
   }
