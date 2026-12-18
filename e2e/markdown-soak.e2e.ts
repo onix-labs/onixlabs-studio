@@ -212,10 +212,9 @@ async function soak(
     errors.push(`page error: ${error.message}`);
   });
   page.on('console', (message: ConsoleMessage): void => {
-    // Monaco reports a paste it cancels, when another paste reaches a fence before the first has
-    // finished, as an error naming `Canceled`. That is noise about the paste, not the document, which
-    // the reopen checks cover (#1748: the noise itself).
-    if (message.type() === 'error' && !message.text().startsWith('ERROR Canceled: Canceled')) {
+    // A second paste reaching a fence no longer cancels the first, so Monaco's `Canceled` is an error
+    // like any other (#1748).
+    if (message.type() === 'error') {
       errors.push(`console error: ${message.text()}`);
     }
   });

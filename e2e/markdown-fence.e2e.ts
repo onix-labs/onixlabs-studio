@@ -1,7 +1,7 @@
 import * as fs from 'node:fs';
-import { ElectronApplication, Locator, Page } from '@playwright/test';
+import { ConsoleMessage, ElectronApplication, Locator, Page } from '@playwright/test';
 import { expect, test } from './fixtures';
-import { MOD } from './helpers';
+import { documentTab, MOD, ribbonButton } from './helpers';
 import {
   caretPlace,
   CaretPlace,
@@ -186,7 +186,6 @@ test.describe('markdown fence: wrapped lines (#1606)', () => {
   test('wrappedFirstLine_upFromALaterRow_staysInTheFence', async ({ app, page, scratch }) => {
     // #1606: "first line" is the model's line, not the row on screen, so Up on the second row of a
     // wrapped first line leaves the fence instead of going up a row.
-    test.fail();
     const { editor } = await openFenceFile(app, page, scratch, WRAPPED);
     await enterFence(page, editor, 0);
     const end: number = `first ${LONG_LINE}`.length + 1;
@@ -206,7 +205,6 @@ test.describe('markdown fence: wrapped lines (#1606)', () => {
 
   test('wrappedLastLine_downFromAnEarlierRow_staysInTheFence', async ({ app, page, scratch }) => {
     // #1606: as above, for Down on the first row of a wrapped last line.
-    test.fail();
     const { editor } = await openFenceFile(app, page, scratch, WRAPPED);
     await enterFence(page, editor, 0);
     await placeFenceCaret(page, 3, 2);
@@ -282,7 +280,6 @@ test.describe('markdown fence: modified arrows at the edges (#1606)', () => {
   test('shiftArrows_atTheEdges_selectInsideTheFence', async ({ app, page, scratch }) => {
     // #1606: the edge keys do not look at modifiers, so Shift+Up on the first line (and the rest)
     // leaves the fence and drops the selection.
-    test.fail();
     const { editor } = await openFenceFile(app, page, scratch, SHORT);
 
     await expectModifiedArrowsStayInTheFence(page, editor, [
@@ -305,7 +302,6 @@ test.describe('markdown fence: modified arrows at the edges (#1606)', () => {
 
   test('altArrows_atTheEdges_stayInTheFence', async ({ app, page, scratch }) => {
     // #1606: Alt+Up is Monaco's "move line up"; on the first line it leaves the fence instead.
-    test.fail();
     const { editor } = await openFenceFile(app, page, scratch, SHORT);
 
     await expectModifiedArrowsStayInTheFence(page, editor, [
@@ -316,7 +312,6 @@ test.describe('markdown fence: modified arrows at the edges (#1606)', () => {
 
   test('modArrows_atTheEdges_stayInTheFence', async ({ app, page, scratch }) => {
     // #1606: ⌘Up and ⌘Down (Ctrl on Linux and Windows) leave the fence from its first or last line.
-    test.fail();
     const { editor } = await openFenceFile(app, page, scratch, SHORT);
 
     await expectModifiedArrowsStayInTheFence(page, editor, [
@@ -331,7 +326,6 @@ test.describe('markdown fence: undo across the boundary (#1606)', () => {
     // #1606: the fence and the document keep two undo histories. Undo in the fence is recorded in the
     // document as one more edit, so the next undo outside undoes that undo rather than the prose
     // typing before it.
-    test.fail();
     const { file, editor } = await openFenceFile(app, page, scratch, SHORT);
     await selectText(editor, 'Below the fence.', 'end');
     await page.keyboard.type(' Prose');
@@ -379,7 +373,6 @@ test.describe('markdown fence: undo across the boundary (#1606)', () => {
   }) => {
     // #1606: the fence's editor, and its undo history, goes when the fence is left, so undo in the
     // fence on coming back has nothing to undo.
-    test.fail();
     const { editor } = await openFenceFile(app, page, scratch, SHORT);
     await enterFence(page, editor, 0);
     await placeFenceCaret(page, 2, 'middle line'.length + 1);
@@ -543,11 +536,10 @@ test.describe('markdown fence: a large fence (#1606)', () => {
   });
 
   test('upFromTheLineBelow_entersTheLargeFenceOnItsLastLine', async ({ app, page, scratch }) => {
-    // Found here: Up from the paragraph below a 2,000-line fence moves the document's selection into
-    // the fence, but its editor never takes the keyboard (not within 20 seconds, when first found),
-    // so the caret is
-    // left in the fence's placeholder and typing goes nowhere. Up into a short fence works.
-    test.fail();
+    // When first found, the caret seemed to stay in the fence's placeholder after Up. The cause was
+    // the test, not the editor: selectText puts a caret at the start of a paragraph into the end of
+    // the text before it, which here is the idle fence's last line, so Up then moved within the
+    // fence's highlighted text. From inside the paragraph, Up enters the fence (#1606).
     const { editor } = await openMarkdownFile(
       app,
       page,
@@ -556,7 +548,7 @@ test.describe('markdown fence: a large fence (#1606)', () => {
       LARGE,
       'After the big fence.',
     );
-    await selectText(editor, 'After the big fence.', 'start');
+    await selectText(editor, 'After the big fence.', 'inside');
 
     await page.keyboard.press('ArrowUp');
 
@@ -585,7 +577,6 @@ test.describe('markdown fence: height as it is entered (#1606)', () => {
   test('fenceWithLongLines_keepsItsHeight_whenEntered', async ({ app, page, scratch }) => {
     // #1606: the idle fence scrolls a long line sideways while its editor wraps it, so entering the
     // fence makes it taller.
-    test.fail();
     const { editor } = await openFenceFile(app, page, scratch, WRAPPED);
     const idle: number = await settledFenceHeight(editor);
 
@@ -608,6 +599,176 @@ test.describe('markdown fence: height as it is entered (#1606)', () => {
     await enterFence(page, editor, 0);
 
     await expectFenceHeight(editor, idle);
+  });
+});
+
+/**
+ * How many times the save-straight-after-typing tests repeat what they do: the fault was intermittent,
+ * so one pass proves little.
+ */
+const SAVE_REPEATS: number = 12;
+
+/**
+ * Pastes text where the keyboard is, the way the clipboard does.
+ * @param page The main application window.
+ * @param texts The texts, each pasted in turn without waiting between them.
+ */
+async function pasteWhereTheKeyboardIs(page: Page, texts: readonly string[]): Promise<void> {
+  await page.evaluate((pieces: readonly string[]): void => {
+    for (const piece of pieces) {
+      const data: DataTransfer = new DataTransfer();
+      data.setData('text/plain', piece);
+      document.activeElement?.dispatchEvent(
+        new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }),
+      );
+    }
+  }, texts);
+}
+
+test.describe('markdown fence: saving straight after typing (#1749)', () => {
+  test('saveStraightAfterTypingInAFence_savesTheTyping_everyTime', async ({
+    app,
+    page,
+    scratch,
+  }) => {
+    const { file, editor } = await openFenceFile(app, page, scratch, SHORT);
+    await enterFence(page, editor, 0);
+    // At the end of the last line, where each round's text goes on.
+    await placeFenceCaret(page, 3, 'omega line'.length + 1);
+    let expected: string = SHORT;
+    for (let round: number = 0; round < SAVE_REPEATS; round++) {
+      const typed: string = ` t${round}`;
+      await page.keyboard.type(typed);
+      // No wait between the last keystroke and the save: the save must take the typing with it.
+      await page.keyboard.press(`${MOD}+s`);
+      expected = expected.replace(/\n```\n/, `${typed}\n\`\`\`\n`);
+      await expect(documentTab(page, 'FENCE.md').locator('.dock-tab__dirty')).toBeHidden();
+      await expect.poll((): string => fs.readFileSync(file, 'utf8')).toBe(expected);
+    }
+  });
+
+  test('saveStraightAfterPastingIntoAFence_savesThePaste_everyTime', async ({
+    app,
+    page,
+    scratch,
+  }) => {
+    const { file, editor } = await openFenceFile(app, page, scratch, SHORT);
+    await enterFence(page, editor, 0);
+    // At the end of the last line, where each round's text goes on.
+    await placeFenceCaret(page, 3, 'omega line'.length + 1);
+    let expected: string = SHORT;
+    for (let round: number = 0; round < SAVE_REPEATS; round++) {
+      const pasted: string = ` p${round}`;
+      await pasteWhereTheKeyboardIs(page, [pasted]);
+      await page.keyboard.press(`${MOD}+s`);
+      expected = expected.replace(/\n```\n/, `${pasted}\n\`\`\`\n`);
+      await expect(documentTab(page, 'FENCE.md').locator('.dock-tab__dirty')).toBeHidden();
+      await expect.poll((): string => fs.readFileSync(file, 'utf8')).toBe(expected);
+    }
+  });
+
+  test('saveStraightAfterStartingAFenceAndTyping_savesTheCode_everyTime', async ({
+    app,
+    page,
+    scratch,
+  }) => {
+    // The soak's shape (#1749): a fence typed into being and its code typed at once, then saved.
+    const { file, editor } = await openFenceFile(app, page, scratch, SHORT);
+    await editor.click();
+    for (let round: number = 0; round < SAVE_REPEATS; round++) {
+      // Each new fence goes in under the first paragraph, above the ones before it.
+      await selectText(editor, 'Above the fence.', 'end');
+      await page.keyboard.press('Enter');
+      await page.keyboard.type('```ts ');
+      await page.keyboard.type(`let a${round} = ${round};`);
+      await page.keyboard.press(`${MOD}+s`);
+      await expect(documentTab(page, 'FENCE.md').locator('.dock-tab__dirty')).toBeHidden();
+      await expect
+        .poll((): string => fs.readFileSync(file, 'utf8'))
+        .toContain(`\`\`\`ts\nlet a${round} = ${round};\n\`\`\``);
+    }
+  });
+
+  test('twoPastesInQuickSuccession_reachTheFence_withoutAnError', async ({
+    app,
+    page,
+    scratch,
+  }) => {
+    // #1748: Monaco logged "ERROR Canceled: Canceled" when a second paste reached a fence before the
+    // first had finished.
+    const errors: string[] = [];
+    page.on('console', (message: ConsoleMessage): void => {
+      if (message.type() === 'error') {
+        errors.push(message.text());
+      }
+    });
+    const { file, editor } = await openFenceFile(app, page, scratch, SHORT);
+    await enterFence(page, editor, 0);
+    await placeFenceCaret(page, 2, 'middle line'.length + 1);
+
+    await pasteWhereTheKeyboardIs(page, [' one', ' two']);
+
+    await expect(editor.locator('.milkdown-monaco-code-block')).toContainText(
+      'middle line one two',
+    );
+    await saveDocument(page, 'FENCE.md');
+    expect(fs.readFileSync(file, 'utf8')).toBe(SHORT.replace('middle line', 'middle line one two'));
+    expect(errors.filter((text: string): boolean => text.includes('Canceled'))).toEqual([]);
+  });
+});
+
+test.describe('markdown fence: the ribbon and the fence (#1606)', () => {
+  test('ribbonBold_withTheCaretInAFence_leavesTheProseSelectedBeforeAlone', async ({
+    app,
+    page,
+    scratch,
+  }) => {
+    // The ribbon acts on the document's selection. Clicking into a fence must move it there, or Bold
+    // would act on the prose selected before.
+    const { file, editor } = await openFenceFile(app, page, scratch, SHORT);
+    await selectText(editor, 'Above the fence.', 'range');
+    await enterFence(page, editor, 0);
+    await placeFenceCaret(page, 2, 3);
+
+    await (await ribbonButton(page, 'Bold')).click();
+
+    await expect(editor.locator('strong')).toHaveCount(0);
+    await expect(editor.locator('.milkdown-monaco-code-block')).toContainText('middle line');
+    await saveDocument(page, 'FENCE.md');
+    expect(fs.readFileSync(file, 'utf8')).toBe(SHORT);
+  });
+});
+
+/**
+ * A file with a fence whose language is LaTeX: a listing of LaTeX source, not a `$$` math block.
+ */
+const LATEX_FENCE: string = [
+  'Above the fence.',
+  '',
+  '```latex',
+  '\\begin{document}',
+  '\\end{document}',
+  '```',
+  '',
+  'Below the fence.',
+  '',
+].join('\n');
+
+test.describe('markdown fence: a LaTeX listing (#1606)', () => {
+  test('latexFence_showsItsSource_andSavesAsAFence', async ({ app, page, scratch }) => {
+    const { file, editor } = await openFenceFile(app, page, scratch, LATEX_FENCE);
+    await expect(editor.locator('.milkdown-monaco-code-block__placeholder')).toContainText(
+      '\\begin{document}',
+    );
+    await expect(editor.locator('.milkdown-monaco-code-block__equation')).toHaveCount(0);
+
+    await selectText(editor, 'Below the fence.', 'end');
+    await page.keyboard.type('!');
+    await saveDocument(page, 'FENCE.md');
+
+    expect(fs.readFileSync(file, 'utf8')).toBe(
+      LATEX_FENCE.replace('Below the fence.', 'Below the fence.!'),
+    );
   });
 });
 
