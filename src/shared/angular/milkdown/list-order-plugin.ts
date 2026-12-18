@@ -13,6 +13,10 @@
  * also reads past what other plugins appended, since it runs after them where Milkdown's ran first.
  * Use it in place of
  * Milkdown's: remove `syncListOrderPlugin` from the editor and use this one.
+ *
+ * Unlike Milkdown's, it also splits a bulleted list where numbered items follow its first (#1775):
+ * joining a numbered list onto the bulleted one before it, for one, leaves items that show their
+ * numbers but would save as bullets.
  */
 
 import type { Ctx } from '@milkdown/ctx';
@@ -39,6 +43,70 @@ function relabel(attrs: Record<string, unknown>, index: number, order: number = 
     return false;
   }
   attrs['label'] = expected;
+  return true;
+}
+
+/**
+ * Reads the number a numbered item's label shows.
+ * @param label The item's label, such as `3.`.
+ * @returns Returns the number, or 1 when the label shows none.
+ */
+function labelNumber(label: unknown): number {
+  const shown: number = typeof label === 'string' ? Number.parseInt(label, 10) : Number.NaN;
+  return Number.isInteger(shown) && shown >= 0 ? shown : 1;
+}
+
+/**
+ * Splits a bulleted list at each run of numbered items after its first, and makes each such run a
+ * numbered list of its own (#1775). A numbered item inside a bulleted list shows its number but saves
+ * as a bullet, since a list's items all save with its marker; markdown starts a new list wherever the
+ * marker changes, so the editor does the same, and each run keeps the number it showed.
+ * @param transaction The transaction to make the changes in; earlier changes in it are mapped through.
+ * @param list The bulleted list, as it was before the transaction.
+ * @param position The list's position before the transaction.
+ * @param orderedList The numbered list's type.
+ * @returns Returns true when the list was split.
+ */
+function splitAtNumberedRuns(
+  transaction: Transaction,
+  list: ProseMirrorNode,
+  position: number,
+  orderedList: NodeType,
+): boolean {
+  // Each run starts where an item's kind differs from the one before it: its offset in the list, and
+  // whether its items are numbered.
+  const runs: { readonly offset: number; readonly numbered: boolean }[] = [];
+  list.forEach((child: ProseMirrorNode, offset: number): void => {
+    const numbered: boolean = child.attrs['listType'] === 'ordered';
+    if (runs.length === 0 || runs[runs.length - 1].numbered !== numbered) {
+      runs.push({ offset, numbered });
+    }
+  });
+  if (runs.length < 2) {
+    return false;
+  }
+  // The list's own positions count from just inside it; the document's from its start.
+  const inside: number = position + 1;
+  for (const run of runs.slice(1)) {
+    transaction.split(transaction.mapping.map(inside + run.offset), 1);
+  }
+  for (const run of runs.filter((each: { readonly numbered: boolean }): boolean => each.numbered)) {
+    // The split put the run's first item just inside a list of its own.
+    const start: number = transaction.mapping.map(inside + run.offset) - 1;
+    const part: ProseMirrorNode | null = transaction.doc.nodeAt(start);
+    if (part === null) {
+      continue;
+    }
+    const order: number = labelNumber(part.firstChild?.attrs['label']);
+    const spread: boolean = list.attrs['spread'] === true;
+    transaction.setNodeMarkup(start, orderedList, { order, spread });
+    part.forEach((child: ProseMirrorNode, offset: number, index: number): void => {
+      const attrs: Record<string, unknown> = { ...child.attrs };
+      if (relabel(attrs, index, order)) {
+        transaction.setNodeMarkup(start + 1 + offset, undefined, attrs);
+      }
+    });
+  }
   return true;
 }
 
@@ -74,10 +142,13 @@ function syncListOrder(
   const transaction: Transaction = state.tr;
   let changed: boolean = false;
   state.doc.descendants(
-    (node: ProseMirrorNode, position: number, parent: ProseMirrorNode | null, index: number) => {
+    (node: ProseMirrorNode, before: number, parent: ProseMirrorNode | null, index: number) => {
+      // A split earlier in the document moves what follows it.
+      const position: number = transaction.mapping.map(before);
       if (node.type === bulletList) {
         const first: ProseMirrorNode | null = node.maybeChild(0);
         if (first?.type !== listItem || first.attrs['listType'] !== 'ordered') {
+          changed = splitAtNumberedRuns(transaction, node, before, orderedList) || changed;
           return;
         }
         changed = true;
