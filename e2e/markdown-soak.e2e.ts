@@ -23,7 +23,7 @@ import { SOAK, SOAK_MINUTES, SOAK_SEED } from './soak';
  * Checked every few steps: nothing reached the window's console as an error and no page error was
  * thrown, at most one fence has a live Monaco, and with a caret in the editor exactly one caret shows.
  * Every so often the document is saved, closed and reopened from the disk, and must open clean; in the
- * pinned second walk it must also read the same, which today it does not. A failure names its seed and
+ * second walk it must also read the same. A failure names its seed and
  * the steps that led to it, ready to replay, and a changed reopen keeps what the editor showed and what
  * it saved beside the run's results.
  */
@@ -104,16 +104,16 @@ const BLOCK_RULES: readonly string[] = ['# ', '## ', '### ', '- ', '1. ', '> ', 
 /**
  * Wraps a word in a mark by its input rule.
  *
- * Strikethrough's `~~` is left out: with a Backspace or an undo among its keys it leaves a single `~`
- * pair, which makes a subscript, and text typed in and after a subscript is lost on save (#1748;
- * seed 1609 found it at step 300, where `- [ ] al<sub>café </sub>` was saved for a task the
- * editor showed as "alcafébravo"; compare #1724). Typed, it found that same fault every run, so it is
- * kept out until that is fixed and the soak can look further. Pasted strikethrough still runs.
+ * With a Backspace or an undo among its keys, strikethrough's `~~` can leave a single `~` pair, which
+ * makes a subscript: text in and after a subscript was lost on save until #1748 was fixed (seed 1609
+ * found it at step 300, where `- [ ] al<sub>café </sub>` was saved for a task the editor showed as
+ * "alcafébravo").
  */
 const MARK_RULES: readonly ((word: string) => string)[] = [
   (word: string): string => `**${word}** `,
   (word: string): string => `*${word}* `,
   (word: string): string => `\`${word}\` `,
+  (word: string): string => `~~${word}~~ `,
 ];
 
 /**
@@ -466,20 +466,15 @@ test.describe('the markdown editor soak', () => {
     await soak(app, page, scratch, SOAK_MINUTES, false);
   });
 
-  // Pinned: what a save and reopen must not change is the text, and today the walk finds a change
-  // within its first few reopens every run. Each fault it found is filed as #1748:
-  // - emphasis holding only a space at the end of a block saves as `**` and reopens as text
-  //   (`lpha1. ae<em> </em>` saved as `lpha1. ae**`, at step 750);
-  // - text in and after a subscript is lost (see MARK_RULES, at step 300).
-  // The test above keeps every other check running for the whole ten minutes; this one stops at the
-  // first change. Once the faults are fixed it runs clean and turns red: make it `test`.
-  test.fail(
-    'theCommandFuzzer_savesAndReopensWithoutChangingTheText (#1748: a save and reopen changes the text)',
-    async ({ app, page, scratch }) => {
-      test.skip(!SOAK, 'Runs on a schedule: set STUDIO_SOAK=1.');
-      test.setTimeout(SOAK_MINUTES * 60_000 + 300_000);
+  // What a save and reopen must not change is the text. The test above keeps every other check
+  // running for the whole ten minutes; this one stops at the first change. It was pinned as failing
+  // until #1748 mended the faults it found: emphasis holding nothing a file can show saved as `**`
+  // (`lpha1. ae<em> </em>` saved as `lpha1. ae**`, at step 750), and text in and after a subscript
+  // lost (see MARK_RULES, at step 300).
+  test('theCommandFuzzer_savesAndReopensWithoutChangingTheText', async ({ app, page, scratch }) => {
+    test.skip(!SOAK, 'Runs on a schedule: set STUDIO_SOAK=1.');
+    test.setTimeout(SOAK_MINUTES * 60_000 + 300_000);
 
-      await soak(app, page, scratch, SOAK_MINUTES, true);
-    },
-  );
+    await soak(app, page, scratch, SOAK_MINUTES, true);
+  });
 });
