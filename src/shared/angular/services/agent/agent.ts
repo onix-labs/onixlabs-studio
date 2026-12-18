@@ -2,6 +2,7 @@ import {
   computed,
   DestroyRef,
   inject,
+  Injector,
   Service,
   signal,
   Signal,
@@ -711,9 +712,11 @@ export class Agent {
   private readonly settings: Settings = inject(Settings);
 
   /**
-   * Holds each workspace's own agent permissions, merged into a run's (#1167).
+   * Holds the injector each workspace's own agent permissions (#1167) are found through when a run
+   * is made. Why: found then rather than at construction, so an agent built where no workspace is
+   * (a test, a document's own agent) never starts the `.studio` reader those permissions follow.
    */
-  private readonly workspacePermissions: WorkspacePermissions = inject(WorkspacePermissions);
+  private readonly injector: Injector = inject(Injector);
 
   /**
    * Holds the user's persona, whose core is resolved against each run's surface and language (#1514).
@@ -1582,7 +1585,7 @@ export class Agent {
       this.settings.aiPermissionPosture(),
       workspaceLevels(
         this.settings.aiPermissionLevels(),
-        this.workspacePermissions.layer(this.runWorkspaceRoot()),
+        this.injector.get(WorkspacePermissions).layer(this.runWorkspaceRoot()),
       ),
       this.settings.aiDeniedTools(),
     );
