@@ -235,6 +235,49 @@ describe('toHarnessDescriptor', () => {
     expect(seen).toEqual(['/plugins/claude/0.7.0/harness']);
   });
 
+  it('tellsTheHarnessTheAgentCommandTheConnectionNames_andNothingThatIsNotAString', async () => {
+    // #813: an Agent Client Protocol connection names the agent program to start. The connection
+    // comes from the renderer, so a value that is not a string reaches the harness as no command.
+    const initialized: Record<string, unknown>[] = [];
+    const descriptor: AgentProviderDescriptor = toHarnessDescriptor(
+      contributed(true),
+      (): never =>
+        ({
+          send: (line: string): void => {
+            const message: Record<string, unknown> = JSON.parse(line) as Record<string, unknown>;
+            if (message['type'] === 'initialize') {
+              initialized.push(message['settings'] as Record<string, unknown>);
+            }
+            throw new Error('stopped after initialize');
+          },
+          onLine: (): void => undefined,
+          onClose: (): void => undefined,
+          close: (): void => undefined,
+        }) as never,
+    );
+    const named: AiConnection = {
+      ...connection('acp', 'acp-agent', 'claude-harness'),
+      agentCommand: 'goose acp',
+    };
+    const malformed: AiConnection = {
+      ...connection('bad', 'acp-agent', 'claude-harness'),
+      agentCommand: 42 as unknown as string,
+    };
+
+    await descriptor
+      .create(named)
+      .discoverModels?.({} as never)
+      .catch((): void => undefined);
+    await descriptor
+      .create(malformed)
+      .discoverModels?.({} as never)
+      .catch((): void => undefined);
+
+    expect(
+      initialized.map((settings: Record<string, unknown>): unknown => settings['agentCommand']),
+    ).toEqual(['goose acp', null]);
+  });
+
   it('isTheOnlyThingRegisteredOnceTheBuiltInsAreGone', () => {
     const registry: InstanceType<typeof AgentProviderRegistry> = new AgentProviderRegistry();
     registry.register(toHarnessDescriptor(contributed(true), () => ({}) as never));

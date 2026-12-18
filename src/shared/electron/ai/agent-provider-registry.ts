@@ -183,6 +183,10 @@ export function toHarnessDescriptor(
           // discovers models — so a harness that did not get them could reach an endpoint it is then
           // refused by, and report that as the endpoint being wrong.
           headers: connection.headers ?? {},
+          // The agent a local-agent harness starts (#813). Narrowed here because the connection came
+          // from the renderer: anything but a string is no command at all.
+          agentCommand:
+            typeof connection.agentCommand === 'string' ? connection.agentCommand : null,
         },
       });
     },
