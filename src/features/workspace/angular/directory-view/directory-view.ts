@@ -1,4 +1,5 @@
 import { WorkspaceBoard } from '../workspace-board/workspace-board';
+import { WorkspaceBoardProject } from '../workspace-board/workspace-board-project';
 import { WorkspaceBoardSettings } from '../workspace-board/workspace-board-settings';
 import { Board } from '@shared/angular/services/agent-board/agent-board';
 import {
@@ -309,6 +310,8 @@ function workspaceViewProviders(): Provider[] {
     // panel and this workspace's Board tab in Mission Control.
     WorkspaceBoard,
     WorkspaceBoardSettings,
+    // The GitHub project the board is kept in step with (#1681), followed while the view is open.
+    WorkspaceBoardProject,
     Diffs,
     DiffOpener,
     // The merge tool (#1321), beside the diff pair and for the same reason: its opener tabs it into
@@ -1288,8 +1291,8 @@ export class DirectoryView implements OnInit, OnDestroy {
   /**
    * Initializes a new instance of the {@link DirectoryView} class, wiring the document cleanup that
    * releases a well document once its dock panel has actually been closed (a panel that is merely
-   * split or moved stays in the layout, so its document is kept). A removed document's docked
-   * run-terminal state is swept too, so it does not linger in the root store.
+   * split or moved stays in the layout, so its document is kept). A removed document's dock panel
+   * registration and docked run-terminal state are swept too, so neither lingers.
    */
   public constructor() {
     // ⛔ A document with unsaved changes is never dropped. One that leaves the layout without having
@@ -1321,6 +1324,12 @@ export class DirectoryView implements OnInit, OnDestroy {
           return;
         }
         for (const id of this.documents.removeMissing(present)) {
+          // Its panel goes with it: the registration's dirty marker reads the document, so a panel
+          // left registered kept every closed document's text alive (#1747).
+          const panel: DockPanel | undefined = this.registry.get(id);
+          if (panel !== undefined) {
+            this.registry.unregister(panel);
+          }
           this.editorTerminals.remove(id);
           // Tell the language server the document is gone (a re-parent keeps it; only a real removal
           // reaches here), so its diagnostics are dropped and it is no longer analysed.

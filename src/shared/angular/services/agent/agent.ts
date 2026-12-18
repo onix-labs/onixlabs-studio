@@ -35,8 +35,9 @@ import type {
   AiTaskStartedEvent,
   AiTaskUpdatedEvent,
   AiTurnStartedEvent,
+  RunPermissions,
 } from '@shared/api/ai-types';
-import { API_KEY_AUTH } from '@shared/api/ai-types';
+import { API_KEY_AUTH, runPermissions } from '@shared/api/ai-types';
 import { isAlwaysDeniedHost, readRequestedHost } from '@shared/api/network-locations';
 import { AiRuntime } from '../ai-runtime/ai-runtime';
 import { AgentEngine } from '../agent-engine/agent-engine';
@@ -1564,6 +1565,20 @@ export class Agent {
   }
 
   /**
+   * Works out the posture and per-tool policies a turn carries from the posture and the permission
+   * levels (#1168). The levels are the global ones; the workspace panel (#1167) merges a workspace's
+   * own over them with `mergePermissionLevels`.
+   * @returns Returns the run's posture and policies.
+   */
+  private runPermissions(): RunPermissions {
+    return runPermissions(
+      this.settings.aiPermissionPosture(),
+      this.settings.aiPermissionLevels(),
+      this.settings.aiDeniedTools(),
+    );
+  }
+
+  /**
    * Resolves the working directory a run should act within: a host-provided root (e.g. the repository
    * tab's bound repository) when present, otherwise the open folder workspace, or null for neither.
    * @returns Returns the workspace root path, or null.
@@ -1624,8 +1639,7 @@ export class Agent {
         .join('\n\n'),
       workspaceRoot: this.runWorkspaceRoot(),
       model: this.model(),
-      permissionPosture: this.settings.aiPermissionPosture(),
-      toolPolicies: this.settings.aiToolPolicies(),
+      ...this.runPermissions(),
       blockHostCommandLine: this.settings.aiBlockHostCommandLine(),
       allowedWritePaths: this.settings.aiAllowedWritePaths(),
       deniedWritePaths: this.settings.aiDeniedWritePaths(),

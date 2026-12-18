@@ -1,5 +1,6 @@
 import type { AgentBoardEntry } from '@shared/api/agent-board-channels';
 import type { BoardColumnConfig, BoardConfigRead } from '@shared/api/board-config';
+import { workPullRequestOf, workStageOf } from '@shared/api/board-stage';
 import type {
   HostedCheckStatus,
   HostedIssue,
@@ -77,7 +78,8 @@ export interface BoardSources {
  * pull request puts the work Merged, an issue known to be closed is Closed (with a pull request or
  * without), and an open pull request puts it at Pull Request (or Review, when its worker says it is being
  * reviewed). Before there is a pull request the worker's own report stands: In Progress, Testing or
- * Review. An issue nobody has claimed is Open.
+ * Review. An issue nobody has claimed is Open. Work Studio found finished earlier stays Merged or Closed
+ * once the host's recent lists no longer reach back to it (#1773).
  *
  * A card's pull request is the one proposing the branch its worker named, from this repository rather
  * than a fork. When no worker named a branch, it is one whose description says it closes the issue
@@ -125,13 +127,13 @@ export function buildBoard(sources: BoardSources): Board {
   >(
     numbers.map((issue: number): [number, HostedPullRequest | undefined] => [
       issue,
-      pullRequestOf(issue, own.get(issue), sources.pullRequests),
+      workPullRequestOf(issue, own.get(issue), sources.pullRequests),
     ]),
   );
   const stages: ReadonlyMap<number, BoardStage> = new Map<number, BoardStage>(
     numbers.map((issue: number): [number, BoardStage] => [
       issue,
-      stageOf(known.get(issue), own.get(issue), pullRequests.get(issue)),
+      workStageOf(known.get(issue), own.get(issue), pullRequests.get(issue)),
     ]),
   );
   const partCards: readonly CardFacts[] = parts.map((entry: AgentBoardEntry): CardFacts =>
@@ -231,12 +233,12 @@ function partFactsOf(
   pullRequests: readonly HostedPullRequest[],
 ): CardFacts {
   const pullRequest: HostedPullRequest | undefined =
-    entry.branch === undefined ? undefined : pullRequestOf(entry.issue, entry, pullRequests);
+    entry.branch === undefined ? undefined : workPullRequestOf(entry.issue, entry, pullRequests);
   const issueStage: BoardStage | undefined = stages.get(entry.issue);
   const stage: BoardStage =
     issueStage !== undefined && isFinished(issueStage)
       ? issueStage
-      : stageOf(issue, entry, pullRequest);
+      : workStageOf(issue, entry, pullRequest);
   return {
     number: entry.issue,
     issue,
@@ -388,92 +390,6 @@ function cardOf(facts: CardFacts, now: number): BoardCard {
     ...(entry?.conversation === undefined || finished ? {} : { conversation: entry.conversation }),
     ...(shownPullRequest === undefined ? {} : { pullRequest: shownPullRequest }),
   };
-}
-
-/**
- * Works out the stage a card is at, the host's facts first and the worker's report after.
- * @param issue The issue, or undefined when it was not read.
- * @param entry What the agents said about it, or undefined when nobody claimed it.
- * @param pullRequest The pull request its work is in, or undefined when there is none.
- * @returns Returns the stage.
- */
-function stageOf(
-  issue: HostedIssue | undefined,
-  entry: AgentBoardEntry | undefined,
-  pullRequest: HostedPullRequest | undefined,
-): BoardStage {
-  // A part its worker said is done is Done, short of its issue finishing (#1756).
-  if (entry?.stage === 'done') {
-    return 'done';
-  }
-  const merged: boolean = pullRequest?.state === 'merged';
-  // A pull request found only by its saying it closes the issue does not finish an issue known to be
-  // open: the issue was reopened since, or the pull request merged into a branch that closes nothing.
-  // The work on the worker's own branch merging is the fact that finishes it.
-  if (merged && (entry?.branch !== undefined || issue?.state !== 'open')) {
-    return 'merged';
-  }
-  // An issue not among the open ones may only not have been read yet, so only one known closed is.
-  if (issue?.state === 'closed') {
-    return 'closed';
-  }
-  if (pullRequest !== undefined && !merged && pullRequest.state !== 'closed') {
-    return entry?.stage === 'review' ? 'review' : 'pull-request';
-  }
-  return entry?.stage ?? 'open';
-}
-
-/**
- * The order pull requests for one branch are preferred in: work still under way over work merged, and
- * either over a pull request closed without merging. A plugin that predates states lists only open ones.
- */
-const PULL_REQUEST_PREFERENCE: Readonly<Record<'open' | 'merged' | 'closed', number>> = {
-  open: 0,
-  merged: 1,
-  closed: 2,
-};
-
-/**
- * Finds the pull request an issue's work is in, of an open one first, else a merged one, else a closed
- * one, and the most recent among them.
- *
- * Where its worker named a branch, only pull requests proposing that branch from this repository count:
- * a fork's branch of the same name is someone else's work. A host that does not say which pull requests
- * come from forks is taken at its branch name. Where no worker named one, an open or merged pull request
- * saying it closes the issue counts, from a fork too, since merging it closes the issue just the same.
- * @param issue The issue's number.
- * @param entry What the agents said about the issue, or undefined when nobody claimed it.
- * @param pullRequests The repository's pull requests.
- * @returns Returns the pull request, or undefined when there is none.
- */
-function pullRequestOf(
-  issue: number,
-  entry: AgentBoardEntry | undefined,
-  pullRequests: readonly HostedPullRequest[],
-): HostedPullRequest | undefined {
-  const branch: string | undefined = entry?.branch;
-  const matches: (pullRequest: HostedPullRequest) => boolean =
-    branch === undefined
-      ? (pullRequest: HostedPullRequest): boolean =>
-          // One closed without merging closes nothing, so it says nothing of the issue's work.
-          pullRequest.closesIssues?.includes(issue) === true && pullRequest.state !== 'closed'
-      : (pullRequest: HostedPullRequest): boolean =>
-          pullRequest.headRef === branch && pullRequest.fromFork !== true;
-  return pullRequests
-    .filter(matches)
-    .reduce<HostedPullRequest | undefined>(
-      (best: HostedPullRequest | undefined, pullRequest: HostedPullRequest): HostedPullRequest => {
-        if (best === undefined) {
-          return pullRequest;
-        }
-        const rank: number = PULL_REQUEST_PREFERENCE[pullRequest.state ?? 'open'];
-        const bestRank: number = PULL_REQUEST_PREFERENCE[best.state ?? 'open'];
-        return rank < bestRank || (rank === bestRank && pullRequest.number > best.number)
-          ? pullRequest
-          : best;
-      },
-      undefined,
-    );
 }
 
 /**

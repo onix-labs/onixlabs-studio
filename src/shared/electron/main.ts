@@ -28,6 +28,8 @@ import { BrowserLauncher } from '@shared/electron/browsers/browser-launcher';
 import { nodeBrowserProbe } from '@shared/electron/browsers/node-browser-probe';
 import { startBrowser } from '@shared/electron/browsers/node-browser-starter';
 import { SecurityChannel } from '@shared/api/security-channels';
+import type { HostingParams, HostingResponse } from '@shared/api/hosting-protocol';
+import type { BoardHostOp } from './agent-board/settle-board';
 import { AUX_PANEL_URL, MODAL_WINDOW_URL, WindowChannel } from '@shared/api/window-channels';
 import { AgentConversationStore } from './ai/agent-conversation-store';
 import { useDevelopmentUserData } from './development-user-data';
@@ -42,6 +44,7 @@ import { LibraryTransferHandlers } from './ai/skills/library-transfer-handlers';
 import { SkillHandlers } from './ai/skills/skill-handlers';
 import { SkillLibrary } from './ai/skills/skill-library';
 import { mainContributions } from '@shared/electron/contributions';
+import { agentBoardContribution } from '@shared/electron/contributions/agent-board/agent-board.contribution';
 import { databaseContribution } from '@shared/electron/contributions/database/database.contribution';
 import { systemMonitorContribution } from '@shared/electron/contributions/system-monitor/system-monitor.contribution';
 import {
@@ -150,11 +153,25 @@ import { createHostingCredentialStore } from '@shared/electron/hosting/hosting-c
 import type { NodeRuntimeSpec } from '@shared/electron/contributions/plugins/plugin-loader';
 import { SearchManager } from '@shared/electron/search-manager';
 import { StudioStore } from '@shared/electron/studio/studio-store';
+import {
+  cachedBoardConfigReader,
+  writeBoardProject,
+} from '@shared/electron/studio/board-config-file';
+import { agentBoards } from '@shared/electron/agent-board/agent-boards';
+import type { BoardConfigRead } from '@shared/api/board-config';
+import {
+  BoardProjectSync,
+  type ProjectRequest,
+} from '@shared/electron/agent-board/board-project-sync';
+import { BoardProjectManager } from '@shared/electron/agent-board/board-project-manager';
+import { BoardProjectConsents } from '@shared/electron/agent-board/board-project-consents';
+import { BoardProjectMemories } from '@shared/electron/agent-board/board-project-memories';
+import type { HostedRepositoryRef } from '@shared/api/hosting-protocol';
 import { CloneManager } from '@shared/electron/clone/clone-manager';
 import { NewProjectManager } from '@shared/electron/new-project/new-project-manager';
 import { TerminalManager } from '@shared/electron/terminal-manager';
 import { TrustedPaths } from './trusted-paths';
-import { RepositoryTrust } from './repository-trust';
+import { mayRunIn, RepositoryTrust } from './repository-trust';
 import { Launcher, launcherForFolder, RunTokens } from './process/launch';
 import { ProjectItemsCache } from './project-system/project-items-cache';
 import { TrustManager } from './trust/trust-manager';
@@ -770,6 +787,49 @@ class Program {
     this.workspaceContext,
     (): boolean => this.startupSettings.addStudioUserFileToGitignore,
   );
+
+  /**
+   * Keeps each open workspace's agent work board in step with the project on its host that its
+   * `.studio/board.json` names (#1681), acting as the user through the hosting host.
+   */
+  private readonly boardProjectManager: BoardProjectManager = ((): BoardProjectManager => {
+    const request: ProjectRequest = (op, params) =>
+      this.hostingHost.request(op, params, { kind: 'user' });
+    const readSettings: (root: string) => Promise<BoardConfigRead> = cachedBoardConfigReader();
+    // The repository is worked out here from the folder's own remotes, never taken from a window.
+    const access: HostingAgentAccess = new HostingAgentAccess(
+      this.hostingHost,
+      this.versionControlHost,
+    );
+    const resolveRepository: (root: string) => Promise<HostedRepositoryRef | null> = async (
+      root: string,
+    ): Promise<HostedRepositoryRef | null> => (await access.resolve(root))?.repository ?? null;
+    const consents: BoardProjectConsents = new BoardProjectConsents(
+      path.join(app.getPath('userData'), 'board-project-consents.json'),
+    );
+    const trusted: (root: string) => boolean = (root: string): boolean =>
+      mayRunIn(this.repositoryTrust, root);
+    return new BoardProjectManager({
+      sync: new BoardProjectSync({
+        request,
+        boards: agentBoards,
+        readSettings,
+        resolveRepository,
+        trusted,
+        consents,
+        memories: new BoardProjectMemories(
+          path.join(app.getPath('userData'), 'board-project-memories.json'),
+        ),
+      }),
+      workspace: this.workspaceContext,
+      request,
+      readSettings,
+      resolveRepository,
+      trusted,
+      consents,
+      writeProject: writeBoardProject,
+    });
+  })();
 
   /**
    * Handles workspace (open folder) and directory operations on behalf of the renderer.
@@ -1505,6 +1565,7 @@ class Program {
     this.packageManagerChannels.register();
     this.searchManager.register();
     this.studioStore.register();
+    this.boardProjectManager.register();
     this.cloneManager.register();
     this.newProjectManager.register();
     this.decoderHost.register();
@@ -1770,6 +1831,12 @@ class Program {
     // Keep the GPU's history from launch, as GPU Monitoring says, so the System Monitor's longer spans
     // have readings whether or not it is ever opened.
     systemMonitorContribution.setGpuHistory(this.startupSettings.gpuMonitoring);
+    // The agent work boards ask the host which claimed issues have finished as a window reads them
+    // (#1773): a read on the user's behalf, as the Repository panel's are.
+    agentBoardContribution.setHosting(
+      <Op extends BoardHostOp>(op: Op, params: HostingParams<Op>): Promise<HostingResponse<Op>> =>
+        this.hostingHost.request(op, params, { kind: 'user' }),
+    );
     // Resolve the GPU rendering recommendation before the window exists, so the value is ready when
     // the renderer's preload reads it synchronously (before the first paint).
     await this.resolveGpuRenderingRecommendation();

@@ -2,7 +2,20 @@
 <app-panel-toolbar class="board__toolbar">
   <span class="board__repository">{{ current.repository }}</span>
   <!-- Where the board is kept: Studio's own, or a GitHub project it is linked to. -->
-  @if (current.project; as project) {
+  @if (projectMenu(); as items) {
+    <!-- Where the surface lets it be changed (#1681): a project created, linked or unlinked here. -->
+    <app-button
+      class="board__project"
+      variant="none"
+      [icon]="Icon.GITHUB"
+      [label]="current.project ?? studioBoardLabel"
+      [tooltip]="projectTooltip"
+      [cdkMenuTriggerFor]="projectMenuPanel.panel() ?? null"
+      [cdkMenuPosition]="projectMenuPanel.position()"
+      (cdkMenuOpened)="projectMenuOpened.emit()"
+    />
+    <app-menu #projectMenuPanel [items]="items" (selected)="projectChosen.emit($event)" />
+  } @else if (current.project; as project) {
     <app-chip tone="info" [icon]="Icon.GITHUB">{{ project }}</app-chip>
   } @else {
     <app-chip>Studio board</app-chip>
@@ -59,6 +72,17 @@
   <app-alert class="board__settings-problem" tone="warning">
     <strong>.studio/board.json can't be used:</strong> {{ problem }} The board shows Studio's own
     columns until it is fixed.
+  </app-alert>
+}
+
+@if (current.projectProblem; as problem) {
+  <!-- The board goes on in Studio whatever the project's trouble (#1681). -->
+  <app-alert class="board__settings-problem" tone="warning">
+    <strong
+      i18n="Lead-in of the warning on the agent work board when its GitHub project is not in step"
+      >The GitHub project isn't in step:</strong
+    >
+    {{ problem }}
   </app-alert>
 }
 

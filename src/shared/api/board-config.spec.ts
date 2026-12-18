@@ -210,3 +210,57 @@ describe('parseBoardConfig (#1680)', () => {
     });
   });
 });
+
+describe('parseBoardConfig: the project (#1681)', () => {
+  it('parse_aProjectWithOwnerAndNumber_isTheProject', () => {
+    expect(read({ project: { owner: 'onix-labs', number: 7 } })).toEqual({
+      config: { project: { owner: 'onix-labs', number: 7 } },
+    });
+  });
+
+  it('parse_aProjectNamingColumnsForSomeStages_keepsThem_trimmed', () => {
+    expect(
+      read({
+        project: { owner: 'octo', number: 1, statuses: { open: ' Todo ', merged: 'Done' } },
+      }).config.project,
+    ).toEqual({ owner: 'octo', number: 1, statuses: { open: 'Todo', merged: 'Done' } });
+  });
+
+  it('parse_aProjectWithNoOwner_isAProblem', () => {
+    expect(read({ project: { number: 1 } }).problem).toContain('"owner"');
+  });
+
+  it('parse_anOwnerThatIsNoLogin_isAProblem', () => {
+    expect(read({ project: { owner: 'octo/evil', number: 1 } }).problem).toContain('"owner"');
+  });
+
+  it('parse_aNumberThatIsNotWhole_isAProblem', () => {
+    expect(read({ project: { owner: 'octo', number: 1.5 } }).problem).toContain('"number"');
+  });
+
+  it('parse_anUnknownProjectField_isAProblem', () => {
+    expect(read({ project: { owner: 'octo', number: 1, id: 'x' } }).problem).toBe(
+      'Its "project" has an unknown field "id".',
+    );
+  });
+
+  it('parse_aColumnForAnUnknownStage_isAProblem', () => {
+    expect(
+      read({ project: { owner: 'octo', number: 1, statuses: { shipped: 'Done' } } }).problem,
+    ).toContain('unknown stage "shipped"');
+  });
+
+  it('parse_aColumnOverTwoLines_isAProblem', () => {
+    expect(
+      read({ project: { owner: 'octo', number: 1, statuses: { open: 'To\ndo' } } }).problem,
+    ).toBe('Its project\'s column for "open" must be one line of 1 to 100 characters.');
+  });
+
+  it('parse_aLongHostileOwner_isCheckedQuickly', () => {
+    const started: number = performance.now();
+
+    read({ project: { owner: `${'a-'.repeat(50_000)}!`, number: 1 } });
+
+    expect(performance.now() - started).toBeLessThan(200);
+  });
+});

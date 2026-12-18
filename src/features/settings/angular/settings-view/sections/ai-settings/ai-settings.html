@@ -185,10 +185,12 @@
   <section class="ai-group">
     <app-setting-row
       label="Permission Posture"
-      description="How much the agent may do before asking you."
+      description="How much agents may do before asking you. Prompt All asks for everything not Denied. Custom uses the level of each permission below. Allow All allows everything not Denied. The same three buttons are on the Mission Control ribbon."
     >
       <app-setting-control key="ai.permissionPosture" />
     </app-setting-row>
+
+    <app-ai-permission-levels />
 
     <app-setting-row
       label="Remote Control Posture"
@@ -196,8 +198,6 @@
     >
       <app-setting-control key="ai.remoteControlPosture" />
     </app-setting-row>
-
-    <app-ai-tool-policies />
 
     <app-setting-row
       label="Keep Agents off the Code Host's Command-Line Tool"
