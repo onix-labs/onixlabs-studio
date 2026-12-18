@@ -78,13 +78,18 @@ export class ApiFormatOffer {
 
   /**
    * Says a save to a folder didn't happen because the folder holds files that aren't the
-   * collection's.
+   * collection's, naming the one in the way when there is one.
+   * @param file The path, within the folder, of the file in the way, or undefined when the folder
+   * as a whole was refused.
    */
-  public occupied(): void {
+  public occupied(file?: string): void {
     this.notifications.notify({
       severity: 'warning',
       title: $localize`:Notice when an API collection can't be saved to the folder chosen:Couldn’t save to that folder`,
-      detail: $localize`:Detail of the notice when an API collection can't be saved to a folder that holds other files:The folder already has other files in it. Choose an empty folder, or a new one.`,
+      detail:
+        file === undefined
+          ? $localize`:Detail of the notice when an API collection can't be saved to a folder that holds other files:The folder already has other files in it. Choose an empty folder, or a new one.`
+          : $localize`:Detail of the notice when an API collection can't be saved because a file that isn't the collection's has the name one of its files needs; the placeholder is that file's path in the folder:${file}:file: is in the way: it isn’t one of this collection’s files, so it wasn’t written over. Move or rename it, or rename the request.`,
     });
   }
 }

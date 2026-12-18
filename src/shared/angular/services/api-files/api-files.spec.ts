@@ -1,4 +1,6 @@
 import { TestBed } from '@angular/core/testing';
+import { vi } from 'vitest';
+import { Notifications } from '@shared/angular/services/notifications/notifications';
 import {
   API_DOCUMENT_KIND,
   API_DOCUMENT_VERSION,
@@ -183,6 +185,7 @@ describe('ApiFiles with a collection folder (#1675)', () => {
     asked = [];
     answer = {
       kind: 'read',
+      skipped: [],
       document: {
         kind: API_DOCUMENT_KIND,
         version: 2,
@@ -194,9 +197,13 @@ describe('ApiFiles with a collection folder (#1675)', () => {
     };
     (window as unknown as { bridge: Bridge }).bridge = {
       invoke: (channel: string, ...args: unknown[]): Promise<unknown> => {
-        asked.push([channel, ...args]);
+        if (channel === 'api-client:read-collection') {
+          asked.push([channel, ...args]);
+        }
         return Promise.resolve(answer);
       },
+      on: (): (() => void) => (): void => undefined,
+      send: (): void => undefined,
     } as unknown as Bridge;
     TestBed.configureTestingModule({});
   });
@@ -227,6 +234,21 @@ describe('ApiFiles with a collection folder (#1675)', () => {
 
     expect(await apiFiles.open(rootFile('opencollection: 1.0.0\n'))).toBe(false);
     expect(asked).toEqual([]);
+  });
+
+  it('open_whenFilesWereLeftOut_saysWhich (#1675)', async () => {
+    answer = { ...(answer as object), skipped: ['Shop/Broken.yml'] };
+    const notify: ReturnType<typeof vi.spyOn> = vi.spyOn(TestBed.inject(Notifications), 'notify');
+    const apiFiles: ApiFiles = TestBed.inject(ApiFiles);
+
+    expect(await apiFiles.open(rootFile('    kind: onixlabs.studio.api\n'))).toBe(true);
+
+    expect(notify).toHaveBeenCalledWith(
+      expect.objectContaining({
+        severity: 'warning',
+        detail: expect.stringContaining('Shop/Broken.yml') as unknown as string,
+      }),
+    );
   });
 
   it('open_whenMainCannotReadTheFolder_declinesIt', async () => {

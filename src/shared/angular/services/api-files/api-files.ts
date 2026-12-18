@@ -13,6 +13,7 @@ import { migrateApiDocument } from '@shared/api/api-document-migration';
 import type { Bridge } from '@shared/api/bridge';
 import { FileInfo } from '@shared/api/file-channels';
 import { Log } from '@shared/angular/services/log/log';
+import { Notifications } from '@shared/angular/services/notifications/notifications';
 import { RecentItems } from '@shared/angular/services/recent-items/recent-items';
 import { OpenOptions, Tab } from '@shared/angular/services/tabs/tab';
 import { Tabs } from '@shared/angular/services/tabs/tabs';
@@ -36,6 +37,11 @@ export interface OpenApiDocument {
    */
   readonly document: ApiDocument;
 }
+
+/**
+ * The most skipped files a notice names; the rest are counted.
+ */
+const MAX_SKIPPED_SHOWN: number = 5;
 
 /**
  * Names an API document the way a tab and a recent item show it: a `*.api.json` by its file name, a
@@ -79,6 +85,11 @@ export class ApiFiles {
    * Holds the structured logger.
    */
   private readonly log: Log = inject(Log);
+
+  /**
+   * Holds the notifications that say which files of a collection folder were left out.
+   */
+  private readonly notifications: Notifications = inject(Notifications);
 
   /**
    * Holds the IPC transport a collection folder is read through, or undefined outside Electron.
@@ -173,7 +184,29 @@ export class ApiFiles {
       });
       return null;
     }
+    if (outcome.skipped.length > 0) {
+      this.tellSkipped(displayNameOf(fileInfo.path), outcome.skipped);
+    }
     return this.fromValue(outcome.document);
+  }
+
+  /**
+   * Says which files of a collection folder were left out — a request that stopped being YAML after a
+   * merge conflict, a file too big to read — so a request missing from the tree isn't a mystery. The
+   * files are left as they are: a save neither writes over them nor removes them.
+   * @param name The collection's name.
+   * @param skipped Their paths within the folder.
+   */
+  private tellSkipped(name: string, skipped: readonly string[]): void {
+    const shown: string = skipped.slice(0, MAX_SKIPPED_SHOWN).join(', ');
+    const more: number = skipped.length - MAX_SKIPPED_SHOWN;
+    const files: string = more > 0 ? `${shown} (+${more})` : shown;
+    this.log.warn('ApiFiles', 'Files of a collection folder were left out', skipped);
+    this.notifications.notify({
+      severity: 'warning',
+      title: $localize`:Title of the notice when some files of an API collection folder couldn't be read; the placeholder is the collection's name:Some files of ${name}:name: weren’t read`,
+      detail: $localize`:Detail of the notice when some files of an API collection folder couldn't be read; the placeholder lists their paths:${files}:files: couldn’t be read — a merge conflict, or a file too big. They’re left as they are; fix them and open the collection again.`,
+    });
   }
 
   /**

@@ -102,4 +102,10 @@ export type ApiCollectionSaveOutcome =
        * Gets what went wrong, for the log.
        */
       readonly detail?: string;
+
+      /**
+       * Gets the path, within the folder, of the file in the way when one of the user's own stands
+       * where a file of the collection's would go, so the user can be told which.
+       */
+      readonly file?: string;
     };

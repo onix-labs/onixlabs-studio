@@ -982,7 +982,7 @@ export class ApiWorkspace {
     if (outcome.kind !== 'saved') {
       this.log.warn('api-explorer.workspace', 'Save failed', outcome);
       if (outcome.kind === 'occupied') {
-        this.formatOffer.occupied();
+        this.formatOffer.occupied(outcome.file);
       }
       return false;
     }

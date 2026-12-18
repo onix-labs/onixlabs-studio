@@ -6,6 +6,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -296,6 +297,64 @@ describe('ApiCollectionChannels', () => {
     expect(other.kind).toBe('occupied');
     expect(same.kind).toBe('saved');
     expect(text('Orders/Shop/First.yml')).toContain('name: First');
+  });
+
+  it('saves a request renamed only in case, keeping one file of it (second review SHOULD 1)', async () => {
+    const folder: string = join(scratch, 'Orders');
+    await channels.saveNew(folder, DOCUMENT);
+    const renamed: ApiDocument = {
+      ...DOCUMENT,
+      requests: [request('a', 'FIRST'), DOCUMENT.requests[1]],
+    };
+
+    const first: ApiCollectionSaveOutcome = await channels.write(folder, renamed);
+    const again: ApiCollectionSaveOutcome = await channels.write(folder, renamed);
+
+    expect(first.kind).toBe('saved');
+    expect(again.kind).toBe('saved');
+    const names: readonly string[] = readdirSync(join(folder, 'Shop')).filter(
+      (name: string): boolean => name.toLowerCase() === 'first.yml',
+    );
+    // One file, whichever spelling the file system keeps, holding the new name: on a file system
+    // that ignores case the old spelling is the same file, and it is never removed as gone.
+    expect(names).toHaveLength(1);
+    expect(text(`Orders/Shop/${names[0]}`)).toContain('name: FIRST');
+  });
+
+  it('names the file in the way when a save is refused (second review NIT)', async () => {
+    const folder: string = join(scratch, 'Orders');
+    await channels.saveNew(folder, DOCUMENT);
+    writeFileSync(join(folder, 'Shop', 'Third.yml'), 'mine: true\n');
+
+    const outcome: ApiCollectionSaveOutcome = await channels.write(folder, {
+      ...DOCUMENT,
+      requests: [...DOCUMENT.requests, request('c', 'Third')],
+    });
+
+    expect(outcome).toMatchObject({ kind: 'occupied', file: 'Shop/Third.yml' });
+  });
+
+  it('counts every byte read toward the cap, the files that aren’t the collection’s too (second review SHOULD 3)', async () => {
+    const folder: string = join(scratch, 'Orders');
+    await channels.saveNew(folder, DOCUMENT);
+    mkdirSync(join(folder, 'notes'));
+    writeFileSync(join(folder, 'notes', 'one.yml'), `a: ${'x'.repeat(1000)}\n`);
+    writeFileSync(join(folder, 'notes', 'two.yml'), `b: ${'y'.repeat(1000)}\n`);
+    const kept: number = readdirSync(folder).length;
+    const own: number = [
+      'opencollection.yml',
+      'Shop/folder.yml',
+      'Shop/First.yml',
+      'Shop/Second.yml',
+    ].reduce((sum: number, path: string): number => sum + statSync(join(folder, path)).size, 0);
+    // Room for the collection's own files and one of the two notes, not both.
+    const limited: ApiCollectionChannels = new ApiCollectionChannels(undefined, own + 1500);
+
+    const read: ApiCollectionReadOutcome = await limited.read(join(folder, 'opencollection.yml'));
+
+    expect(kept).toBe(3);
+    expect(read.kind).toBe('read');
+    expect(read.kind === 'read' && read.skipped.length).toBeGreaterThanOrEqual(1);
   });
 
   it('leaves no temporary file behind', async () => {

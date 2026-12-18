@@ -300,8 +300,12 @@ export class ApiCollectionChannels {
   /**
    * Initializes a new instance of the {@link ApiCollectionChannels} class.
    * @param pick Asks where to save a new collection; nothing by default, for the command line.
+   * @param maxBytes The most of a folder's YAML read in all, in bytes.
    */
-  public constructor(private readonly pick: CollectionFolderPicker = noPicker) {}
+  public constructor(
+    private readonly pick: CollectionFolderPicker = noPicker,
+    private readonly maxBytes: number = MAX_COLLECTION_BYTES,
+  ) {}
 
   /**
    * Wires the channels.
@@ -421,6 +425,27 @@ export class ApiCollectionChannels {
     const skipped: string[] = [];
     let total: number = 0;
     let visited: number = 0;
+    // Reads one file: every byte read counts, the files that turn out not to be the collection's
+    // included, so a folder of large YAML can't keep the main process parsing.
+    const take: (path: string, name: string) => Promise<void> = async (
+      path: string,
+      name: string,
+    ): Promise<void> => {
+      const size: number | null = await this.sizeOf(root, path);
+      if (size === null || size > MAX_COLLECTION_FILE_BYTES || total + size > this.maxBytes) {
+        skipped.push(path);
+        return;
+      }
+      total += size;
+      const value: { readonly text: string; readonly value: Untrusted } | null =
+        await this.readEntry(root, path);
+      if (value === null) {
+        skipped.push(path);
+      } else if (isCollectionFile(path, name, value.value)) {
+        values.set(path, value.value);
+        texts.set(path, value.text);
+      }
+    };
     const visit: (directory: string, depth: number) => Promise<void> = async (
       directory: string,
       depth: number,
@@ -449,49 +474,52 @@ export class ApiCollectionChannels {
         if (!entry.isFile() || extname(entry.name).toLowerCase() !== COLLECTION_FILE_EXTENSION) {
           continue;
         }
-        if (directory === '' && entry.name !== OPENCOLLECTION_ROOT_FILE) {
+        // Only opencollection.yml is read at the top, and it is read first, below.
+        if (directory === '') {
           continue;
         }
-        const value: { readonly text: string; readonly value: Untrusted } | null =
-          await this.readEntry(root, path, total);
-        if (value === null) {
-          skipped.push(path);
-          continue;
-        }
-        if (isCollectionFile(path, entry.name, value.value)) {
-          total += value.text.length;
-          values.set(path, value.value);
-          texts.set(path, value.text);
-        }
+        await take(path, entry.name);
       }
     };
+    // The collection's own file first, so the budget never leaves it unread.
+    if ((await this.sizeOf(root, OPENCOLLECTION_ROOT_FILE)) !== null) {
+      await take(OPENCOLLECTION_ROOT_FILE, OPENCOLLECTION_ROOT_FILE);
+    }
     await visit('', 0);
     return { values, texts, skipped };
   }
 
   /**
-   * Reads one YAML file of a folder, or nothing when it is too big, isn't one this reads, or would
-   * take the folder past what is read of it.
+   * Gets the size of a file of a folder, or nothing when it isn't a plain file.
    * @param root The collection folder, its real path.
    * @param path The file's path within it.
-   * @param total How much of the folder has been read so far.
+   * @returns Returns a promise resolving the size in bytes, or null.
+   */
+  private async sizeOf(root: string, path: string): Promise<number | null> {
+    try {
+      const stats: Stats = await lstat(join(root, path));
+      return stats.isFile() ? stats.size : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Reads one YAML file of a folder, or nothing when it isn't YAML this reads, or grew past the
+   * most one file may be since its size was taken.
+   * @param root The collection folder, its real path.
+   * @param path The file's path within it.
    * @returns Returns a promise resolving the file's text and value, or null.
    */
   private async readEntry(
     root: string,
     path: string,
-    total: number,
   ): Promise<{ readonly text: string; readonly value: Untrusted } | null> {
     try {
-      const stats: Stats = await lstat(join(root, path));
-      if (
-        !stats.isFile() ||
-        stats.size > MAX_COLLECTION_FILE_BYTES ||
-        total + stats.size > MAX_COLLECTION_BYTES
-      ) {
+      const text: string = await readNoFollow(join(root, path));
+      if (Buffer.byteLength(text, 'utf8') > MAX_COLLECTION_FILE_BYTES) {
         return null;
       }
-      const text: string = await readNoFollow(join(root, path));
       return { text, value: sanitize(readYaml(text)) };
     } catch {
       return null;
@@ -546,10 +574,24 @@ export class ApiCollectionChannels {
         withoutSecretValues(document),
         basename(root),
       );
+      // Files are told apart by what they are on disk, not by how their paths are spelled: on a file
+      // system that ignores case, `Get basket.yml` and `Get Basket.yml` are one file, and a request
+      // renamed only in case must find its own file there rather than someone else's.
+      const ownedFiles: Set<string> = new Set<string>();
+      for (const path of owned) {
+        const identity: string | null = await this.identityOf(root, path);
+        if (identity !== null) {
+          ownedFiles.add(identity);
+        }
+      }
       for (const file of files) {
-        const state: 'missing' | 'file' = await this.stateOf(root, file.path);
-        if (state === 'file' && !owned.has(file.path)) {
-          return { kind: 'occupied', detail: `${file.path} isn’t one of the collection’s files` };
+        const identity: string | null = await this.identityOf(root, file.path);
+        if (identity !== null && !ownedFiles.has(identity)) {
+          return {
+            kind: 'occupied',
+            detail: `${file.path} isn’t one of the collection’s files`,
+            file: file.path,
+          };
         }
       }
       const written: string[] = [];
@@ -563,9 +605,22 @@ export class ApiCollectionChannels {
       const kept: ReadonlySet<string> = new Set<string>(
         files.map((file: CollectionFile): string => file.path),
       );
+      // What was just saved, by what it is on disk, so a file no longer named is never removed when
+      // it is in fact one of them under another spelling.
+      const keptFiles: Set<string> = new Set<string>();
+      for (const path of kept) {
+        const identity: string | null = await this.identityOf(root, path);
+        if (identity !== null) {
+          keptFiles.add(identity);
+        }
+      }
       const removed: string[] = [];
       for (const path of [...owned].sort()) {
-        if (!kept.has(path) && (await this.removeFile(root, path))) {
+        if (kept.has(path)) {
+          continue;
+        }
+        const identity: string | null = await this.identityOf(root, path);
+        if (identity !== null && !keptFiles.has(identity) && (await this.removeFile(root, path))) {
           removed.push(path);
         }
       }
@@ -578,6 +633,24 @@ export class ApiCollectionChannels {
     } catch (error: unknown) {
       return { kind: 'failed', detail: error instanceof Error ? error.message : String(error) };
     }
+  }
+
+  /**
+   * Names the file at a path within the collection by what it is on disk — its device and inode — so
+   * two spellings of one file are known to be one.
+   * @param root The collection folder, its real path.
+   * @param path The path within it.
+   * @returns Returns a promise resolving the identity, or null when nothing is there.
+   */
+  private async identityOf(root: string, path: string): Promise<string | null> {
+    if ((await this.stateOf(root, path)) === 'missing') {
+      return null;
+    }
+    const parts: readonly string[] = partsOf(path);
+    const folder: string | null = await this.folderWithin(root, parts.slice(0, -1), false);
+    const stats: Stats | null =
+      folder === null ? null : await statOf(join(folder, parts[parts.length - 1]));
+    return stats === null ? null : `${stats.dev}:${stats.ino}`;
   }
 
   /**
