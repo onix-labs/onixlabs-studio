@@ -1,0 +1,54 @@
+@if (isOpen()) {
+  <app-modal [open]="true" [width]="28" [frameless]="true" [ariaLabel]="title" (dismiss)="close()">
+    <ng-template appModalContent>
+      <h2 class="add-host__title">{{ title }}</h2>
+      <p class="add-host__message">{{ message }}</p>
+      <app-text-field
+        class="add-host__field"
+        variant="floating"
+        data-testid="add-host-address"
+        [label]="addressLabel"
+        [value]="address()"
+        [disabled]="busy()"
+        (valueChange)="onAddress($event)"
+        (enter)="add()"
+        (escape)="close()"
+      />
+      <!-- Only when there is a choice to make: with one plugin, the host is that plugin's. -->
+      @if (plugins().length > 1) {
+        <app-dropdown
+          class="add-host__field"
+          data-testid="add-host-served-by"
+          [options]="plugins()"
+          [value]="plugin()"
+          [fullWidth]="true"
+          [label]="servedByLabel"
+          [ariaLabel]="servedByLabel"
+          [disabled]="busy()"
+          (valueChange)="plugin.set($event)"
+        />
+      }
+      @if (error(); as reason) {
+        <app-alert class="add-host__error" tone="danger" data-testid="add-host-error">
+          {{ reason }}
+        </app-alert>
+      }
+      <app-button-row>
+        <app-button
+          variant="solid"
+          data-testid="add-host-confirm"
+          [label]="addLabel"
+          [disabled]="!canAdd()"
+          [loading]="busy()"
+          (click)="add()"
+        />
+        <app-button
+          variant="none"
+          data-testid="add-host-cancel"
+          [label]="cancelLabel"
+          (click)="close()"
+        />
+      </app-button-row>
+    </ng-template>
+  </app-modal>
+}

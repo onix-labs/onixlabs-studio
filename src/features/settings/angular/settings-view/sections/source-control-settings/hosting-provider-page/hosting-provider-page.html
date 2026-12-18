@@ -1,0 +1,50 @@
+<!-- One row per host the plugin serves: the host, what it says about signing in, and Manage. -->
+@for (account of hosts(); track account.host) {
+  <app-setting-row
+    [label]="account.host"
+    [description]="account.status.detail"
+    [attr.data-testid]="'hosting-host-' + account.host"
+  >
+    <app-button-row align="start">
+      <app-button
+        variant="ghost"
+        data-testid="hosting-manage"
+        [label]="manageLabel"
+        [ariaLabel]="manageAriaLabel(account)"
+        (click)="manage(account)"
+      />
+      @if (account.custom === true) {
+        <app-button
+          variant="none"
+          data-testid="hosting-remove"
+          [label]="removeLabel"
+          [ariaLabel]="removeAriaLabel(account)"
+          [disabled]="removing() !== null"
+          (click)="remove(account)"
+        />
+      }
+    </app-button-row>
+  </app-setting-row>
+}
+
+@if (loaded() && acceptsHosts()) {
+  <app-setting-row [label]="addRowLabel" [description]="addRowDescription">
+    <app-button
+      variant="ghost"
+      data-testid="add-host"
+      [label]="addHostLabel"
+      (click)="adding.set(true)"
+    />
+  </app-setting-row>
+}
+
+<app-add-host-modal
+  [plugins]="addHostPlugins()"
+  (added)="onAdded($event)"
+  (closed)="adding.set(false)"
+/>
+<app-manage-account-modal
+  [account]="managing()"
+  (changed)="onChanged($event)"
+  (closed)="managing.set(null)"
+/>
