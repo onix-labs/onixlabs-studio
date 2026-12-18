@@ -46,7 +46,9 @@ function writeDocument(file: string): void {
 }
 
 /**
- * Reads every file of a folder, by its path within it.
+ * Reads every file of a folder, by its path within it. Studio's own temporary files — hidden, and
+ * named `.<file>.<id>.tmp`, each renamed over its file as a save lands — are not the folder's, so
+ * they are left out; the test lists the folder only once the save has finished in any case.
  * @param folder The folder.
  * @returns Returns each file's text.
  */
@@ -55,6 +57,9 @@ function filesOf(folder: string): Record<string, string> {
   const visit: (directory: string) => void = (directory: string): void => {
     for (const entry of fs.readdirSync(path.join(folder, directory), { withFileTypes: true })) {
       const relative: string = path.posix.join(directory, entry.name);
+      if (entry.name.startsWith('.') && entry.name.endsWith('.tmp')) {
+        continue;
+      }
       if (entry.isDirectory()) {
         visit(relative);
       } else {
@@ -114,30 +119,34 @@ test.describe('the API Explorer folder format', () => {
         Promise.resolve({ canceled: false, filePath: target });
     }, folder);
     await offer.getByRole('button', { name: 'Save as Folder…' }).click();
-    await expect
-      .poll(
-        (): readonly string[] => (fs.existsSync(folder) ? Object.keys(filesOf(folder)).sort() : []),
-        {
-          timeout: 15_000,
-        },
-      )
-      .toEqual(['Shop/First.yml', 'Shop/Second.yml', 'Shop/folder.yml', 'opencollection.yml']);
+    // The tab takes the folder's name only once main has finished writing it, so the folder is
+    // listed after the save, never while a file is still landing.
+    const tab: Locator = page.locator('app-title-strip-tab', { hasText: 'Shop Folder' });
+    await expect(tab).toBeVisible({ timeout: 15_000 });
+    const unsaved: Locator = tab.locator('.tab-dot');
+    await expect(unsaved).toBeHidden();
+    expect(Object.keys(filesOf(folder)).sort()).toEqual([
+      'Shop/First.yml',
+      'Shop/Second.yml',
+      'Shop/folder.yml',
+      'opencollection.yml',
+    ]);
     // The file it came from is left exactly as it was.
     expect(fs.readFileSync(file, 'utf8')).toBe(original);
-    await expect(page.locator('app-title-strip-tab', { hasText: 'Shop Folder' })).toBeVisible();
 
     const before: Record<string, string> = filesOf(folder);
     const panel: Locator = page.locator('app-api-request-panel').first();
     const address: Locator = panel.locator('.request__url input');
     await expect(address).toHaveValue('https://example.test/first');
     await address.fill('https://example.test/changed');
+    await expect(unsaved).toBeVisible();
     await (await ribbonButton(page, 'Save')).click();
 
-    await expect
-      .poll((): string => fs.readFileSync(path.join(folder, 'Shop', 'First.yml'), 'utf8'), {
-        timeout: 15_000,
-      })
-      .toContain('url: "https://example.test/changed"');
+    // Clean again only once main has answered the save: every file written and renamed into place.
+    await expect(unsaved).toBeHidden({ timeout: 15_000 });
+    expect(fs.readFileSync(path.join(folder, 'Shop', 'First.yml'), 'utf8')).toContain(
+      'url: "https://example.test/changed"',
+    );
     const after: Record<string, string> = filesOf(folder);
     const changed: readonly string[] = Object.keys(after).filter(
       (name: string): boolean => after[name] !== before[name],
