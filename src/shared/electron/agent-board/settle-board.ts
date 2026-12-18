@@ -53,6 +53,14 @@ const missingBefore: WeakMap<AgentBoardStore, Map<string, ReadonlySet<number>>> 
 >();
 
 /**
+ * Holds, for each store and board, the settling running now.
+ */
+const inFlight: WeakMap<AgentBoardStore, Map<string, Promise<number>>> = new WeakMap<
+  AgentBoardStore,
+  Map<string, Promise<number>>
+>();
+
+/**
  * Settles the work on a repository's board against what its host says (#1756, #1773): the parts of
  * issues that closed become done, the issues' own entries are marked merged or closed, as their cards
  * show them, and then forgotten a week on; an issue finished that the host says is open again is put
@@ -64,13 +72,49 @@ const missingBefore: WeakMap<AgentBoardStore, Map<string, ReadonlySet<number>>> 
  * read in full, at two settlings running. It is open when any of those says so. An issue closed by a
  * merged pull request, or whose worker's branch merged, is merged. Work reported while the host was being
  * read is left for the next settling, and the finished work past its week is forgotten either way.
+ *
+ * One settling of a board runs at a time, whoever asks — a window, an agent reading the board, a claim
+ * on a full board: a caller asking while one runs shares it, so two reads of the host can never both
+ * count as the two misses that close a claim.
  * @param request Sends a read to the repository's host.
  * @param repository The repository.
  * @param store The store of boards.
  * @param key The repository's board key.
  * @returns Returns how many entries were finished, put back to work, or forgotten.
  */
-export async function settleBoard(
+export function settleBoard(
+  request: BoardHostRequest,
+  repository: HostedRepositoryRef,
+  store: AgentBoardStore,
+  key: string,
+): Promise<number> {
+  let running: Map<string, Promise<number>> | undefined = inFlight.get(store);
+  if (running === undefined) {
+    running = new Map<string, Promise<number>>();
+    inFlight.set(store, running);
+  }
+  const current: Promise<number> | undefined = running.get(key);
+  if (current !== undefined) {
+    return current;
+  }
+  const settling: Promise<number> = settleOnce(request, repository, store, key).finally(
+    (): void => {
+      running?.delete(key);
+    },
+  );
+  running.set(key, settling);
+  return settling;
+}
+
+/**
+ * Settles a board once: see {@link settleBoard}.
+ * @param request Sends a read to the repository's host.
+ * @param repository The repository.
+ * @param store The store of boards.
+ * @param key The repository's board key.
+ * @returns Returns how many entries were finished, put back to work, or forgotten.
+ */
+async function settleOnce(
   request: BoardHostRequest,
   repository: HostedRepositoryRef,
   store: AgentBoardStore,
@@ -78,16 +122,23 @@ export async function settleBoard(
 ): Promise<number> {
   const startedAt: number = store.time();
   const entries: readonly AgentBoardEntry[] = (await store.read(key)).entries;
-  // Every claimed number whose state may matter: work not yet settled, and issues finished, which the
-  // host may say are open again.
+  // The numbers still being worked: an issue's own entry not finished, or a part not done.
+  const working: ReadonlySet<number> = new Set<number>(
+    entries
+      .filter((entry: AgentBoardEntry): boolean =>
+        entry.part === undefined ? entry.finished === undefined : entry.stage !== 'done',
+      )
+      .map((entry: AgentBoardEntry): number => entry.issue),
+  );
+  // And the issues finished, which the host may say are open again: a reopened issue is updated, so the
+  // recent lists alone are asked about them, never the open ones in full.
   const claimed: readonly number[] = [
-    ...new Set<number>(
-      entries
-        .filter((entry: AgentBoardEntry): boolean =>
-          entry.part === undefined ? true : entry.stage !== 'done',
-        )
+    ...new Set<number>([
+      ...working,
+      ...entries
+        .filter((entry: AgentBoardEntry): boolean => entry.finished !== undefined)
         .map((entry: AgentBoardEntry): number => entry.issue),
-    ),
+    ]),
   ];
   // Forgetting what finished long ago needs nothing from the host.
   const forgetOnly: () => Promise<number> = (): Promise<number> =>
@@ -123,7 +174,7 @@ export async function settleBoard(
         pull,
       ]),
     );
-    const open: ReadonlySet<number> | null = claimed.some(
+    const open: ReadonlySet<number> | null = [...working].some(
       (number: number): boolean => !issues.has(number) && !pulls.has(number),
     )
       ? await openWork(request, repository)
@@ -133,7 +184,12 @@ export async function settleBoard(
     const finished: FinishedIssue[] = [];
     const reopened: number[] = [];
     for (const number of claimed) {
-      const state: ClaimState = stateOf(number, issues.get(number), pulls.get(number), open);
+      const state: ClaimState = stateOf(
+        number,
+        issues.get(number),
+        pulls.get(number),
+        working.has(number) ? open : null,
+      );
       if (state.kind === 'open') {
         reopened.push(number);
       } else if (state.kind === 'closed') {
@@ -154,7 +210,7 @@ export async function settleBoard(
     return await store.settle(key, finished, reopened, startedAt);
   } catch (error: unknown) {
     logger.error('settle-board', 'Could not read which issues finished', error);
-    return 0;
+    return forgetOnly();
   }
 }
 

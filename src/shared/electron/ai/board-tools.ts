@@ -398,7 +398,7 @@ async function settleForRead(
     settles = new Map<string, ReadSettle>();
     readSettles.set(store, settles);
   }
-  const now: number = Date.now();
+  const now: number = store.time();
   let last: ReadSettle | undefined = settles.get(key);
   if (last === undefined || now - last.at >= READ_SETTLE_FRESH_MS) {
     last = { at: now, running: settleFinished(hosting, store, key) };

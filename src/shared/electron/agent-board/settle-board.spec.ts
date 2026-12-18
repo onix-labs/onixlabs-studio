@@ -167,6 +167,56 @@ describe('settleBoard (#1773)', () => {
     expect(entry?.updatedAt).toBe(20 * DAY + 60_000);
   });
 
+  it('settlingsAskedForAtOnce_shareOneRead_soTheyCannotBothCountAsAMiss', async () => {
+    await store.update(KEY, 12, { stage: 'review' });
+    host.recent = [];
+    host.open = [13];
+
+    // A window, an agent's read and a full board's claim, all at once.
+    await Promise.all([settle(), settle(), settle()]);
+
+    expect(host.asked.filter((asked: string): boolean => asked === 'listIssues all')).toHaveLength(
+      1,
+    );
+    expect(await board()).toEqual(['12 - review -']);
+    // The next settling, after that one, is the second miss.
+    await settle();
+    expect(await board()).toEqual(['12 - review closed']);
+  });
+
+  it('issuesFinishedAlone_areCheckedAgainstTheRecentListsOnly_neverAllTheOpenOnes', async () => {
+    await store.update(KEY, 12, { stage: 'review' });
+    host.recent = [{ number: 12, state: 'closed', updatedAt: '1970-01-10T00:00:00Z' }];
+    await settle();
+    host.asked.length = 0;
+    // Gone from the recent lists, as it is days after it closed.
+    host.recent = [];
+
+    await settle();
+    await settle();
+
+    expect(host.asked).not.toContain('listIssues open');
+    expect(host.asked).not.toContain('listPullRequests open');
+    expect(await board()).toEqual(['12 - review closed']);
+  });
+
+  it('aHostThatFailsMidway_stillLetsTheBoardForgetOldWork', async () => {
+    await store.update(KEY, 12, {});
+    await store.update(KEY, 13, {});
+    host.recent = [{ number: 12, state: 'closed', updatedAt: '1970-01-10T00:00:00Z' }];
+    await settle();
+    clock = 30 * DAY;
+    const failing: BoardHostRequest = <Op extends BoardHostOp>(
+      op: Op,
+      params: HostingParams<Op>,
+    ): Promise<HostingResponse<Op>> =>
+      op === 'listPullRequests' ? Promise.reject(new Error('reset')) : request(op, params);
+
+    expect(await settleBoard(failing, REPOSITORY, store, KEY)).toBe(1);
+
+    expect(await board()).toEqual(['13 - in-progress -']);
+  });
+
   it('aClaimMissedByOneRead_butBackInTheNext_isNotClosed', async () => {
     await store.update(KEY, 12, { stage: 'review' });
     host.recent = [];
