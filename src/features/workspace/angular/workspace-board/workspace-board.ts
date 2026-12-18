@@ -187,8 +187,15 @@ export class WorkspaceBoard {
     if (open === null) {
       return '';
     }
-    // Each issue once, however many of its parts are claimed (#1756).
-    return [...new Set<number>(this.entries().map((entry: AgentBoardEntry): number => entry.issue))]
+    // Each issue once, however many of its parts are claimed (#1756); none Studio already found
+    // finished, which nothing the host says would move (#1773).
+    return [
+      ...new Set<number>(
+        this.entries()
+          .filter((entry: AgentBoardEntry): boolean => entry.finished === undefined)
+          .map((entry: AgentBoardEntry): number => entry.issue),
+      ),
+    ]
       .filter((issue: number): boolean => !open.has(issue))
       .sort((a: number, b: number): number => a - b)
       .join(',');

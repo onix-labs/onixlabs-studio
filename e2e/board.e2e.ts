@@ -3,8 +3,19 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { ElectronApplication, Locator, Page } from '@playwright/test';
 import { expect, test } from './fixtures';
+import { agentText } from './agent-chat';
 import { answerOpenDialogWith, answerTrustPrompt, modalWindow } from './helpers';
-import { GIT, GITHUB, INSTALLED_VERSION, writeInstalledTree } from './seeded-installs';
+import {
+  adoptFakeHarnessConnection,
+  FAKE_HOST,
+  GIT,
+  GIT_CATALOGUE_VERSION,
+  GITHUB,
+  INSTALLED_VERSION,
+  seedFakeHarness,
+  seedFakeHosting,
+  writeInstalledTree,
+} from './seeded-installs';
 
 /**
  * The repository the workspace's remote names. Nothing is read from it: the board's columns show
@@ -25,13 +36,14 @@ function git(repository: string, ...args: readonly string[]): void {
  * Makes a repository with one commit and a GitHub remote, so the workspace is in a repository on a
  * host and has a board.
  * @param repository The directory to make it in.
+ * @param remote The remote's address: by default one on GitHub, which nothing is read from.
  */
-function writeRepository(repository: string): void {
+function writeRepository(repository: string, remote: string = REMOTE): void {
   git(repository, 'init', '-q', '-b', 'main');
   git(repository, 'config', 'user.name', 'E2E');
   git(repository, 'config', 'user.email', 'e2e@example.invalid');
   git(repository, 'config', 'commit.gpgsign', 'false');
-  git(repository, 'remote', 'add', 'origin', REMOTE);
+  git(repository, 'remote', 'add', 'origin', remote);
   fs.writeFileSync(path.join(repository, 'README.md'), '# Demo\n');
   git(repository, 'add', '-A');
   git(repository, 'commit', '-qm', 'first');
@@ -276,5 +288,191 @@ test.describe('parts on the workspace board', () => {
     // ...until the toolbar's button naming it is pressed.
     await board.getByRole('button', { name: 'Only #12' }).click();
     await expect.poll(() => columns(board)).toContain('Review 1');
+  });
+});
+
+/**
+ * Seeds Git, the fake host with its open issue 12 (#1679), and the fake agent harness, all installed,
+ * with nothing yet said on the board.
+ * @param userDataDir The isolated userData directory.
+ */
+function seedHostedAgent(userDataDir: string): void {
+  seedFakeHarness(userDataDir);
+  const records: Record<string, unknown>[] = JSON.parse(
+    fs.readFileSync(path.join(userDataDir, 'plugins.json'), 'utf8'),
+  ) as Record<string, unknown>[];
+  fs.writeFileSync(
+    path.join(userDataDir, 'plugins.json'),
+    JSON.stringify([
+      ...records,
+      seedFakeHosting(userDataDir),
+      // At the catalogue's version, so no offer of an update sits over the agent's Send button.
+      {
+        id: GIT.id,
+        version: GIT_CATALOGUE_VERSION,
+        installedPath: writeInstalledTree(userDataDir, GIT, GIT_CATALOGUE_VERSION),
+      },
+    ]),
+  );
+}
+
+/**
+ * Has the workspace's agent run one of Studio's tools on issue 12, the way a model's tool call arrives,
+ * and waits for the tool to answer that the issue is at the stage expected.
+ * @param chat The workspace's agent conversation.
+ * @param name The tool.
+ * @param input What it is given.
+ * @param stage The stage the tool should report the issue at.
+ */
+async function runTool(
+  chat: Locator,
+  name: string,
+  input: Readonly<Record<string, unknown>>,
+  stage: string,
+): Promise<void> {
+  await chat
+    .getByRole('textbox', { name: 'Message the agent' })
+    .fill(`tool ${name} ${JSON.stringify(input)}`);
+  // Sent without a pointer: the toast saying the last turn finished may lie over the Send button.
+  await chat.getByRole('button', { name: 'Send', exact: true }).dispatchEvent('click');
+  await expect(agentText(chat)).toContainText(`offered: true | ran: #12 is ${stage} with Agent 1`, {
+    timeout: 30_000,
+  });
+  await expect(chat.getByRole('button', { name: 'Stop' })).toBeHidden();
+}
+
+/**
+ * An agent reporting its work through the board's tools (#1679): it claims an issue, reports each
+ * stage, and the card moves across the workspace's board as it does, its issue read from the host.
+ */
+test.describe('an agent reporting on the workspace board', () => {
+  test.use({ seedUserData: { write: seedHostedAgent } });
+
+  test('anAgentClaimsAnIssue_andReportsItsStages_andTheCardMovesWithThem', async ({
+    app,
+    page,
+    scratch,
+  }) => {
+    writeRepository(scratch, `https://${FAKE_HOST}/acme/demo.git`);
+    // The connection first: adopting it replaces the settings.
+    await adoptFakeHarnessConnection(await modalWindow(app));
+    await openTrusted(app, page, scratch);
+    const chat: Locator = page.locator('app-agent-panel app-agent-chat');
+    await expect(chat.getByRole('textbox', { name: 'Message the agent' })).toBeVisible();
+
+    const board: Locator = await openBoard(page);
+    const card: Locator = board.locator('app-agent-board-card', { hasText: 'Make the widget' });
+
+    // The host's open issue, which nobody has claimed yet.
+    await expect
+      .poll(() => columns(board), { timeout: 30_000 })
+      .toEqual([
+        'Open 1',
+        'In Progress 0',
+        'Testing 0',
+        'Done 0',
+        'Pull Request 0',
+        'Review 0',
+        'Merged 0',
+        'Closed 0',
+      ]);
+
+    await runTool(
+      chat,
+      'board_claim',
+      {
+        issue: 12,
+        worker: 'Agent 1',
+        branch: 'feat/widget',
+        note: 'Starting on the widget.',
+      },
+      'in-progress',
+    );
+    await expect.poll(() => columns(board)).toContain('In Progress 1');
+    expect(await columns(board)).toContain('Open 0');
+    await expect(card).toContainText('Agent 1');
+    await expect(card).toContainText('Starting on the widget.');
+
+    await runTool(
+      chat,
+      'board_update',
+      {
+        issue: 12,
+        stage: 'testing',
+        note: 'Running the tests.',
+      },
+      'testing',
+    );
+    await expect.poll(() => columns(board)).toContain('Testing 1');
+    expect(await columns(board)).toContain('In Progress 0');
+    await expect(card).toContainText('Running the tests.');
+
+    await runTool(
+      chat,
+      'board_update',
+      { issue: 12, stage: 'review', note: 'Under review.' },
+      'review',
+    );
+    await expect.poll(() => columns(board)).toContain('Review 1');
+    expect(await columns(board)).toContain('Testing 0');
+    await expect(card).toContainText('Agent 1');
+    await expect(card).toContainText('Under review.');
+  });
+});
+
+/**
+ * Seeds the fake host and its harness as {@link seedHostedAgent} does, and a board stored before #1773:
+ * issue 12 at Testing, and issue 7 left at Review with a stale note, though the host closed it long ago.
+ * @param userDataDir The isolated userData directory.
+ */
+function seedStaleBoard(userDataDir: string): void {
+  seedHostedAgent(userDataDir);
+  fs.writeFileSync(
+    path.join(userDataDir, 'agent-boards.json'),
+    JSON.stringify({
+      [`${FAKE_HOST}/acme/demo`]: [
+        { issue: 12, stage: 'testing', worker: 'Agent 1', updatedAt: 2 },
+        {
+          issue: 7,
+          stage: 'review',
+          worker: 'Agent 2',
+          note: 'PR open, waiting for CI.',
+          updatedAt: 1,
+        },
+      ],
+    }),
+  );
+}
+
+/**
+ * A card whose issue the host closed long ago leaves the board once the board is read (#1773), with no
+ * agent releasing it, while the work still in hand stays.
+ */
+test.describe('a closed issue on the workspace board', () => {
+  test.use({ seedUserData: { write: seedStaleBoard } });
+
+  test('aCardWhoseIssueClosedLongAgo_leavesTheBoard_andTheWorkInHandStays', async ({
+    app,
+    page,
+    scratch,
+  }) => {
+    writeRepository(scratch, `https://${FAKE_HOST}/acme/demo.git`);
+    await openTrusted(app, page, scratch);
+
+    const board: Locator = await openBoard(page);
+
+    await expect
+      .poll(() => columns(board), { timeout: 30_000 })
+      .toEqual([
+        'Open 0',
+        'In Progress 0',
+        'Testing 1',
+        'Done 0',
+        'Pull Request 0',
+        'Review 0',
+        'Merged 0',
+        'Closed 0',
+      ]);
+    await expect(board).not.toContainText('PR open, waiting for CI.');
   });
 });
