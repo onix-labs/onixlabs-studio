@@ -1,0 +1,99 @@
+@if (current(); as host) {
+  <app-modal [open]="true" [width]="28" [frameless]="true" [ariaLabel]="title" (dismiss)="close()">
+    <ng-template appModalContent>
+      <h2 class="manage-account__title">{{ title }}</h2>
+      <p class="manage-account__context" data-testid="manage-account-host">
+        {{ host.provider }} · {{ host.host }}
+      </p>
+
+      <!-- What the host says now, before anything is changed: the reason to have opened this. A change
+           that failed outright says why here instead, until the next one. -->
+      @if (failure(); as reason) {
+        <app-alert
+          class="manage-account__status"
+          data-testid="manage-account-status"
+          tone="danger"
+          role="alert"
+        >
+          {{ reason }}
+        </app-alert>
+      } @else {
+        <app-alert
+          class="manage-account__status"
+          data-testid="manage-account-status"
+          [tone]="host.status.authenticated ? 'success' : 'warning'"
+        >
+          {{ host.status.detail }}
+        </app-alert>
+      }
+
+      @if (offersChoice()) {
+        <app-dropdown
+          class="manage-account__field"
+          data-testid="manage-account-sign-in"
+          [options]="options()"
+          [value]="choice()"
+          [fullWidth]="true"
+          [label]="signInLabel"
+          [ariaLabel]="signInLabel"
+          [disabled]="busy()"
+          (valueChange)="onChoice($event)"
+        />
+      }
+      @if (offersToken()) {
+        <app-password-field
+          class="manage-account__field"
+          data-testid="manage-account-token"
+          [label]="tokenLabel"
+          [revealable]="true"
+          [value]="draft()"
+          [disabled]="busy()"
+          (valueChange)="draft.set($event)"
+          (enter)="save()"
+        />
+      }
+
+      <!-- One or two lines in place of the page's old Signing In and How Tokens Are Stored rows. -->
+      <p class="manage-account__note" data-testid="manage-account-explanation">
+        {{ explanation() }}
+        @if (offersToken()) {
+          {{ storageNote }}
+        }
+      </p>
+
+      <app-button-row>
+        <app-button
+          variant="solid"
+          data-testid="manage-account-save"
+          [label]="saveLabel"
+          [disabled]="!canSave()"
+          [loading]="busy()"
+          (click)="save()"
+        />
+        <app-button
+          variant="ghost"
+          data-testid="manage-account-recheck"
+          [label]="recheckLabel"
+          [disabled]="busy()"
+          (click)="recheck()"
+        />
+        @if (host.authModes.includes('studio')) {
+          <app-button
+            variant="ghost"
+            tone="danger"
+            data-testid="manage-account-clear"
+            [label]="clearLabel"
+            [disabled]="!canClear()"
+            (click)="clear()"
+          />
+        }
+        <app-button
+          variant="none"
+          data-testid="manage-account-cancel"
+          [label]="cancelLabel"
+          (click)="close()"
+        />
+      </app-button-row>
+    </ng-template>
+  </app-modal>
+}

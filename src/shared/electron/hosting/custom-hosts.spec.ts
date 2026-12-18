@@ -1,7 +1,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { CustomHosts, normalizeHost } from './custom-hosts';
+import { CustomHosts, normalizeHost, parseHost } from './custom-hosts';
 
 describe('normalizeHost', () => {
   it('acceptsAHostOrAPastedServerUrl_andRefusesAnythingElse', () => {
@@ -10,6 +10,27 @@ describe('normalizeHost', () => {
     expect(normalizeHost('localhost')).toBeNull();
     expect(normalizeHost('not a host')).toBeNull();
     expect(normalizeHost('-bad.example.com')).toBeNull();
+  });
+});
+
+describe('parseHost', () => {
+  it('refusesWhatItCannotUse_sayingWhy_ratherThanStrippingIt', () => {
+    // #1320: an http:// address or a bad port was once silently changed into something else.
+    expect(parseHost('http://git.example.com')).toEqual({ problem: 'insecure' });
+    expect(parseHost('bücher.example.com')).toEqual({ problem: 'unicode' });
+    expect(parseHost('xn--bcher-kva.example.com')).toEqual({ host: 'xn--bcher-kva.example.com' });
+    expect(parseHost('git.example.com:0')).toEqual({ problem: 'port' });
+    expect(parseHost('git.example.com:70000')).toEqual({ problem: 'port' });
+    expect(parseHost('git.example.com:65535')).toEqual({ host: 'git.example.com:65535' });
+    expect(parseHost('localhost')).toEqual({ problem: 'not-a-host' });
+  });
+
+  it('readsALongAdversarialAddress_quickly', () => {
+    const started: number = performance.now();
+
+    parseHost(`${'a-'.repeat(5000)}!:${'9'.repeat(5000)}`);
+
+    expect(performance.now() - started).toBeLessThan(200);
   });
 });
 
