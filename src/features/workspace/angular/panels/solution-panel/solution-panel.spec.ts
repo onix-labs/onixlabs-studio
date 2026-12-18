@@ -24,6 +24,12 @@ import {
   SolutionRow,
 } from '@features/workspace/angular/project/solution-model';
 import { Icon } from '@shared/angular/icons/icon';
+import { FileIconSet } from '@shared/angular/services/file-icons/file-icon-set';
+import { FILE_ICON_THEME } from '@shared/angular/services/file-icons/file-icons';
+import {
+  THEME_ICON,
+  UniformFileIconSet,
+} from '@shared/angular/services/file-icons/file-icons.testing';
 import { MenuItem } from '@shared/angular/components/menu/menu';
 import { Notifications } from '@shared/angular/services/notifications/notifications';
 import { Shell } from '@shared/angular/services/shell/shell';
@@ -283,6 +289,7 @@ describe('SolutionPanel', () => {
   let notifications: FakeNotifications;
   let copied: string[];
   let liveServer: FakeLiveServer;
+  let theme: WritableSignal<FileIconSet | undefined>;
 
   const panel: DockPanel = {
     id: 'solution',
@@ -326,6 +333,7 @@ describe('SolutionPanel', () => {
     notifications = new FakeNotifications();
     copied = [];
     liveServer = new FakeLiveServer();
+    theme = signal<FileIconSet | undefined>(undefined);
     Object.defineProperty(navigator, 'clipboard', {
       configurable: true,
       value: {
@@ -339,6 +347,7 @@ describe('SolutionPanel', () => {
       imports: [SolutionPanel],
       providers: [
         { provide: SolutionModel, useValue: solution },
+        { provide: FILE_ICON_THEME, useValue: theme },
         { provide: FileOpener, useValue: opener },
         { provide: Shell, useValue: shell },
         { provide: LiveServerSession, useValue: liveServer },
@@ -1953,5 +1962,47 @@ describe('SolutionPanel', () => {
     expect(component.iconFor(makeRow({ kind: 'folder', expanded: false }))).toBe(Icon.DIRECTORY);
     expect(component.iconFor(makeRow({ kind: 'file', label: 'a.ts' }))).toBe(Icon.FILE_TYPESCRIPT);
     expect(component.iconFor(makeRow({ kind: 'file', label: 'a.cs' }))).toBe(Icon.FILE);
+  });
+
+  it('iconFor_whenAFolderIsOnDisk_resolvesByExpansion', () => {
+    expect(component.iconFor(makeRow({ kind: 'item-folder', expanded: true }))).toBe(
+      Icon.FOLDER_OPEN,
+    );
+    expect(component.iconFor(makeRow({ kind: 'item-folder', expanded: false }))).toBe(
+      Icon.DIRECTORY,
+    );
+  });
+
+  it('iconFor_whenAProjectFile_keepsItsProjectFileIcon', () => {
+    expect(component.iconFor(makeRow({ kind: 'file', label: 'App.csproj' }))).toBe(Icon.FILE_JSON);
+    expect(component.iconFor(makeRow({ kind: 'file', label: 'Build.props' }))).toBe(Icon.FILE_JSON);
+  });
+
+  it('iconFor_whenAFileTheFileExplorerKnows_drawsItTheSame', () => {
+    expect(component.iconFor(makeRow({ kind: 'file', label: 'site.css' }))).toBe(
+      Icon.FILE_STYLESHEET,
+    );
+    expect(component.iconFor(makeRow({ kind: 'file', label: '.editorconfig' }))).toBe(
+      Icon.FILE_HIDDEN,
+    );
+  });
+
+  it('iconFor_whenAThemeIsChosen_drawsFilesAndFoldersOnDiskFromIt', () => {
+    theme.set(new UniformFileIconSet());
+
+    expect([
+      component.iconFor(makeRow({ kind: 'file', label: 'a.ts' })),
+      component.iconFor(makeRow({ kind: 'item-folder' })),
+    ]).toEqual([THEME_ICON, THEME_ICON]);
+  });
+
+  it('iconFor_whenAThemeIsChosen_keepsStudiosIconsForWhatIsNotOnDisk', () => {
+    theme.set(new UniformFileIconSet());
+
+    expect([
+      component.iconFor(makeRow({ kind: 'solution' })),
+      component.iconFor(makeRow({ kind: 'project' })),
+      component.iconFor(makeRow({ kind: 'folder' })),
+    ]).toEqual([Icon.SOLUTION_EXPLORER, Icon.PROJECT, Icon.DIRECTORY]);
   });
 });

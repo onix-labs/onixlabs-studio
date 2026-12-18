@@ -16,7 +16,7 @@ import { DockPanel } from '@shared/angular/services/dock-layout/dock-panel';
 import { EditorNavigation } from '@shared/angular/services/references/editor-navigation';
 import { Log } from '@shared/angular/services/log/log';
 import { Icon } from '@shared/angular/icons/icon';
-import { fileIconFor } from '@shared/angular/icons/file-icon';
+import { FileIcons } from '@shared/angular/services/file-icons/file-icons';
 import { AppIcon } from '@shared/angular/components/icon/app-icon';
 import { Chip } from '@shared/angular/components/chip/chip';
 import { Button } from '@shared/angular/components/forms/button/button';
@@ -145,6 +145,11 @@ export class TestsPanel {
   private readonly log: Log = inject(Log);
 
   /**
+   * Holds the icon service a test file is drawn from, as the File Explorer draws it.
+   */
+  private readonly fileIcons: FileIcons = inject(FileIcons);
+
+  /**
    * Holds the keys of the folded groups.
    */
   private readonly collapsed: WritableSignal<ReadonlySet<string>> = signal<ReadonlySet<string>>(
@@ -226,7 +231,7 @@ export class TestsPanel {
       return Icon.TEST;
     }
     return state === null
-      ? kindIcon(entry.node.kind, entry.node.location)
+      ? this.kindIcon(entry.node.kind, entry.node.location)
       : STATUS_ICONS[state.outcome];
   });
 
@@ -475,7 +480,7 @@ export class TestsPanel {
     if (data.status !== 'none') {
       return STATUS_ICONS[data.status];
     }
-    return kindIcon(data.entry.node.kind, data.entry.node.location);
+    return this.kindIcon(data.entry.node.kind, data.entry.node.location);
   }
 
   /**
@@ -534,23 +539,23 @@ export class TestsPanel {
       },
     });
   }
-}
 
-/**
- * Gets a node kind's icon, for a node that has not run.
- * @param kind The kind.
- * @param location Where it is declared, for a file's icon.
- * @returns Returns the icon.
- */
-function kindIcon(kind: TestNodeKind, location: TestLocation | undefined): Icon {
-  switch (kind) {
-    case 'project':
-      return Icon.PROJECT;
-    case 'file':
-      return location === undefined ? Icon.TEST : fileIconFor(location.file);
-    case 'suite':
-      return Icon.SYMBOL_CLASS;
-    default:
-      return Icon.TEST_NOT_RUN;
+  /**
+   * Gets a node kind's icon, for a node that has not run.
+   * @param kind The kind.
+   * @param location Where it is declared, for a file's icon.
+   * @returns Returns the icon.
+   */
+  private kindIcon(kind: TestNodeKind, location: TestLocation | undefined): Icon {
+    switch (kind) {
+      case 'project':
+        return Icon.PROJECT;
+      case 'file':
+        return location === undefined ? Icon.TEST : this.fileIcons.fileIcon(location.file);
+      case 'suite':
+        return Icon.SYMBOL_CLASS;
+      default:
+        return Icon.TEST_NOT_RUN;
+    }
   }
 }

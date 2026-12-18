@@ -9,6 +9,12 @@ import { DockPanel } from '@shared/angular/services/dock-layout/dock-panel';
 import { FileOpener } from '@shared/angular/services/file-opener/file-opener';
 import { Settings } from '@shared/angular/services/settings/settings';
 import { Icon } from '@shared/angular/icons/icon';
+import { FileIconSet } from '@shared/angular/services/file-icons/file-icon-set';
+import { FILE_ICON_THEME } from '@shared/angular/services/file-icons/file-icons';
+import {
+  THEME_ICON,
+  UniformFileIconSet,
+} from '@shared/angular/services/file-icons/file-icons.testing';
 import { MenuItem } from '@shared/angular/components/menu/menu';
 import {
   Notifications,
@@ -238,6 +244,7 @@ class FakeNotifications {
 describe('TreePanel', () => {
   let component: TreePanel;
   let fixture: ComponentFixture<TreePanel>;
+  let theme: WritableSignal<FileIconSet | undefined>;
 
   const panel: DockPanel = {
     id: 'files',
@@ -248,9 +255,10 @@ describe('TreePanel', () => {
   };
 
   beforeEach(async () => {
+    theme = signal<FileIconSet | undefined>(undefined);
     await TestBed.configureTestingModule({
       imports: [TreePanel],
-      providers: [ExplorerExclusions],
+      providers: [ExplorerExclusions, { provide: FILE_ICON_THEME, useValue: theme }],
     }).compileComponents();
 
     fixture = TestBed.createComponent(TreePanel);
@@ -277,6 +285,18 @@ describe('TreePanel', () => {
     expect(component.iconFor({ ...node('src', '/ws/src', 'directory'), expanded: true })).toBe(
       Icon.FOLDER_OPEN,
     );
+  });
+
+  it('iconFor_whenAThemeIsChosen_drawsAFileFromIt', () => {
+    theme.set(new UniformFileIconSet());
+
+    expect(component.iconFor(node('main.ts', '/ws/main.ts', 'file'))).toBe(THEME_ICON);
+  });
+
+  it('iconFor_whenAThemeIsChosen_drawsAFolderFromIt', () => {
+    theme.set(new UniformFileIconSet());
+
+    expect(component.iconFor(node('src', '/ws/src', 'directory'))).toBe(THEME_ICON);
   });
 });
 
