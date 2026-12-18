@@ -175,7 +175,7 @@ export const DEFAULT_MARKDOWN_CONVENTIONS: MarkdownConventions = {
  * The language a `$$` math block carries in the document. A fence the file wrote as ```` ```latex ````
  * keeps the case it was written in, which is how the two are told apart.
  */
-const MATH_BLOCK_LANGUAGE: string = 'LaTeX';
+export const MATH_BLOCK_LANGUAGE: string = 'LaTeX';
 
 /**
  * The fewest characters a divider can have.

@@ -39,6 +39,11 @@ import type { Monaco } from '@shared/angular/services/monaco/monaco';
 import type { MonacoHighlighter } from '@shared/angular/services/monaco/monaco-highlighter';
 import { FIND_PASSTHROUGH_CONTEXT_KEY } from '@shared/angular/services/monaco/monaco-find-commands';
 import { arrowDirection } from './arrow-direction';
+import { MATH_BLOCK_LANGUAGE } from './markdown-conventions';
+import {
+  EDITING_ROLE_EVENT,
+  type EditingRoleDetail,
+} from '@shared/angular/services/app-menu/editing-role';
 
 /**
  * The services a {@link MonacoCodeBlockView} needs: the Monaco loader/theme service and the shared
@@ -92,6 +97,21 @@ export interface FenceAssist {
    * @returns Returns true when either shows.
    */
   showing(editor: MonacoApi.editor.ICodeEditor): boolean;
+}
+
+/**
+ * Where the window's caret is: its node and the offset within it.
+ */
+interface WindowCaret {
+  /**
+   * Gets the node the caret is in, or null for none.
+   */
+  readonly node: Node | null;
+
+  /**
+   * Gets the caret's offset within the node.
+   */
+  readonly offset: number;
 }
 
 /**
@@ -154,13 +174,6 @@ function computeChange(
 function escapeHtml(text: string): string {
   return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
-
-/**
- * Holds the language a `$$` math block carries in the document, exactly as written. A fence the file
- * wrote as ```` ```latex ```` keeps its own language (see `markdown-conventions.ts`), so it is a code
- * listing, shown as its source; only the math block shows its equation.
- */
-const MATH_LANGUAGE: string = 'LaTeX';
 
 /**
  * The selection state a ProseMirror node view gives its selected node, which the stylesheet outlines.
@@ -318,20 +331,9 @@ class MonacoCodeBlockView implements NodeView {
     this.body.addEventListener('mousedown', (event: MouseEvent): void => {
       if (this.editor === null && this.view.editable) {
         event.preventDefault();
-        void this.mountEditor(true);
+        void this.mountEditor(true, this.windowCaret());
       }
     });
-    // Undo and Redo chosen from the menu (⌘Z on macOS, where the menu takes the chord before the page
-    // sees it) arrive as input events on the editor; they undo the document, as the keys do.
-    this.body.addEventListener('beforeinput', (event: InputEvent): void => {
-      const command: Command | null =
-        event.inputType === 'historyUndo' ? undo : event.inputType === 'historyRedo' ? redo : null;
-      if (command !== null && this.editor !== null) {
-        event.preventDefault();
-        this.runHistory(command);
-      }
-    });
-
     this.dom.appendChild(header);
     this.dom.appendChild(this.body);
 
@@ -430,6 +432,22 @@ class MonacoCodeBlockView implements NodeView {
    */
   public selectNode(): void {
     this.dom.classList.add(SELECTED_NODE_CLASS);
+    // Chosen whole while its editor had the keyboard, the keyboard goes to the document, which holds
+    // the node selection, and the editor is torn down as for any blur. Deferred past ProseMirror's own
+    // view update, which is calling this.
+    if (this.editor !== null && this.dom.contains(this.dom.ownerDocument.activeElement)) {
+      queueMicrotask((): void => {
+        const selection: Selection = this.view.state.selection;
+        if (
+          !this.view.isDestroyed &&
+          selection instanceof NodeSelection &&
+          selection.from === this.getPos() &&
+          this.dom.contains(this.dom.ownerDocument.activeElement)
+        ) {
+          this.view.focus();
+        }
+      });
+    }
   }
 
   /**
@@ -485,6 +503,12 @@ class MonacoCodeBlockView implements NodeView {
     );
     if (placeholder !== null) {
       this.applyCodeFont(placeholder);
+      // The editor's number gutter is as many digits wide as the last line's number, three at least;
+      // the stylesheet sizes the placeholder's to match, so a numbered fence wraps alike in both.
+      placeholder.style.setProperty(
+        '--fence-number-digits',
+        String(Math.max(3, String(code.split('\n').length).length)),
+      );
     }
     this.colourPlaceholder(code, request);
   }
@@ -537,7 +561,9 @@ class MonacoCodeBlockView implements NodeView {
   private showsEquation(code: string): boolean {
     return (
       this.deps.mathPreview === true &&
-      this.languageAttr() === MATH_LANGUAGE &&
+      // Only a `$$` block, held as a fence whose language is exactly `LaTeX`; a ```latex fence is a
+      // listing of LaTeX source, shown as such.
+      this.languageAttr() === MATH_BLOCK_LANGUAGE &&
       code.trim().length > 0
     );
   }
@@ -563,17 +589,43 @@ class MonacoCodeBlockView implements NodeView {
    * Mounts the live editor over the fence, if not already mounted and Monaco can load. Replaces the
    * static placeholder, wires the change/height/blur/keyboard handlers, and optionally focuses.
    * @param focus Whether to focus the editor once mounted.
+   * @param caret Where the window's caret was when the fence was pressed, when it was pressed: should
+   * the caret have moved elsewhere while the editor mounted (the user clicked on, or a script placed
+   * it), the editor does not take the keyboard from there.
    * @returns Returns a promise that resolves once the mount attempt completes.
    */
-  private async mountEditor(focus: boolean): Promise<void> {
+  private async mountEditor(focus: boolean, caret?: WindowCaret): Promise<void> {
     this.cancelTeardown();
     if (this.editor === null && this.view.editable) {
       this.mountInFlight ??= this.mountOnce();
       await this.mountInFlight;
     }
-    if (focus) {
+    if (focus && (caret === undefined || !this.caretMovedAway(caret))) {
       this.editor?.focus();
     }
+  }
+
+  /**
+   * Reads where the window's caret is.
+   * @returns Returns the caret's node and offset.
+   */
+  private windowCaret(): WindowCaret {
+    const selection: globalThis.Selection | null = this.dom.ownerDocument.getSelection();
+    return { node: selection?.focusNode ?? null, offset: selection?.focusOffset ?? 0 };
+  }
+
+  /**
+   * Determines whether the window's caret has moved, since it was read, to somewhere outside the fence.
+   * @param before Where the caret was.
+   * @returns Returns true when it has.
+   */
+  private caretMovedAway(before: WindowCaret): boolean {
+    const now: WindowCaret = this.windowCaret();
+    return (
+      now.node !== null &&
+      (now.node !== before.node || now.offset !== before.offset) &&
+      !this.dom.contains(now.node)
+    );
   }
 
   /**
@@ -653,6 +705,10 @@ class MonacoCodeBlockView implements NodeView {
       return;
     }
     this.editor = editor;
+    // Monaco makes a lone carriage return a line break, so its text can differ from the node's, and
+    // every offset forwarded after would land in the wrong place. The node takes the editor's text
+    // first, kept out of the undo history (it is no edit of the user's).
+    this.adoptModelText(model);
     // ⌘F / ⌘⌥F inside a fence must not run Studio's editor find (which would search the fence alone);
     // passed through, the chord reaches the markdown document and does what it does in the prose
     // around the fence: the document's own Find panel (#1007).
@@ -660,7 +716,23 @@ class MonacoCodeBlockView implements NodeView {
     // Studio's completion list and signature card, drawn in the markdown editor's window (#1021).
     const detachAssist: (() => void) | undefined = this.deps.assist?.attach(editor);
 
+    // Undo and Redo from the Edit menu (⌘Z and ⌘⇧Z on macOS, where the menu bar takes the chord before
+    // the page sees it, and either chosen with the mouse anywhere) are offered to the element with the
+    // keyboard before the menu runs them as the platform's role, which never reaches an editor drawn in
+    // an EditContext: Chromium raises no input event for it. Taken here, they run the document's
+    // history, as the keys do. Should a platform raise the role's input event after all, it is aimed
+    // at the document's editable root; caught on the way down, it does the same.
+    const root: HTMLElement = this.view.dom;
+    const onEditingRole: (event: Event) => void = (event: Event): void =>
+      this.onEditingRole(event as CustomEvent<EditingRoleDetail>);
+    const onHistoryInput: (event: InputEvent) => void = (event: InputEvent): void =>
+      this.onHistoryInput(event);
+    this.dom.addEventListener(EDITING_ROLE_EVENT, onEditingRole);
+    root.addEventListener('beforeinput', onHistoryInput, true);
+
     this.editorDisposers = [
+      { dispose: (): void => this.dom.removeEventListener(EDITING_ROLE_EVENT, onEditingRole) },
+      { dispose: (): void => root.removeEventListener('beforeinput', onHistoryInput, true) },
       { dispose: (): void => detachAssist?.() },
       model,
       editor,
@@ -675,6 +747,25 @@ class MonacoCodeBlockView implements NodeView {
     ];
 
     this.syncHeight();
+  }
+
+  /**
+   * Makes the node's text the model's, when Monaco has normalised it on loading.
+   * @param model The new editor's model.
+   */
+  private adoptModelText(model: MonacoApi.editor.ITextModel): void {
+    const text: string = model.getValue();
+    const pos: number | undefined = this.getPos();
+    if (text === this.node.textContent || pos === undefined || !this.view.editable) {
+      return;
+    }
+    const from: number = pos + 1;
+    const to: number = from + this.node.content.size;
+    const tr: Transaction =
+      text.length > 0
+        ? this.view.state.tr.replaceWith(from, to, this.view.state.schema.text(text))
+        : this.view.state.tr.delete(from, to);
+    this.view.dispatch(tr.setMeta('addToHistory', false));
   }
 
   /**
@@ -720,8 +811,12 @@ class MonacoCodeBlockView implements NodeView {
       // Wrapped as the idle placeholder wraps its lines (see `_milkdown.scss`), so entering a fence
       // with long lines does not change its height: a wrapped row starts at the left edge, and no
       // width is kept back for the vertical scrollbar a fence never shows.
+      // Rows break only after a space or tab, as the placeholder's do; a run with none (a URL, minified
+      // JSON) breaks at the edge, as the placeholder's `overflow-wrap: anywhere` breaks it.
       wordWrap: 'on',
       wrappingIndent: 'none',
+      wordWrapBreakBeforeCharacters: '',
+      wordWrapBreakAfterCharacters: ' \t',
       padding: { top: 8, bottom: 8 },
       scrollbar: { alwaysConsumeMouseWheel: false, vertical: 'hidden', verticalScrollbarSize: 0 },
       // Pasted text goes straight in, as typing does. Monaco's paste-as handlers run after the paste
@@ -836,10 +931,10 @@ class MonacoCodeBlockView implements NodeView {
    * ProseMirror leaves the DOM selection alone while the fence's editor has focus, so the move does
    * not pull the caret back out.
    *
-   * A fence chosen whole (from its block handle) keeps its node selection: ProseMirror focuses the
-   * editor as it selects the node, inside its own view update, and following the caret then would
-   * both dispatch within that update and shrink the selection to a caret, so Delete would take one
-   * character rather than the fence.
+   * A fence chosen whole (from its block handle) keeps its node selection. Choosing it mounts no
+   * editor, but one already live can report its caret before {@link selectNode} hands the keyboard
+   * back to the document; following it then would shrink the selection to a caret, so Delete would
+   * take one character rather than the fence.
    */
   private followCaret(): void {
     const editor: MonacoApi.editor.IStandaloneCodeEditor | null = this.editor;
@@ -1000,6 +1095,35 @@ class MonacoCodeBlockView implements NodeView {
   }
 
   /**
+   * Takes Undo or Redo from the Edit menu while the fence has the keyboard, running the document's
+   * history and telling the menu not to run the platform's role.
+   * @param event The menu's offer.
+   */
+  private onEditingRole(event: CustomEvent<EditingRoleDetail>): void {
+    if (!this.dom.contains(this.dom.ownerDocument.activeElement)) {
+      return;
+    }
+    event.preventDefault();
+    this.runHistory(event.detail.role === 'undo' ? undo : redo);
+  }
+
+  /**
+   * Runs the document's undo or redo for an Undo or Redo editing role while the fence has the
+   * keyboard, in place of anything else that would take it.
+   * @param event The input event the role raised.
+   */
+  private onHistoryInput(event: InputEvent): void {
+    const command: Command | null =
+      event.inputType === 'historyUndo' ? undo : event.inputType === 'historyRedo' ? redo : null;
+    if (command === null || !this.dom.contains(this.dom.ownerDocument.activeElement)) {
+      return;
+    }
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    this.runHistory(command);
+  }
+
+  /**
    * Runs the document's undo or redo from inside the fence. The document's change reaches the editor
    * through {@link update}, and its selection through {@link setSelection}; when the step undone or
    * redone was outside the fence, the keyboard goes back to the document, where the caret now is.
@@ -1154,6 +1278,10 @@ class MonacoCodeBlockView implements NodeView {
       element.style.fontSize = `${options.fontSize}px`;
     }
     element.style.lineHeight = String(FENCE_LINE_HEIGHT);
+    // A tab as wide as the editor draws it, so a line with tabs wraps where the editor wraps it.
+    if (typeof options.tabSize === 'number') {
+      element.style.tabSize = String(options.tabSize);
+    }
   }
 
   /**

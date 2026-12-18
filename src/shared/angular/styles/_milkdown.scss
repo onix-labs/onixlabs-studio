@@ -1326,22 +1326,22 @@ app-markdown-editor .milkdown {
 }
 
 // A numbered fence's lines: one element each, so that a line that wraps keeps one number. Laid out as
-// the mounted editor lays out its numbers: three digits wide, then its 12px decorations lane, so the
-// code wraps in the same width either way.
+// the mounted editor lays out its numbers: as many digits wide as the last line's number (three at
+// least, set by the plugin), then its 12px decorations lane, so the code wraps in the same width.
 .milkdown-monaco-code-block__placeholder--numbered {
   counter-reset: fence-line;
 
   .milkdown-monaco-code-block__line {
     display: block;
     position: relative;
-    padding-inline-start: calc(3ch + 12px);
+    padding-inline-start: calc(var(--fence-number-digits, 3) * 1ch + 12px);
     counter-increment: fence-line;
 
     &::before {
       content: counter(fence-line);
       position: absolute;
       inset-inline-start: 0;
-      inline-size: 3ch;
+      inline-size: calc(var(--fence-number-digits, 3) * 1ch);
       text-align: end;
       opacity: 0.5;
     }

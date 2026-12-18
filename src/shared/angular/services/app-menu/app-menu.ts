@@ -5,6 +5,7 @@ import { Bridge } from '@shared/api/bridge';
 import { Keybindings } from '@shared/angular/services/keybindings/keybindings';
 import { Log } from '@shared/angular/services/log/log';
 import { MenuContribution, MenuEntry } from './app-menu-model';
+import { offerEditingRole } from './editing-role';
 
 /**
  * Holds a contributor's sections together with the priority ordering them against other contributors.
@@ -218,6 +219,14 @@ export class AppMenu {
     // A role has no renderer-side handler: the native menu performs it itself, and the in-window menu
     // asks the main process to.
     if (entry.role !== undefined) {
+      // Undo and Redo are offered to the element with the keyboard first (see editing-role.ts); the
+      // native bar sends them here as commands for that reason.
+      if (
+        (entry.role === 'undo' || entry.role === 'redo') &&
+        offerEditingRole(document, entry.role)
+      ) {
+        return;
+      }
       this.client?.runRole(entry.role);
     }
   }

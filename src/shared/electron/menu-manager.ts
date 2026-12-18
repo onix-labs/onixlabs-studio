@@ -220,6 +220,21 @@ export class MenuManager {
     if (item.kind === 'separator') {
       return { type: 'separator' };
     }
+    // Undo and Redo go to the page first, as a command, and come back as the role only if nothing there
+    // takes them. An editor drawn in an EditContext (a Markdown fence's Monaco) never hears the native
+    // role: Chromium raises no input event for it, so the role did nothing while such an editor had the
+    // keyboard. The renderer offers it to the focused element and otherwise asks for the role (#1606).
+    if ((item.role === 'undo' || item.role === 'redo') && item.id !== undefined) {
+      const commandId: string = item.id;
+      return {
+        label: item.label ?? '',
+        ...(item.accelerator === undefined ? {} : { accelerator: item.accelerator }),
+        click: (): void => {
+          logger.debug('MenuManager', `Editing role offered to the page: ${commandId}`);
+          this.windowGetter()?.webContents.send(MenuChannel.Command, commandId);
+        },
+      };
+    }
     // A role is the platform's own behaviour (about, services, quit, minimise); handled natively rather
     // than reimplemented, so it keeps the conventions users expect of it.
     if (item.role !== undefined) {

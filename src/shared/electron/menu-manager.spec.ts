@@ -179,6 +179,50 @@ describe('MenuManager', () => {
     expect(electron.installed).toBeNull();
   });
 
+  it('setMenu_undoAndRedo_areOfferedToThePageFirst_otherRolesStayNative (#1606)', () => {
+    publish([
+      {
+        label: 'Edit',
+        items: [
+          {
+            kind: 'item',
+            id: 'core.edit.undo',
+            label: 'Undo',
+            accelerator: 'CmdOrCtrl+Z',
+            role: 'undo',
+          },
+          {
+            kind: 'item',
+            id: 'core.edit.redo',
+            label: 'Redo',
+            accelerator: 'CmdOrCtrl+Shift+Z',
+            role: 'redo',
+          },
+          {
+            kind: 'item',
+            id: 'core.edit.paste',
+            label: 'Paste',
+            accelerator: 'CmdOrCtrl+V',
+            role: 'paste',
+          },
+        ],
+      },
+    ]);
+
+    const items: NativeItem[] = electron.installed?.[1]?.submenu ?? [];
+    expect(items[0]).toMatchObject({ label: 'Undo', accelerator: 'CmdOrCtrl+Z' });
+    expect(items[0]?.role).toBeUndefined();
+    expect(items[1]).toMatchObject({ label: 'Redo', accelerator: 'CmdOrCtrl+Shift+Z' });
+    expect(items[2]).toEqual({ role: 'paste', label: 'Paste' });
+    items[0]?.click?.();
+    items[1]?.click?.();
+    expect(sent).toEqual([
+      [MenuChannel.Command, 'core.edit.undo'],
+      [MenuChannel.Command, 'core.edit.redo'],
+    ]);
+    expect(calls).toEqual([]);
+  });
+
   it('setMenu_buildsEveryKindOfEntry', () => {
     publish([
       {

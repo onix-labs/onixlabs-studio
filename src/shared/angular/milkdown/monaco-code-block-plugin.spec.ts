@@ -3,7 +3,7 @@ import type { Ctx } from '@milkdown/ctx';
 import { defaultValueCtx, Editor, editorViewCtx, rootCtx } from '@milkdown/kit/core';
 import { history } from '@milkdown/kit/plugin/history';
 import { commonmark } from '@milkdown/kit/preset/commonmark';
-import { closeHistory } from '@milkdown/kit/prose/history';
+import { closeHistory, undoDepth } from '@milkdown/kit/prose/history';
 import { NodeSelection, TextSelection } from '@milkdown/kit/prose/state';
 import type { EditorView } from '@milkdown/kit/prose/view';
 import { drainMilkdownTimers } from '../testing/drain-milkdown-timers';
@@ -407,6 +407,11 @@ class FakeMonacoApi {
   public readonly editors: FakeEditor[] = [];
   public readonly options: Record<string, unknown>[] = [];
   public createFails: boolean = false;
+  /**
+   * How the model normalises the text it is made with; Monaco's makes a lone carriage return a line
+   * break.
+   */
+  public normalise: (value: string) => string = (value: string): string => value;
   public readonly Range: {
     fromPositions: (from: FakePosition, to: FakePosition) => FakeRange;
   } = {
@@ -422,7 +427,7 @@ class FakeMonacoApi {
     setModelLanguage: (model: FakeModel, language: string) => void;
   } = {
     createModel: (value: string, language: string): FakeModel => {
-      const model: FakeModel = new FakeModel(value, language);
+      const model: FakeModel = new FakeModel(this.normalise(value), language);
       this.models.push(model);
       return model;
     },
@@ -761,6 +766,27 @@ describe('MonacoCodeBlock node view', () => {
       expect(root.querySelectorAll('.milkdown-monaco-code-block__line')).toHaveLength(2);
     });
 
+    it('placeholder_takesTheEditorsTabWidth_andGutterDigits (#1606)', async () => {
+      await boot(
+        `\`\`\`ts\n${Array.from({ length: 1200 }, (): string => 'x').join('\n')}\n\`\`\`\n`,
+        liveDeps(api, {
+          lineNumbers: true,
+          monaco: {
+            ensureLoadedIn: (): Promise<FakeMonacoApi> => Promise.resolve(api),
+            getEditorOptions: (): object => ({
+              fontFamily: 'Fixture Mono',
+              fontSize: 13,
+              tabSize: 2,
+            }),
+          } as unknown as MonacoCodeBlockDeps['monaco'],
+        }),
+      );
+
+      const placeholder: HTMLElement = part('.milkdown-monaco-code-block__placeholder');
+      expect(placeholder.style.tabSize).toBe('2');
+      expect(placeholder.style.getPropertyValue('--fence-number-digits')).toBe('4');
+    });
+
     it('placeholder_numbersColourisedLines_withoutATrailingEmptyOne', async () => {
       await boot(
         '```ts\none\ntwo\n```\n',
@@ -903,6 +929,39 @@ describe('MonacoCodeBlock node view', () => {
 
       expect(part('.milkdown-monaco-code-block__placeholder code').textContent).toBe('code');
       expect(api.models[0]?.disposed).toBe(true);
+    });
+
+    it('pressingTheCode_thenPlacingTheCaretElsewhereWhileMonacoLoads_leavesTheKeyboardThere (#1749)', async () => {
+      let finishLoad: (loaded: FakeMonacoApi) => void = (): void => undefined;
+      await boot(
+        'Before\n\n```ts\ncode\n```\n',
+        liveDeps(
+          api,
+          {},
+          undefined,
+          (): Promise<FakeMonacoApi> =>
+            new Promise<FakeMonacoApi>((resolve: (loaded: FakeMonacoApi) => void): void => {
+              finishLoad = resolve;
+            }),
+        ),
+      );
+      part('.milkdown-monaco-code-block__body').dispatchEvent(
+        new MouseEvent('mousedown', { bubbles: true, cancelable: true }),
+      );
+      const text: Node | null = part('p').firstChild;
+      if (text === null) {
+        throw new Error('The paragraph has no text');
+      }
+      view.dom.focus();
+      document.getSelection()?.collapse(text, 2);
+
+      finishLoad(api);
+      await vi.waitFor((): void => {
+        expect(api.editors).toHaveLength(1);
+      });
+      await Promise.resolve();
+
+      expect(document.activeElement).not.toBe(api.editors[0]?.surface);
     });
 
     it('editorDestroyed_whileMonacoLoads_buildsNothing', async () => {
@@ -1097,6 +1156,32 @@ describe('MonacoCodeBlock node view', () => {
       live.setSelection({ from: 2, to: 2 });
 
       expect(view.state.selection).toBeInstanceOf(NodeSelection);
+    });
+
+    it('fenceChosenWhole_whileItsEditorHasTheKeyboard_givesTheKeyboardToTheDocument (#1606)', async () => {
+      await boot('Before\n\n```ts\nabcdef\n```\n');
+      const live: FakeEditor = await enterFence();
+      expect(document.activeElement).toBe(live.surface);
+
+      view.dispatch(
+        view.state.tr.setSelection(NodeSelection.create(view.state.doc, fencePosition())),
+      );
+      await Promise.resolve();
+
+      expect(document.activeElement).toBe(view.dom);
+      expect(view.state.selection).toBeInstanceOf(NodeSelection);
+    });
+
+    it('aLoneCarriageReturn_theEditorMakesALineBreak_isTakenIntoTheNodeOutsideTheHistory (#1606)', async () => {
+      await boot('```ts\nabc\n```\n');
+      view.dispatch(view.state.tr.insertText('\r', fencePosition() + 2));
+      api.normalise = (value: string): string => value.replace(/\r(?!\n)/g, '\n');
+
+      const live: FakeEditor = await enterFence();
+
+      expect(live.model.value).toBe('a\nbc');
+      expect(view.state.doc.child(0).textContent).toBe('a\nbc');
+      expect(undoDepth(view.state)).toBe(1);
     });
 
     it('caretMoves_whileTheFenceIsUnfocused_leaveTheDocumentSelectionAlone', async () => {
@@ -1538,10 +1623,61 @@ describe('MonacoCodeBlock node view', () => {
         bubbles: true,
         cancelable: true,
       });
-      live.surface.dispatchEvent(undoing);
+      // The role's event is aimed at the document's editable root, as Chromium raises it.
+      view.dom.dispatchEvent(undoing);
 
       expect(undoing.defaultPrevented).toBe(true);
       expect(view.state.doc.child(0).textContent).toBe('abc');
+      expect(live.model.value).toBe('abc');
+    });
+
+    it('redoFromTheMenu_inTheFence_redoesTheDocument (#1606)', async () => {
+      await boot('```ts\nabc\n```\n');
+      const live: FakeEditor = await enterFence();
+      live.selection = new FakeSelection(3, 3);
+      live.type(3, 0, 'Z');
+      live.press('KeyZ', { ctrlKey: true });
+
+      const redoing: InputEvent = new InputEvent('beforeinput', {
+        inputType: 'historyRedo',
+        bubbles: true,
+        cancelable: true,
+      });
+      live.surface.dispatchEvent(redoing);
+
+      expect(redoing.defaultPrevented).toBe(true);
+      expect(view.state.doc.child(0).textContent).toBe('abcZ');
+      expect(live.model.value).toBe('abcZ');
+    });
+
+    it('undoFromTheMenu_withTheKeyboardOutsideTheFence_isTheDocumentsOwn (#1606)', async () => {
+      await boot('Before\n\n```ts\nabc\n```\n');
+      await enterFence();
+      view.focus();
+
+      const undoing: InputEvent = new InputEvent('beforeinput', {
+        inputType: 'historyUndo',
+        bubbles: true,
+        cancelable: true,
+      });
+      view.dom.dispatchEvent(undoing);
+
+      expect(document.activeElement).toBe(view.dom);
+      expect(view.state.doc.child(1).textContent).toBe('abc');
+    });
+
+    it('theEditor_breaksRowsOnlyAfterSpacesAndTabs_asThePlaceholderDoes (#1606)', async () => {
+      await boot('```ts\nabc\n```\n');
+
+      await enterFence();
+
+      expect(api.options[0]).toEqual(
+        expect.objectContaining({
+          wordWrapBreakBeforeCharacters: '',
+          wordWrapBreakAfterCharacters: ' \t',
+          wrappingIndent: 'none',
+        }),
+      );
     });
 
     it('otherKeys_passThrough', async () => {

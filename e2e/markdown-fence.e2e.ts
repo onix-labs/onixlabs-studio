@@ -52,6 +52,30 @@ const WRAPPED: string = [
 ].join('\n');
 
 /**
+ * A file with a fence of lines that wrap with no space to wrap at, and lines indented with tabs.
+ */
+const SPACELESS: string = [
+  'Above the fence.',
+  '',
+  '```text',
+  `https://example.com/${Array.from({ length: 40 }, (_: unknown, index: number): string => `segment${index}`).join('/')}?query=1&next=2`,
+  JSON.stringify(
+    Object.fromEntries(
+      Array.from({ length: 30 }, (_: unknown, index: number): [string, number[]] => [
+        `key${index}`,
+        [index, index + 1],
+      ]),
+    ),
+  ),
+  `\t\tindented ${LONG_LINE}`,
+  '\tshort',
+  '```',
+  '',
+  'Below the fence.',
+  '',
+].join('\n');
+
+/**
  * A file with prose either side of a fence of three short lines.
  */
 const SHORT: string = [
@@ -321,7 +345,102 @@ test.describe('markdown fence: modified arrows at the edges (#1606)', () => {
   });
 });
 
+/**
+ * Chooses Undo or Redo from macOS's menu bar, as far as a Linux run can: the bar's entry sends its
+ * command to the window from the main process, exactly as this does. The bar takes ⌘Z and ⌘⇧Z before
+ * the page sees them, so this is also what those keys do on macOS.
+ * @param app The launched application.
+ * @param page The window.
+ * @param role The entry.
+ */
+async function chooseFromTheMenuBar(
+  app: ElectronApplication,
+  page: Page,
+  role: 'undo' | 'redo',
+): Promise<void> {
+  await app.evaluate(
+    ({ BrowserWindow }, [url, command]: readonly [string, string]): void => {
+      BrowserWindow.getAllWindows()
+        .find(
+          (candidate: Electron.BrowserWindow): boolean =>
+            !candidate.isDestroyed() && candidate.webContents.getURL() === url,
+        )
+        ?.webContents.send('menu:command', command);
+    },
+    [page.url(), `core.edit.${role}`] as const,
+  );
+}
+
+/**
+ * Chooses Undo or Redo from the in-window menu, with the mouse.
+ * @param page The window.
+ * @param role The entry's name.
+ */
+async function chooseFromTheWindowMenu(page: Page, role: 'Undo' | 'Redo'): Promise<void> {
+  await page.getByRole('button', { name: 'Menu', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
+  // Each entry's name carries its shortcut.
+  await page.getByRole('menuitem', { name: new RegExp(`^${role} `) }).click();
+}
+
 test.describe('markdown fence: undo across the boundary (#1606)', () => {
+  test('undoAndRedo_fromTheMenuBar_inAFence_runTheDocumentsHistory', async ({
+    app,
+    page,
+    scratch,
+  }) => {
+    // #1606: macOS's Edit menu ran Undo as the platform's role, which never reaches a fence's editor.
+    const { file, editor } = await openFenceFile(app, page, scratch, SHORT);
+    await enterFence(page, editor, 0);
+    await placeFenceCaret(page, 2, 'middle line'.length + 1);
+    await page.keyboard.type(' Code');
+    await expect(editor.locator('.milkdown-monaco-code-block')).toContainText('middle line Code');
+
+    await chooseFromTheMenuBar(app, page, 'undo');
+    await expect(editor.locator('.milkdown-monaco-code-block')).not.toContainText('Code');
+    await expectCaretInFence(page, 0, 'still in the fence after Undo');
+
+    await chooseFromTheMenuBar(app, page, 'redo');
+    await expect(editor.locator('.milkdown-monaco-code-block')).toContainText('middle line Code');
+    await saveDocument(page, 'FENCE.md');
+    expect(fs.readFileSync(file, 'utf8')).toBe(SHORT.replace('middle line', 'middle line Code'));
+  });
+
+  test('undo_fromTheMenuBar_inTheProse_isStillThePlatformsUndo', async ({ app, page, scratch }) => {
+    const { editor } = await openFenceFile(app, page, scratch, SHORT);
+    await selectText(editor, 'Below the fence.', 'end');
+    await page.keyboard.type(' Prose');
+    await expect(editor.locator('p', { hasText: 'Below the fence. Prose' })).toBeVisible();
+
+    await chooseFromTheMenuBar(app, page, 'undo');
+
+    await expect(editor.locator('p', { hasText: 'Below the fence.' })).toHaveText(
+      'Below the fence.',
+    );
+  });
+
+  test('undo_fromTheWindowMenu_inAFence_runsTheDocumentsHistory', async ({
+    app,
+    page,
+    scratch,
+  }) => {
+    // Still open: the in-window menu (Linux and Windows) takes the keyboard when it opens, so the
+    // fence's editor has gone by the time Undo is chosen, the menu's own button holds the keyboard,
+    // and the platform's undo acts on that. macOS's menu bar takes no keyboard (the tests above).
+    test.fail();
+    const { editor } = await openFenceFile(app, page, scratch, SHORT);
+    await enterFence(page, editor, 0);
+    await placeFenceCaret(page, 2, 'middle line'.length + 1);
+    await page.keyboard.type(' Code');
+    await expect(editor.locator('.milkdown-monaco-code-block')).toContainText('middle line Code');
+
+    await chooseFromTheWindowMenu(page, 'Undo');
+
+    await expect(editor.locator('.milkdown-monaco-code-block')).not.toContainText('Code', {
+      timeout: PINNED_TIMEOUT_MS,
+    });
+  });
+
   test('undoInsideThenOutside_undoesEachSideOnce', async ({ app, page, scratch }) => {
     // #1606: the fence and the document keep two undo histories. Undo in the fence is recorded in the
     // document as one more edit, so the next undo outside undoes that undo rather than the prose
@@ -575,9 +694,24 @@ test.describe('markdown fence: height as it is entered (#1606)', () => {
   });
 
   test('fenceWithLongLines_keepsItsHeight_whenEntered', async ({ app, page, scratch }) => {
-    // #1606: the idle fence scrolls a long line sideways while its editor wraps it, so entering the
-    // fence makes it taller.
+    // #1606: the idle fence scrolled a long line sideways while its editor wrapped it, so entering
+    // the fence made it taller.
     const { editor } = await openFenceFile(app, page, scratch, WRAPPED);
+    const idle: number = await settledFenceHeight(editor);
+
+    await enterFence(page, editor, 0);
+
+    await expectFenceHeight(editor, idle, PINNED_TIMEOUT_MS);
+  });
+
+  test('fenceWithSpacelessAndTabbedLines_keepsItsHeight_whenEntered', async ({
+    app,
+    page,
+    scratch,
+  }) => {
+    // A run with no space (a URL, minified JSON) wraps at the edge, and tabs are as wide, in the
+    // idle fence as in its editor.
+    const { editor } = await openFenceFile(app, page, scratch, SPACELESS);
     const idle: number = await settledFenceHeight(editor);
 
     await enterFence(page, editor, 0);
