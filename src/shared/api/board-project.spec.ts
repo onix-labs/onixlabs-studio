@@ -320,6 +320,28 @@ describe('the project cards (#1681)', () => {
     });
   });
 
+  it('cardsOf_workStudioFoundFinished_staysFinished_onceTheHostsListsNoLongerReachIt', () => {
+    expect(
+      projectCardsOf({
+        issues: [],
+        recentIssues: [],
+        pullRequests: [],
+        entries: [entry(5, { finished: 'merged' })],
+      }),
+    ).toEqual([{ issue: 5, stage: 'merged', tracked: false }]);
+  });
+
+  it('cardsOf_workFoundFinished_thatTheHostSaysIsOpenAgain_isNotFinished', () => {
+    const [cardOf]: readonly ProjectCard[] = projectCardsOf({
+      issues: [issue(5)],
+      recentIssues: [],
+      pullRequests: [],
+      entries: [entry(5, { finished: 'closed' })],
+    });
+
+    expect(cardOf).toMatchObject({ stage: 'in-progress', tracked: true });
+  });
+
   it('cardsOf_aClaimedIssueSinceClosed_isClosedAndNoLongerTracked', () => {
     expect(
       projectCardsOf({

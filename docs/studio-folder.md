@@ -13,7 +13,9 @@ the whole folder in `.gitignore`: ignore only the per-person files.
 
 Studio adds `.studio/*.user.json` to the root `.gitignore` the first time it saves the per-person file
 (Settings can turn that off). What the agents' board tools record about the work (who claimed which
-issue, notes, needs you) is kept in Studio's own data folder, not in the repository.
+issue, notes, needs you) is kept in Studio's own data folder, not in the repository. Once the
+repository's host says a claimed issue is closed or its work merged, its card moves to Merged or Closed
+by itself, and Studio forgets it a week later.
 
 ## `workspace.json`
 

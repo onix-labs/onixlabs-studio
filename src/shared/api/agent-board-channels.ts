@@ -200,6 +200,12 @@ export const REPORTED_STAGES: readonly ReportedStage[] = [
 ];
 
 /**
+ * Names how an issue's work finished, as its host told Studio (#1773): its pull request merged, or the
+ * issue closed without one.
+ */
+export type BoardFinish = 'merged' | 'closed';
+
+/**
  * The longest a part's name may be.
  */
 export const BOARD_PART_LIMIT: number = 120;
@@ -258,7 +264,15 @@ export interface AgentBoardEntry {
   readonly conversation?: string;
 
   /**
-   * Gets when it last changed, as milliseconds since the epoch.
+   * Gets how the issue's own work finished, once its host said so (#1773), or undefined while it is
+   * still being worked. Only an issue's own entry finishes this way: a part becomes done instead. Kept
+   * so the card stays Merged or Closed once the host's recent lists no longer reach back to it, until
+   * the board forgets it.
+   */
+  readonly finished?: BoardFinish;
+
+  /**
+   * Gets when it last changed, as milliseconds since the epoch; once finished, when it finished.
    */
   readonly updatedAt: number;
 }

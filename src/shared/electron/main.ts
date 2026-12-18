@@ -28,6 +28,8 @@ import { BrowserLauncher } from '@shared/electron/browsers/browser-launcher';
 import { nodeBrowserProbe } from '@shared/electron/browsers/node-browser-probe';
 import { startBrowser } from '@shared/electron/browsers/node-browser-starter';
 import { SecurityChannel } from '@shared/api/security-channels';
+import type { HostingParams, HostingResponse } from '@shared/api/hosting-protocol';
+import type { BoardHostOp } from './agent-board/settle-board';
 import { AUX_PANEL_URL, MODAL_WINDOW_URL, WindowChannel } from '@shared/api/window-channels';
 import { AgentConversationStore } from './ai/agent-conversation-store';
 import { useDevelopmentUserData } from './development-user-data';
@@ -42,6 +44,7 @@ import { LibraryTransferHandlers } from './ai/skills/library-transfer-handlers';
 import { SkillHandlers } from './ai/skills/skill-handlers';
 import { SkillLibrary } from './ai/skills/skill-library';
 import { mainContributions } from '@shared/electron/contributions';
+import { agentBoardContribution } from '@shared/electron/contributions/agent-board/agent-board.contribution';
 import { databaseContribution } from '@shared/electron/contributions/database/database.contribution';
 import { systemMonitorContribution } from '@shared/electron/contributions/system-monitor/system-monitor.contribution';
 import {
@@ -1828,6 +1831,12 @@ class Program {
     // Keep the GPU's history from launch, as GPU Monitoring says, so the System Monitor's longer spans
     // have readings whether or not it is ever opened.
     systemMonitorContribution.setGpuHistory(this.startupSettings.gpuMonitoring);
+    // The agent work boards ask the host which claimed issues have finished as a window reads them
+    // (#1773): a read on the user's behalf, as the Repository panel's are.
+    agentBoardContribution.setHosting(
+      <Op extends BoardHostOp>(op: Op, params: HostingParams<Op>): Promise<HostingResponse<Op>> =>
+        this.hostingHost.request(op, params, { kind: 'user' }),
+    );
     // Resolve the GPU rendering recommendation before the window exists, so the value is ready when
     // the renderer's preload reads it synchronously (before the first paint).
     await this.resolveGpuRenderingRecommendation();

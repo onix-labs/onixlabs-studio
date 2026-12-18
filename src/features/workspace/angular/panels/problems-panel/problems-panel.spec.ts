@@ -1,4 +1,4 @@
-import { signal } from '@angular/core';
+import { signal, WritableSignal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { ActiveWorkspace } from '@shared/angular/services/workspace/active-workspace';
 import { DockPanel } from '@shared/angular/services/dock-layout/dock-panel';
@@ -9,6 +9,9 @@ import {
 } from '@shared/angular/services/diagnostics/diagnostics';
 import { Documents } from '@shared/angular/services/documents/documents';
 import { Icon } from '@shared/angular/icons/icon';
+import { FileIconSet } from '@shared/angular/services/file-icons/file-icon-set';
+import { FILE_ICON_THEME } from '@shared/angular/services/file-icons/file-icons';
+import { UniformFileIconSet } from '@shared/angular/services/file-icons/file-icons.testing';
 
 import { EditorNavigation } from '@shared/angular/services/references/editor-navigation';
 import type { MockInstance } from 'vitest';
@@ -163,6 +166,8 @@ describe('ProblemsPanel', () => {
   });
 
   describe('grouped by project and file (#1182)', () => {
+    let theme: WritableSignal<FileIconSet | undefined>;
+
     /**
      * A problem in a file.
      * @param path The file's absolute path.
@@ -206,9 +211,11 @@ describe('ProblemsPanel', () => {
      */
     async function show(problems: readonly Diagnostic[]): Promise<HTMLElement> {
       TestBed.resetTestingModule();
+      theme = signal<FileIconSet | undefined>(undefined);
       await TestBed.configureTestingModule({
         imports: [ProblemsPanel],
         providers: [
+          { provide: FILE_ICON_THEME, useValue: theme },
           { provide: ActiveWorkspace, useValue: { rootPath: signal<string | null>('/ws') } },
           {
             provide: SolutionModel,
@@ -263,6 +270,19 @@ describe('ProblemsPanel', () => {
         'Other Files 1',
         'tools/Script.cs1',
         'IDE0005 using is unnecessarycsharp 1:9',
+      ]);
+    });
+
+    it('aFileGroup_wearsItsFileIcon_andRedrawsWhenTheThemeChanges', async () => {
+      const host: HTMLElement = await show([problem('/ws/tools/build.ts', 'one', 1)]);
+      const before: boolean = host.querySelector('app-icon.tree-icon .ph-file-ts') !== null;
+
+      theme.set(new UniformFileIconSet());
+      await fixture.whenStable();
+
+      expect([before, host.querySelector('app-icon.tree-icon .ph-sparkle') !== null]).toEqual([
+        true,
+        true,
       ]);
     });
 

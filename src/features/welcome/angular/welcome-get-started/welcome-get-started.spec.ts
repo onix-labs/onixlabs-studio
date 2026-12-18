@@ -1,8 +1,12 @@
+import { signal, WritableSignal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 
 import type { TabType } from '@shared/angular/services/tabs/tab';
 import { FileOpener } from '@shared/angular/services/file-opener/file-opener';
 import { FileSystem } from '@shared/angular/services/file-system/file-system';
+import { FileIconSet } from '@shared/angular/services/file-icons/file-icon-set';
+import { FILE_ICON_THEME } from '@shared/angular/services/file-icons/file-icons';
+import { UniformFileIconSet } from '@shared/angular/services/file-icons/file-icons.testing';
 import { ModalWindows } from '@shared/angular/services/modal-windows/modal-windows';
 import { FakeModalWindows } from '@shared/angular/services/modal-windows/modal-windows.fake';
 import { RecentItem, RecentItems } from '@shared/angular/services/recent-items/recent-items';
@@ -27,14 +31,19 @@ describe('WelcomeGetStarted', () => {
   let recentItems: RecentItems;
   let internals: GetStartedInternals;
   let opened: TabType[];
+  let theme: WritableSignal<FileIconSet | undefined>;
 
   beforeEach(async () => {
     // Recent items persist to local storage, so one test's items would otherwise outlive it.
     localStorage.clear();
     windows = new FakeModalWindows();
+    theme = signal<FileIconSet | undefined>(undefined);
     await TestBed.configureTestingModule({
       imports: [WelcomeGetStarted],
-      providers: [{ provide: ModalWindows, useValue: windows }],
+      providers: [
+        { provide: ModalWindows, useValue: windows },
+        { provide: FILE_ICON_THEME, useValue: theme },
+      ],
     }).compileComponents();
 
     fixture = TestBed.createComponent(WelcomeGetStarted);
@@ -65,6 +74,29 @@ describe('WelcomeGetStarted', () => {
       .find((action: HTMLButtonElement): boolean => action.textContent?.trim() === label)
       ?.click();
   }
+
+  it('aRecentFolder_wearsTheFolderIcon_andRedrawsWhenTheThemeChanges', async () => {
+    recentItems.record('/work/studio', 'studio', 'directory');
+    await fixture.whenStable();
+    const icon: () => HTMLElement | null = (): HTMLElement | null =>
+      host.querySelector<HTMLElement>('.welcome__recent-icon i');
+    const before: string = icon()?.className ?? '';
+
+    theme.set(new UniformFileIconSet());
+    await fixture.whenStable();
+
+    expect([before, icon()?.className]).toEqual(['ph-duotone ph-folder-simple', 'ph ph-sparkle']);
+  });
+
+  it('aRecentFile_keepsTheIconOfTheEditorThatReopensIt_whateverTheTheme', async () => {
+    theme.set(new UniformFileIconSet());
+    recentItems.record('/work/notes.md', 'notes.md', 'markdown');
+    await fixture.whenStable();
+
+    expect(host.querySelector<HTMLElement>('.welcome__recent-icon i')?.className).toBe(
+      'ph-duotone ph-markdown-logo',
+    );
+  });
 
   it('actions_areTheSevenWaysIn_inOrder', () => {
     expect(
