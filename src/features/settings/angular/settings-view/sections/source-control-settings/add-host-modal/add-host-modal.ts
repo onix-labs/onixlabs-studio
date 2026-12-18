@@ -27,9 +27,10 @@ import { Forge } from '@shared/angular/services/forge/forge';
  * Enterprise server, added for a hosting plugin to serve like the hosts it knows already.
  *
  * The dialog is open while {@link plugins} names at least one plugin. Served By is asked only when
- * several plugins could serve the address; with one, it is that plugin's. On Add, the host the main
- * process answers with is handed back through {@link added}, so the page can carry straight on into
- * signing in to it, which a new host always needs.
+ * several plugins could serve the address; with one, it is that plugin's. On Add, the dialog closes
+ * and, once its window has gone, the host the main process answered with is handed back through
+ * {@link added}, so the page can carry straight on into signing in to it, which a new host always
+ * needs.
  */
 @Component({
   selector: 'app-add-host-modal',
@@ -92,9 +93,21 @@ export class AddHostModal {
   protected readonly cancelLabel: string = $localize`:Button closing Add Host without adding a server:Cancel`;
 
   /**
-   * Gets whether the dialog is open.
+   * Holds the host just added, from Add until the dialog's window has gone; null otherwise, and again
+   * whenever the dialog opens.
    */
-  protected readonly isOpen: Signal<boolean> = computed((): boolean => this.plugins().length > 0);
+  private readonly addedHost: WritableSignal<ForgeHostAccount | null> =
+    linkedSignal<ForgeHostAccount | null>((): ForgeHostAccount | null => {
+      this.plugins();
+      return null;
+    });
+
+  /**
+   * Gets whether the dialog is open: offered a plugin, and not yet closing after an Add.
+   */
+  protected readonly isOpen: Signal<boolean> = computed(
+    (): boolean => this.plugins().length > 0 && this.addedHost() === null,
+  );
 
   /**
    * Holds the address being typed, emptied whenever the dialog opens.
@@ -159,9 +172,22 @@ export class AddHostModal {
         );
         return;
       }
-      this.added.emit(account);
+      // Handed back once the window has gone (see onWindowClosed), not now: the page opens Manage
+      // Account next, and a modal opened while this window is still closing sits over it and closes
+      // with it.
+      this.addedHost.set(account);
     } finally {
       this.busy.set(false);
+    }
+  }
+
+  /**
+   * Hands back the host just added once the dialog's window has closed.
+   */
+  protected onWindowClosed(): void {
+    const account: ForgeHostAccount | null = this.addedHost();
+    if (account !== null) {
+      this.added.emit(account);
     }
   }
 
