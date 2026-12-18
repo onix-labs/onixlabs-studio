@@ -36,6 +36,14 @@ describe('FileIcons', () => {
       expect(icons.fileIcon('/work/.gitignore')).toBe(Icon.FILE_HIDDEN);
     });
 
+    it('folderIcon_whenTheRootOfAFileSystem_answersAFolder', () => {
+      expect(icons.folderIcon('/', { expanded: false, root: true })).toBe(Icon.DIRECTORY);
+    });
+
+    it('folderIcon_whenTheRootOfAWindowsDrive_answersAFolder', () => {
+      expect(icons.folderIcon('C:\\', { expanded: true, root: true })).toBe(Icon.FOLDER_OPEN);
+    });
+
     it('folderIcon_whenClosed_answersAClosedFolder', () => {
       expect(icons.folderIcon('/work/src', { expanded: false, root: false })).toBe(Icon.DIRECTORY);
     });
@@ -101,6 +109,19 @@ describe('FileIcons', () => {
       );
 
       expect(icons.folderIcon('/work/src/', { expanded: false, root: false })).toBe(THEME_ICON);
+    });
+
+    it('folderIcon_whenGivenTheRootOfAFileSystem_passesTheThemeAnEmptyName', () => {
+      const names: string[] = [];
+      theme.set({
+        fileIcon: (): undefined => undefined,
+        folderIcon: (name: string): undefined => void names.push(name),
+      });
+
+      icons.folderIcon('/', { expanded: false, root: true });
+      icons.folderIcon('C:\\', { expanded: false, root: true });
+
+      expect(names).toEqual(['', 'C:']);
     });
 
     it('fileIcon_whenTheThemeChanges_redrawsWhatAsked', () => {

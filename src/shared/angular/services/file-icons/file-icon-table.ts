@@ -14,7 +14,8 @@ const MAX_MATCHED_NAME_LENGTH: number = 255;
  * theme can later be read straight into one. Every entry is optional: a table answers only what it
  * has, and the set beneath it fills in the rest.
  *
- * Name and extension keys are lower case; names are matched without regard to case.
+ * Names are matched without regard to case: {@link TableFileIconSet} lower-cases a table's keys as it
+ * takes the table, so a key may be written in any case.
  */
 export interface FileIconTable {
   /**
@@ -87,16 +88,24 @@ export interface FileIconTable {
  */
 export class TableFileIconSet implements FileIconSet {
   /**
-   * Holds the table the set answers from.
+   * Holds the table the set answers from, its name and extension keys lower-cased.
    */
   private readonly table: FileIconTable;
 
   /**
    * Initializes a new instance of the {@link TableFileIconSet} class.
-   * @param table The table to answer from.
+   * @param table The table to answer from; its keys may be in any case.
    */
   public constructor(table: FileIconTable) {
-    this.table = table;
+    this.table = {
+      ...table,
+      fileNames: lowerCaseKeys(table.fileNames),
+      fileExtensions: lowerCaseKeys(table.fileExtensions),
+      folderNames: lowerCaseKeys(table.folderNames),
+      folderNamesExpanded: lowerCaseKeys(table.folderNamesExpanded),
+      rootFolderNames: lowerCaseKeys(table.rootFolderNames),
+      rootFolderNamesExpanded: lowerCaseKeys(table.rootFolderNamesExpanded),
+    };
   }
 
   /**
@@ -168,4 +177,24 @@ export class TableFileIconSet implements FileIconSet {
       kind === 'root' ? this.table.rootFolderNamesExpanded : this.table.folderNamesExpanded;
     return (expanded ? namesExpanded?.get(key) : undefined) ?? names?.get(key);
   }
+}
+
+/**
+ * Copies a table's entries with their keys lower-cased, since names are matched without regard to
+ * case. Where two keys differ only in case, the later entry wins, as a later key in a theme's JSON
+ * would.
+ * @param entries The entries, or `undefined` when the table has none.
+ * @returns Returns the lower-cased entries, or `undefined` when there were none.
+ */
+function lowerCaseKeys(
+  entries: ReadonlyMap<string, Icon> | undefined,
+): ReadonlyMap<string, Icon> | undefined {
+  if (entries === undefined) {
+    return undefined;
+  }
+  const lowered: Map<string, Icon> = new Map<string, Icon>();
+  entries.forEach((icon: Icon, key: string): void => {
+    lowered.set(key.toLowerCase(), icon);
+  });
+  return lowered;
 }

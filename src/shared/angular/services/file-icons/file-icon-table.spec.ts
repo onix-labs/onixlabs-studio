@@ -1,3 +1,4 @@
+import type { MockInstance } from 'vitest';
 import { Icon } from '@shared/angular/icons/icon';
 import { FolderIconState } from './file-icon-set';
 import { TableFileIconSet } from './file-icon-table';
@@ -80,14 +81,70 @@ describe('TableFileIconSet', () => {
 
       expect(set.fileIcon(name)).toBe(Icon.FILE);
     });
+  });
 
-    it('fileIcon_whenTheNameIsLongAndFullOfDots_answersPromptly', () => {
-      const name: string = '.'.repeat(250);
-      const started: number = performance.now();
+  describe('the work one lookup does', () => {
+    const set: TableFileIconSet = new TableFileIconSet({
+      fileExtensions: new Map<string, Icon>([['ts', Icon.CODE]]),
+    });
 
-      set.fileIcon(name);
+    /**
+     * Answers a file's icon, counting the table lookups the answer takes. The set holds only an
+     * extension table, so every lookup is an extension tried.
+     * @param name The file's name.
+     * @returns Returns the number of lookups.
+     */
+    function lookupsFor(name: string): number {
+      const get: MockInstance = vi.spyOn(Map.prototype, 'get');
+      try {
+        set.fileIcon(name);
+        return get.mock.calls.length;
+      } finally {
+        get.mockRestore();
+      }
+    }
 
-      expect(performance.now() - started).toBeLessThan(50);
+    it('fileIcon_whenTheNameIsWithinTheBound_looksUpOneExtensionPerDot', () => {
+      expect(lookupsFor(`${'a.'.repeat(127)}x`)).toBe(127);
+    });
+
+    it('fileIcon_whenTheNameIsPastTheBound_looksUpNoExtensions', () => {
+      expect(lookupsFor('.'.repeat(10_000))).toBe(0);
+    });
+  });
+
+  describe('keys written in any case', () => {
+    const set: TableFileIconSet = new TableFileIconSet({
+      fileNames: new Map<string, Icon>([
+        ['Dockerfile', Icon.PACKAGES],
+        ['README.md', Icon.INFO],
+      ]),
+      fileExtensions: new Map<string, Icon>([['TS', Icon.FILE_TYPESCRIPT]]),
+      folderNames: new Map<string, Icon>([['Src', Icon.CODE]]),
+      rootFolderNames: new Map<string, Icon>([['Studio', Icon.PROJECT]]),
+    });
+
+    it('fileIcon_whenAFileNameKeyIsMixedCase_matchesTheNameInAnyCase', () => {
+      expect([set.fileIcon('dockerfile'), set.fileIcon('DOCKERFILE')]).toEqual([
+        Icon.PACKAGES,
+        Icon.PACKAGES,
+      ]);
+    });
+
+    it('fileIcon_whenAFileNameKeyHasAnExtension_matchesItBeforeTheExtension', () => {
+      expect(set.fileIcon('readme.MD')).toBe(Icon.INFO);
+    });
+
+    it('fileIcon_whenAnExtensionKeyIsUpperCase_matchesTheExtension', () => {
+      expect(set.fileIcon('main.ts')).toBe(Icon.FILE_TYPESCRIPT);
+    });
+
+    it('folderIcon_whenAFolderNameKeyIsMixedCase_matchesTheName', () => {
+      expect(set.folderIcon('src', CLOSED)).toBe(Icon.CODE);
+    });
+
+    it('folderIcon_whenARootNameKeyIsMixedCase_matchesTheName', () => {
+      expect(set.folderIcon('STUDIO', ROOT_CLOSED)).toBe(Icon.PROJECT);
     });
   });
 

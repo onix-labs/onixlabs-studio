@@ -1145,6 +1145,24 @@ describe('SolutionPanel', () => {
       expect(status()).toEqual(['root/A', '2 selections']);
     });
 
+    it('statusStrip_theSelectedFile_wearsItsFileIcon_andRedrawsWhenTheThemeChanges', () => {
+      const g: SolutionRow = makeRow({ key: 'g', label: 'g.ts', kind: 'file', path: '/root/g.ts' });
+      solution.model.set(model);
+      solution.rows.set([g]);
+      component.onRowSelect({ row: treeRow(g), mode: 'replace' });
+      const icon: () => string | undefined = (): string | undefined => {
+        fixture.detectChanges();
+        return (fixture.nativeElement as HTMLElement).querySelector<HTMLElement>(
+          'app-panel-status .panel-status__item--push i',
+        )?.className;
+      };
+      const before: string | undefined = icon();
+
+      theme.set(new UniformFileIconSet());
+
+      expect([before, icon()]).toEqual([Icon.FILE_TYPESCRIPT.classList, THEME_ICON.classList]);
+    });
+
     it('contextMenuFor_aSelectionOfFiles_offersWhatActsOnThemAll', () => {
       // #1048: two files selected; a solution folder (no path) in the selection leaves no menu.
       const g: SolutionRow = makeRow({ key: 'g', kind: 'file', path: '/root/A/g.cs' });

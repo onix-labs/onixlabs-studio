@@ -308,6 +308,7 @@ describe('TreePanel row context menu', () => {
   let opener: FakeFileOpener;
   let notifications: FakeNotifications;
   let liveServer: FakeLiveServer;
+  let rowTheme: WritableSignal<FileIconSet | undefined>;
 
   const panel: DockPanel = {
     id: 'files',
@@ -324,10 +325,12 @@ describe('TreePanel row context menu', () => {
     opener = new FakeFileOpener();
     notifications = new FakeNotifications();
     liveServer = new FakeLiveServer();
+    rowTheme = signal<FileIconSet | undefined>(undefined);
 
     await TestBed.configureTestingModule({
       imports: [TreePanel],
       providers: [
+        { provide: FILE_ICON_THEME, useValue: rowTheme },
         { provide: Workspace, useValue: workspace },
         { provide: LiveServerSession, useValue: liveServer },
         {
@@ -531,6 +534,42 @@ describe('TreePanel row context menu', () => {
       component.onRowSelect({ row: treeRow(b), mode: 'toggle' });
 
       expect(status()).toEqual(['ws', '2 selections']);
+    });
+
+    /**
+     * Gets the class list of the icon beside the selected item.
+     * @returns Returns the classes, or undefined when nothing is selected.
+     */
+    function selectionIcon(): string | undefined {
+      fixture.detectChanges();
+      return (fixture.nativeElement as HTMLElement).querySelector<HTMLElement>(
+        'app-panel-status .panel-status__item--push i',
+      )?.className;
+    }
+
+    it('theSelectedFile_wearsItsFileIcon_andRedrawsWhenTheThemeChanges', () => {
+      const main: WorkspaceTreeNode = node('main.ts', '/ws/main.ts', 'file');
+      workspace.rows.set([{ node: main, depth: 0, expanded: false }]);
+      component.onRowSelect({ row: treeRow(main), mode: 'replace' });
+      const before: string | undefined = selectionIcon();
+
+      rowTheme.set(new UniformFileIconSet());
+
+      expect([before, selectionIcon()]).toEqual([
+        Icon.FILE_TYPESCRIPT.classList,
+        THEME_ICON.classList,
+      ]);
+    });
+
+    it('theSelectedFolder_wearsAClosedFolder_andRedrawsWhenTheThemeChanges', () => {
+      const src: WorkspaceTreeNode = node('src', '/ws/src', 'directory');
+      workspace.rows.set([{ node: src, depth: 0, expanded: true }]);
+      component.onRowSelect({ row: treeRow(src), mode: 'replace' });
+      const before: string | undefined = selectionIcon();
+
+      rowTheme.set(new UniformFileIconSet());
+
+      expect([before, selectionIcon()]).toEqual([Icon.DIRECTORY.classList, THEME_ICON.classList]);
     });
   });
 

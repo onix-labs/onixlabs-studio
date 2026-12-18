@@ -18,7 +18,7 @@ export const FILE_ICON_THEME: InjectionToken<Signal<FileIconSet | undefined>> = 
 
 /**
  * Answers the icon for a file or a folder, for every place that draws one: the File and Solution
- * Explorers, Find in Files, Problems and Tests.
+ * Explorers, Find in Files, Problems, Tests and the Welcome screen's recent folders.
  *
  * The icon theme answers first, when there is one, and Studio's built-in set fills in wherever it
  * has nothing to say. Each answer reads the theme's signal, so a template or `computed` that asks is
