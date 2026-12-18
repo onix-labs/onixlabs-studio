@@ -85,6 +85,7 @@ import { ApiGraphqlSchemas } from '../api-graphql/api-graphql-schemas';
 import { ApiHttp } from '../api-http/api-http';
 import { ApiSecrets } from '../api-secrets/api-secrets';
 import { ApiCredentialOffer } from '../api-secrets/api-credential-offer';
+import { ApiFormatOffer } from '../api-workspace/api-format-offer';
 import { ApiRequestOpener } from '../api-request-opener/api-request-opener';
 import { ApiWorkspace } from '../api-workspace/api-workspace';
 import { ApiTls } from '../api-tls/api-tls';
@@ -107,6 +108,8 @@ export const API_EXPLORER_TAB_SCOPE: TabScopedProviders = tabScopedProviders(():
   // The secrets kept on this computer, and the offer to move credentials into them (#1665).
   ApiSecrets,
   ApiCredentialOffer,
+  // The offer to move a document kept in one file to a folder (#1675).
+  ApiFormatOffer,
   ApiWorkspace,
   // The request kinds beyond plain HTTP (#1673): GraphQL schemas fetched, event streams and sockets.
   ApiGraphqlSchemas,

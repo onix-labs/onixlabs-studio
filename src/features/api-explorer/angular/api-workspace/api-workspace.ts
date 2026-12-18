@@ -104,6 +104,13 @@ import { type ResolvedUpload, uploadPaths, uploadScopeOf } from '@shared/api/api
 import { type ApiCookie, cookieApplies } from '@shared/api/api-cookies';
 import { ApiSecrets } from '../api-secrets/api-secrets';
 import { ApiCredentialOffer } from '../api-secrets/api-credential-offer';
+import { ApiFormatOffer } from './api-format-offer';
+import {
+  ApiCollectionSaveOutcome,
+  isCollectionRootName,
+  OPENCOLLECTION_ROOT_FILE,
+} from '@shared/api/api-collections';
+import { displayNameOf } from '@shared/angular/services/api-files/api-files';
 import {
   type ApiCredential,
   credentialCandidates,
@@ -447,19 +454,21 @@ function fileNameOf(path: string | null): string | null {
 }
 
 /**
- * Ensures a chosen save path carries the API document suffix, so a file saved as `orders` is still
- * recognised as an API document when it is opened again. A path already ending in `.json` has that
- * extension replaced rather than doubled, so typing `orders.json` yields `orders.api.json`.
- * @param path The path chosen in the save dialog.
- * @returns Returns the path to write to.
+ * Suggests the folder a document is saved to as an OpenCollection collection (#1675): beside the
+ * `*.api.json` file it came from, named after it; the folder it is already in; or `Untitled`.
+ * @param path The path the document is bound to, or null while it is untitled.
+ * @returns Returns the folder's path, or its name alone for an untitled document.
  */
-function withApiSuffix(path: string): string {
-  const lower: string = path.toLowerCase();
-  if (lower.endsWith(API_DOCUMENT_SUFFIX)) {
-    return path;
+function suggestedFolderOf(path: string | null): string {
+  if (path === null) {
+    return UNTITLED_NAME;
   }
-  const base: string = lower.endsWith('.json') ? path.slice(0, -'.json'.length) : path;
-  return `${base}${API_DOCUMENT_SUFFIX}`;
+  if (isCollectionRootName(path)) {
+    return path.slice(0, path.length - OPENCOLLECTION_ROOT_FILE.length - 1);
+  }
+  return path.toLowerCase().endsWith(API_DOCUMENT_SUFFIX)
+    ? path.slice(0, -API_DOCUMENT_SUFFIX.length)
+    : path;
 }
 
 /**
@@ -579,6 +588,12 @@ export class ApiWorkspace {
    * Holds the one-time offer to move values that look like credentials into secrets.
    */
   private readonly credentialOffer: ApiCredentialOffer = inject(ApiCredentialOffer);
+
+  /**
+   * Holds the offer to move a document saved in one file to a folder (#1675), and what is said about
+   * a save to a folder.
+   */
+  private readonly formatOffer: ApiFormatOffer = inject(ApiFormatOffer);
 
   /**
    * Holds the request scripts: who wrote each, whether it may run, and running it.
@@ -762,9 +777,10 @@ export class ApiWorkspace {
   /**
    * Gets the workspace's display name: its file name once saved, otherwise `Untitled`.
    */
-  public readonly documentName: Signal<string> = computed(
-    (): string => fileNameOf(this.filePathSignal()) ?? UNTITLED_NAME,
-  );
+  public readonly documentName: Signal<string> = computed((): string => {
+    const path: string | null = this.filePathSignal();
+    return path === null ? UNTITLED_NAME : displayNameOf(path);
+  });
 
   /**
    * Gets the collections and folders.
@@ -900,10 +916,19 @@ export class ApiWorkspace {
       collections: document.folders.length,
       requests: document.requests.length,
     });
+    // A document in one file is offered the folder format, once: it keeps saving to its file until
+    // the user takes the offer up, so nothing changes in their repository unasked (#1675).
+    if (!isCollectionRootName(path)) {
+      this.formatOffer.offer(this.documentIdValue, (): void => {
+        void this.saveAs();
+      });
+    }
   }
 
   /**
-   * Saves the workspace to its file, asking for one first when it is still untitled.
+   * Saves the workspace to its file, asking for one first when it is still untitled. A document opened
+   * from a `*.api.json` file is saved back to that file, so a teammate on an older build can still
+   * open it; Save As is what moves it to a folder (#1675).
    * @returns Returns a promise resolving true when the document was written, or false when the save
    * was cancelled or failed.
    */
@@ -912,21 +937,69 @@ export class ApiWorkspace {
     if (path === null) {
       return this.saveAs();
     }
-    return this.write(path);
+    return isCollectionRootName(path) ? this.writeCollection(path) : this.write(path);
   }
 
   /**
-   * Saves the workspace to a newly chosen file, binding it to that file from then on.
+   * Saves the workspace to a newly chosen folder as an OpenCollection collection, one file per
+   * request (#1675), binding it to that folder from then on. A document opened from a `*.api.json`
+   * file is converted by this, and the file is left as it was.
    * @returns Returns a promise resolving true when the document was written, or false when the dialog
    * was cancelled or the write failed.
    */
   public async saveAs(): Promise<boolean> {
-    const suggested: string = this.filePathSignal() ?? `${UNTITLED_NAME}${API_DOCUMENT_SUFFIX}`;
-    const chosen: string | null = await this.fileSystem.saveDialog(suggested);
-    if (chosen === null) {
+    const from: string | null = this.filePathSignal();
+    const outcome: ApiCollectionSaveOutcome = await this.http.saveCollectionAs(
+      this.toDocument(),
+      suggestedFolderOf(from),
+    );
+    if (outcome.kind === 'cancelled') {
       return false;
     }
-    return this.write(withApiSuffix(chosen));
+    const saved: boolean = this.collectionSaved(outcome);
+    if (saved && from !== null && !isCollectionRootName(from)) {
+      this.formatOffer.converted(fileNameOf(from) ?? from);
+    }
+    return saved;
+  }
+
+  /**
+   * Saves the workspace to the OpenCollection folder it is bound to; main writes only the files that
+   * changed.
+   * @param path The folder's `opencollection.yml`.
+   * @returns Returns a promise resolving true when the folder was written.
+   */
+  private async writeCollection(path: string): Promise<boolean> {
+    let outcome: ApiCollectionSaveOutcome;
+    try {
+      outcome = await this.http.saveCollection(path, this.toDocument());
+    } catch (error: unknown) {
+      this.log.warn('api-explorer.workspace', 'Save failed', { path, error });
+      return false;
+    }
+    return this.collectionSaved(outcome);
+  }
+
+  /**
+   * Binds the workspace to the folder a save wrote, or reports why it didn't.
+   * @param outcome How the save went.
+   * @returns Returns true when it was saved.
+   */
+  private collectionSaved(outcome: ApiCollectionSaveOutcome): boolean {
+    if (outcome.kind !== 'saved') {
+      this.log.warn('api-explorer.workspace', 'Save failed', outcome);
+      if (outcome.kind === 'occupied') {
+        this.formatOffer.occupied();
+      }
+      return false;
+    }
+    this.bindSaved(outcome.path);
+    this.log.info('api-explorer.workspace', 'Saved API collection folder', {
+      path: outcome.path,
+      written: outcome.written.length,
+      removed: outcome.removed.length,
+    });
+    return true;
   }
 
   /**
@@ -1078,12 +1151,21 @@ export class ApiWorkspace {
       this.log.warn('api-explorer.workspace', 'Save failed', { path });
       return false;
     }
+    this.bindSaved(path);
+    this.log.info('api-explorer.workspace', 'Saved API document', { path });
+    return true;
+  }
+
+  /**
+   * Binds the workspace to where it was just saved: what the user allowed for the old file is carried
+   * to the new one, the document is clean, and what follows a save is done.
+   * @param path The absolute path saved to: a `*.api.json` file, or a folder's `opencollection.yml`.
+   */
+  private bindSaved(path: string): void {
     this.carryAllowedToFile(this.filePathSignal(), path);
     this.filePathSignal.set(path);
     this.dirtySignal.set(false);
-    this.log.info('api-explorer.workspace', 'Saved API document', { path });
     void this.afterSave(path);
-    return true;
   }
 
   /**

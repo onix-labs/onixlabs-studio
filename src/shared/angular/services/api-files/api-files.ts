@@ -7,7 +7,10 @@ import {
   ApiFolder,
   ApiRequest,
 } from '@shared/api/api-client-types';
+import { ApiClientChannel } from '@shared/api/api-client-channels';
+import { ApiCollectionReadOutcome, isCollectionRootName } from '@shared/api/api-collections';
 import { migrateApiDocument } from '@shared/api/api-document-migration';
+import type { Bridge } from '@shared/api/bridge';
 import { FileInfo } from '@shared/api/file-channels';
 import { Log } from '@shared/angular/services/log/log';
 import { RecentItems } from '@shared/angular/services/recent-items/recent-items';
@@ -35,6 +38,18 @@ export interface OpenApiDocument {
 }
 
 /**
+ * Names an API document the way a tab and a recent item show it: a `*.api.json` by its file name, a
+ * collection folder (#1675) by its folder's, since every one of those is `opencollection.yml`.
+ * @param path The document's absolute path.
+ * @returns Returns the name.
+ */
+export function displayNameOf(path: string): string {
+  const parts: readonly string[] = path.split(/[\\/]/);
+  const name: string = parts[parts.length - 1] ?? path;
+  return isCollectionRootName(name) && parts.length > 1 ? parts[parts.length - 2] : name;
+}
+
+/**
  * Bridges opening an API document on disk to the API Explorer tab that hosts it — the direct analog of
  * {@link import('../workspaces/workspaces').Workspaces} for directory tabs, and the same shape: the
  * parsed document is stashed under the new tab's id and the owning view consumes it once on init.
@@ -42,7 +57,8 @@ export interface OpenApiDocument {
  * The parse lives here rather than in the view because routing depends on it. A `*.api.json` whose
  * contents are not an API document (a truncated file, someone else's schema, a name collision) is not
  * opened as one at all: {@link open} declines it, and the shared file opener falls through to the text
- * editor — which is exactly where a user needs to be to fix it.
+ * editor — which is exactly where a user needs to be to fix it. So is an `opencollection.yml` whose
+ * folder isn't one Studio wrote.
  *
  * It names no feature: it opens a tab of a type the shell already knows and hands over a document
  * described by the shared API contract.
@@ -65,19 +81,41 @@ export class ApiFiles {
   private readonly log: Log = inject(Log);
 
   /**
+   * Holds the IPC transport a collection folder is read through, or undefined outside Electron.
+   */
+  private readonly bridge: Bridge | undefined = window.bridge;
+
+  /**
    * Holds the pending document for each API tab, keyed by tab id, until its view consumes it.
    */
   private readonly pending: Map<string, OpenApiDocument> = new Map<string, OpenApiDocument>();
 
   /**
    * Opens an API document as a tab, activating the tab that already holds the file rather than opening
-   * a second one. A file that does not parse as an API document is declined.
+   * a second one. A file that does not parse as an API document is declined. An `opencollection.yml`
+   * opens the whole OpenCollection folder it heads, which the main process reads (#1675).
    * @param fileInfo The file to open, already read.
    * @param options How to open it; in the background, no tab is brought forward.
-   * @returns Returns true when the document was opened or re-activated; otherwise, false.
+   * @returns Returns a promise resolving true when the document was opened or re-activated;
+   * otherwise, false.
    */
-  public open(fileInfo: FileInfo, options?: OpenOptions): boolean {
-    const document: ApiDocument | null = this.parse(fileInfo.content);
+  public async open(fileInfo: FileInfo, options?: OpenOptions): Promise<boolean> {
+    const collection: boolean = isCollectionRootName(fileInfo.path);
+    const parsed: ApiDocument | null = collection ? null : this.parse(fileInfo.content);
+    // A tab already holding the file is brought forward without the folder being read again.
+    const existing: Tab | undefined = this.tabs.findByResource('api-explorer', fileInfo.path);
+    if (
+      existing !== undefined &&
+      (collection ? this.isStudioCollection(fileInfo.content) : parsed !== null)
+    ) {
+      this.recentItems.record(fileInfo.path, displayNameOf(fileInfo.path), 'api');
+      if (options?.background !== true) {
+        this.tabs.activate(existing.id);
+      }
+      this.log.debug('ApiFiles', `Reused API tab for '${fileInfo.name}'`, existing.id);
+      return true;
+    }
+    const document: ApiDocument | null = collection ? await this.readCollection(fileInfo) : parsed;
     if (document === null) {
       this.log.warn(
         'ApiFiles',
@@ -86,22 +124,56 @@ export class ApiFiles {
       );
       return false;
     }
-    this.recentItems.record(fileInfo.path, fileInfo.name, 'api');
-
-    const existing: Tab | undefined = this.tabs.findByResource('api-explorer', fileInfo.path);
-    if (existing !== undefined) {
-      if (options?.background !== true) {
-        this.tabs.activate(existing.id);
-      }
-      this.log.debug('ApiFiles', `Reused API tab for '${fileInfo.name}'`, existing.id);
-      return true;
-    }
+    const name: string = displayNameOf(fileInfo.path);
+    this.recentItems.record(fileInfo.path, name, 'api');
 
     const tab: Tab = this.tabs.open('api-explorer', fileInfo.path, options);
-    this.tabs.rename(tab.id, fileInfo.name);
-    this.pending.set(tab.id, { path: fileInfo.path, fileName: fileInfo.name, document });
-    this.log.info('ApiFiles', `Opened API document '${fileInfo.name}'`, tab.id, fileInfo.path);
+    this.tabs.rename(tab.id, name);
+    this.pending.set(tab.id, { path: fileInfo.path, fileName: name, document });
+    this.log.info('ApiFiles', `Opened API document '${name}'`, tab.id, fileInfo.path);
     return true;
+  }
+
+  /**
+   * Determines, from its text alone, whether an `opencollection.yml` is one Studio wrote: it names
+   * Studio's moniker as its kind. Cheap, so a collection of another tool's isn't sent to main to be
+   * read as a folder when it is plainly not one of Studio's.
+   * @param text The file's text.
+   * @returns Returns true when it is.
+   */
+  private isStudioCollection(text: string): boolean {
+    return text.includes(`kind: ${API_DOCUMENT_KIND}`);
+  }
+
+  /**
+   * Has the main process read the OpenCollection folder an `opencollection.yml` heads (#1675).
+   * @param fileInfo The `opencollection.yml`, already read.
+   * @returns Returns a promise resolving the document, or null when the folder isn't one Studio
+   * opens: another tool's collection, one from a newer build, or one that can't be read.
+   */
+  private async readCollection(fileInfo: FileInfo): Promise<ApiDocument | null> {
+    if (this.bridge === undefined || !this.isStudioCollection(fileInfo.content)) {
+      return null;
+    }
+    let outcome: ApiCollectionReadOutcome;
+    try {
+      outcome = await this.bridge.invoke<ApiCollectionReadOutcome>(
+        ApiClientChannel.ReadCollection,
+        fileInfo.path,
+      );
+    } catch (error: unknown) {
+      this.log.warn('ApiFiles', 'Could not read the collection folder', fileInfo.path, error);
+      return null;
+    }
+    if (outcome.kind !== 'read') {
+      this.log.warn('ApiFiles', 'Not a collection folder Studio opens', {
+        path: fileInfo.path,
+        outcome: outcome.kind,
+        detail: outcome.detail,
+      });
+      return null;
+    }
+    return this.fromValue(outcome.document);
   }
 
   /**
@@ -129,6 +201,15 @@ export class ApiFiles {
     } catch {
       return null;
     }
+    return this.fromValue(raw);
+  }
+
+  /**
+   * Reads an API document from a parsed value, as {@link parse} does from text.
+   * @param raw The value.
+   * @returns Returns the document, or null when the value is not one this build can open.
+   */
+  private fromValue(raw: unknown): ApiDocument | null {
     if (typeof raw !== 'object' || raw === null) {
       return null;
     }

@@ -15,7 +15,13 @@ import {
   ApiStreamUpdate,
 } from '@shared/api/api-client-streams';
 import type { ApiUploadFile } from '@shared/api/api-client-bytes';
-import { HttpFailure, HttpOutcome, ResolvedHttpRequest } from '@shared/api/api-client-types';
+import {
+  ApiDocument,
+  HttpFailure,
+  HttpOutcome,
+  ResolvedHttpRequest,
+} from '@shared/api/api-client-types';
+import type { ApiCollectionSaveOutcome } from '@shared/api/api-collections';
 import type { ApiCookie } from '@shared/api/api-cookies';
 import { ApiDotenv } from '@shared/api/api-dotenv';
 import type { ApiImportOutcome } from '@shared/api/api-import-types';
@@ -61,6 +67,43 @@ export class ApiHttp {
         cancelled: false,
         durationMs: 0,
       })
+    );
+  }
+
+  /**
+   * Saves a document to the OpenCollection folder it is bound to (#1675). Main writes only the files
+   * that changed.
+   * @param path The folder's `opencollection.yml`.
+   * @param document The document, its secrets' values already emptied.
+   * @returns Returns a promise resolving how it went; failed outside the desktop application.
+   */
+  public saveCollection(path: string, document: ApiDocument): Promise<ApiCollectionSaveOutcome> {
+    return (
+      this.bridge?.invoke<ApiCollectionSaveOutcome>(
+        ApiClientChannel.SaveCollection,
+        path,
+        document,
+      ) ?? Promise.resolve({ kind: 'failed', detail: 'outside the desktop application' })
+    );
+  }
+
+  /**
+   * Asks the user for a new folder in main's save dialog and saves a document there as an
+   * OpenCollection folder (#1675).
+   * @param document The document, its secrets' values already emptied.
+   * @param suggested The folder suggested in the dialog: a name, or an absolute path.
+   * @returns Returns a promise resolving how it went; cancelled outside the desktop application.
+   */
+  public saveCollectionAs(
+    document: ApiDocument,
+    suggested: string,
+  ): Promise<ApiCollectionSaveOutcome> {
+    return (
+      this.bridge?.invoke<ApiCollectionSaveOutcome>(
+        ApiClientChannel.SaveCollectionAs,
+        document,
+        suggested,
+      ) ?? Promise.resolve({ kind: 'cancelled' })
     );
   }
 
