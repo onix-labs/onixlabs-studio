@@ -13,6 +13,15 @@ import { AiToolPolicy } from './ai-run-types';
 export const RUN_UNSANDBOXED: string = 'Run outside the sandbox';
 
 /**
+ * The prefix of every permission an agent Studio cannot confine asks under (#813) — an Agent Client
+ * Protocol agent, which runs its own tools in its own process with the user's full rights. A grant
+ * for one is remembered for the session at most, never beyond it, so an "Always" given to one turn's
+ * action cannot quietly cover whatever the agent later does under the same name. The harness that asks
+ * keeps its own copy of the prefix.
+ */
+export const UNCONFINED_AGENT_PERMISSION_PREFIX: string = 'ACP: ';
+
+/**
  * The permission a sandboxed command asks under to reach a host that is not on the allowed list
  * (#1161). Not a tool of its own: each prompt names one host as its detail, and a grant is remembered
  * for that host alone, never for the network as a whole. The harness that asks keeps its own copy of

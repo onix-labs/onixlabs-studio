@@ -216,5 +216,50 @@ describe('AiConnectionEditor', () => {
 
     expect(rowLabels()).toContain('Claude CLI');
     expect(rowLabels()).not.toContain('Codex CLI');
+    expect(rowLabels()).not.toContain('Agent Command');
+  });
+
+  it('anAcpConfiguration_offersItsAgentCommand_andStoresAnEmptyOneAsNone (#813)', () => {
+    mount(connection({ kind: 'goose', auth: 'acp-agent', agentCommand: 'goose acp' }));
+    const fields: HTMLInputElement[] = Array.from(
+      (fixture.nativeElement as HTMLElement).querySelectorAll('app-text-field input'),
+    );
+
+    expect(rowLabels()).toContain('Agent Command');
+    expect(rowLabels()).not.toContain('Claude CLI');
+    expect(fields.map((field: HTMLInputElement): string => field.value)).toContain('goose acp');
+
+    const editor: { onAgentCommand(command: string): void } = fixture.componentInstance as never;
+    editor.onAgentCommand('my-agent --acp');
+    editor.onAgentCommand('   ');
+
+    expect(update).toHaveBeenNthCalledWith(1, 'conn-1', { agentCommand: 'my-agent --acp' });
+    expect(update).toHaveBeenNthCalledWith(2, 'conn-1', { agentCommand: undefined });
+  });
+
+  it('anAcpConfiguration_asksForTheFullRightsAcknowledgement_andStoresOnlyAnExplicitYes (#813)', () => {
+    mount(connection({ kind: 'goose', auth: 'acp-agent' }));
+    const toggle: HTMLInputElement | null = (fixture.nativeElement as HTMLElement).querySelector(
+      'app-toggle input',
+    );
+
+    expect(rowLabels()).toContain('Runs With Your Full Rights');
+    expect(toggle?.checked).toBe(false);
+
+    toggle!.checked = true;
+    toggle!.dispatchEvent(new Event('change'));
+    toggle!.checked = false;
+    toggle!.dispatchEvent(new Event('change'));
+
+    expect(update).toHaveBeenNthCalledWith(1, 'conn-1', { unsandboxedAgentAcknowledged: true });
+    expect(update).toHaveBeenNthCalledWith(2, 'conn-1', {
+      unsandboxedAgentAcknowledged: undefined,
+    });
+  });
+
+  it('aClaudeConfiguration_asksForNoAcknowledgement', () => {
+    mount(connection());
+
+    expect(rowLabels()).not.toContain('Runs With Your Full Rights');
   });
 });

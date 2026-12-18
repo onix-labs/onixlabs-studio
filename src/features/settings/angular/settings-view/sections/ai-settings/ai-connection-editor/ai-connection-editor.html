@@ -119,6 +119,34 @@
     }
   }
 
+  <!-- Agent command: which agent program an Agent Client Protocol configuration starts (#813). -->
+  @if (runsLocalAgent()) {
+    <app-setting-row
+      label="Agent Command"
+      description="The command that starts the agent, such as gemini --experimental-acp or goose acp. Leave it empty to use the usual command for this agent. Studio looks for it on your PATH and never downloads one. Takes effect from the next message."
+    >
+      <app-text-field
+        class="conn-editor__wide"
+        [value]="connection().agentCommand ?? ''"
+        placeholder="Usual command"
+        (valueChange)="onAgentCommand($event)"
+      />
+    </app-setting-row>
+
+    <!-- The agent runs its own tools with the user's rights, and Studio cannot sandbox it: the
+         harness refuses to run until this is switched on, and only under Allow All. -->
+    <app-setting-row
+      label="Runs With Your Full Rights"
+      description="This agent runs its own commands and changes files itself, with all your user rights. Studio can't sandbox it, and can only check what the agent chooses to ask about. Turn this on to say you understand. It only runs when your agent posture is Allow All."
+    >
+      <app-toggle
+        [checked]="connection().unsandboxedAgentAcknowledged === true"
+        ariaLabel="Runs With Your Full Rights"
+        (checkedChange)="onAcknowledge($event)"
+      />
+    </app-setting-row>
+  }
+
   <app-setting-row
     label="Models"
     description="The models this configuration can run. Discover asks the provider what it offers now and adds any new models, including ones you said Not now to. Nothing is removed: a model the provider no longer offers is marked, and you can remove it here."

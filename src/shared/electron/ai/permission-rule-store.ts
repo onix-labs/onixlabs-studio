@@ -2,7 +2,11 @@ import { app } from 'electron';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { AiPermissionGrant } from '@shared/api/ai/ai-bridge-types';
-import { NETWORK_PERMISSION, RUN_UNSANDBOXED } from '@shared/api/ai/ai-tool-policy';
+import {
+  NETWORK_PERMISSION,
+  RUN_UNSANDBOXED,
+  UNCONFINED_AGENT_PERMISSION_PREFIX,
+} from '@shared/api/ai/ai-tool-policy';
 import { logger } from '@shared/electron/logger';
 
 /**
@@ -77,7 +81,9 @@ export function permissionRuleScope(tool: string, detail: string): PermissionRul
   if (tool === NETWORK_PERMISSION) {
     return 'host';
   }
-  if (tool === SANDBOX_NETWORK_ACCESS) {
+  // An agent Studio cannot confine (#813): a grant for what it does is remembered for the session at
+  // most, because the name covers whatever the agent chooses to do under it.
+  if (tool === SANDBOX_NETWORK_ACCESS || tool.startsWith(UNCONFINED_AGENT_PERMISSION_PREFIX)) {
     return 'session';
   }
   if (!COMMAND_TOOLS.has(tool)) {

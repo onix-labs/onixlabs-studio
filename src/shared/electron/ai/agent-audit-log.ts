@@ -9,18 +9,20 @@ import { join } from 'node:path';
  * The last bucket is deliberately coarse: auditing at execution (so classifier-auto-run commands are
  * captured, not just gated ones) means the exact grant path is no longer distinguishable.
  */
-export type AuditGrantSource = 'policy' | 'posture' | 'gated-or-auto' | 'excluded';
+export type AuditGrantSource = 'policy' | 'posture' | 'gated-or-auto' | 'excluded' | 'not-asked';
 
 /**
  * Lists every grant source, so one a harness sends can be checked rather than trusted. `excluded`
  * (#1163) is a shell command the user excluded from the sandbox: it still went through the permission
- * flow, and ran outside the sandbox because it was excluded.
+ * flow, and ran outside the sandbox because it was excluded. `not-asked` (#813) is an action an agent
+ * Studio cannot confine took on its own, without asking: nothing allowed it, and the record says so.
  */
 export const AUDIT_GRANT_SOURCES: readonly AuditGrantSource[] = [
   'policy',
   'posture',
   'gated-or-auto',
   'excluded',
+  'not-asked',
 ];
 
 /**

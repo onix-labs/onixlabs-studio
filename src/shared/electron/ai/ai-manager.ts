@@ -322,6 +322,7 @@ const UNSANDBOXED_REASONS: Readonly<Record<AuditGrantSource, string>> = {
   posture: 'Ran outside the sandbox: Allow All is on.',
   'gated-or-auto': 'Ran outside the sandbox: you allowed it.',
   excluded: 'Ran outside the sandbox: you excluded this command from it.',
+  'not-asked': 'Ran outside the sandbox: the agent did this on its own, without asking.',
 };
 
 /**

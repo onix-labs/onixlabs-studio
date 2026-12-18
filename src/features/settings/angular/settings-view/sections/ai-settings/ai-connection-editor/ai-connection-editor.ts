@@ -16,6 +16,7 @@ import { Plugins } from '@shared/angular/services/plugins/plugins';
 import { TextField } from '@shared/angular/components/forms/text-field/text-field';
 import { PasswordField } from '@shared/angular/components/forms/password-field/password-field';
 import { Radio } from '@shared/angular/components/forms/radio/radio';
+import { Toggle } from '@shared/angular/components/forms/toggle/toggle';
 import { SettingRow } from '@shared/angular/components/forms/setting-row/setting-row';
 import { Button } from '@shared/angular/components/forms/button/button';
 import { ButtonRow } from '@shared/angular/components/forms/button-row/button-row';
@@ -48,7 +49,7 @@ export interface HarnessReading {
  */
 @Component({
   selector: 'app-ai-connection-editor',
-  imports: [Button, ButtonRow, TextField, PasswordField, Radio, SettingRow, SettingControl],
+  imports: [Button, ButtonRow, TextField, PasswordField, Radio, SettingRow, SettingControl, Toggle],
   templateUrl: './ai-connection-editor.html',
   styleUrls: ['./ai-connection-editor.scss'],
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -149,6 +150,14 @@ export class AiConnectionEditor {
   );
 
   /**
+   * Gets a value indicating whether the configuration runs an agent program on this machine through
+   * the Agent Client Protocol harness (#813), which signs in by itself and is started by a command.
+   */
+  protected readonly runsLocalAgent: Signal<boolean> = computed(
+    (): boolean => this.connection().auth === 'acp-agent',
+  );
+
+  /**
    * Gets a short hint describing the configuration's credential, shown above the fields.
    */
   protected readonly credentialHint: Signal<string> = computed((): string => {
@@ -157,6 +166,8 @@ export class AiConnectionEditor {
         return 'Uses your local Claude login (~/.claude) through the Claude Agent SDK.';
       case 'codex-login':
         return 'Uses your local Codex login (~/.codex) through the OpenAI Codex CLI.';
+      case 'acp-agent':
+        return "Runs an agent installed on this machine, with its own sign-in and your full user rights. Studio doesn't install it or sandbox it.";
       case 'api-key':
         return 'Uses an API key, stored encrypted on this machine.';
       default:
@@ -309,6 +320,28 @@ export class AiConnectionEditor {
    */
   protected onBaseUrl(baseUrl: string): void {
     this.connections.update(this.connection().id, { baseUrl });
+  }
+
+  /**
+   * Records whether the user acknowledges that this configuration's agent runs with their full rights,
+   * outside any sandbox (#813). Switching it off removes the acknowledgement rather than storing false.
+   * @param acknowledged Whether the switch is on.
+   */
+  protected onAcknowledge(acknowledged: boolean): void {
+    this.connections.update(this.connection().id, {
+      unsandboxedAgentAcknowledged: acknowledged ? true : undefined,
+    });
+  }
+
+  /**
+   * Persists an agent-command edit. An empty command is stored as none, so the harness starts the
+   * agent the configuration's kind names.
+   * @param command The new command line.
+   */
+  protected onAgentCommand(command: string): void {
+    this.connections.update(this.connection().id, {
+      agentCommand: command.trim().length === 0 ? undefined : command,
+    });
   }
 
   /**
