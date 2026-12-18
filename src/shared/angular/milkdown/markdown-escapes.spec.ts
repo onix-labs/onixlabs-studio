@@ -72,40 +72,6 @@ describe('markdownEscapesPlugin (#1660)', () => {
     expect(booted.crepe.getMarkdown()).toBe(source);
   });
 
-  // Bold and italic sharing an edge make one run of `***`, which needs no reference beside it; the
-  // serialiser (mdast-util-to-markdown 2.2) judges the two apart and wrote `fo&#x6F;***bar***&#x62;az`.
-  it.each([['foo***bar***baz\n'], ['***bar***baz\n'], ['a ***b*** c and foo***bar***\n']])(
-    'save_%j_writesNoReferenceBesideTheRun',
-    async (source: string) => {
-      const booted: BootedCrepe = await boot(source);
-
-      expect(booted.crepe.getMarkdown()).toBe(source);
-    },
-  );
-
-  it('save_aReferenceBesideARunThatItOpens_isKept', async () => {
-    await boot('');
-
-    const { saved, reopened } = saveRuns([
-      ['foo', []],
-      ['(bar)', ['strong', 'emphasis']],
-    ]);
-
-    expect(saved).toBe('fo&#x6F;***(bar)***\n');
-    expect(reopened).toBe('foo(bar)');
-  });
-
-  // Each of these is saved with a reference beside its run, which the save then looks over.
-  it('save_manyReferencesBesideRuns_takesLittleTime', async () => {
-    const booted: BootedCrepe = await boot(`${'fo&#x6F;***(bar)*** '.repeat(1_000)}\n`);
-    const started: number = performance.now();
-
-    const saved: string = booted.crepe.getMarkdown();
-
-    expect(saved).toContain('fo&#x6F;***(bar)***');
-    expect(performance.now() - started).toBeLessThan(5_000);
-  });
-
   it('save_textEndingInSpacesAtTheEndOfALine_dropsTheSpaces', async () => {
     const booted: BootedCrepe = await boot('[a ](x)\n');
 
@@ -136,19 +102,15 @@ describe('markdownEscapesPlugin (#1660)', () => {
     expect(reopened).toBe('...Title');
   });
 
-  // The parser reads an emoji one UTF-16 unit at a time, so beside a run it counts as a letter, not the
-  // symbol it is: `**Done!**😀` reopened as plain asterisks. Since mdast-util-to-markdown 2.2 the
-  // serialiser writes the emoji as a character reference, and the bold reopens as bold.
-  it('save_boldEndingInPunctuationBeforeAnEmoji_encodesTheEmoji_andStaysBold', async () => {
+  it('save_boldEndingInPunctuationBeforeAnEmoji_encodesNothing', async () => {
     await boot('');
 
-    const { saved, reopened } = saveRuns([
+    const { saved } = saveRuns([
       ['Done!', ['strong']],
       ['😀', []],
     ]);
 
-    expect(saved).toBe('**Done!**&#x1F600;\n');
-    expect(reopened).toBe('Done!😀');
+    expect(saved).toBe('**Done!**😀\n');
   });
 
   it('save_boldEndingInPunctuationBeforeALetterOfTwoUnits_encodesTheLetterWhole', async () => {

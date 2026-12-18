@@ -27,6 +27,12 @@ const LINE_BREAKS: RegExp = /(?:\r\n?|\n)+/;
 const CRLF: RegExp = /\r\n?/g;
 
 /**
+ * Matches a blank line, with the line ending before it and any blank lines after it. Line endings
+ * are LF by then.
+ */
+const BLANK_LINES: RegExp = /\n[ \t]*\n\s*/;
+
+/**
  * Holds how deep a slice of paragraphs is open at each end: one level, so its first line joins the
  * block the caret is in and its last line the rest of that block.
  */
@@ -34,9 +40,11 @@ const OPEN_PARAGRAPH_DEPTH: number = 1;
 
 /**
  * Inserts plain text at the selection, replacing it. In a paragraph, list item or quote a line break
- * is a soft break and the text goes in as it is. A heading cannot hold one — the save would split it
- * into a heading and a paragraph (#1660) — so there each further line starts a new paragraph, blank
- * lines between them dropped, as a paste of plain text does. A code block takes the text whole.
+ * is a soft break and the text goes in as it is, except that in a paragraph a blank line starts a new
+ * paragraph: the save would otherwise write it as `&#xA;&#xA;` to keep it inside the one paragraph.
+ * A heading cannot hold a line break — the save would split it into a heading and a paragraph
+ * (#1660) — so there each further line starts a new paragraph, blank lines between them dropped, as
+ * a paste of plain text does. A code block takes the text whole.
  * @param view The editor's view.
  * @param text The text.
  */
@@ -45,13 +53,9 @@ export function insertPlainText(view: EditorView, text: string): void {
   const $from: ResolvedPos = state.selection.$from;
   const parent: NodeType = $from.parent.type;
   const paragraph: NodeType | undefined = state.schema.nodes['paragraph'];
-  const lines: string[] = text.split(LINE_BREAKS);
-  if (
-    lines.length === 1 ||
-    parent.spec.code === true ||
-    parent === paragraph ||
-    paragraph === undefined
-  ) {
+  const lines: string[] =
+    parent === paragraph ? text.replace(CRLF, '\n').split(BLANK_LINES) : text.split(LINE_BREAKS);
+  if (lines.length === 1 || parent.spec.code === true || paragraph === undefined) {
     view.dispatch(state.tr.insertText(text.replace(CRLF, '\n')).scrollIntoView());
     return;
   }

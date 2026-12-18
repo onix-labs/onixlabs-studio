@@ -73,7 +73,7 @@ import { $remark, addTimer } from '@milkdown/kit/utils';
 import type { Node as ProseMirrorNode } from '@milkdown/prose/model';
 import type { NodeSchema, Parser, SerializerState } from '@milkdown/transformer';
 import type { Code, Heading, List, Nodes, Parents, Root } from 'mdast';
-import { defaultHandlers, type Handle, type Info, type State } from 'mdast-util-to-markdown';
+import type { Handle, Info, State } from 'mdast-util-to-markdown';
 import type { Options as StringifyOptions } from 'remark-stringify';
 import remarkFrontmatter from 'remark-frontmatter';
 import remarkParse from 'remark-parse';
@@ -198,28 +198,11 @@ const INTRAWORD_UNDERSCORE: RegExp = /(?<=[\p{L}\p{N}])\\_(?=[\p{L}\p{N}])/gu;
 const WORD_CHARACTER: RegExp = /[\p{L}\p{N}]/u;
 
 /**
- * Describes a node as the serialiser receives it: emphasis or strong text with the marker it was
- * written in, text with its value, or any other node with its children.
+ * Describes emphasis or strong text as the serialiser receives it, with the marker it was written in.
  */
 interface MarkedNode {
-  /**
-   * Gets the node's type.
-   */
   readonly type: string;
-
-  /**
-   * Gets or sets the marker the node is written with, where Milkdown recorded one.
-   */
-  marker?: string;
-
-  /**
-   * Gets the text of a text node.
-   */
-  readonly value?: unknown;
-
-  /**
-   * Gets the node's children.
-   */
+  readonly marker?: string;
   readonly children?: readonly MarkedNode[];
 }
 
@@ -440,7 +423,7 @@ function stringifyOptions(conventions: MarkdownConventions): MilkdownPlugin {
         ],
         handlers: {
           ...handlers,
-          root: starredInWords(handlers.root ?? defaultHandlers.root),
+          ...flankableHandlers(handlers),
           ...(text === undefined
             ? {}
             : {
@@ -455,81 +438,84 @@ function stringifyOptions(conventions: MarkdownConventions): MilkdownPlugin {
 }
 
 /**
- * Wraps the document's handler so emphasis and strong text marked inside a word (`foo` **bar** `baz`)
- * is written with `*`, the only marker that can open and close there. Written with `_` (a file's
- * convention, or the marker it was typed with), the serialiser would have to write the letters
- * either side as character references for it to read back as marked (`fo&#x6F;__bar__&#x62;az`).
- * The marker is set on the nodes before the document is written: the serialiser picks a run's markers
- * from the node alone, without its neighbours.
- * @param handle The document's handler.
- * @returns Returns the wrapped handler.
+ * Wraps the emphasis and strong handlers so text marked inside a word (`foo` **bar** `baz`) is written
+ * with `*`, the only marker that can open and close there. Written with `_` (a file's convention, or
+ * the marker it was typed with), it would read back as plain text with underscores in it.
+ * @param handlers The serialiser's handlers.
+ * @returns Returns the wrapped handlers, for those present.
  */
-function starredInWords(handle: Handle): Handle {
-  return (node: Root, parent: Parents | undefined, state: State, info: Info): string => {
-    starInWords(node);
-    return handle(node, parent, state, info);
-  };
-}
-
-/**
- * Gives `*` markers to the emphasis and strong text under a node that sits straight against a word,
- * and to any emphasis or strong inside it.
- * @param node The node whose descendants to mark.
- */
-function starInWords(node: MarkedNode): void {
-  const children: readonly MarkedNode[] = node.children ?? [];
-  children.forEach((child: MarkedNode, index: number): void => {
-    if (
-      (child.type === 'emphasis' || child.type === 'strong') &&
-      (endsAWord(children[index - 1]) || startsAWord(children[index + 1]))
-    ) {
-      star(child);
-      return;
+function flankableHandlers(
+  handlers: NonNullable<StringifyOptions['handlers']>,
+): NonNullable<StringifyOptions['handlers']> {
+  const wrapped: NonNullable<StringifyOptions['handlers']> = {};
+  for (const type of ['emphasis', 'strong'] as const) {
+    const handle: Handle | undefined = handlers[type];
+    if (handle === undefined) {
+      continue;
     }
-    starInWords(child);
-  });
+    // The peek goes with it: without one the serialiser learns what the node starts with by writing
+    // it whole, and the attention handler's notes for its neighbours land on the wrong node (#1660).
+    const peek: Handle | undefined = (handle as Handle & { readonly peek?: Handle }).peek;
+    wrapped[type] = Object.assign(
+      (node: MarkedNode, parent: Parents | undefined, state: State, info: Info): string => {
+        const inWord: boolean =
+          WORD_CHARACTER.test(info.before.slice(-1)) || WORD_CHARACTER.test(info.after.charAt(0));
+        return handle(inWord ? asterisked(node) : node, parent, state, info);
+      },
+      peek === undefined
+        ? {}
+        : {
+            // A peek is told nothing of the text around the node, so its siblings are read instead.
+            peek: (
+              node: MarkedNode,
+              parent: Parents | undefined,
+              state: State,
+              info: Info,
+            ): string =>
+              peek(isInWord(node, parent) ? asterisked(node) : node, parent, state, info),
+          },
+    );
+  }
+  return wrapped;
 }
 
 /**
- * Tells whether a node is text that ends with a letter or digit.
- * @param node The node, or nothing.
- * @returns Returns true when a word ends straight before what follows it.
+ * Tells whether text sits straight against a word on either side, read from the text of its
+ * neighbours in its parent.
+ * @param node The node.
+ * @param parent Its parent.
+ * @returns Returns true when a letter or digit touches it.
  */
-function endsAWord(node: MarkedNode | undefined): boolean {
-  return WORD_CHARACTER.test(textOf(node).slice(-1));
-}
-
-/**
- * Tells whether a node is text that starts with a letter or digit.
- * @param node The node, or nothing.
- * @returns Returns true when a word starts straight after what comes before it.
- */
-function startsAWord(node: MarkedNode | undefined): boolean {
-  return WORD_CHARACTER.test(textOf(node).charAt(0));
-}
-
-/**
- * Gets a node's text, where it is a text node.
- * @param node The node, or nothing.
- * @returns Returns its text, or the empty string for any other node.
- */
-function textOf(node: MarkedNode | undefined): string {
-  return node?.type === 'text' && typeof node.value === 'string' ? node.value : '';
+function isInWord(node: MarkedNode, parent: Parents | undefined): boolean {
+  const siblings: readonly unknown[] = parent?.children ?? [];
+  const index: number = siblings.indexOf(node);
+  if (index === -1) {
+    return false;
+  }
+  const textOf: (sibling: unknown) => string = (sibling: unknown): string =>
+    typeof sibling === 'object' &&
+    sibling !== null &&
+    (sibling as { type?: unknown }).type === 'text' &&
+    typeof (sibling as { value?: unknown }).value === 'string'
+      ? (sibling as { value: string }).value
+      : '';
+  return (
+    WORD_CHARACTER.test(textOf(siblings[index - 1]).slice(-1)) ||
+    WORD_CHARACTER.test(textOf(siblings[index + 1]).charAt(0))
+  );
 }
 
 /**
  * Gives emphasis or strong text, and any emphasis or strong inside it, the `*` marker: the inner
  * markers sit against the outer ones, so inside a word they need `*` as much as the outer does.
- * Anything else inside (a link, say) is looked through for words of its own.
- * @param node The emphasis or strong node, or a node inside one.
+ * @param node The emphasis or strong node.
+ * @returns Returns the node with `*` markers.
  */
-function star(node: MarkedNode): void {
+function asterisked(node: MarkedNode): MarkedNode {
   if (node.type !== 'emphasis' && node.type !== 'strong') {
-    starInWords(node);
-    return;
+    return node;
   }
-  node.marker = '*';
-  (node.children ?? []).forEach(star);
+  return { ...node, marker: '*', children: node.children?.map(asterisked) };
 }
 
 /**
