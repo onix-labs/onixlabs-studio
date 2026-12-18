@@ -77,7 +77,8 @@ export interface BoardSources {
  * pull request puts the work Merged, an issue known to be closed is Closed (with a pull request or
  * without), and an open pull request puts it at Pull Request (or Review, when its worker says it is being
  * reviewed). Before there is a pull request the worker's own report stands: In Progress, Testing or
- * Review. An issue nobody has claimed is Open.
+ * Review. An issue nobody has claimed is Open. Work Studio found finished earlier stays Merged or Closed
+ * once the host's recent lists no longer reach back to it (#1773).
  *
  * A card's pull request is the one proposing the branch its worker named, from this repository rather
  * than a fork. When no worker named a branch, it is one whose description says it closes the issue
@@ -416,6 +417,12 @@ function stageOf(
   // An issue not among the open ones may only not have been read yet, so only one known closed is.
   if (issue?.state === 'closed') {
     return 'closed';
+  }
+  // Studio found the work finished when the host's facts reached back to it (#1773), and kept that
+  // for when they no longer do: otherwise the card would go back to the stage its worker last reported.
+  // An issue the host says is open again is not finished, whatever was kept.
+  if (entry?.finished !== undefined && issue?.state !== 'open') {
+    return entry.finished;
   }
   if (pullRequest !== undefined && !merged && pullRequest.state !== 'closed') {
     return entry?.stage === 'review' ? 'review' : 'pull-request';

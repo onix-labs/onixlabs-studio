@@ -266,6 +266,19 @@ describe('WorkspaceBoard (#1683)', () => {
 
       expect(calls).not.toContain('recent');
     });
+
+    it('readsNoRecentIssues_forClaimsStudioAlreadyFoundFinished (#1773)', () => {
+      const board: WorkspaceBoard = TestBed.inject(WorkspaceBoard);
+      reference.set(REFERENCE);
+      board.attach();
+      TestBed.tick();
+
+      entries.set([{ issue: 8, stage: 'review', worker: 'A', updatedAt: 1, finished: 'merged' }]);
+      TestBed.tick();
+
+      expect(calls).not.toContain('recent');
+      expect(board.board()?.cards.find((card): boolean => card.issue === 8)?.stage).toBe('merged');
+    });
   });
 
   it('rereadsMergedPullRequests_onlyWhenTheBranchesTheAgentsNamedChange', () => {

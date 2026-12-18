@@ -391,13 +391,29 @@ describe('AgentBoardStore', () => {
       await store.update('k', 7, {});
       await store.update('k', 8, {}, 'C');
 
-      expect(await store.settle('k', [7])).toBe(1);
+      expect(await store.settle('k', [{ issue: 7, finished: 'closed', closed: true }])).toBe(2);
 
       expect(
         (await store.read('k')).entries.map(
-          (entry: AgentBoardEntry): string => `${entry.issue} ${entry.part ?? '-'} ${entry.stage}`,
+          (entry: AgentBoardEntry): string =>
+            `${entry.issue} ${entry.part ?? '-'} ${entry.stage} ${entry.finished ?? '-'}`,
         ),
-      ).toEqual(['7 A done', '7 B done', '7 - in-progress', '8 C in-progress']);
+      ).toEqual(['7 A done -', '7 B done -', '7 - in-progress closed', '8 C in-progress -']);
+    });
+
+    it('settle_ofAnIssueWhoseOwnBranchMerged_butWhichStaysOpen_leavesItsParts (#1773)', async () => {
+      const store: AgentBoardStore = open();
+      await store.update('k', 7, {}, 'A');
+      await store.update('k', 7, { branch: 'feat/7' });
+
+      await store.settle('k', [{ issue: 7, finished: 'merged', closed: false }]);
+
+      expect(
+        (await store.read('k')).entries.map(
+          (entry: AgentBoardEntry): string =>
+            `${entry.part ?? '-'} ${entry.stage} ${entry.finished ?? '-'}`,
+        ),
+      ).toEqual(['A in-progress -', '- in-progress merged']);
     });
 
     it('aFileFromBeforeParts_readsAsTheIssuesOwnEntries', async () => {
@@ -419,6 +435,177 @@ describe('AgentBoardStore', () => {
           (entry: AgentBoardEntry): string => `${entry.issue} ${entry.part ?? '-'} ${entry.worker}`,
         ),
       ).toEqual(['7 A Agent 2', '7 - Agent 1']);
+    });
+  });
+
+  describe('finished issues (#1773)', () => {
+    const DAY: number = 24 * 60 * 60 * 1_000;
+
+    it('settle_marksTheIssuesOwnEntryFinished_datedWhenItFinished_andKeepsItsWords', async () => {
+      const store: AgentBoardStore = open();
+      await store.update('k', 7, { stage: 'review', worker: 'Agent 1', note: 'PR open.' });
+      clock = 5_000;
+
+      await store.settle('k', [{ issue: 7, finished: 'merged', closed: true, at: 3_000 }]);
+
+      expect((await store.read('k')).entries).toEqual([
+        {
+          issue: 7,
+          stage: 'review',
+          worker: 'Agent 1',
+          note: 'PR open.',
+          finished: 'merged',
+          updatedAt: 3_000,
+        },
+      ]);
+    });
+
+    it('settle_ofAnIssueFinishedBeforeItWasLastReported_keepsTheLaterTime', async () => {
+      const store: AgentBoardStore = open();
+      clock = 4_000;
+      await store.update('k', 7, {});
+
+      await store.settle('k', [{ issue: 7, finished: 'closed', closed: true, at: 2_000 }]);
+
+      expect((await store.read('k')).entries[0]?.updatedAt).toBe(4_000);
+    });
+
+    it('settle_forgetsAnIssueFinishedMoreThanAWeekAgo_suchAsOneStoredBeforeTheFix', async () => {
+      const store: AgentBoardStore = open();
+      await store.update('k', 7, { stage: 'review', note: 'PR open, waiting for CI.' });
+      await store.update('k', 8, {});
+      clock = 1_000 + 16 * DAY;
+
+      // Closed when the claim was last reported, long ago; the host's word on when is not known.
+      expect(await store.settle('k', [{ issue: 7, finished: 'closed', closed: true }])).toBe(2);
+
+      expect(
+        (await store.read('k')).entries.map((entry: AgentBoardEntry): number => entry.issue),
+      ).toEqual([8]);
+    });
+
+    it('settle_keepsAnIssueFinishedWithinTheWeek', async () => {
+      const store: AgentBoardStore = open();
+      await store.update('k', 7, {});
+      clock = 1_000 + 6 * DAY;
+
+      await store.settle('k', [{ issue: 7, finished: 'closed', closed: true, at: clock }]);
+      clock += 6 * DAY;
+      await store.settle('k', []);
+
+      expect((await store.read('k')).entries[0]?.finished).toBe('closed');
+    });
+
+    it('anIssueFinished_isKeptAcrossAStoreReopened_andForgottenOnLoadOnceAWeekHasPassed', async () => {
+      const first: AgentBoardStore = open();
+      await first.update('k', 7, { worker: 'Agent 1' });
+      await first.update('k', 8, { worker: 'Agent 2' });
+      await first.settle('k', [{ issue: 7, finished: 'merged', closed: true }]);
+      await first.flush();
+
+      expect(
+        (await open().read('k')).entries.map(
+          (entry: AgentBoardEntry): string | undefined => entry.finished,
+        ),
+      ).toEqual(['merged', undefined]);
+
+      clock = 1_000 + 8 * DAY;
+      const later: AgentBoardStore = open();
+      expect(
+        (await later.read('k')).entries.map((entry: AgentBoardEntry): number => entry.issue),
+      ).toEqual([8]);
+      await later.flush();
+      const saved: Record<string, readonly unknown[]> = JSON.parse(
+        await readFile(file, 'utf8'),
+      ) as Record<string, readonly unknown[]>;
+      expect(saved).toEqual({ k: [expect.objectContaining({ issue: 8 })] });
+    });
+
+    it('aFile_keepsFinishedOnlyOnAnIssuesOwnEntry_andOnlyAsMergedOrClosed', async () => {
+      await writeFile(
+        file,
+        JSON.stringify({
+          k: [
+            { issue: 7, stage: 'review', worker: 'A', finished: 'merged', updatedAt: 900 },
+            { issue: 8, stage: 'review', worker: 'A', finished: 'shipped', updatedAt: 900 },
+            {
+              issue: 9,
+              part: 'P',
+              stage: 'review',
+              worker: 'A',
+              finished: 'closed',
+              updatedAt: 900,
+            },
+          ],
+        }),
+      );
+
+      expect(
+        (await open().read('k')).entries.map(
+          (entry: AgentBoardEntry): string => `${entry.issue} ${entry.finished ?? '-'}`,
+        ),
+      ).toEqual(['7 merged', '8 -', '9 -']);
+    });
+
+    it('aStageReported_putsAFinishedIssueBackToWork_butANoteDoesNot', async () => {
+      const store: AgentBoardStore = open();
+      await store.update('k', 7, {});
+      await store.settle('k', [{ issue: 7, finished: 'closed', closed: true }]);
+
+      await store.update('k', 7, { note: 'Merged as abc123.' });
+      expect((await store.read('k')).entries[0]?.finished).toBe('closed');
+
+      await store.update('k', 7, { stage: 'in-progress', worker: 'Agent 2' });
+      expect((await store.read('k')).entries[0]?.finished).toBeUndefined();
+    });
+
+    it('settle_putsAFinishedIssueTheHostSaysIsOpenBackToWork', async () => {
+      const store: AgentBoardStore = open();
+      await store.update('k', 7, { stage: 'review', note: 'Under review.' });
+      await store.settle('k', [{ issue: 7, finished: 'closed', closed: true }]);
+
+      expect(await store.settle('k', [], [7])).toBe(1);
+
+      expect((await store.read('k')).entries).toEqual([
+        { issue: 7, stage: 'review', worker: 'Agent', note: 'Under review.', updatedAt: 1_000 },
+      ]);
+    });
+
+    it('settle_leavesWorkReportedSinceTheHostWasRead', async () => {
+      const store: AgentBoardStore = open();
+      await store.update('k', 7, {});
+      const since: number = store.time();
+      clock = 2_000;
+      await store.update('k', 7, { stage: 'testing' });
+
+      expect(
+        await store.settle('k', [{ issue: 7, finished: 'closed', closed: true }], [], since),
+      ).toBe(0);
+      expect((await store.read('k')).entries[0]?.finished).toBeUndefined();
+    });
+
+    it('waitingOnTheUser_putsAFinishedIssueBackToWork', async () => {
+      const store: AgentBoardStore = open();
+      await store.update('k', 7, {});
+      await store.settle('k', [{ issue: 7, finished: 'merged', closed: true }]);
+
+      await store.update('k', 7, { needsYou: 'Should I reopen it?' });
+
+      expect((await store.read('k')).entries[0]?.finished).toBeUndefined();
+    });
+
+    it('issuesFinished_doNotCountTowardsAFullBoard', async () => {
+      const store: AgentBoardStore = open();
+      for (let issue: number = 1; issue <= BOARD_ENTRY_LIMIT; issue += 1) {
+        await store.update('k', issue, {});
+      }
+      expect(await store.update('k', BOARD_ENTRY_LIMIT + 1, {})).toBeNull();
+
+      await store.settle('k', [{ issue: 1, finished: 'merged', closed: true }]);
+
+      expect((await store.update('k', BOARD_ENTRY_LIMIT + 1, {}))?.issue).toBe(
+        BOARD_ENTRY_LIMIT + 1,
+      );
     });
   });
 
