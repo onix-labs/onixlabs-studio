@@ -12,7 +12,140 @@ export enum AgentBoardChannel {
    * Reports that a repository's board changed (push): see {@link AgentBoardSnapshot}.
    */
   Changed = 'agent-board:changed',
+
+  /**
+   * Keeps an open workspace's board in step with the project its `.studio/board.json` names (#1681),
+   * while the window asking shows the workspace: given the root and its repository, answers the
+   * {@link BoardProjectStatus} (invoke).
+   */
+  ProjectFollow = 'agent-board:project-follow',
+
+  /**
+   * Stops what {@link ProjectFollow} started, for one window (invoke).
+   */
+  ProjectUnfollow = 'agent-board:project-unfollow',
+
+  /**
+   * Reports how a workspace's project sync stands (push): see {@link BoardProjectStatusChange}.
+   */
+  ProjectChanged = 'agent-board:project-changed',
+
+  /**
+   * Lists the projects a workspace's board could be kept in step with (invoke): a
+   * {@link BoardProjectResult} of the projects.
+   */
+  ProjectList = 'agent-board:project-list',
+
+  /**
+   * Links a workspace's board to a project, or unlinks it, writing `.studio/board.json` (invoke): a
+   * {@link BoardProjectResult} of the status.
+   */
+  ProjectLink = 'agent-board:project-link',
+
+  /**
+   * Creates a project for a workspace's repository with the board's columns, and links the board to it
+   * (invoke): a {@link BoardProjectResult} of the status.
+   */
+  ProjectCreate = 'agent-board:project-create',
 }
+
+/**
+ * Names how a board's project sync stands: no project linked, or one linked and last synced, or last
+ * kept from matching by a problem.
+ */
+export type BoardProjectState = 'unlinked' | 'synced' | 'problem';
+
+/**
+ * Describes how a workspace's board stands with the project it is kept in step with (#1681).
+ */
+export interface BoardProjectStatus {
+  /**
+   * Gets how the sync stands.
+   */
+  readonly state: BoardProjectState;
+
+  /**
+   * Gets the project's title, once it has been read.
+   */
+  readonly title?: string;
+
+  /**
+   * Gets the project's address in a browser, once it has been read.
+   */
+  readonly url?: string;
+
+  /**
+   * Gets what kept the project from matching the board, in a sentence, when something did.
+   */
+  readonly problem?: string;
+
+  /**
+   * Gets when it was last synced, as milliseconds since the epoch.
+   */
+  readonly syncedAt?: number;
+}
+
+/**
+ * Describes a change in how a workspace's project sync stands.
+ */
+export interface BoardProjectStatusChange {
+  /**
+   * Gets the workspace's root.
+   */
+  readonly root: string;
+
+  /**
+   * Gets how it now stands.
+   */
+  readonly status: BoardProjectStatus;
+}
+
+/**
+ * Describes a project the board could be kept in step with, as the window lists it.
+ */
+export interface BoardProjectChoice {
+  /**
+   * Gets the login of the account that owns it.
+   */
+  readonly owner: string;
+
+  /**
+   * Gets its number within that account.
+   */
+  readonly number: number;
+
+  /**
+   * Gets its title.
+   */
+  readonly title: string;
+}
+
+/**
+ * Describes the answer to a project request from a window: what it asked for, or why it failed.
+ */
+export type BoardProjectResult<T> =
+  | {
+      /**
+       * Marks the request as done.
+       */
+      readonly ok: true;
+
+      /**
+       * Gets what it answered.
+       */
+      readonly value: T;
+    }
+  | {
+      /**
+       * Marks the request as failed.
+       */
+      readonly ok: false;
+
+      /**
+       * Gets why, in terms the window can show the user.
+       */
+      readonly error: string;
+    };
 
 /**
  * Names a stage an agent reports itself. The others are facts Studio reads from the repository's host:

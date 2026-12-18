@@ -5,6 +5,7 @@ import type { HostingListOptions } from './protocol';
 import { Clock, EtagCache, RateLimitLedger } from './budget';
 import { GitHubAuth, ResolvedCredential } from './auth';
 import { debug } from './log';
+import { GitHubProjects } from './projects';
 import {
   HostedAccount,
   HostedAuthStatus,
@@ -437,6 +438,14 @@ export class GitHubHosting {
   private readonly hosts: Map<string, HostState> = new Map<string, HostState>();
 
   /**
+   * Gets the client of GitHub Projects (#1681), which speaks GraphQL through this client's credential.
+   */
+  public readonly projects: GitHubProjects = new GitHubProjects(
+    (host: string, query: string, variables: Readonly<Record<string, unknown>>) =>
+      this.graphql(host, query, variables),
+  );
+
+  /**
    * Initializes the client.
    * @param http The fetch used to reach the API.
    * @param auth Resolves each host's credential.
@@ -675,6 +684,9 @@ export class GitHubHosting {
           // is offered on the pull requests of a repository with Issues turned off too.
           ...(canTriage ? (['editIssue'] as const) : []),
           ...(canPush ? (['ciRerun', 'ciCancel', 'editPullRequest'] as const) : []),
+          // Adding the repository's issues to a project, and linking a new one to it, takes push; the
+          // project's own permissions, and the sign-in's `project` scope, are GitHub's to judge.
+          ...(issues && canPush ? (['projects'] as const) : []),
           ...(issues && canPush && raw.owner?.type === 'Organization'
             ? (['issueTypes'] as const)
             : []),
@@ -1641,7 +1653,10 @@ export class GitHubHosting {
       return {
         ok: false,
         error: asString(first.message, 'GitHub refused the change.'),
-        ...(asString(first.type) === 'FORBIDDEN' ? { code: 'forbidden' as const } : {}),
+        // A sign-in without a scope the request needs (`project`, say) is refused as one not allowed.
+        ...(asString(first.type) === 'FORBIDDEN' || asString(first.type) === 'INSUFFICIENT_SCOPES'
+          ? { code: 'forbidden' as const }
+          : {}),
       };
     }
     return { ok: true, result: answer.data ?? null };

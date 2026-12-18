@@ -150,6 +150,17 @@ import { createHostingCredentialStore } from '@shared/electron/hosting/hosting-c
 import type { NodeRuntimeSpec } from '@shared/electron/contributions/plugins/plugin-loader';
 import { SearchManager } from '@shared/electron/search-manager';
 import { StudioStore } from '@shared/electron/studio/studio-store';
+import {
+  cachedBoardConfigReader,
+  writeBoardProject,
+} from '@shared/electron/studio/board-config-file';
+import { agentBoards } from '@shared/electron/agent-board/agent-boards';
+import type { BoardConfigRead } from '@shared/api/board-config';
+import {
+  BoardProjectSync,
+  type ProjectRequest,
+} from '@shared/electron/agent-board/board-project-sync';
+import { BoardProjectManager } from '@shared/electron/agent-board/board-project-manager';
 import { CloneManager } from '@shared/electron/clone/clone-manager';
 import { NewProjectManager } from '@shared/electron/new-project/new-project-manager';
 import { TerminalManager } from '@shared/electron/terminal-manager';
@@ -770,6 +781,23 @@ class Program {
     this.workspaceContext,
     (): boolean => this.startupSettings.addStudioUserFileToGitignore,
   );
+
+  /**
+   * Keeps each open workspace's agent work board in step with the project on its host that its
+   * `.studio/board.json` names (#1681), acting as the user through the hosting host.
+   */
+  private readonly boardProjectManager: BoardProjectManager = ((): BoardProjectManager => {
+    const request: ProjectRequest = (op, params) =>
+      this.hostingHost.request(op, params, { kind: 'user' });
+    const readSettings: (root: string) => Promise<BoardConfigRead> = cachedBoardConfigReader();
+    return new BoardProjectManager({
+      sync: new BoardProjectSync({ request, boards: agentBoards, readSettings }),
+      workspace: this.workspaceContext,
+      request,
+      readSettings,
+      writeProject: writeBoardProject,
+    });
+  })();
 
   /**
    * Handles workspace (open folder) and directory operations on behalf of the renderer.
@@ -1505,6 +1533,7 @@ class Program {
     this.packageManagerChannels.register();
     this.searchManager.register();
     this.studioStore.register();
+    this.boardProjectManager.register();
     this.cloneManager.register();
     this.newProjectManager.register();
     this.decoderHost.register();

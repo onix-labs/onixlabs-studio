@@ -694,8 +694,17 @@ describe('GitHubHosting', () => {
         'ciRerun',
         'ciCancel',
         'editPullRequest',
+        'projects',
         'issueTypes',
       ]);
+      // Adding the repository's issues to a project takes push (#1681).
+      expect(
+        await read({
+          has_issues: true,
+          permissions: { triage: true },
+          owner: { login: 'onix-labs', type: 'Organization' },
+        }),
+      ).not.toContain('projects');
       // Issue types belong to organisations (#1634): a person's repository has none.
       expect(
         await read({
@@ -2095,6 +2104,29 @@ describe('editing (#1156)', () => {
     await github.updatePullRequest(REPOSITORY, 7, { draft: true });
 
     expect(http.urls.some((url) => url.includes('graphql'))).toBe(false);
+  });
+
+  it('projects_aSignInWithoutTheProjectScope_isForbidden_andToldHowToGiveIt', async () => {
+    // GraphQL answers a token without a scope the request needs with a 200 and an errors list (#1681).
+    const { github } = setup([
+      {
+        match: '/graphql',
+        status: 200,
+        body: {
+          errors: [
+            {
+              type: 'INSUFFICIENT_SCOPES',
+              message: 'Your token has not been granted the required scopes to execute this query.',
+            },
+          ],
+        },
+      },
+    ]);
+
+    const listed: Outcome<unknown> = await github.projects.list(REPOSITORY);
+
+    expect(listed).toMatchObject({ ok: false, code: 'forbidden' });
+    expect(listed.ok ? '' : listed.error).toContain('`gh auth refresh -s project`');
   });
 
   it('updatePullRequest_whenGraphQLAnswersWithErrors_saysWhy', async () => {
