@@ -26,8 +26,9 @@ import { SOAK } from './soak';
  * The budgets pin what the editor does today with room to spare, so a slow runner does not fail them
  * but a regression of several times does. The numbers measured are attached to each run's report and
  * printed to its log. Measured in Docker when written, across runs on a quiet and a busy machine: ready
- * in 4.2–17 s (5.3–23.6 s at worst over 50 opens); keystrokes 56–240 ms at the median, with the
- * slowest 0.5–2.4 s; the heap 35.7 MB after the first open and close and 85.6 MB after the fiftieth.
+ * in 4.2–17 s (5.3–23.6 s at worst over 50 opens). Since #1747, in Docker on a busy machine: keystrokes
+ * 61 ms at the median and 130–192 ms at the slowest (before, the first key took 0.5–2.4 s); the heap
+ * 36 MB after the first open and close and 39.1 MB after the fiftieth (before, 85.6 MB).
  */
 
 /**
@@ -38,15 +39,16 @@ const READY_BUDGET: number = 60_000;
 
 /**
  * The longest any keystroke may take to show, in milliseconds: past a quarter of a second a typist sees
- * the editor stall. The editor is well over it today (see the pinned test).
+ * the editor stall.
  */
 const KEYSTROKE_BUDGET: number = 250;
 
 /**
  * The most the heap may grow over 50 opens and closes of the large document, in megabytes, measured
- * from after the first: three times the 50 MB it grows by today (about 1 MB an open, #1747).
+ * from after the first: some five times the 3 MB it grows by today. A closed document kept alive costs
+ * about 1 MB an open (#1747), so keeping them again fails it.
  */
-const HEAP_GROWTH_BUDGET: number = 150;
+const HEAP_GROWTH_BUDGET: number = 15;
 
 /**
  * The name of the large document's file.
@@ -116,20 +118,13 @@ test.describe('the markdown editor at scale', () => {
     expect(ms).toBeLessThan(READY_BUDGET);
     await expect(editor.locator('h1, h2, h3')).toHaveCount(500);
     await expect(editor.locator('.milkdown-monaco-code-block')).toHaveCount(200);
-    // The keystroke times are logged and attached on every run, but not held to a budget here: the
-    // budget is the fixme test below's, until #1747 is fixed. What is checked is that the typing lands.
+    // The keystroke times are logged and attached on every run; the budget is the next test's. What
+    // is checked here is that the typing lands.
     await typeIntoTheMiddle(page, editor);
   });
 
-  // #1747: typing in a 1 MB document stalls. Most keys show in 56–240 ms, but one in each run took
-  // 0.5–2.4 s (measured in Docker). Marked fixme rather than as an expected failure: it rests on
-  // timing, so on a fast enough runner an expected failure would pass and turn the suite red. The test
-  // above logs the same numbers (as SCALE) on every run; once #1747 is fixed this becomes a `test`.
-  test.fixme('typingInALargeDocument_keepsUpWithTheTypist (#1747: typing in a 1 MB document stalls)', async ({
-    app,
-    page,
-    scratch,
-  }) => {
+  // #1747: the first key pressed in a document restyled the whole of it (0.5–2.4 s in a 1 MB one).
+  test('typingInALargeDocument_keepsUpWithTheTypist', async ({ app, page, scratch }) => {
     test.setTimeout(180_000);
     const { editor }: { editor: Locator } = await openLarge(app, page, scratch);
 
