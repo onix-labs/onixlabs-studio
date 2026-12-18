@@ -184,13 +184,40 @@ export function toHarnessDescriptor(
           // refused by, and report that as the endpoint being wrong.
           headers: connection.headers ?? {},
           // The agent a local-agent harness starts (#813). Narrowed here because the connection came
-          // from the renderer: anything but a string is no command at all.
-          agentCommand:
-            typeof connection.agentCommand === 'string' ? connection.agentCommand : null,
+          // from the renderer: anything but a plain, bounded line of text is no command at all.
+          agentCommand: agentCommandOf(connection.agentCommand),
+          // Only an explicit `true` is an acknowledgement; the harness refuses to run without one.
+          unsandboxedAgentAcknowledged: connection.unsandboxedAgentAcknowledged === true,
         },
       });
     },
   };
+}
+
+/**
+ * The longest agent command a connection may name. A command line is a line a person typed; anything
+ * longer is not one.
+ */
+const MAX_AGENT_COMMAND_LENGTH: number = 4096;
+
+/**
+ * Narrows a connection's agent command, which came from the renderer, to a plain line of text: a
+ * string, no longer than {@link MAX_AGENT_COMMAND_LENGTH}, with no control characters — a newline or a
+ * NUL has no business in a command a harness splits into words.
+ * @param value The connection's `agentCommand`.
+ * @returns Returns the command, or null when there is none or it is not a plain line.
+ */
+export function agentCommandOf(value: unknown): string | null {
+  if (typeof value !== 'string' || value.length > MAX_AGENT_COMMAND_LENGTH) {
+    return null;
+  }
+  for (const character of value) {
+    const code: number = character.charCodeAt(0);
+    if (code < 0x20 || code === 0x7f) {
+      return null;
+    }
+  }
+  return value;
 }
 
 /**

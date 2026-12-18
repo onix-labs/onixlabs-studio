@@ -112,6 +112,13 @@ export interface AiConnection {
   readonly agentCommand?: string;
 
   /**
+   * Gets whether the user has acknowledged that the agent this connection runs does so with their full
+   * user rights, outside any sandbox Studio can apply (#813). A harness that cannot confine its agent
+   * refuses to run until this is set. Absent means not acknowledged.
+   */
+  readonly unsandboxedAgentAcknowledged?: boolean;
+
+  /**
    * Gets how the connection authenticates.
    */
   readonly auth: AiAuthKind;

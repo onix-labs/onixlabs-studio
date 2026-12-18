@@ -132,6 +132,19 @@
         (valueChange)="onAgentCommand($event)"
       />
     </app-setting-row>
+
+    <!-- The agent runs its own tools with the user's rights, and Studio cannot sandbox it: the
+         harness refuses to run until this is switched on, and only under Allow All. -->
+    <app-setting-row
+      label="Runs With Your Full Rights"
+      description="This agent runs its own commands and changes files itself, with all your user rights. Studio can't sandbox it, and can only check what the agent chooses to ask about. Turn this on to say you understand. It only runs when your agent posture is Allow All."
+    >
+      <app-toggle
+        [checked]="connection().unsandboxedAgentAcknowledged === true"
+        ariaLabel="Runs With Your Full Rights"
+        (checkedChange)="onAcknowledge($event)"
+      />
+    </app-setting-row>
   }
 
   <app-setting-row

@@ -8,7 +8,7 @@ import type { AgentProvider } from './agent-provider';
 // relative import, so the dependency is cut at the bare specifier instead.
 vi.mock('electron', () => ({ app: { isPackaged: false } }));
 
-const { AgentProviderRegistry, coreAgentProviders, toHarnessDescriptor } =
+const { AgentProviderRegistry, agentCommandOf, coreAgentProviders, toHarnessDescriptor } =
   await import('./agent-provider-registry');
 type AgentProviderDescriptor = import('./agent-provider-registry').AgentProviderDescriptor;
 
@@ -235,9 +235,10 @@ describe('toHarnessDescriptor', () => {
     expect(seen).toEqual(['/plugins/claude/0.7.0/harness']);
   });
 
-  it('tellsTheHarnessTheAgentCommandTheConnectionNames_andNothingThatIsNotAString', async () => {
-    // #813: an Agent Client Protocol connection names the agent program to start. The connection
-    // comes from the renderer, so a value that is not a string reaches the harness as no command.
+  it('tellsTheHarnessTheAgentCommandAndAcknowledgement_andNothingThatIsNotAString', async () => {
+    // #813: an Agent Client Protocol connection names the agent program to start, and whether the user
+    // acknowledged that it runs unsandboxed. The connection comes from the renderer, so a command that
+    // is not a string is no command, and anything but `true` is no acknowledgement.
     const initialized: Record<string, unknown>[] = [];
     const descriptor: AgentProviderDescriptor = toHarnessDescriptor(
       contributed(true),
@@ -258,10 +259,12 @@ describe('toHarnessDescriptor', () => {
     const named: AiConnection = {
       ...connection('acp', 'acp-agent', 'claude-harness'),
       agentCommand: 'goose acp',
+      unsandboxedAgentAcknowledged: true,
     };
     const malformed: AiConnection = {
       ...connection('bad', 'acp-agent', 'claude-harness'),
       agentCommand: 42 as unknown as string,
+      unsandboxedAgentAcknowledged: 'yes' as unknown as boolean,
     };
 
     await descriptor
@@ -274,8 +277,23 @@ describe('toHarnessDescriptor', () => {
       .catch((): void => undefined);
 
     expect(
-      initialized.map((settings: Record<string, unknown>): unknown => settings['agentCommand']),
-    ).toEqual(['goose acp', null]);
+      initialized.map((settings: Record<string, unknown>): unknown => [
+        settings['agentCommand'],
+        settings['unsandboxedAgentAcknowledged'],
+      ]),
+    ).toEqual([
+      ['goose acp', true],
+      [null, false],
+    ]);
+  });
+
+  it('agentCommandOf_keepsOnlyABoundedLineWithNoControlCharacters', () => {
+    expect(agentCommandOf('gemini --experimental-acp')).toBe('gemini --experimental-acp');
+    expect(agentCommandOf('goose acp\nrm -rf ~')).toBeNull();
+    expect(agentCommandOf('goose\u0000acp')).toBeNull();
+    expect(agentCommandOf('goose\u007facp')).toBeNull();
+    expect(agentCommandOf('a'.repeat(4097))).toBeNull();
+    expect(agentCommandOf(undefined)).toBeNull();
   });
 
   it('isTheOnlyThingRegisteredOnceTheBuiltInsAreGone', () => {
