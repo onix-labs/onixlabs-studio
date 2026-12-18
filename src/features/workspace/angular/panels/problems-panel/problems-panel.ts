@@ -30,7 +30,7 @@ import { CdkMenuTrigger } from '@angular/cdk/menu';
 import { Menu, MenuItem } from '@shared/angular/components/menu/menu';
 import { LspServer, LspStatus } from '@shared/angular/services/lsp/lsp-status';
 import { TreeRow, TreeView } from '@shared/angular/components/tree-view/tree-view';
-import { fileIconFor } from '@shared/angular/icons/file-icon';
+import { FileIcons } from '@shared/angular/services/file-icons/file-icons';
 import { ActiveWorkspace } from '@shared/angular/services/workspace/active-workspace';
 import { SolutionModel } from '@features/workspace/angular/project/solution-model';
 import {
@@ -181,6 +181,11 @@ export class ProblemsPanel {
    * Holds the language servers' states, which say whether the workspace is still being analysed.
    */
   private readonly lspStatus: LspStatus = inject(LspStatus);
+
+  /**
+   * Holds the icon service each file group is drawn from, as the File Explorer draws it.
+   */
+  private readonly fileIcons: FileIcons = inject(FileIcons);
 
   /**
    * Gets Problems Shown: the most rows rendered at once, or 0 for no limit.
@@ -490,7 +495,7 @@ export class ProblemsPanel {
    * @returns Returns the icon of its file type.
    */
   protected fileIcon(file: ProblemFileGroup): Icon {
-    return fileIconFor(file.label);
+    return this.fileIcons.fileIcon(file.label);
   }
 
   /**

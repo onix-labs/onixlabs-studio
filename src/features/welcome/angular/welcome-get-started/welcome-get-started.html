@@ -69,7 +69,7 @@
             @for (item of visibleItems(); track item.path) {
               <li class="welcome__recent-row" [class.welcome__recent-row--pinned]="item.pinned">
                 <button type="button" class="welcome__recent-open" (click)="openRecent(item)">
-                  <span class="welcome__recent-icon"><app-icon [icon]="iconFor(item.kind)" /></span>
+                  <span class="welcome__recent-icon"><app-icon [icon]="iconFor(item)" /></span>
                   <span class="welcome__recent-text">
                     <span class="welcome__recent-name">{{ display(item.name) }}</span>
                     <span class="welcome__recent-detail">{{ display(item.path) }}</span>

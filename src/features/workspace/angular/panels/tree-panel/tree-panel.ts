@@ -39,7 +39,7 @@ import { LiveServerSession } from '@features/workspace/angular/live-server/live-
 import { OPEN_WITH_LIVE_SERVER } from '@features/workspace/angular/live-server/live-server-labels';
 import { OPEN_IN_FILE_SYSTEM_LABEL } from '@shared/angular/services/shell/shell-labels';
 import { Icon } from '@shared/angular/icons/icon';
-import { fileIconFor } from '@shared/angular/icons/file-icon';
+import { FileIcons } from '@shared/angular/services/file-icons/file-icons';
 import {
   ExplorerFilterState,
   ExplorerToolbar,
@@ -254,6 +254,11 @@ export class TreePanel {
    * Holds the notification service used to report a write that did not go as its confirmation said.
    */
   private readonly notifications: Notifications = inject(Notifications);
+
+  /**
+   * Holds the icon service every file and folder row is drawn from.
+   */
+  private readonly fileIcons: FileIcons = inject(FileIcons);
 
   /**
    * Holds the naming operation in progress, or null when no row is being named.
@@ -530,7 +535,10 @@ export class TreePanel {
     const name: string = node?.name ?? selected.split(/[\\/]/).pop() ?? selected;
     return {
       text: name,
-      icon: node?.type === 'directory' ? Icon.DIRECTORY : fileIconFor(name),
+      icon:
+        node?.type === 'directory'
+          ? this.fileIcons.folderIcon(selected, { expanded: false, root: false })
+          : this.fileIcons.fileIcon(name),
     };
   });
 
@@ -1324,15 +1332,15 @@ export class TreePanel {
   }
 
   /**
-   * Resolves the icon for a node, by directory state or file extension.
+   * Resolves the icon for a node from the shared icon service: a folder by whether it is open, a file
+   * by its name.
    * @param node The node to resolve an icon for.
    * @returns Returns the node's icon.
    */
   public iconFor(node: WorkspaceTreeNode): Icon {
-    if (node.type === 'directory') {
-      return node.expanded ? Icon.FOLDER_OPEN : Icon.DIRECTORY;
-    }
-    return fileIconFor(node.name);
+    return node.type === 'directory'
+      ? this.fileIcons.folderIcon(node.path, { expanded: node.expanded, root: false })
+      : this.fileIcons.fileIcon(node.name);
   }
 }
 

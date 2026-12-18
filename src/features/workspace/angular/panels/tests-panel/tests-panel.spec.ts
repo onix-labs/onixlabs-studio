@@ -6,6 +6,9 @@ import type { TestAdapterInfo } from '@shared/api/test-channels';
 import { DockPanel } from '@shared/angular/services/dock-layout/dock-panel';
 import { EditorNavigation } from '@shared/angular/services/references/editor-navigation';
 import { Icon } from '@shared/angular/icons/icon';
+import { FileIconSet } from '@shared/angular/services/file-icons/file-icon-set';
+import { FILE_ICON_THEME } from '@shared/angular/services/file-icons/file-icons';
+import { UniformFileIconSet } from '@shared/angular/services/file-icons/file-icons.testing';
 import {
   TestAdapterProblem,
   TestExplorer,
@@ -44,6 +47,7 @@ describe('TestsPanel (#1352)', () => {
   let problems: WritableSignal<ReadonlyMap<string, TestAdapterProblem>>;
   let explorer: Record<string, unknown>;
   let goTo: ReturnType<typeof vi.fn>;
+  let theme: WritableSignal<FileIconSet | undefined>;
 
   const panel: DockPanel = {
     id: 'tests',
@@ -99,9 +103,11 @@ describe('TestsPanel (#1352)', () => {
       setFailedOnly: (value: boolean): void => failedOnly.set(value),
     };
     goTo = vi.fn(() => Promise.resolve());
+    theme = signal<FileIconSet | undefined>(undefined);
     await TestBed.configureTestingModule({
       imports: [TestsPanel],
       providers: [
+        { provide: FILE_ICON_THEME, useValue: theme },
         { provide: TestExplorer, useValue: explorer },
         { provide: EditorNavigation, useValue: { goTo } },
       ],
@@ -157,6 +163,29 @@ describe('TestsPanel (#1352)', () => {
     expect(shown).toContain('2 tests');
     expect(shown).toContain('1 passed');
     expect(shown).toContain('4 ms');
+  });
+
+  it('aTestFile_wearsItsFileIcon_andRedrawsWhenTheThemeChanges', async () => {
+    tree.set([
+      {
+        id: 'file',
+        label: 'cart.spec.ts',
+        kind: 'file',
+        location: { file: '/repo/cart.spec.ts', line: 1 },
+        children: [{ id: 'Adds', label: 'Adds', kind: 'test' }],
+      },
+    ]);
+    await fixture.whenStable();
+    const host: HTMLElement = fixture.nativeElement as HTMLElement;
+    const before: boolean = host.querySelector('app-icon.tree-icon .ph-file-ts') !== null;
+
+    theme.set(new UniformFileIconSet());
+    await fixture.whenStable();
+
+    expect([before, host.querySelector('app-icon.tree-icon .ph-sparkle') !== null]).toEqual([
+      true,
+      true,
+    ]);
   });
 
   it('runAll_runsEveryTest_andRunFailedWaitsForAFailure', () => {
