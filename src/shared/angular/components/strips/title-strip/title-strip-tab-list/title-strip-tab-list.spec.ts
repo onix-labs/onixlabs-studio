@@ -120,6 +120,7 @@ describe('TitleStripTabList', () => {
       expect(openMenu(code)).toEqual([
         'Move Tab to Beginning (disabled)',
         'Move Tab to End',
+        'Hide Tab',
         'Close Tab',
       ]);
     });
@@ -149,11 +150,81 @@ describe('TitleStripTabList', () => {
       expect(order()).toEqual(['settings', 'terminal', 'code']);
     });
 
-    it('aFixedTab_offersCloseAlone', () => {
+    it('aFixedTab_offersHideAndCloseAlone', () => {
       const settings: Tab = tabs.open('settings');
       tabs.open('code');
 
-      expect(openMenu(settings)).toEqual(['Close Tab']);
+      expect(openMenu(settings)).toEqual(['Hide Tab', 'Close Tab']);
+    });
+
+    it('hideTab_takesTheTabOffTheStrip_butLeavesItOpen', () => {
+      const code: Tab = tabs.open('code');
+      tabs.open('terminal');
+
+      openMenu(code);
+      choose('Hide Tab');
+
+      const shown: string[] = Array.from(
+        (fixture.nativeElement as HTMLElement).querySelectorAll('[role="tab"]'),
+      ).map((tab: Element): string => tab.getAttribute('data-tab-type') ?? '');
+      expect(shown).toEqual(['terminal']);
+      expect(order()).toEqual(['code', 'terminal']);
+    });
+
+    it('hideTab_isDisabledOnTheLastTabTheStripKeeps', () => {
+      const code: Tab = tabs.open('code');
+      const terminal: Tab = tabs.open('terminal');
+      tabs.setHidden(code.id, true);
+
+      expect(openMenu(terminal)).toContain('Hide Tab (disabled)');
+    });
+
+    it('aHiddenTab_isInTheStripOnlyWhileActive', () => {
+      const code: Tab = tabs.open('code');
+      const terminal: Tab = tabs.open('terminal');
+      tabs.setHidden(code.id, true);
+
+      tabs.activate(code.id);
+      expect(shownTypes()).toEqual(['code', 'terminal']);
+
+      tabs.activate(terminal.id);
+      expect(shownTypes()).toEqual(['terminal']);
+    });
+
+    it('aHiddenTabShownWhileActive_offersShowTab_whichKeepsItThere', () => {
+      const code: Tab = tabs.open('code');
+      const terminal: Tab = tabs.open('terminal');
+      tabs.setHidden(code.id, true);
+      tabs.activate(code.id);
+
+      expect(openMenu(code)).toContain('Show Tab');
+      choose('Show Tab');
+      tabs.activate(terminal.id);
+
+      expect(shownTypes()).toEqual(['code', 'terminal']);
+    });
+
+    /**
+     * Lists the types of the tabs the strip shows, in order.
+     * @returns Returns the types.
+     */
+    function shownTypes(): string[] {
+      fixture.detectChanges();
+      return Array.from(
+        (fixture.nativeElement as HTMLElement).querySelectorAll('[role="tab"]'),
+      ).map((tab: Element): string => tab.getAttribute('data-tab-type') ?? '');
+    }
+
+    it('moveTabToEnd_withAHiddenTabBetween_movesItToTheEnd', () => {
+      const code: Tab = tabs.open('code');
+      const terminal: Tab = tabs.open('terminal');
+      tabs.open('markdown');
+      tabs.setHidden(terminal.id, true);
+
+      openMenu(code);
+      choose('Move Tab to End');
+
+      expect(order()).toEqual(['terminal', 'markdown', 'code']);
     });
 
     it('closeTab_closesTheTabItWasOpenedOn', async () => {

@@ -4,7 +4,9 @@ import { TestBed } from '@angular/core/testing';
 import type { AgentSurface } from '@shared/api/ai-types';
 import type { Agent } from '@shared/angular/services/agent/agent';
 import type { AgentConversation } from '@shared/angular/services/agent-conversation/agent-conversation';
-import { AgentHost, AgentHosts } from './agent-hosts';
+import { Tab } from '@shared/angular/services/tabs/tab';
+import { Tabs } from '@shared/angular/services/tabs/tabs';
+import { AgentHost, AgentHosts, WindowAgentHosts } from './agent-hosts';
 
 /**
  * A fake agent whose run state the tests drive and whose stop command records itself.
@@ -346,6 +348,32 @@ describe('AgentHosts', () => {
       expect(there.remote()).toBe(false);
       expect(registry.inWindow('w2').allRemoteControlled()).toBe(true);
       expect(registry.inWindow('main').allRemoteControlled()).toBe(false);
+    });
+
+    it('leavesOutAHostWhoseTabIsHidden_fromTheListTheCountAndTheBulkActions', () => {
+      const tabs: Tabs = TestBed.inject(Tabs);
+      const hiddenTab: Tab = tabs.open('agent');
+      tabs.open('agent');
+      const hidden: FakeAgent = makeAgent(true);
+      const shown: FakeAgent = makeAgent(true);
+      registry.register({ ...makeHost(hidden.agent, 'Hidden'), tabId: hiddenTab.id });
+      registry.register(makeHost(shown.agent, 'Shown'));
+      tabs.setHidden(hiddenTab.id, true);
+      const view: WindowAgentHosts = registry.inWindow('main');
+
+      expect(view.hosts().map((host: AgentHost): string => host.label())).toEqual(['Shown']);
+      expect(view.runningCount()).toBe(1);
+      view.stopAll();
+      view.setRemoteControlAll(true);
+      expect(hidden.stops()).toBe(0);
+      expect(hidden.remote()).toBe(false);
+      expect(shown.stops()).toBe(1);
+
+      tabs.setHidden(hiddenTab.id, false);
+      expect(view.hosts().map((host: AgentHost): string => host.label())).toEqual([
+        'Hidden',
+        'Shown',
+      ]);
     });
 
     it('givesEachWindowOneView', () => {

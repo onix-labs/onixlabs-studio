@@ -5,6 +5,7 @@ import {
   afterRenderEffect,
   ChangeDetectionStrategy,
   Component,
+  computed,
   DestroyRef,
   ElementRef,
   inject,
@@ -33,6 +34,8 @@ import { TitleStripTab } from '../title-strip-tab/title-strip-tab';
 const MOVE_TO_START: string = 'tab.move-to-start';
 const MOVE_TO_END: string = 'tab.move-to-end';
 const CLOSE: string = 'tab.close';
+const HIDE: string = 'tab.hide';
+const SHOW: string = 'tab.show';
 
 /**
  * Identifies Open Tab in New Window on a tab's menu.
@@ -116,9 +119,22 @@ export class TitleStripTabList {
   private readonly windowId: string = inject(SHELL_WINDOW);
 
   /**
-   * Gets this window's open tabs, in order.
+   * Gets every one of this window's open tabs, hidden ones included, in order: the positions the
+   * registry reorders by.
    */
-  protected readonly tabs: Signal<readonly Tab[]> = this.tabsService.tabsIn(this.windowId);
+  private readonly windowTabs: Signal<readonly Tab[]> = this.tabsService.tabsIn(this.windowId);
+
+  /**
+   * Gets this window's tabs that are shown in the strip, in order. A hidden tab is reached from the
+   * tab menu beside Mission Control instead, and is in the strip only while it is the active tab: it
+   * leaves again as soon as another tab is chosen.
+   */
+  protected readonly tabs: Signal<readonly Tab[]> = computed((): readonly Tab[] => {
+    const activeId: string | undefined = this.activeTabId();
+    return this.windowTabs().filter(
+      (tab: Tab): boolean => tab.hidden !== true || tab.id === activeId,
+    );
+  });
 
   /**
    * Gets the identifier of this window's active tab, or undefined when it has none.
@@ -174,9 +190,10 @@ export class TitleStripTabList {
 
   /**
    * Builds a tab's context menu: move it to a window of its own or another open window (#1587), to
-   * either end of the strip, or close it (#1592). A fixed
-   * tab (Settings, Mission Control) holds its place, so it offers Close alone; a move that would
-   * change nothing is shown but disabled. Bound as a value, because the menu calls it as its item
+   * either end of the strip, hide it from the strip, or close it (#1592). A fixed
+   * tab (Settings, Mission Control) holds its place, so it offers Hide and Close alone; a move that
+   * would change nothing is shown but disabled, as is Hide on the last tab the strip keeps. A hidden
+   * tab, in the strip only while it is active, offers Show Tab in place of Hide, to keep it there. Bound as a value, because the menu calls it as its item
    * factory with the tab's id.
    */
   protected readonly tabItemsFor: (data: unknown) => readonly MenuItem[] = (
@@ -196,9 +213,18 @@ export class TitleStripTabList {
       icon: Icon.CLOSE,
       ...(closeChord === null || closeChord === '' ? {} : { chord: closeChord }),
     };
+    const hide: MenuItem =
+      tabs[index].hidden === true
+        ? { id: SHOW, label: 'Show Tab', icon: Icon.TAB_SHOWN }
+        : {
+            id: HIDE,
+            label: 'Hide Tab',
+            icon: Icon.TAB_HIDDEN,
+            disabled: !this.tabsService.canHide(tabs[index].id),
+          };
     this.menuTabId = tabs[index].id;
     if (isPinnedTabType(tabs[index].type)) {
-      return [close];
+      return [hide, close];
     }
     const firstMovable: number = tabs.findIndex((tab: Tab): boolean => !isPinnedTabType(tab.type));
     // Offered while several windows are being built (#1587), only to those who switch it on.
@@ -238,6 +264,7 @@ export class TitleStripTabList {
         disabled: index === tabs.length - 1,
       },
       { id: 'tab.sep-close', label: '', separator: true },
+      hide,
       close,
     ];
   };
@@ -278,10 +305,20 @@ export class TitleStripTabList {
     switch (choice.id) {
       case MOVE_TO_START:
         // Clamped past the fixed tabs, which keep the front of the strip.
-        this.tabsService.reorder(index, 0, this.windowId);
+        this.tabsService.reorder(this.windowIndexOf(tabs[index]), 0, this.windowId);
         return;
       case MOVE_TO_END:
-        this.tabsService.reorder(index, tabs.length - 1, this.windowId);
+        this.tabsService.reorder(
+          this.windowIndexOf(tabs[index]),
+          this.windowTabs().length - 1,
+          this.windowId,
+        );
+        return;
+      case HIDE:
+        this.tabsService.setHidden(tabs[index].id, true);
+        return;
+      case SHOW:
+        this.tabsService.setHidden(tabs[index].id, false);
         return;
       case CLOSE:
         this.onClose(tabs[index]);
@@ -305,7 +342,24 @@ export class TitleStripTabList {
    * @param event The drag-drop event describing the move.
    */
   protected onDrop(event: CdkDragDrop<readonly Tab[]>): void {
-    this.tabsService.reorder(event.previousIndex, event.currentIndex, this.windowId);
+    // The drag reports places in the strip, which skips hidden tabs; the registry counts them, so the
+    // dragged tab takes the place of the shown tab it was dropped on.
+    const tabs: readonly Tab[] = this.tabs();
+    const moved: Tab | undefined = tabs[event.previousIndex];
+    const target: Tab | undefined = tabs[event.currentIndex];
+    if (moved === undefined || target === undefined) {
+      return;
+    }
+    this.tabsService.reorder(this.windowIndexOf(moved), this.windowIndexOf(target), this.windowId);
+  }
+
+  /**
+   * Gets a tab's place among all of this window's tabs, hidden ones included.
+   * @param tab The tab.
+   * @returns Returns its index, or -1 when it is not in this window.
+   */
+  private windowIndexOf(tab: Tab): number {
+    return this.windowTabs().findIndex((each: Tab): boolean => each.id === tab.id);
   }
 
   /**

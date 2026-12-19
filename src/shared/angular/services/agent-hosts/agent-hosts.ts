@@ -11,6 +11,7 @@ import {
 import type { AgentSurface } from '@shared/api/ai-types';
 import type { RunConfiguration } from '@shared/api/studio';
 import { Log } from '@shared/angular/services/log/log';
+import { Tabs } from '@shared/angular/services/tabs/tabs';
 import type { Agent } from '@shared/angular/services/agent/agent';
 import type { AgentConversation } from '@shared/angular/services/agent-conversation/agent-conversation';
 
@@ -143,11 +144,13 @@ export const AGENT_HOST: InjectionToken<AgentHost> = new InjectionToken<AgentHos
 
 /**
  * The live agent hosts of one Studio window (#1587), and what a surface such as Mission Control does to
- * them all at once.
+ * them all at once. A host whose tab is hidden from the title strip is left out: it is not listed, not
+ * counted, and not stopped or exposed by these bulk actions, until its tab is shown again.
  */
 export interface WindowAgentHosts {
   /**
-   * Gets the window's live hosts, in the registry's display order.
+   * Gets the window's live hosts, less those whose tab is hidden from the title strip, in the
+   * registry's display order.
    */
   readonly hosts: Signal<readonly AgentHost[]>;
 
@@ -205,6 +208,11 @@ export class AgentHosts {
    * Holds the structured logger.
    */
   private readonly log: Log = inject(Log);
+
+  /**
+   * Holds the tab registry, which says whose tab is hidden from the title strip.
+   */
+  private readonly tabs: Tabs = inject(Tabs);
 
   /**
    * Tracks the counter that assigns each registration a unique identity.
@@ -357,7 +365,10 @@ export class AgentHosts {
     let view: WindowAgentHosts | undefined = this.windows.get(windowId);
     if (view === undefined) {
       const hosts: Signal<readonly AgentHost[]> = computed((): readonly AgentHost[] =>
-        this.hostList().filter((host: AgentHost): boolean => host.windowId === windowId),
+        this.hostList().filter(
+          (host: AgentHost): boolean =>
+            host.windowId === windowId && (host.tabId === null || !this.tabs.isHidden(host.tabId)),
+        ),
       );
       const remoteCapableHosts: Signal<readonly AgentHost[]> = computed((): readonly AgentHost[] =>
         hosts().filter((host: AgentHost): boolean => host.agent.supportsRemoteControl()),

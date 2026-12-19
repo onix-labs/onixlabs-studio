@@ -66,7 +66,8 @@ const TAB_CATEGORY_ORDER: readonly string[] = [
  * The title strip's tab menu: a trigger in the title-strip button group that opens a drop-down
  * listing every open tab, grouped by category (workspaces, repositories, code files, and so on).
  * Selecting an entry activates that tab, which makes tabs reachable even once the strip overflows and
- * begins to scroll. The menu's left edge is aligned with the trigger's left edge.
+ * begins to scroll, and is how a tab hidden from the strip is reached; each entry can show or hide its
+ * tab in the strip, or close it. The menu's left edge is aligned with the trigger's left edge.
  *
  * It is a tab list and nothing else. It once doubled as the agent-requests inbox (#253) — a bell
  * trigger, per-tab markers, and inline answer buttons nested under each tab — which crowded the list
@@ -123,16 +124,39 @@ export class TitleStripTabMenu {
   });
 
   /**
+   * Gets the identifier of the one tab left in this window's strip, which cannot be hidden, or
+   * undefined while several are shown.
+   */
+  protected readonly lastShownTabId: Signal<string | undefined> = computed(
+    (): string | undefined => {
+      const shown: readonly Tab[] = this.tabsService
+        .tabsIn(this.windowId)()
+        .filter((tab: Tab): boolean => tab.hidden !== true);
+      return shown.length === 1 ? shown[0].id : undefined;
+    },
+  );
+
+  /**
    * Gets the position that opens the menu below the trigger with their left edges aligned.
    */
   protected readonly menuPosition: readonly ConnectedPosition[] = MENU_POSITIONS['down-start'];
 
   /**
-   * Activates the given tab, bringing it into view in the tab strip.
+   * Activates the given tab, bringing it into view in the tab strip. A hidden tab stays hidden: it
+   * is in the strip while it is active, and leaves again when another tab is chosen.
    * @param tab The tab to activate.
    */
   protected onSelect(tab: Tab): void {
     this.tabsService.activate(tab.id);
+  }
+
+  /**
+   * Shows the given tab in the title strip, or hides it from there. The menu stays open, as it does
+   * for a close, so several tabs can be toggled in a row.
+   * @param tab The tab to show or hide.
+   */
+  protected onToggleHidden(tab: Tab): void {
+    this.tabsService.setHidden(tab.id, tab.hidden !== true);
   }
 
   /**

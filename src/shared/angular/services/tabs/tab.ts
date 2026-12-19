@@ -104,6 +104,12 @@ export interface Tab {
   readonly attention?: boolean;
 
   /**
+   * Gets a value indicating whether the tab is hidden from the title strip. A hidden tab stays open,
+   * and is reached, shown again or closed from the tab menu beside Mission Control; defaults to false.
+   */
+  readonly hidden?: boolean;
+
+  /**
    * Gets the identity of the resource the tab represents (for example a directory path, repository
    * root, or file path), used to keep a resource single-instance per tab type: opening a resource
    * that already has a tab of the same type activates that tab instead of creating a duplicate.
