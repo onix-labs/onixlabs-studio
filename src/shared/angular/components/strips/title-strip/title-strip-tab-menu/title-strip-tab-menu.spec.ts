@@ -95,6 +95,54 @@ describe('TitleStripTabMenu', () => {
     ).toHaveLength(tools.length);
   });
 
+  it('toggle_hidesATabFromTheStrip_andShowsItAgain_leavingTheMenuOpen', async () => {
+    const tabs: Tabs = TestBed.inject(Tabs);
+    const code: Tab = tabs.open('code');
+    tabs.open('terminal');
+    fixture.detectChanges();
+    (fixture.nativeElement as HTMLElement)
+      .querySelector<HTMLButtonElement>('.title-strip-tab-menu__trigger')
+      ?.click();
+    await fixture.whenStable();
+
+    /**
+     * Finds the open menu's show/hide button for the tab.
+     * @returns Returns the button, or null when the menu is not open.
+     */
+    function toggle(): HTMLButtonElement | null {
+      return document.querySelector<HTMLButtonElement>(
+        `[data-testid="tab-menu-toggle-${code.id}"]`,
+      );
+    }
+
+    expect(toggle()?.getAttribute('aria-pressed')).toBe('false');
+    toggle()?.click();
+    await fixture.whenStable();
+    expect(tabs.get(code.id)?.hidden).toBe(true);
+    expect(toggle()?.getAttribute('aria-pressed')).toBe('true');
+
+    toggle()?.click();
+    await fixture.whenStable();
+    expect(tabs.get(code.id)?.hidden).toBe(false);
+  });
+
+  it('toggle_isDisabledOnTheLastTabTheStripKeeps', async () => {
+    const tabs: Tabs = TestBed.inject(Tabs);
+    const code: Tab = tabs.open('code');
+    const terminal: Tab = tabs.open('terminal');
+    tabs.setHidden(code.id, true);
+    fixture.detectChanges();
+    (fixture.nativeElement as HTMLElement)
+      .querySelector<HTMLButtonElement>('.title-strip-tab-menu__trigger')
+      ?.click();
+    await fixture.whenStable();
+
+    const toggle: HTMLButtonElement | null = document.querySelector<HTMLButtonElement>(
+      `[data-testid="tab-menu-toggle-${terminal.id}"]`,
+    );
+    expect(toggle?.disabled).toBe(true);
+  });
+
   it('trigger_isAlwaysThePlainTabListChevron', () => {
     // The menu is a tab list and nothing else. It once doubled as the agent-requests inbox, turning
     // the chevron into an accent bell and nesting inline answer buttons under each tab; that

@@ -55,7 +55,12 @@
   color: var(--accent-color);
 }
 
-// The activate button fills the row up to the close button.
+// A tab hidden from the strip is still listed here, dimmed so the list says which ones are hidden.
+.title-strip-tab-menu__item--hidden .title-strip-tab-menu__select {
+  opacity: 0.6;
+}
+
+// The activate button fills the row up to the show/hide and close buttons.
 .title-strip-tab-menu__select {
   display: flex;
   flex: 1;
@@ -78,6 +83,7 @@
   }
 }
 
+.title-strip-tab-menu__toggle,
 .title-strip-tab-menu__close {
   display: inline-flex;
   flex-shrink: 0;
@@ -103,14 +109,34 @@
     opacity: 1;
   }
 
-  &:hover {
-    background: var(--title-strip-tab-close-button-background-color--hover);
-    color: var(--title-strip-tab-close-button-foreground-color--hover);
+  // The show/hide button stays in view on a hidden tab, so the list shows which tabs are hidden.
+  .title-strip-tab-menu__item--hidden &.title-strip-tab-menu__toggle {
+    opacity: 1;
   }
 
   &:focus-visible {
     outline: none;
   }
+}
+
+// Sits just before the close button, and takes the accent rather than the close button's warning.
+.title-strip-tab-menu__toggle {
+  margin-inline-end: 0.1rem;
+
+  // The last tab in the strip cannot be hidden; its button stays dimmed even on hover.
+  &:disabled {
+    color: var(--settings-muted-foreground-color);
+  }
+
+  &:hover:enabled {
+    background: var(--accent-surface-background-color);
+    color: var(--accent-surface-foreground-color);
+  }
+}
+
+.title-strip-tab-menu__close:hover {
+  background: var(--title-strip-tab-close-button-background-color--hover);
+  color: var(--title-strip-tab-close-button-foreground-color--hover);
 }
 
 .title-strip-tab-menu__item-label {

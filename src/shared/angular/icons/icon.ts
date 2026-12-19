@@ -63,6 +63,17 @@ export class Icon {
   public static readonly AGENT_HIDDEN: Icon = new Icon('ph-duotone ph-eye-slash');
 
   /**
+   * Gets the icon marking a tab shown in the title strip, on the tab menu's show/hide toggle.
+   */
+  public static readonly TAB_SHOWN: Icon = new Icon('ph-duotone ph-eye');
+
+  /**
+   * Gets the icon marking a tab hidden from the title strip, on the tab menu's show/hide toggle and a
+   * tab's Hide Tab command.
+   */
+  public static readonly TAB_HIDDEN: Icon = new Icon('ph-duotone ph-eye-slash');
+
+  /**
    * Gets the remote-control icon shown on an agent's Remote toggle (its tool strip and ribbon) and on
    * Mission Control's enable-for-every-agent toggle.
    */

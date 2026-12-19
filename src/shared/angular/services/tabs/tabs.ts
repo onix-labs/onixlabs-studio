@@ -367,8 +367,11 @@ export class Tabs {
       return next;
     });
     if (this.activeIds().get(from) === id) {
-      this.setActive(from, this.neighbourOf(before, id));
+      this.setActive(from, this.successorOf(before, id));
     }
+    // A tab moved to a window is one the user wants to see there, so it arrives in the strip.
+    this.setHidden(id, false);
+    this.keepOneShown(from);
     this.setActive(windowId, id);
     this.log.info('Tabs', 'Moved tab to window', id, windowId);
   }
@@ -494,8 +497,9 @@ export class Tabs {
 
   /**
    * Closes the tab with the given identifier. When the closed tab was its window's active tab, the
-   * adjacent tab in that window (the following one, or the preceding one when closing the last tab)
-   * becomes active.
+   * adjacent tab shown in that window's strip (the following one, or the preceding one when closing
+   * the last tab) becomes active. When the closed tab was the last one shown, the tab that takes over
+   * is shown again, so the strip is never left empty.
    * @param id The identifier of the tab to close.
    */
   public close(id: string): void {
@@ -522,10 +526,11 @@ export class Tabs {
     this.log.info('Tabs', 'Closed tab', id);
 
     if (this.activeIds().get(windowId) === id) {
-      const neighbour: string | undefined = this.neighbourOf(windowTabs, id);
+      const neighbour: string | undefined = this.successorOf(windowTabs, id);
       this.log.debug('Tabs', 'Active tab closed; activating neighbour', neighbour);
       this.setActive(windowId, neighbour);
     }
+    this.keepOneShown(windowId);
   }
 
   /**
@@ -570,6 +575,89 @@ export class Tabs {
     this.tabList.update((tabs: readonly Tab[]): readonly Tab[] =>
       tabs.map((tab: Tab): Tab => (tab.id === id ? { ...tab, deleted } : tab)),
     );
+  }
+
+  /**
+   * Hides the tab with the given identifier from the title strip, or shows it there again. A hidden
+   * tab stays open. Hiding its window's active tab moves to the next tab still shown (the one before,
+   * when it was last). A window always keeps one tab in its strip, so its last shown tab cannot be
+   * hidden (see {@link canHide}). Idempotent; unknown identifiers are ignored.
+   * @param id The identifier of the tab to update.
+   * @param hidden Whether the tab is hidden from the strip.
+   */
+  public setHidden(id: string, hidden: boolean): void {
+    const current: Tab | undefined = this.get(id);
+    if (current === undefined || (current.hidden ?? false) === hidden) {
+      return;
+    }
+    if (hidden && !this.canHide(id)) {
+      return;
+    }
+    const windowId: string = this.windowOf(id);
+    const windowTabs: readonly Tab[] = this.tabsIn(windowId)();
+    this.tabList.update((tabs: readonly Tab[]): readonly Tab[] =>
+      tabs.map((tab: Tab): Tab => (tab.id === id ? { ...tab, hidden } : tab)),
+    );
+    this.log.info('Tabs', hidden ? 'Hid tab' : 'Showed tab', id);
+    if (hidden && this.activeIds().get(windowId) === id) {
+      this.setActive(windowId, this.successorOf(windowTabs, id));
+    }
+  }
+
+  /**
+   * Gets whether a tab is hidden from the title strip. What a hidden tab holds is kept out of sight
+   * elsewhere too: Mission Control does not list the agent of one.
+   * @param id The tab's identifier.
+   * @returns Returns true when the tab is open and hidden; otherwise, false.
+   */
+  public isHidden(id: string): boolean {
+    return this.get(id)?.hidden === true;
+  }
+
+  /**
+   * Gets whether a tab may be hidden from its window's strip: it is open, not hidden already, and not
+   * the last tab there that is. A hidden tab that is only in the strip while it is active does not
+   * count, since it leaves again as soon as another tab is chosen.
+   * @param id The tab's identifier.
+   * @returns Returns true when the tab can be hidden; otherwise, false.
+   */
+  public canHide(id: string): boolean {
+    const tab: Tab | undefined = this.get(id);
+    if (tab === undefined || tab.hidden === true) {
+      return false;
+    }
+    return this.tabsIn(this.windowOf(id))().some(
+      (each: Tab): boolean => each.id !== id && each.hidden !== true,
+    );
+  }
+
+  /**
+   * Gets the tab that takes over when one stops being the active tab of its window by leaving it, or
+   * by being hidden: the neighbour among the tabs shown in the strip, so a hidden tab is not brought
+   * back to the strip by it. When no other tab is shown, the neighbour among all of them.
+   * @param tabs The window's tabs before the change.
+   * @param id The identifier of the tab that is leaving.
+   * @returns Returns the successor's identifier, or undefined when the window is left empty.
+   */
+  private successorOf(tabs: readonly Tab[], id: string): string | undefined {
+    const shown: readonly Tab[] = tabs.filter(
+      (tab: Tab): boolean => tab.id === id || tab.hidden !== true,
+    );
+    return this.neighbourOf(shown, id) ?? this.neighbourOf(tabs, id);
+  }
+
+  /**
+   * Shows a window's active tab in the strip again when no other tab there is shown, so a window that
+   * has tabs always keeps one in its strip — after its last shown tab closes or moves away.
+   * @param windowId The window's identifier.
+   */
+  private keepOneShown(windowId: string): void {
+    const tabs: readonly Tab[] = this.tabsIn(windowId)();
+    if (tabs.length === 0 || tabs.some((tab: Tab): boolean => tab.hidden !== true)) {
+      return;
+    }
+    const keep: string = this.activeIds().get(windowId) ?? tabs[0].id;
+    this.setHidden(keep, false);
   }
 
   /**

@@ -260,6 +260,102 @@ describe('Tabs', () => {
     expect(attentionOf(reopened.id)).toBe(false);
   });
 
+  it('setHidden_hidesTheTab_andShowsItAgain', () => {
+    const tab: Tab = service.open('code');
+    service.open('terminal');
+
+    service.setHidden(tab.id, true);
+    expect(service.get(tab.id)?.hidden).toBe(true);
+
+    service.setHidden(tab.id, false);
+    expect(service.get(tab.id)?.hidden).toBe(false);
+  });
+
+  it('setHidden_onTheActiveTab_activatesTheNearestShownTab', () => {
+    const code: Tab = service.open('code');
+    const terminal: Tab = service.open('terminal');
+    const markdown: Tab = service.open('markdown');
+    service.setHidden(code.id, true);
+
+    service.setHidden(markdown.id, true);
+
+    expect(service.activeTabId()).toBe(terminal.id);
+  });
+
+  it('setHidden_onTheLastShownTab_isRefused', () => {
+    const code: Tab = service.open('code');
+    const terminal: Tab = service.open('terminal');
+    service.setHidden(code.id, true);
+
+    service.setHidden(terminal.id, true);
+
+    expect(service.get(terminal.id)?.hidden).not.toBe(true);
+    expect(service.canHide(terminal.id)).toBe(false);
+  });
+
+  it('setHidden_onTheActiveTab_prefersTheNextShownTab_overAHiddenOne', () => {
+    const code: Tab = service.open('code');
+    const terminal: Tab = service.open('terminal');
+    const markdown: Tab = service.open('markdown');
+    service.setHidden(terminal.id, true);
+    service.activate(code.id);
+
+    service.setHidden(code.id, true);
+
+    expect(service.activeTabId()).toBe(markdown.id);
+  });
+
+  it('canHide_ignoresAHiddenTabThatIsOnlyShownWhileActive', () => {
+    const code: Tab = service.open('code');
+    const terminal: Tab = service.open('terminal');
+    service.setHidden(terminal.id, true);
+    service.activate(terminal.id);
+
+    expect(service.canHide(code.id)).toBe(false);
+  });
+
+  it('close_onTheLastShownTab_showsTheTabThatTakesOver', () => {
+    const code: Tab = service.open('code');
+    const terminal: Tab = service.open('terminal');
+    service.setHidden(code.id, true);
+
+    service.close(terminal.id);
+
+    expect(service.activeTabId()).toBe(code.id);
+    expect(service.get(code.id)?.hidden).toBe(false);
+  });
+
+  it('close_onTheActiveTab_skipsHiddenNeighbours', () => {
+    const code: Tab = service.open('code');
+    const terminal: Tab = service.open('terminal');
+    const markdown: Tab = service.open('markdown');
+    service.setHidden(terminal.id, true);
+    service.activate(code.id);
+
+    service.close(code.id);
+
+    expect(service.activeTabId()).toBe(markdown.id);
+  });
+
+  it('setHidden_onAnInactiveTab_keepsTheActiveSelection', () => {
+    const code: Tab = service.open('code');
+    const terminal: Tab = service.open('terminal');
+
+    service.setHidden(code.id, true);
+
+    expect(service.activeTabId()).toBe(terminal.id);
+  });
+
+  it('moveToWindow_showsAHiddenTabAgain', () => {
+    const code: Tab = service.open('code');
+    service.open('terminal');
+    service.setHidden(code.id, true);
+
+    service.moveToWindow(code.id, 'w2');
+
+    expect(service.get(code.id)?.hidden).toBe(false);
+  });
+
   it('open_withResourceKey_storesTheKeyOnTheTab', () => {
     const tab: Tab = service.open('directory', '/ws');
 

@@ -17,6 +17,7 @@
         <div
           class="title-strip-tab-menu__item"
           [class.title-strip-tab-menu__item--active]="tab.id === activeTabId()"
+          [class.title-strip-tab-menu__item--hidden]="tab.hidden"
         >
           <button
             type="button"
@@ -30,8 +31,27 @@
               <span class="title-strip-tab-menu__item-dirty" aria-label="Unsaved changes"></span>
             }
           </button>
-          <!-- A plain button rather than a cdkMenuItem so closing a tab leaves the menu open, letting
-               several be closed in a row; the stopPropagation keeps the click from reaching the menu. -->
+          <!-- Plain buttons rather than cdkMenuItems so showing, hiding or closing a tab leaves the menu
+               open, letting several be done in a row; the stopPropagation keeps the click from
+               reaching the menu. -->
+          @let isLastShown = tab.id === lastShownTabId();
+          @let toggleLabel =
+            isLastShown
+              ? 'The last tab in the strip cannot be hidden'
+              : (tab.hidden ? 'Show ' : 'Hide ') + tab.title;
+          <button
+            type="button"
+            class="title-strip-tab-menu__toggle"
+            [disabled]="isLastShown"
+            [attr.aria-label]="toggleLabel"
+            [attr.aria-pressed]="tab.hidden === true"
+            [attr.data-testid]="'tab-menu-toggle-' + tab.id"
+            [appTooltip]="toggleLabel"
+            (pointerdown)="$event.preventDefault()"
+            (click)="onToggleHidden(tab); $event.stopPropagation()"
+          >
+            <app-icon [icon]="tab.hidden ? Icon.TAB_HIDDEN : Icon.TAB_SHOWN" />
+          </button>
           <button
             type="button"
             class="title-strip-tab-menu__close"
