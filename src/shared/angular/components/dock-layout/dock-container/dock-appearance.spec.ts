@@ -94,7 +94,13 @@ describe("a dock's appearance and buttons (#1569)", () => {
 
     expect(host.getAttribute('data-appearance')).toBe('full');
     expect(host.querySelector<HTMLElement>('.dock-container')?.style.padding).toBe('0.5rem');
-    expect(buttons()).toEqual(['Auto Hide', 'Float', 'Open in New Window', 'Close']);
+    expect(buttons()).toEqual([
+      'Auto Hide',
+      'Float',
+      'Open in New Window',
+      'Open Group in New Window',
+      'Close',
+    ]);
   });
 
   it('simple_hasNoPaddingOrTexture_andTheSameStructure', () => {
@@ -186,7 +192,10 @@ describe("a dock's appearance and buttons (#1569)", () => {
       environmentInjector: TestBed.inject(EnvironmentInjector),
       elementInjector: Injector.create({
         providers: [
-          { provide: POPOUT_DOCK_CONFIG, useValue: { document, panelId: 'agent' } },
+          {
+            provide: POPOUT_DOCK_CONFIG,
+            useValue: { document, panelIds: ['agent'], active: null },
+          },
           { provide: DOCK_BLUEPRINT, useValue: TestBed.inject(DOCK_BLUEPRINT) },
         ],
         parent: TestBed.inject(Injector),

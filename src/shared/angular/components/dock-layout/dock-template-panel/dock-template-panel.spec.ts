@@ -250,7 +250,10 @@ describe('DockTemplatePanel (#1566)', () => {
       environmentInjector: TestBed.inject(EnvironmentInjector),
       elementInjector: Injector.create({
         providers: [
-          { provide: POPOUT_DOCK_CONFIG, useValue: { document: popped, panelId: 'outline' } },
+          {
+            provide: POPOUT_DOCK_CONFIG,
+            useValue: { document: popped, panelIds: ['outline'], active: null },
+          },
         ],
         parent: fixture.componentInstance.injector,
       }),

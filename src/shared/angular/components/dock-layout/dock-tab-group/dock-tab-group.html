@@ -51,6 +51,16 @@
             (mousedown)="$event.stopPropagation()"
             (click)="popOutActive()"
           />
+          <app-button
+            variant="none"
+            size="small"
+            [icon]="Icon.POP_OUT_GROUP"
+            ariaLabel="Open Group in New Window"
+            [tooltip]="popOutGroupTitle()"
+            [disabled]="!canPopOutGroup()"
+            (mousedown)="$event.stopPropagation()"
+            (click)="popOutGroup()"
+          />
         }
         @if (closable(); as panel) {
           <app-button

@@ -880,6 +880,55 @@ export function sideOfMain(tree: DockNode, stackId: string): MainSide | null {
 }
 
 /**
+ * Where a node sits beside the node next to it.
+ */
+export interface Neighbour {
+  /**
+   * Gets the identifier of the node next to it: a group, or a split holding several.
+   */
+  readonly id: string;
+
+  /**
+   * Gets the side of that node it is on.
+   */
+  readonly side: DockSide;
+}
+
+/**
+ * Finds the node next to a node in its split, and which side of it the node is on: the one before it,
+ * or the one after when it comes first. Docking beside that neighbour on that side puts a node back
+ * where it was once it has left the layout (#1815). Lanes are not split beside, so a node in them has
+ * none.
+ * @param tree The root of the tree to search.
+ * @param nodeId The identifier of the node.
+ * @returns Returns the neighbour, or null when the node is not in the tree, is its root, or has no
+ * sibling.
+ */
+export function neighbourOf(tree: DockNode, nodeId: string): Neighbour | null {
+  if (!isSplitNode(tree)) {
+    return null;
+  }
+  const index: number = tree.children.findIndex((child: DockNode): boolean => child.id === nodeId);
+  if (index === -1) {
+    for (const child of tree.children) {
+      const found: Neighbour | null = neighbourOf(child, nodeId);
+      if (found !== null) {
+        return found;
+      }
+    }
+    return null;
+  }
+  if (tree.lanes === true || tree.children.length < 2) {
+    return null;
+  }
+  const after: boolean = index > 0;
+  return {
+    id: tree.children[after ? index - 1 : index + 1].id,
+    side: tree.dir === 'row' ? (after ? 'right' : 'left') : after ? 'bottom' : 'top',
+  };
+}
+
+/**
  * Removes a panel from the layout, updating its stack's active panel and pruning the stack when it
  * becomes empty. The main group's panel never leaves.
  * @param tree The root of the tree to transform.

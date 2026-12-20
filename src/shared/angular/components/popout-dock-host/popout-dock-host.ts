@@ -10,8 +10,9 @@ import { DockNode, mkStack } from '@shared/angular/services/dock-layout/dock-nod
 
 /**
  * Configures a pop-out window's dock: the document the dock lives in (the auxiliary window's) and
- * the panel its layout starts with. Supplied through the element injector the host is created
- * with, so the host's own providers can build the dock services around it.
+ * the group its layout starts with — one panel, or a whole group moved out together (#1815).
+ * Supplied through the element injector the host is created with, so the host's own providers can
+ * build the dock services around it.
  */
 export interface PopoutDockConfig {
   /**
@@ -20,9 +21,14 @@ export interface PopoutDockConfig {
   readonly document: Document;
 
   /**
-   * Gets the identifier of the panel the dock starts with.
+   * Gets the identifiers of the panels the dock starts with, tabbed together in their order.
    */
-  readonly panelId: string;
+  readonly panelIds: readonly string[];
+
+  /**
+   * Gets the identifier of the panel shown in front, or null for the first.
+   */
+  readonly active: string | null;
 }
 
 /**
@@ -64,14 +70,20 @@ export const POPOUT_DOCK_CONFIG: InjectionToken<PopoutDockConfig> =
     {
       provide: DOCK_BLUEPRINT,
       useFactory: (): DockBlueprint => {
-        const panelId: string = inject(POPOUT_DOCK_CONFIG).panelId;
+        const config: PopoutDockConfig = inject(POPOUT_DOCK_CONFIG);
         // It looks as the dock it came from does.
         const view: DockBlueprint | null = inject(DOCK_BLUEPRINT, {
           optional: true,
           skipSelf: true,
         });
         return {
-          createLayout: (): DockNode => mkStack('tool', [panelId]),
+          createLayout: (): DockNode =>
+            mkStack(
+              'tool',
+              config.panelIds,
+              false,
+              config.active === null ? {} : { active: config.active },
+            ),
           panels: [],
           appearance: view?.appearance,
           buttons: view?.buttons,

@@ -796,6 +796,32 @@ export class DockTabGroup {
   }
 
   /**
+   * Gets a value indicating whether the whole group can pop out into its own OS window (the view
+   * provides a group pop-out handler, and the group shows a panel to move).
+   */
+  protected readonly canPopOutGroup: Signal<boolean> = computed(
+    (): boolean => this.panels().length > 0 && this.popouts.canPopOutGroup(),
+  );
+
+  /**
+   * Gets the group pop-out button's tooltip, explaining the disabled state when the view has no
+   * pop-out support.
+   */
+  protected readonly popOutGroupTitle: Signal<string> = computed((): string =>
+    this.canPopOutGroup()
+      ? 'Open Group in New Window'
+      : 'Open Group in New Window (not available here)',
+  );
+
+  /**
+   * Pops the whole group out into its own OS window through its registered handler, every panel it
+   * shows moving together (#1815).
+   */
+  protected popOutGroup(): void {
+    this.popouts.popOutGroup(this.stack().id);
+  }
+
+  /**
    * Auto-hides the stack, shelving it to the edge of its slot it is already hugging. That edge is
    * handed over so the collapsed strip keeps it even if the tree is rearranged around it later.
    */

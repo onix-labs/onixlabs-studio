@@ -29,6 +29,7 @@ import {
   StackRole,
 } from '@shared/angular/services/dock-layout/dock-node';
 import { DockPanel } from '@shared/angular/services/dock-layout/dock-panel';
+import { DockPanelAvailability } from '@shared/angular/services/dock-layout/dock-panel-availability';
 import { DockPanelRegistry } from '@shared/angular/services/dock-layout/dock-panel-registry';
 import { DockReveal } from '@shared/angular/services/dock-layout/dock-reveal';
 import { DockState } from '@shared/angular/services/dock-layout/dock-state';
@@ -40,6 +41,8 @@ import {
   findPrimaryStack,
   findStackOfPanel,
   firstStackOfRole,
+  Neighbour,
+  neighbourOf,
 } from '@shared/angular/services/dock-layout/dock-tree';
 import { EditingChords } from '@shared/angular/services/editing-chords/editing-chords';
 import { Keybindings } from '@shared/angular/services/keybindings/keybindings';
@@ -48,9 +51,15 @@ import { WindowControls } from '@shared/angular/components/window-controls/windo
 
 /**
  * The dock position a panel left in the MAIN window, so docking back restores it: the stack it was
- * in and its tab index there. Null when the panel was not in the layout when popped.
+ * in, its tab index there, and the node that stack sat beside — where the panel goes back to when its
+ * stack has gone, as it has once every panel in it left (#1815). Null when the panel was not in the
+ * layout when popped.
  */
-type PanelOrigin = { readonly stackId: string; readonly index: number } | null;
+type PanelOrigin = {
+  readonly stackId: string;
+  readonly index: number;
+  readonly beside: Neighbour | null;
+} | null;
 
 /**
  * One pop-out window's bookkeeping: the auxiliary window, the dock hosted inside it, and the panels
@@ -161,6 +170,12 @@ export class PanelPopout implements OnDestroy {
   private readonly registry: DockPanelRegistry = inject(DockPanelRegistry);
 
   /**
+   * Holds which panels can be shown: a group pops out with the panels it shows, and leaves the places
+   * of those it does not.
+   */
+  private readonly availability: DockPanelAvailability = inject(DockPanelAvailability);
+
+  /**
    * Holds the owning tab's context, whose root names the pop-out windows and whose tab id scopes
    * their keyboard accelerators.
    */
@@ -222,6 +237,7 @@ export class PanelPopout implements OnDestroy {
   public constructor() {
     this.unregister.push(
       this.popouts.register((panelId: string): void => this.popOut(panelId)),
+      this.popouts.registerGroup((stackId: string): void => this.popOutGroup(stackId)),
       this.dockDrag.registerExternalDrop((panel: DockPanel, event: MouseEvent): boolean =>
         this.handleMainDrop(panel, event),
       ),
@@ -245,7 +261,7 @@ export class PanelPopout implements OnDestroy {
       return;
     }
     const origin: PanelOrigin = this.originOf(panelId);
-    const popout: PopoutWindow | null = this.openWindow(panelId, at);
+    const popout: PopoutWindow | null = this.openWindow([panelId], panelId, at);
     if (popout === null) {
       return;
     }
@@ -255,13 +271,54 @@ export class PanelPopout implements OnDestroy {
   }
 
   /**
-   * Opens a pop-out window hosting a dock seeded with the given panel. The window is titled after
-   * the workspace (or repository) that owns this view.
-   * @param panelId The identifier of the panel the dock starts with.
+   * Pops a whole tool group out of the main dock into its own OS window (#1815): every panel it
+   * shows moves together, tabbed in the same order with the same one in front, and each remembers its
+   * own tab in the group so closing the window brings the group back as it was. Panels the group
+   * holds the places of but does not show stay behind, keeping the group's place in the layout. A
+   * group that shows nothing, a locked group, and a document well are ignored.
+   * @param stackId The identifier of the group's stack.
+   */
+  public popOutGroup(stackId: string): void {
+    const node: DockNode | null = findNode(this.dockState.layout(), stackId);
+    if (node === null || !isStackNode(node) || node.role !== 'tool' || node.locked === true) {
+      return;
+    }
+    const shown: readonly string[] = node.panels.filter(
+      (id: string): boolean =>
+        this.availability.isAvailable(id) && this.registry.get(id) !== undefined,
+    );
+    if (shown.length === 0) {
+      return;
+    }
+    const active: string = shown.find((id: string): boolean => id === node.active) ?? shown[0];
+    // Read every panel's place before any of them leaves, so each keeps its own tab index.
+    const origins: readonly [string, PanelOrigin][] = shown.map(
+      (id: string): [string, PanelOrigin] => [id, this.originOf(id)],
+    );
+    const popout: PopoutWindow | null = this.openWindow(shown, active);
+    if (popout === null) {
+      return;
+    }
+    for (const [panelId, origin] of origins) {
+      this.origins.set(panelId, origin);
+      this.dockState.removeFromLayout(panelId);
+      this.trackPanel(popout, panelId);
+    }
+  }
+
+  /**
+   * Opens a pop-out window hosting a dock seeded with the given panels, tabbed together. The window
+   * is titled after the workspace (or repository) that owns this view.
+   * @param panelIds The identifiers of the panels the dock starts with.
+   * @param active The identifier of the panel shown in front.
    * @param at The screen position to open the window at, or undefined for the persisted bounds.
    * @returns Returns the window, or null when it could not be opened.
    */
-  private openWindow(panelId: string, at?: AuxiliaryWindowPosition): PopoutWindow | null {
+  private openWindow(
+    panelIds: readonly string[],
+    active: string,
+    at?: AuxiliaryWindowPosition,
+  ): PopoutWindow | null {
     const root: string | null = this.context.root();
     // The display name carries the workspace name and branch; the path basename is only a fallback.
     const title: string =
@@ -279,7 +336,7 @@ export class PanelPopout implements OnDestroy {
     const host: ComponentRef<PopoutDockHost> = createComponent(PopoutDockHost, {
       environmentInjector: this.environmentInjector,
       elementInjector: Injector.create({
-        providers: [{ provide: POPOUT_DOCK_CONFIG, useValue: { document, panelId } }],
+        providers: [{ provide: POPOUT_DOCK_CONFIG, useValue: { document, panelIds, active } }],
         parent: this.injector,
       }),
       hostElement: window.contentHost.appendChild(document.createElement('div')),
@@ -475,7 +532,7 @@ export class PanelPopout implements OnDestroy {
     }
 
     source.state.removeFromLayout(panel.id);
-    const created: PopoutWindow | null = this.openWindow(panel.id, {
+    const created: PopoutWindow | null = this.openWindow([panel.id], panel.id, {
       x: event.screenX - TEAR_OFFSET.x,
       y: event.screenY - TEAR_OFFSET.y,
     });
@@ -549,17 +606,49 @@ export class PanelPopout implements OnDestroy {
     }
     this.stopWatching(popout);
     const returning: readonly string[] = [...popout.tracked];
+    // The panel in front in the window comes back in front, read before the window's dock goes.
+    const front: string | null =
+      returning.length === 0
+        ? null
+        : (findStackOfPanel(popout.state.layout(), returning[0])?.active ?? null);
     popout.tracked = new Set<string>();
     this.applicationRef.detachView(popout.host.hostView);
     popout.host.destroy();
-    for (const panelId of returning) {
+    this.restorePanels(returning);
+    if (returning.length > 0) {
+      this.dockReveal.reveal(front !== null && returning.includes(front) ? front : returning[0]);
+    }
+  }
+
+  /**
+   * Returns panels to the main dock, each to the position it left, clearing their popped state. Panels
+   * that left one group together come back together: when that group has gone from the layout in the
+   * meantime, the first of them is placed as {@link restorePanel} would, and the rest tab in beside it
+   * rather than each docking on its own.
+   * @param panelIds The identifiers of the panels to return, in their tab order.
+   */
+  private restorePanels(panelIds: readonly string[]): void {
+    // Where each origin group's panels came back to, by the origin group's identifier.
+    const regrouped: Map<string, string> = new Map<string, string>();
+    for (const panelId of panelIds) {
       const origin: PanelOrigin = this.origins.get(panelId) ?? null;
       this.origins.delete(panelId);
       this.popouts.clear(panelId);
-      this.restorePanel(panelId, origin);
-    }
-    if (returning.length > 0) {
-      this.dockReveal.reveal(returning[0]);
+      const rejoin: string | undefined =
+        origin === null ? undefined : regrouped.get(origin.stackId);
+      if (
+        rejoin !== undefined &&
+        rejoin !== origin?.stackId &&
+        findNode(this.dockState.layout(), rejoin) !== null
+      ) {
+        this.dockState.tabInto(rejoin, panelId);
+      } else {
+        this.restorePanel(panelId, origin);
+      }
+      const landed: StackNode | null = findStackOfPanel(this.dockState.layout(), panelId);
+      if (origin !== null && landed !== null) {
+        regrouped.set(origin.stackId, landed.id);
+      }
     }
   }
 
@@ -594,13 +683,20 @@ export class PanelPopout implements OnDestroy {
    */
   private originOf(panelId: string): PanelOrigin {
     const stack: StackNode | null = findStackOfPanel(this.dockState.layout(), panelId);
-    return stack === null ? null : { stackId: stack.id, index: stack.panels.indexOf(panelId) };
+    return stack === null
+      ? null
+      : {
+          stackId: stack.id,
+          index: stack.panels.indexOf(panelId),
+          beside: neighbourOf(this.dockState.layout(), stack.id),
+        };
   }
 
   /**
    * Restores a panel to the main dock, keeping its kind: to the stack and tab index it left when
-   * that stack still exists and still holds panels of the same role, otherwise docked to the bottom
-   * edge. The origin stack can outlive the panel with a DIFFERENT role: a tool filling the centre
+   * that stack still exists and still holds panels of the same role; otherwise, for a tool, beside the
+   * node its stack sat beside, on the same side (#1815), and to the bottom edge only when that node has
+   * gone too. The origin stack can outlive the panel with a DIFFERENT role: a tool filling the centre
    * empties it on leaving, and the centre reverts to an empty document well under the same id. A
    * tool coming home to that well occupies it again — flipping it back to a tool slot — rather than
    * becoming a tab in it, which would give the tool a document's chrome and behaviour.
@@ -636,6 +732,8 @@ export class PanelPopout implements OnDestroy {
       }
     } else if (role === 'document') {
       this.restoreDocument(panelId);
+    } else if (origin?.beside != null && findNode(tree, origin.beside.id) !== null) {
+      this.dockState.splitStack(origin.beside.id, panelId, origin.beside.side, 'tool');
     } else {
       this.dockState.dockEdge(panelId, 'bottom');
     }
@@ -699,11 +797,7 @@ export class PanelPopout implements OnDestroy {
       this.applicationRef.detachView(popout.host.hostView);
       popout.host.destroy();
       popout.window.close();
-      for (const panelId of popout.tracked) {
-        const origin: PanelOrigin = this.origins.get(panelId) ?? null;
-        this.popouts.clear(panelId);
-        this.restorePanel(panelId, origin);
-      }
+      this.restorePanels([...popout.tracked]);
       popout.tracked = new Set<string>();
     }
     this.windows.length = 0;
