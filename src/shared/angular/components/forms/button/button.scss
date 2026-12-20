@@ -46,6 +46,13 @@
   }
 }
 
+// The glyph is the button's text size unless a call site states its own through `--btn-icon-size`: a
+// dock group's title bar draws its glyphs at the document well's size, larger than a small button's
+// text.
+.button__icon {
+  font-size: var(--btn-icon-size, 1em);
+}
+
 // The label's box is trimmed to the text it draws — from the capital height down to the baseline —
 // so the button centres the letters themselves, not the font's leading: `text-box` drops the
 // font's uneven space above and below, which is what read as text (and an icon beside it) sitting a

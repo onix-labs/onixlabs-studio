@@ -1456,6 +1456,18 @@ export class Icon {
   public static readonly COLLAPSE_VERTICAL: Icon = new Icon('ph-duotone ph-square-half-bottom');
 
   /**
+   * Gets the bold collapse icon for a panel docked on a left or right edge, used on a dock group's
+   * title bar so its buttons match the document well's.
+   */
+  public static readonly COLLAPSE_HORIZONTAL_BOLD: Icon = new Icon('ph-bold ph-square-half');
+
+  /**
+   * Gets the bold collapse icon for a panel docked on a top or bottom edge, used on a dock group's
+   * title bar so its buttons match the document well's.
+   */
+  public static readonly COLLAPSE_VERTICAL_BOLD: Icon = new Icon('ph-bold ph-square-half-bottom');
+
+  /**
    * Gets the full-square icon shown in the compass centre (tab-into) target.
    */
   public static readonly SQUARE: Icon = new Icon('ph-duotone ph-square');
@@ -1464,6 +1476,12 @@ export class Icon {
    * Gets the float icon shown on a docked panel to detach it into a floating window.
    */
   public static readonly FLOAT: Icon = new Icon('ph-duotone ph-push-pin-slash');
+
+  /**
+   * Gets the bold float icon, used on a dock group's title bar so its buttons match the document
+   * well's.
+   */
+  public static readonly FLOAT_BOLD: Icon = new Icon('ph-bold ph-push-pin-slash');
 
   /**
    * Gets the re-dock icon shown on a floating panel to dock it back into the layout.
@@ -1480,6 +1498,12 @@ export class Icon {
    * own OS window.
    */
   public static readonly POP_OUT: Icon = new Icon('ph-duotone ph-cards');
+
+  /**
+   * Gets the bold pop-out icon, used on a dock group's title bar so its buttons match the document
+   * well's.
+   */
+  public static readonly POP_OUT_BOLD: Icon = new Icon('ph-bold ph-cards');
 
   /**
    * Gets the filled pin icon, used to show an item is pinned.

@@ -180,8 +180,8 @@ export class DockCollapsedStrip {
    */
   protected readonly collapseIcon: Signal<Icon> = computed((): Icon =>
     this.side() === 'top' || this.side() === 'bottom'
-      ? Icon.COLLAPSE_VERTICAL
-      : Icon.COLLAPSE_HORIZONTAL,
+      ? Icon.COLLAPSE_VERTICAL_BOLD
+      : Icon.COLLAPSE_HORIZONTAL_BOLD,
   );
 
   /**
