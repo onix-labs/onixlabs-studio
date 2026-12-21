@@ -255,7 +255,7 @@ export const AGENT_PERMISSIONS: readonly AgentPermission[] = [
     id: 'unsandboxed',
     label: 'Run Outside the Sandbox',
     description:
-      'Run a shell command without the OS sandbox, so it can reach any file and any host. For Claude, nothing allowed for Shell Commands covers it, and Allowed counts only under Custom with File Edits Allowed, or under Allow All. Denied runs the command inside the sandbox instead. For Codex, every command and file change it asks about is decided here too: where this asks, you see the card for running outside the sandbox in place of the shell or edit card, and Denied declines them. Under Allow All with this Denied, Codex runs commands and edits inside its sandbox without asking, unless a tool is also Denied, in which case Codex can only read.',
+      'Run a shell command without the OS sandbox, so it can reach any file and any host. For Claude, nothing allowed for Shell Commands covers it, and Allowed counts only under Custom with File Edits Allowed, or under Allow All. Denied runs the command inside the sandbox instead. For Codex, every command and file change it asks about is decided here too: where this asks, you see the card for running outside the sandbox in place of the shell or edit card, and Denied declines them. Under Allow All with this Denied, Codex runs commands and edits inside its sandbox without asking, unless Shell Commands or File Edits is also Denied, in which case Codex can only read.',
     tools: [RUN_UNSANDBOXED],
     deniedAlso: [],
     defaultLevel: 'ask',

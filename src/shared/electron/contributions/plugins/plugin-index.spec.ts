@@ -813,6 +813,30 @@ describe('the bundled index', () => {
         expect(offered(supported)?.capabilities, supported).not.toContain('projects');
       }
     });
+
+    // beta.12 (plugin API 1.31) reads `releases`, and had no GitHub release it could run once 0.8.0
+    // needed 1.34; 0.7.0, on 1.29, is listed for it.
+    it('offersABuildOnPluginApi1_31TheRelease070', () => {
+      expect(offered('1.31.0')?.version).toBe('0.7.0');
+      expect(offered('1.31.0')?.capabilities).not.toContain('issueTypes');
+    });
+  });
+
+  describe('Claude 0.23.0, which speaks agent protocol 1.20', () => {
+    // A build refuses a harness on a newer agent minor at session start, not at install. beta.11 speaks
+    // agent 1.19 and beta.12, plugin API 1.31, agent 1.20: so the entry needs 1.31, and beta.11 is
+    // told at install that it needs a newer Studio rather than failing every session.
+    const claude: unknown = entries.find(
+      (value: unknown): boolean => (value as { id?: unknown }).id === 'onixlabs.claude-harness',
+    );
+
+    it('isOfferedToABuildOnPluginApi1_31', () => {
+      expect(selectPluginRelease(claude, 0, '1.31.0').manifest?.version).toBe('0.23.0');
+    });
+
+    it('isNotOfferedToABuildOnPluginApi1_30', () => {
+      expect(selectPluginRelease(claude, 0, '1.30.0').manifest).toBeNull();
+    });
   });
 });
 
