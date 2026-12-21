@@ -94,13 +94,7 @@ describe("a dock's appearance and buttons (#1569)", () => {
 
     expect(host.getAttribute('data-appearance')).toBe('full');
     expect(host.querySelector<HTMLElement>('.dock-container')?.style.padding).toBe('0.5rem');
-    expect(buttons()).toEqual([
-      'Auto Hide',
-      'Float',
-      'Open in New Window',
-      'Open Group in New Window',
-      'Close',
-    ]);
+    expect(buttons()).toEqual(['Undock', 'Auto Hide', 'Close']);
   });
 
   it('simple_hasNoPaddingOrTexture_andTheSameStructure', () => {

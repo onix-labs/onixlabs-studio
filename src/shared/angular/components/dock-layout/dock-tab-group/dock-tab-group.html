@@ -17,6 +17,25 @@
            controls are one control at two call sites. `mousedown` is stopped on each so pressing one
            does not start the title bar's drag. -->
       <span class="dock-tab-group__title-buttons">
+        <!-- Float and the window actions share one menu (#1816), ahead of Auto Hide and Close. -->
+        @if (undockItems().length > 0) {
+          <app-button
+            variant="none"
+            size="small"
+            [icon]="Icon.CARET_DOWN"
+            ariaLabel="Undock"
+            tooltip="Undock"
+            [cdkMenuTriggerFor]="undockMenu.panel() ?? null"
+            [cdkMenuPosition]="undockMenu.position()"
+            (mousedown)="$event.stopPropagation()"
+          />
+          <app-menu
+            #undockMenu
+            [items]="undockItems()"
+            placement="down-end"
+            (selected)="onUndock($event)"
+          />
+        }
         @if (shows('auto-hide')) {
           <app-button
             variant="none"
@@ -27,39 +46,6 @@
             tooltip="Auto Hide"
             (mousedown)="$event.stopPropagation()"
             (click)="requestPin()"
-          />
-        }
-        @if (shows('float')) {
-          <app-button
-            variant="none"
-            size="small"
-            [icon]="Icon.FLOAT"
-            ariaLabel="Float"
-            tooltip="Float"
-            (mousedown)="$event.stopPropagation()"
-            (click)="requestFloat()"
-          />
-        }
-        @if (shows('pop-out')) {
-          <app-button
-            variant="none"
-            size="small"
-            [icon]="Icon.POP_OUT"
-            ariaLabel="Open in New Window"
-            [tooltip]="popOutTitle()"
-            [disabled]="!canPopOutActive()"
-            (mousedown)="$event.stopPropagation()"
-            (click)="popOutActive()"
-          />
-          <app-button
-            variant="none"
-            size="small"
-            [icon]="Icon.POP_OUT_GROUP"
-            ariaLabel="Open Group in New Window"
-            [tooltip]="popOutGroupTitle()"
-            [disabled]="!canPopOutGroup()"
-            (mousedown)="$event.stopPropagation()"
-            (click)="popOutGroup()"
           />
         }
         @if (closable(); as panel) {

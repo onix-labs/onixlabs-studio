@@ -22,6 +22,7 @@ import {
 } from '@angular/core';
 import { Log } from '@shared/angular/services/log/log';
 import { ALL_DOCK_BUTTONS, DockButton } from '../../../services/dock-layout/dock-appearance';
+import { DockTitleMenuAction, dockTitleMenuItems } from '../dock-title-menu';
 import { DOCK_BLUEPRINT, DockBlueprint } from '../../../services/dock-layout/dock-blueprint';
 import { DockAutoHide } from '../../../services/dock-layout/dock-auto-hide';
 import { DockDrag } from '../../../services/dock-layout/dock-drag';
@@ -778,12 +779,34 @@ export class DockTabGroup {
   );
 
   /**
-   * Gets the pop-out button's tooltip, explaining the disabled state when the view has no pop-out
-   * support.
+   * Gets the entries of the title bar's Undock menu (#1816): Float and the window actions this dock
+   * shows, the window actions disabled where the view cannot open windows.
    */
-  protected readonly popOutTitle: Signal<string> = computed((): string =>
-    this.canPopOutActive() ? 'Open in New Window' : 'Open in New Window (not available here)',
+  protected readonly undockItems: Signal<readonly MenuItem[]> = computed((): readonly MenuItem[] =>
+    dockTitleMenuItems({
+      shows: (button: DockButton): boolean => this.shows(button),
+      canPopOut: this.canPopOutActive(),
+      canPopOutGroup: this.canPopOutGroup(),
+    }),
   );
+
+  /**
+   * Carries out an entry chosen from the Undock menu.
+   * @param action The identifier of the chosen entry.
+   */
+  protected onUndock(action: string): void {
+    switch (action as DockTitleMenuAction) {
+      case 'float':
+        this.requestFloat();
+        return;
+      case 'pop-out':
+        this.popOutActive();
+        return;
+      case 'pop-out-group':
+        this.popOutGroup();
+        return;
+    }
+  }
 
   /**
    * Pops the active panel out into its own OS window through its registered handler.
@@ -801,16 +824,6 @@ export class DockTabGroup {
    */
   protected readonly canPopOutGroup: Signal<boolean> = computed(
     (): boolean => this.panels().length > 0 && this.popouts.canPopOutGroup(),
-  );
-
-  /**
-   * Gets the group pop-out button's tooltip, explaining the disabled state when the view has no
-   * pop-out support.
-   */
-  protected readonly popOutGroupTitle: Signal<string> = computed((): string =>
-    this.canPopOutGroup()
-      ? 'Open Group in New Window'
-      : 'Open Group in New Window (not available here)',
   );
 
   /**

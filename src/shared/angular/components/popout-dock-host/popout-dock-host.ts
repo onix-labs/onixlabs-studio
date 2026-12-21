@@ -47,8 +47,8 @@ export const POPOUT_DOCK_CONFIG: InjectionToken<PopoutDockConfig> =
  * if docked there.
  *
  * The window's dock is ephemeral: its blueprint carries no persistence key, so arrangements live
- * and die with the window. Its {@link PopoutPanels} instance is fresh and handler-less, so the
- * group chrome's own pop-out button is disabled inside a window that already is one. Its
+ * and die with the window. Its {@link PopoutPanels} instance is its own, and the pop-out coordinator
+ * registers on it, so a panel or group here moves out into yet another window (#1816). Its
  * {@link ModalBackdrop} is its own too, so a modal raised from a panel here dims THIS window.
  */
 @Component({

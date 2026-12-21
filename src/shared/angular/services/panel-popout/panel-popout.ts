@@ -115,6 +115,36 @@ interface PopoutWindow {
 }
 
 /**
+ * What popping a group out moves: the panels it shows, in their order, and the one in front.
+ */
+interface GroupToMove {
+  /**
+   * Gets the identifiers of the panels that move, in tab order.
+   */
+  readonly panels: readonly string[];
+
+  /**
+   * Gets the identifier of the panel shown in front.
+   */
+  readonly active: string;
+}
+
+/**
+ * Where the panels of a group that has gone from the main dock have come back to.
+ */
+interface ReturnedGroup {
+  /**
+   * Gets the identifier of the stack they are in now.
+   */
+  readonly stackId: string;
+
+  /**
+   * Gets the tab index each had in the group it left, by panel identifier.
+   */
+  readonly indices: Map<string, number>;
+}
+
+/**
  * The offset, in pixels, from the tear-out drop point to the new window's top-left, so the window
  * materialises with its title bar under the cursor rather than exactly at it.
  */
@@ -220,6 +250,12 @@ export class PanelPopout implements OnDestroy {
   private readonly origins: Map<string, PanelOrigin> = new Map<string, PanelOrigin>();
 
   /**
+   * Holds where the panels of each group that has gone from the main dock have come back to, keyed by
+   * the gone group's identifier, so the rest of its panels join them however they come back.
+   */
+  private readonly returned: Map<string, ReturnedGroup> = new Map<string, ReturnedGroup>();
+
+  /**
    * Holds the registration disposers.
    */
   private readonly unregister: (() => void)[] = [];
@@ -279,23 +315,15 @@ export class PanelPopout implements OnDestroy {
    * @param stackId The identifier of the group's stack.
    */
   public popOutGroup(stackId: string): void {
-    const node: DockNode | null = findNode(this.dockState.layout(), stackId);
-    if (node === null || !isStackNode(node) || node.role !== 'tool' || node.locked === true) {
+    const group: GroupToMove | null = this.groupToMove(this.dockState.layout(), stackId);
+    if (group === null) {
       return;
     }
-    const shown: readonly string[] = node.panels.filter(
-      (id: string): boolean =>
-        this.availability.isAvailable(id) && this.registry.get(id) !== undefined,
-    );
-    if (shown.length === 0) {
-      return;
-    }
-    const active: string = shown.find((id: string): boolean => id === node.active) ?? shown[0];
     // Read every panel's place before any of them leaves, so each keeps its own tab index.
-    const origins: readonly [string, PanelOrigin][] = shown.map(
+    const origins: readonly [string, PanelOrigin][] = group.panels.map(
       (id: string): [string, PanelOrigin] => [id, this.originOf(id)],
     );
-    const popout: PopoutWindow | null = this.openWindow(shown, active);
+    const popout: PopoutWindow | null = this.openWindow(group.panels, group.active);
     if (popout === null) {
       return;
     }
@@ -304,6 +332,71 @@ export class PanelPopout implements OnDestroy {
       this.dockState.removeFromLayout(panelId);
       this.trackPanel(popout, panelId);
     }
+  }
+
+  /**
+   * Moves a panel out of a pop-out window into a new window of its own (#1816). It keeps the place it
+   * originally left in the main dock, so closing either window still sends it home.
+   * @param source The window the panel is in.
+   * @param panelId The panel identifier.
+   */
+  private popOutOfWindow(source: PopoutWindow, panelId: string): void {
+    if (findStackOfPanel(source.state.layout(), panelId) === null) {
+      return;
+    }
+    const created: PopoutWindow | null = this.openWindow([panelId], panelId);
+    if (created === null) {
+      return;
+    }
+    source.state.removeFromLayout(panelId);
+    this.trackPanel(created, panelId);
+  }
+
+  /**
+   * Moves a whole group out of a pop-out window into a new window of its own (#1816), every panel it
+   * shows moving together. Each keeps the place it originally left in the main dock.
+   * @param source The window the group is in.
+   * @param stackId The identifier of the group's stack.
+   */
+  private popOutGroupOfWindow(source: PopoutWindow, stackId: string): void {
+    const group: GroupToMove | null = this.groupToMove(source.state.layout(), stackId);
+    if (group === null) {
+      return;
+    }
+    const created: PopoutWindow | null = this.openWindow(group.panels, group.active);
+    if (created === null) {
+      return;
+    }
+    for (const panelId of group.panels) {
+      source.state.removeFromLayout(panelId);
+      this.trackPanel(created, panelId);
+    }
+  }
+
+  /**
+   * Works out what popping a group out would move: the panels it shows, in order, and the one in
+   * front. Panels it holds the places of but does not show are left out.
+   * @param layout The layout the group is in.
+   * @param stackId The identifier of the group's stack.
+   * @returns Returns what would move, or null when the group is missing, shows nothing, is locked, or
+   * is not a tool group.
+   */
+  private groupToMove(layout: DockNode, stackId: string): GroupToMove | null {
+    const node: DockNode | null = findNode(layout, stackId);
+    if (node === null || !isStackNode(node) || node.role !== 'tool' || node.locked === true) {
+      return null;
+    }
+    const panels: readonly string[] = node.panels.filter(
+      (id: string): boolean =>
+        this.availability.isAvailable(id) && this.registry.get(id) !== undefined,
+    );
+    if (panels.length === 0) {
+      return null;
+    }
+    return {
+      panels,
+      active: panels.find((id: string): boolean => id === node.active) ?? panels[0],
+    };
   }
 
   /**
@@ -385,6 +478,14 @@ export class PanelPopout implements OnDestroy {
         event.preventDefault();
       }
     });
+
+    // The window's title bars offer the same window actions as the main one's (#1816): a panel or a
+    // group moves out of this window into another new one.
+    const windowPopouts: PopoutPanels = host.injector.get(PopoutPanels);
+    windowPopouts.register((panelId: string): void => this.popOutOfWindow(popout, panelId));
+    windowPopouts.registerGroup((stackId: string): void =>
+      this.popOutGroupOfWindow(popout, stackId),
+    );
 
     // The window's dock takes over outside drops released from ITS drags, so panels move between
     // windows and back to the main dock by the same gesture.
@@ -550,10 +651,7 @@ export class PanelPopout implements OnDestroy {
    * @param panelId The panel identifier.
    */
   private returnToMain(panelId: string): void {
-    const origin: PanelOrigin = this.origins.get(panelId) ?? null;
-    this.origins.delete(panelId);
-    this.popouts.clear(panelId);
-    this.restorePanel(panelId, origin);
+    this.returnPanel(panelId);
     this.dockReveal.reveal(panelId);
   }
 
@@ -621,34 +719,80 @@ export class PanelPopout implements OnDestroy {
   }
 
   /**
-   * Returns panels to the main dock, each to the position it left, clearing their popped state. Panels
-   * that left one group together come back together: when that group has gone from the layout in the
-   * meantime, the first of them is placed as {@link restorePanel} would, and the rest tab in beside it
-   * rather than each docking on its own.
+   * Returns panels to the main dock, each to the position it left (see {@link returnPanel}).
    * @param panelIds The identifiers of the panels to return, in their tab order.
    */
   private restorePanels(panelIds: readonly string[]): void {
-    // Where each origin group's panels came back to, by the origin group's identifier.
-    const regrouped: Map<string, string> = new Map<string, string>();
     for (const panelId of panelIds) {
-      const origin: PanelOrigin = this.origins.get(panelId) ?? null;
-      this.origins.delete(panelId);
-      this.popouts.clear(panelId);
-      const rejoin: string | undefined =
-        origin === null ? undefined : regrouped.get(origin.stackId);
-      if (
-        rejoin !== undefined &&
-        rejoin !== origin?.stackId &&
-        findNode(this.dockState.layout(), rejoin) !== null
-      ) {
-        this.dockState.tabInto(rejoin, panelId);
-      } else {
-        this.restorePanel(panelId, origin);
-      }
-      const landed: StackNode | null = findStackOfPanel(this.dockState.layout(), panelId);
-      if (origin !== null && landed !== null) {
-        regrouped.set(origin.stackId, landed.id);
-      }
+      this.returnPanel(panelId);
+    }
+  }
+
+  /**
+   * Returns a popped panel to the main dock, clearing its popped state. It goes to the position it
+   * left; when the group it left has gone from the layout since, and another panel from that group is
+   * already back, it joins that panel's group at its old place among them, rather than docking on its
+   * own. So a group comes home together however its panels come back: from one window, or from
+   * several (#1816).
+   * @param panelId The panel identifier.
+   */
+  private returnPanel(panelId: string): void {
+    const origin: PanelOrigin = this.origins.get(panelId) ?? null;
+    this.origins.delete(panelId);
+    this.popouts.clear(panelId);
+    if (origin === null) {
+      this.restorePanel(panelId, null);
+      return;
+    }
+    const group: ReturnedGroup | undefined = this.returned.get(origin.stackId);
+    const layout: DockNode = this.dockState.layout();
+    if (
+      group !== undefined &&
+      findNode(layout, origin.stackId) === null &&
+      findNode(layout, group.stackId) !== null
+    ) {
+      this.dockState.tabInto(group.stackId, panelId);
+      this.placeAmong(group, panelId, origin.index);
+    } else {
+      this.restorePanel(panelId, origin);
+    }
+    const landed: StackNode | null = findStackOfPanel(this.dockState.layout(), panelId);
+    if (landed !== null) {
+      const entry: ReturnedGroup =
+        group?.stackId === landed.id
+          ? group
+          : { stackId: landed.id, indices: new Map<string, number>() };
+      entry.indices.set(panelId, origin.index);
+      this.returned.set(origin.stackId, entry);
+    }
+    // Once every panel from that group is home, there is nothing left to join it.
+    if (
+      ![...this.origins.values()].some(
+        (other: PanelOrigin): boolean => other?.stackId === origin.stackId,
+      )
+    ) {
+      this.returned.delete(origin.stackId);
+    }
+  }
+
+  /**
+   * Moves a panel that has just rejoined its group to its old place among the panels from that group,
+   * by the tab index each had before they left.
+   * @param group Where the group's panels have come back to.
+   * @param panelId The panel identifier.
+   * @param index The tab index the panel had in the group it left.
+   */
+  private placeAmong(group: ReturnedGroup, panelId: string, index: number): void {
+    const node: DockNode | null = findNode(this.dockState.layout(), group.stackId);
+    if (node === null || !isStackNode(node)) {
+      return;
+    }
+    const from: number = node.panels.indexOf(panelId);
+    const to: number = node.panels.filter(
+      (id: string): boolean => id !== panelId && (group.indices.get(id) ?? -1) < index,
+    ).length;
+    if (from !== -1 && from !== to) {
+      this.dockState.reorderTab(group.stackId, from, to);
     }
   }
 
@@ -780,6 +924,7 @@ export class PanelPopout implements OnDestroy {
       popout.host.destroy();
       popout.window.close();
     }
+    this.returned.clear();
   }
 
   /**
@@ -802,5 +947,6 @@ export class PanelPopout implements OnDestroy {
     }
     this.windows.length = 0;
     this.origins.clear();
+    this.returned.clear();
   }
 }

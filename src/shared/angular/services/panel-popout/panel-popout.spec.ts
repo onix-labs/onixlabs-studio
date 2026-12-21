@@ -497,6 +497,87 @@ describe('PanelPopout', () => {
     });
   });
 
+  describe('opening windows from a window (#1816)', () => {
+    /**
+     * Reads the pop-out seam of the dock rendered into a window.
+     */
+    function seamOf(window: FakeWindow): PopoutPanels {
+      const element: Element | null = window.contentHost.firstElementChild;
+      const seam: PopoutPanels | undefined =
+        element === null ? undefined : getDebugNode(element)?.injector.get(PopoutPanels);
+      if (seam === undefined) {
+        throw new Error('No dock was rendered into the window');
+      }
+      return seam;
+    }
+
+    it('aWindowsSeam_canOpenPanelsAndGroups', () => {
+      popout.popOut('search');
+
+      expect(seamOf(opened(0)).canPopOut()).toBe(true);
+      expect(seamOf(opened(0)).canPopOutGroup()).toBe(true);
+    });
+
+    it('openPanelInNewWindow_movesItOutOfTheWindow_intoANewOne', async () => {
+      popout.popOutGroup(findStackOfPanel(state.layout(), 'files')!.id);
+      await flush();
+
+      seamOf(opened(0)).popOut('search');
+      await flush();
+
+      expect(windows.opened).toHaveLength(2);
+      expect(collectPanelIds(opened(0).dock().layout())).toEqual(['files', 'errors']);
+      expect(collectPanelIds(opened(1).dock().layout())).toEqual(['search']);
+      expect(popped.isPopped('search')).toBe(true);
+    });
+
+    it('aPanelMovedOn_stillGoesBackToWhereItLeftTheMainDock', async () => {
+      popout.popOutGroup(findStackOfPanel(state.layout(), 'files')!.id);
+      await flush();
+      seamOf(opened(0)).popOut('search');
+      await flush();
+
+      opened(0).close();
+      opened(1).close();
+
+      expect(stackOf('files')?.panels).toEqual(['files', 'search', 'errors']);
+      expect(popped.isPopped('search')).toBe(false);
+    });
+
+    it('aGroupSplitAcrossWindows_comesHomeAsOneGroup_inItsOldOrder', async () => {
+      seed = (): DockNode =>
+        mkSplit('row', [
+          mkStack('tool', ['files', 'search', 'errors']),
+          mkStack('tool', ['agent']),
+        ]);
+      state.reset();
+      popout.popOutGroup(findStackOfPanel(state.layout(), 'files')!.id);
+      await flush();
+      seamOf(opened(0)).popOut('files');
+      await flush();
+
+      // The window holding 'files', which came first in the group, closes last.
+      opened(0).close();
+      opened(1).close();
+
+      expect(stackOf('files')?.panels).toEqual(['files', 'search', 'errors']);
+      expect(collectPanelIds(state.layout())).toEqual(['files', 'search', 'errors', 'agent']);
+    });
+
+    it('openGroupInNewWindow_movesTheGroup_andTheEmptiedWindowCloses', async () => {
+      popout.popOutGroup(findStackOfPanel(state.layout(), 'files')!.id);
+      await flush();
+      const group: string = findStackOfPanel(opened(0).dock().layout(), 'files')!.id;
+
+      seamOf(opened(0)).popOutGroup(group);
+      await flush();
+
+      expect(collectPanelIds(opened(1).dock().layout())).toEqual(['files', 'search', 'errors']);
+      expect(opened(0).closeCount).toBe(1);
+      expect(popped.isPopped('files')).toBe(true);
+    });
+  });
+
   describe('closing a window', () => {
     it('close_returnsThePanelToTheTabItLeft', async () => {
       popout.popOut('search');

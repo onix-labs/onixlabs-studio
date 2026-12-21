@@ -1,3 +1,4 @@
+import { CdkMenuTrigger } from '@angular/cdk/menu';
 import { DOCUMENT } from '@angular/common';
 import {
   afterRenderEffect,
@@ -32,6 +33,9 @@ import { Icon } from '@shared/angular/icons/icon';
 import { AppIcon } from '@shared/angular/components/icon/app-icon';
 import { Button } from '@shared/angular/components/forms/button/button';
 import { DockPanelOutlet } from '../dock-panel-outlet/dock-panel-outlet';
+import { Menu, MenuItem } from '@shared/angular/components/menu/menu';
+import { PopoutPanels } from '../../../services/dock-layout/popout-panels';
+import { DockTitleMenuAction, dockTitleMenuItems } from '../dock-title-menu';
 
 /**
  * The rectangle a peeked panel floats into, since a collapsed strip has no docked rectangle to
@@ -72,7 +76,7 @@ const FLYOUT_EDGE_GAP: number = 6;
  */
 @Component({
   selector: 'app-dock-collapsed-strip',
-  imports: [AppIcon, DockPanelOutlet, Button],
+  imports: [AppIcon, DockPanelOutlet, Button, CdkMenuTrigger, Menu],
   templateUrl: './dock-collapsed-strip.html',
   styleUrl: './dock-collapsed-strip.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -134,6 +138,11 @@ export class DockCollapsedStrip {
    * Holds the floating layer the float button detaches the active panel into.
    */
   private readonly floating: DockFloating = inject(DockFloating);
+
+  /**
+   * Holds the pop-out seam the Undock menu's window actions go through.
+   */
+  private readonly popouts: PopoutPanels = inject(PopoutPanels);
 
   /**
    * Holds the document the resize drag is tracked on beyond the handle's bounds.
@@ -383,6 +392,39 @@ export class DockCollapsedStrip {
   protected float(panelId: string): void {
     this.autoHide.hideFlyout();
     this.floating.float(panelId, FALLBACK_FLOAT_RECT);
+  }
+
+  /**
+   * Gets the entries of the flyout's Undock menu (#1816), the same as a docked group's title bar
+   * offers.
+   */
+  protected readonly undockItems: Signal<readonly MenuItem[]> = computed((): readonly MenuItem[] =>
+    dockTitleMenuItems({
+      shows: (button: DockButton): boolean => this.shows(button),
+      canPopOut: this.popouts.canPopOut(),
+      canPopOutGroup: this.popouts.canPopOutGroup(),
+    }),
+  );
+
+  /**
+   * Carries out an entry chosen from the Undock menu, closing the peek first.
+   * @param action The identifier of the chosen entry.
+   * @param panelId The identifier of the panel the peek shows.
+   */
+  protected onUndock(action: string, panelId: string): void {
+    switch (action as DockTitleMenuAction) {
+      case 'float':
+        this.float(panelId);
+        return;
+      case 'pop-out':
+        this.autoHide.hideFlyout();
+        this.popouts.popOut(panelId);
+        return;
+      case 'pop-out-group':
+        this.autoHide.hideFlyout();
+        this.popouts.popOutGroup(this.stack().id);
+        return;
+    }
   }
 
   /**
