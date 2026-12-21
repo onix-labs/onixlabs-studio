@@ -194,7 +194,7 @@ export const AGENT_PERMISSIONS: readonly AgentPermission[] = [
     id: 'fileEdits',
     label: 'File Edits',
     description:
-      'Create, change and overwrite files. Allowed also changes an open document without showing the change first. Studio’s own tools for creating, renaming, saving and changing files, run configurations and merge results still ask unless this is Denied, which refuses them too. For Codex under Allow All, Denied is not enforced until Codex’s next update.',
+      'Create, change and overwrite files. Allowed also changes an open document without showing the change first. Studio’s own tools for creating, renaming, saving and changing files, run configurations and merge results still ask unless this is Denied, which refuses them too. For Codex, a file change is also decided under Run Outside the Sandbox, because Codex retries an approved change outside its sandbox without asking again.',
     tools: EDIT_TOOLS,
     deniedAlso: [
       EDIT_ACTIVE_DOCUMENT,
@@ -232,7 +232,7 @@ export const AGENT_PERMISSIONS: readonly AgentPermission[] = [
     id: 'shell',
     label: 'Shell Commands',
     description:
-      'Run a shell command inside the OS sandbox. Studio’s own tools that run things (terminals, documents, containers and images, API collections and scripts, database queries) still ask unless this is Denied, which refuses them too. For Codex, Allowed also lets Codex run a command again outside its sandbox without asking, and under Allow All, Denied is not enforced until Codex’s next update.',
+      'Run a shell command inside the OS sandbox. Studio’s own tools that run things (terminals, documents, containers and images, API collections and scripts, database queries) still ask unless this is Denied, which refuses them too. For Codex, a command is also decided under Run Outside the Sandbox, because Codex retries an approved command outside its sandbox without asking again.',
     tools: ['Bash'],
     deniedAlso: [
       OPEN_TERMINAL,
@@ -255,7 +255,7 @@ export const AGENT_PERMISSIONS: readonly AgentPermission[] = [
     id: 'unsandboxed',
     label: 'Run Outside the Sandbox',
     description:
-      'Run a shell command without the OS sandbox, so it can reach any file and any host. For Claude, nothing allowed for Shell Commands covers it, and Allowed counts only under Custom with File Edits Allowed, or under Allow All. Denied runs the command inside the sandbox instead. For Codex, see Shell Commands.',
+      'Run a shell command without the OS sandbox, so it can reach any file and any host. For Claude, nothing allowed for Shell Commands covers it, and Allowed counts only under Custom with File Edits Allowed, or under Allow All. Denied runs the command inside the sandbox instead. For Codex, every command and file change it asks about is decided here too: where this asks, you see the card for running outside the sandbox in place of the shell or edit card, and Denied declines them. Under Allow All with this Denied, Codex runs commands and edits inside its sandbox without asking, unless a tool is also Denied, in which case Codex can only read.',
     tools: [RUN_UNSANDBOXED],
     deniedAlso: [],
     defaultLevel: 'ask',

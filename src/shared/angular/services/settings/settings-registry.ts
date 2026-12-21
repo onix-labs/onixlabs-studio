@@ -5242,8 +5242,9 @@ export const SETTINGS_REGISTRY: readonly SectionDef[] = [
         description:
           'Commands that run outside the OS sandbox in every workspace, such as a toolchain that ' +
           'crashes inside it (e.g. npx ng:*, dotnet:*). They still ask for permission as any ' +
-          'command does; only the sandbox is removed. Claude agents only: Codex cannot take one ' +
-          'command out of its sandbox.',
+          'command does; only the sandbox is removed. For Codex, an excluded command leaves the ' +
+          'sandbox only when Codex asks to run it there, and only as one command of plain words, ' +
+          'with nothing a shell could expand or join into a second command.',
         control: { kind: 'custom', component: 'ai-excluded-commands' },
         default: [],
       },

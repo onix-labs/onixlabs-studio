@@ -8,13 +8,13 @@
       "name": "ai-sdk-harness",
       "version": "1.0.0",
       "dependencies": {
-        "@onixlabs/ai-sdk-harness": "https://github.com/onix-labs/onixlabs-studio/releases/download/plugin-ai-sdk-harness-v0.5.0/onixlabs-ai-sdk-harness-0.5.0.tgz"
+        "@onixlabs/ai-sdk-harness": "https://github.com/onix-labs/onixlabs-studio/releases/download/plugin-ai-sdk-harness-v0.6.0/onixlabs-ai-sdk-harness-0.6.0.tgz"
       }
     },
     "node_modules/@onixlabs/ai-sdk-harness": {
-      "version": "0.5.0",
-      "resolved": "https://github.com/onix-labs/onixlabs-studio/releases/download/plugin-ai-sdk-harness-v0.5.0/onixlabs-ai-sdk-harness-0.5.0.tgz",
-      "integrity": "sha512-s4IUm6NAA5/nP5bEYg7Z08H50rp0eDi9hYFu2VtfjYXZM8QchdJYa2NslmXjB333eCeYqw1Jyofu03eCu//oVQ=="
+      "version": "0.6.0",
+      "resolved": "https://github.com/onix-labs/onixlabs-studio/releases/download/plugin-ai-sdk-harness-v0.6.0/onixlabs-ai-sdk-harness-0.6.0.tgz",
+      "integrity": "sha512-xL0N4hF4FReTVZnFysbDUPgjK8j/zvvCA8oJ0/fAcUz1BiraEjb3qeBQ31ZZXxajdKBksg/Sk4Fp4AD6B4V74A=="
     }
   }
 }

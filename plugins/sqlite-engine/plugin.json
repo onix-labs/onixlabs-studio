@@ -3,12 +3,12 @@
   "name": "SQLite",
   "description": "Connect the Database Explorer to SQLite database files.",
   "detail": "Opens SQLite database files on this machine with the SQLite built into Studio's own runtime; it installs nothing else.",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "apiVersion": "1.20.0",
   "provision": {
     "kind": "npm",
-    "lockfileUrl": "https://raw.githubusercontent.com/onix-labs/onixlabs-studio/plugin-sqlite-engine-v1.4.0/src/shared/electron/contributions/plugins/lockfiles/sqlite-engine.lock.json",
-    "sha256": "69f7931cdb3aeef56306708374386b70d6cc8e25757c42c674d8309cbe67385c",
+    "lockfileUrl": "https://raw.githubusercontent.com/onix-labs/onixlabs-studio/plugin-sqlite-engine-v1.5.0/src/shared/electron/contributions/plugins/lockfiles/sqlite-engine.lock.json",
+    "sha256": "b4c730f574f1af061b4fe2a39e21efbfc29d9e9624aad13380553dce676a4a32",
     "executablePath": "node_modules/@onixlabs/sqlite-engine/main.js"
   },
   "contributes": {

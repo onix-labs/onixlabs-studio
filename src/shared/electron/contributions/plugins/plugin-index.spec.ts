@@ -778,6 +778,42 @@ describe('the bundled index', () => {
       expect(errors).toEqual([]);
     });
   });
+
+  describe('GitHub 0.9.0, which needs plugin API 1.36 for projects (#1787)', () => {
+    // 0.9.0 declares `projects`, which a build before plugin API 1.36 refuses in a manifest. Raising the
+    // published 0.8.0's API in place would have made every released build refuse that too; 0.8.0 is
+    // listed instead, so a build on 1.34 or 1.35 keeps installing it.
+    const github: unknown = entries.find(
+      (value: unknown): boolean => (value as { id?: unknown }).id === 'onixlabs.github',
+    );
+
+    /**
+     * Selects the GitHub release a build would install.
+     * @param supported The plugin API the build implements.
+     * @returns Returns the release's version and the capabilities it declares, or null when none.
+     */
+    function offered(supported: string): { version: string; capabilities: string[] } | null {
+      const manifest: PluginManifest | null = selectPluginRelease(github, 0, supported).manifest;
+      return manifest === null
+        ? null
+        : {
+            version: manifest.version,
+            capabilities: [...(manifest.contributes.hosting?.[0]?.capabilities ?? [])],
+          };
+    }
+
+    it('offersABuildOnPluginApi1_36TheReleaseWithProjects', () => {
+      expect(offered('1.36.0')?.version).toBe('0.9.0');
+      expect(offered('1.36.0')?.capabilities).toContain('projects');
+    });
+
+    it('keepsOfferingABuildOnPluginApi1_34Or1_35TheRelease080', () => {
+      for (const supported of ['1.34.0', '1.35.0']) {
+        expect(offered(supported)?.version, supported).toBe('0.8.0');
+        expect(offered(supported)?.capabilities, supported).not.toContain('projects');
+      }
+    });
+  });
 });
 
 describe('the licences in the curated index (#1612)', () => {

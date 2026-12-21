@@ -1,5 +1,5 @@
 {
-  "revision": 83,
+  "revision": 84,
   "plugins": [
     {
       "id": "pyright",
@@ -2027,12 +2027,12 @@
       "licence": "MIT",
       "repository": "https://github.com/onix-labs/onixlabs-studio",
       "homepage": "https://github.com/onix-labs/onixlabs-studio/tree/main/plugins/sqlite-engine",
-      "version": "1.4.0",
+      "version": "1.5.0",
       "apiVersion": "1.20.0",
       "provision": {
         "kind": "npm",
-        "lockfileUrl": "https://raw.githubusercontent.com/onix-labs/onixlabs-studio/plugin-sqlite-engine-v1.4.0/src/shared/electron/contributions/plugins/lockfiles/sqlite-engine.lock.json",
-        "sha256": "69f7931cdb3aeef56306708374386b70d6cc8e25757c42c674d8309cbe67385c",
+        "lockfileUrl": "https://raw.githubusercontent.com/onix-labs/onixlabs-studio/plugin-sqlite-engine-v1.5.0/src/shared/electron/contributions/plugins/lockfiles/sqlite-engine.lock.json",
+        "sha256": "b4c730f574f1af061b4fe2a39e21efbfc29d9e9624aad13380553dce676a4a32",
         "executablePath": "node_modules/@onixlabs/sqlite-engine/main.js"
       },
       "contributes": {
@@ -2058,12 +2058,12 @@
       "licence": "MIT",
       "repository": "https://github.com/onix-labs/onixlabs-studio",
       "homepage": "https://github.com/onix-labs/onixlabs-studio/tree/main/plugins/postgres-engine",
-      "version": "1.4.0",
+      "version": "1.5.0",
       "apiVersion": "1.20.0",
       "provision": {
         "kind": "npm",
-        "lockfileUrl": "https://raw.githubusercontent.com/onix-labs/onixlabs-studio/plugin-postgres-engine-v1.4.0/src/shared/electron/contributions/plugins/lockfiles/postgres-engine.lock.json",
-        "sha256": "90288c8dea77003dfc5792ed2cc8360ee88b5fbf64c04ffc28f49368c2cd9693",
+        "lockfileUrl": "https://raw.githubusercontent.com/onix-labs/onixlabs-studio/plugin-postgres-engine-v1.5.0/src/shared/electron/contributions/plugins/lockfiles/postgres-engine.lock.json",
+        "sha256": "a5f267e1bc483030fba4ec7fd50065f94525fabe8c511dae5750027898d12102",
         "executablePath": "node_modules/@onixlabs/postgres-engine/main.js"
       },
       "contributes": {
@@ -2120,12 +2120,12 @@
       "licence": "MIT",
       "repository": "https://github.com/onix-labs/onixlabs-studio",
       "homepage": "https://github.com/onix-labs/onixlabs-studio/tree/main/plugins/sqlserver-engine",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "apiVersion": "1.23.0",
       "provision": {
         "kind": "npm",
-        "lockfileUrl": "https://raw.githubusercontent.com/onix-labs/onixlabs-studio/plugin-sqlserver-engine-v0.1.0/src/shared/electron/contributions/plugins/lockfiles/sqlserver-engine.lock.json",
-        "sha256": "1cde5c4db0c874850a288d6fe635db57c5b0bc575e4135fcc7bdecb7381adf85",
+        "lockfileUrl": "https://raw.githubusercontent.com/onix-labs/onixlabs-studio/plugin-sqlserver-engine-v0.2.0/src/shared/electron/contributions/plugins/lockfiles/sqlserver-engine.lock.json",
+        "sha256": "aaeb8ffcb563cddb3b08ba40bb6c1e30f3eb5cafc2e872bcc166284271d01f6c",
         "executablePath": "node_modules/@onixlabs/sqlserver-engine/main.js"
       },
       "contributes": {
@@ -2200,17 +2200,17 @@
     {
       "id": "onixlabs.github",
       "name": "GitHub",
-      "description": "GitHub hosting: pull requests with their checks, issues and comments, Actions runs (re-run and cancel), and your accounts and repositories — and, for you and your agents, opening, editing, labelling and closing issues, setting their types, linking sub-issues, and opening and editing pull requests.",
-      "version": "0.8.0",
-      "apiVersion": "1.34.0",
+      "description": "GitHub hosting: pull requests with their checks, issues and comments, Actions runs (re-run and cancel), your accounts and repositories, and a GitHub project kept in step with the agent work board — and, for you and your agents, opening, editing, labelling and closing issues, setting their types, linking sub-issues, and opening and editing pull requests.",
+      "version": "0.9.0",
+      "apiVersion": "1.36.0",
       "detail": "Signs in with the GitHub CLI's login (gh auth login), or a token you add in Settings. Serves github.com.",
       "licence": "MIT",
       "repository": "https://github.com/onix-labs/onixlabs-studio",
       "homepage": "https://github.com/onix-labs/onixlabs-studio/tree/main/plugins/github",
       "provision": {
         "kind": "npm",
-        "lockfileUrl": "https://raw.githubusercontent.com/onix-labs/onixlabs-studio/plugin-github-v0.8.0/src/shared/electron/contributions/plugins/lockfiles/onixlabs.github.lock.json",
-        "sha256": "b174045aab61118c364704c7dbb550b38c80c1434a444b4a12fca3109c8bba4b",
+        "lockfileUrl": "https://raw.githubusercontent.com/onix-labs/onixlabs-studio/plugin-github-v0.9.0/src/shared/electron/contributions/plugins/lockfiles/onixlabs.github.lock.json",
+        "sha256": "1646343a1705f27a926546d74fc72f8ad72fe0a50ba7ce8325756473b222e6fc",
         "executablePath": "node_modules/@onixlabs/github/main.js"
       },
       "contributes": {
@@ -2238,7 +2238,8 @@
               "issueTypes",
               "ciRuns",
               "ciRerun",
-              "ciCancel"
+              "ciCancel",
+              "projects"
             ],
             "authModes": ["cli", "studio"],
             "commandLineTools": ["gh"],
@@ -2248,13 +2249,64 @@
             "entryPoint": "node_modules/@onixlabs/github/main.js"
           }
         ]
-      }
+      },
+      "releases": [
+        {
+          "name": "GitHub",
+          "description": "GitHub hosting: pull requests with their checks, issues and comments, Actions runs (re-run and cancel), and your accounts and repositories — and, for you and your agents, opening, editing, labelling and closing issues, setting their types, linking sub-issues, and opening and editing pull requests.",
+          "version": "0.8.0",
+          "apiVersion": "1.34.0",
+          "detail": "Signs in with the GitHub CLI's login (gh auth login), or a token you add in Settings. Serves github.com.",
+          "provision": {
+            "kind": "npm",
+            "lockfileUrl": "https://raw.githubusercontent.com/onix-labs/onixlabs-studio/plugin-github-v0.8.0/src/shared/electron/contributions/plugins/lockfiles/onixlabs.github.lock.json",
+            "sha256": "b174045aab61118c364704c7dbb550b38c80c1434a444b4a12fca3109c8bba4b",
+            "executablePath": "node_modules/@onixlabs/github/main.js"
+          },
+          "contributes": {
+            "hosting": [
+              {
+                "id": "onixlabs.github",
+                "displayName": "GitHub",
+                "priority": 100,
+                "hosts": ["github.com", "www.github.com"],
+                "customHosts": true,
+                "capabilities": [
+                  "accounts",
+                  "listRepositories",
+                  "createRepository",
+                  "pullRequests",
+                  "createPullRequest",
+                  "issues",
+                  "createIssue",
+                  "commentOnIssue",
+                  "setIssueState",
+                  "editIssue",
+                  "subIssues",
+                  "editSubIssues",
+                  "editPullRequest",
+                  "issueTypes",
+                  "ciRuns",
+                  "ciRerun",
+                  "ciCancel"
+                ],
+                "authModes": ["cli", "studio"],
+                "commandLineTools": ["gh"],
+                "command": {
+                  "kind": "node"
+                },
+                "entryPoint": "node_modules/@onixlabs/github/main.js"
+              }
+            ]
+          }
+        }
+      ]
     },
     {
       "id": "onixlabs.claude-harness",
       "name": "Claude",
       "description": "Runs Claude through Anthropic's Agent SDK in its own process, over Studio's agent protocol.",
-      "version": "0.22.0",
+      "version": "0.23.0",
       "apiVersion": "1.12.0",
       "detail": "The full Claude agent: sessions held open across turns, sub-agents, background tasks, slash commands, per-tool policy, write confinement, the OS sandbox, model discovery, and Remote Control through claude.ai/code. Authenticates with your local `claude` login, or with an Anthropic API key set on the connection. Downloads around 200MB: the SDK ships its Claude Code CLI as a native binary, and one platform's is fetched.",
       "licence": "MIT",
@@ -2262,8 +2314,8 @@
       "homepage": "https://github.com/onix-labs/onixlabs-studio/tree/main/plugins/claude-harness",
       "provision": {
         "kind": "npm",
-        "lockfileUrl": "https://raw.githubusercontent.com/onix-labs/onixlabs-studio/plugin-claude-harness-v0.22.0/src/shared/electron/contributions/plugins/lockfiles/onixlabs.claude-harness.lock.json",
-        "sha256": "43479de5769260704a89182719681ceac790ba0850cc70409c56088803d4a3ac",
+        "lockfileUrl": "https://raw.githubusercontent.com/onix-labs/onixlabs-studio/plugin-claude-harness-v0.23.0/src/shared/electron/contributions/plugins/lockfiles/onixlabs.claude-harness.lock.json",
+        "sha256": "ae12de6b811eb585c88672b3ec09ee8aa1aebebd17c7769727c0242ea0b1a6b3",
         "executablePath": "node_modules/@onixlabs/claude-harness/main.js"
       },
       "contributes": {
@@ -2322,16 +2374,16 @@
       "id": "onixlabs.codex-harness",
       "name": "Codex",
       "description": "Runs OpenAI Codex as an app-server in its own process, over Studio's agent protocol.",
-      "version": "0.9.0",
+      "version": "0.10.0",
       "apiVersion": "1.12.0",
-      "detail": "Holds a Codex thread open across turns, so a conversation keeps its context. Streams replies, reasoning, shell commands, file changes and web searches into the transcript, and asks you through Studio's permission card before a command runs or a file changes, under your posture and per-tool settings. Authenticates through your local Codex login, or through an API key configured against the connection.",
+      "detail": "Holds a Codex thread open across turns, so a conversation keeps its context. Streams replies, reasoning, shell commands, file changes and web searches into the transcript, and asks you through Studio's permission cards before a command runs or a file changes, under your posture and per-tool settings. Because Codex retries an approved command or file change outside its sandbox, each one is also decided under Run Outside the Sandbox. Its network is one switch, not a list of hosts. Authenticates through your local Codex login, or through an API key configured against the connection. Agent mode needs Studio 2026.1.0-beta.10 or later.",
       "licence": "MIT",
       "repository": "https://github.com/onix-labs/onixlabs-studio",
       "homepage": "https://github.com/onix-labs/onixlabs-studio/tree/main/plugins/codex-harness",
       "provision": {
         "kind": "npm",
-        "lockfileUrl": "https://raw.githubusercontent.com/onix-labs/onixlabs-studio/plugin-codex-harness-v0.9.0/src/shared/electron/contributions/plugins/lockfiles/onixlabs.codex-harness.lock.json",
-        "sha256": "d6d4bb4d13720bbc1e70f00bf779bfb02c00ca0a9ed11d3123f586f14fc10a2a",
+        "lockfileUrl": "https://raw.githubusercontent.com/onix-labs/onixlabs-studio/plugin-codex-harness-v0.10.0/src/shared/electron/contributions/plugins/lockfiles/onixlabs.codex-harness.lock.json",
+        "sha256": "4151727e594c919dfc896ecad49a1a6fdd057858ea501d25385b71850b2bb8c0",
         "executablePath": "node_modules/@onixlabs/codex-harness/main.js"
       },
       "contributes": {
@@ -2379,7 +2431,7 @@
       "id": "onixlabs.ai-sdk-harness",
       "name": "AI SDK",
       "description": "Runs OpenAI, Anthropic, Google, Ollama and any OpenAI-compatible endpoint through the Vercel AI SDK, in its own process.",
-      "version": "0.5.0",
+      "version": "0.6.0",
       "apiVersion": "1.12.0",
       "detail": "The general-purpose harness: point a connection at any model API and this runs it. Studio supplies the tools for the turn's surface and runs them on the model's behalf, so an agent on Ollama has the same capabilities as one on Claude. Asks the endpoint what models it offers. Authenticates with the API key configured against the connection; a local Ollama server needs none. Around 2MB — the SDK is pure JavaScript and ships inside the plugin.",
       "licence": "MIT",
@@ -2387,8 +2439,8 @@
       "homepage": "https://github.com/onix-labs/onixlabs-studio/tree/main/plugins/ai-sdk-harness",
       "provision": {
         "kind": "npm",
-        "lockfileUrl": "https://raw.githubusercontent.com/onix-labs/onixlabs-studio/plugin-ai-sdk-harness-v0.5.0/src/shared/electron/contributions/plugins/lockfiles/onixlabs.ai-sdk-harness.lock.json",
-        "sha256": "c1f2af712bcc1b8dd5ab0f195b4011a27185b355da1b46a16ffdd9dff0d27213",
+        "lockfileUrl": "https://raw.githubusercontent.com/onix-labs/onixlabs-studio/plugin-ai-sdk-harness-v0.6.0/src/shared/electron/contributions/plugins/lockfiles/onixlabs.ai-sdk-harness.lock.json",
+        "sha256": "ab3cdc8ce41c4453352f75110eaf8b96d41d701f626e8c19bf4f0ab704da5fea",
         "executablePath": "node_modules/@onixlabs/ai-sdk-harness/main.js"
       },
       "contributes": {
@@ -2546,7 +2598,7 @@
       "id": "onixlabs.nuget",
       "name": "NuGet",
       "description": "NuGet packages: the .NET projects in a folder, what each references, what is restored, what is newer, and search across its feeds.",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "apiVersion": "1.25.0",
       "detail": "Reads your project files, restore output and nuget.config. Adding and updating run through the dotnet on your machine, in a terminal you can see.",
       "licence": "MIT",
@@ -2554,8 +2606,8 @@
       "homepage": "https://github.com/onix-labs/onixlabs-studio/tree/main/plugins/nuget",
       "provision": {
         "kind": "npm",
-        "lockfileUrl": "https://raw.githubusercontent.com/onix-labs/onixlabs-studio/plugin-nuget-v0.1.0/src/shared/electron/contributions/plugins/lockfiles/onixlabs.nuget.lock.json",
-        "sha256": "e0e7e46512c79930ae7dc366d0a614b284ba67be76445b84af8216c0241e8bfa",
+        "lockfileUrl": "https://raw.githubusercontent.com/onix-labs/onixlabs-studio/plugin-nuget-v0.1.1/src/shared/electron/contributions/plugins/lockfiles/onixlabs.nuget.lock.json",
+        "sha256": "4bad5f017d59c84fe962514fa6affcbe11a5167f86aba9c64a2392372f4573e7",
         "executablePath": "node_modules/@onixlabs/nuget/main.js"
       },
       "contributes": {
@@ -2587,7 +2639,7 @@
       "id": "onixlabs.go-modules",
       "name": "Go modules",
       "description": "Go modules: the modules in a folder or go.work workspace, what each requires, the version selected, what is newer on the module proxy, and lookup of a module by its exact path.",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "apiVersion": "1.27.0",
       "detail": "Reads go.mod, go.work, go.sum and your Go environment (GOPROXY, GOPRIVATE). Adding, updating and removing run through the go on your machine, in a terminal you can see.",
       "licence": "MIT",
@@ -2595,8 +2647,8 @@
       "homepage": "https://github.com/onix-labs/onixlabs-studio/tree/main/plugins/go-modules",
       "provision": {
         "kind": "npm",
-        "lockfileUrl": "https://raw.githubusercontent.com/onix-labs/onixlabs-studio/plugin-go-modules-v0.1.0/src/shared/electron/contributions/plugins/lockfiles/onixlabs.go-modules.lock.json",
-        "sha256": "e5b53fbafab1b6b31bd0fb3454e15b855ab2ba91a83948777fea57b02673a348",
+        "lockfileUrl": "https://raw.githubusercontent.com/onix-labs/onixlabs-studio/plugin-go-modules-v0.1.1/src/shared/electron/contributions/plugins/lockfiles/onixlabs.go-modules.lock.json",
+        "sha256": "7a76035d04b2f9f634d54955297c468b144f1e91e2e6f6a814e9cb8811170ce5",
         "executablePath": "node_modules/@onixlabs/go-modules/main.js"
       },
       "contributes": {
