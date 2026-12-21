@@ -6,8 +6,9 @@ import { DockNode, StackNode } from './dock-node';
 import { DockPanel } from './dock-panel';
 import { DockPanelAvailability } from './dock-panel-availability';
 import { DockPanelRegistry } from './dock-panel-registry';
+import { DockRoom } from './dock-room';
 import { DockState } from './dock-state';
-import { findStackOfPanel, firstStackOfRole } from './dock-tree';
+import { collectPanelIds, findStackOfPanel, firstStackOfRole } from './dock-tree';
 
 describe('DockDrag', () => {
   let drag: DockDrag;
@@ -102,6 +103,7 @@ describe('DockDrag', () => {
       role: 'tool',
       panel: expect.objectContaining({ id: 'output' }) as DockPanel,
       count: 3,
+      panels: ['output', 'errors', 'terminal'],
     });
     // The ghost is labelled by the active tab, with the tabs riding along counted after it.
     expect(drag.title()).toBe('Output +2');
@@ -305,7 +307,14 @@ describe('DockDrag', () => {
       const panel: DockPanel = { id: 'agent', title: 'Agent', role: 'tool' } as DockPanel;
 
       drag.hoverForeign(
-        { kind: 'group', stackId: 'elsewhere', role: 'tool', panel, count: 2 },
+        {
+          kind: 'group',
+          stackId: 'elsewhere',
+          role: 'tool',
+          panel,
+          count: 2,
+          panels: ['agent', 'board'],
+        },
         100,
         80,
         { width: 300, height: 200, offsetX: 20, offsetY: 10 },
@@ -414,6 +423,39 @@ describe('DockDrag', () => {
       expect(stackOf('output').panels).toEqual(['output', 'errors']);
       expect(stackOf('output').active).toBe('errors');
       expect(stackOf('output').id).not.toBe(target.id);
+    });
+
+    it('anotherWindowsGroup_isCheckedForRoomAndSides_withEveryPanelItMoves', () => {
+      const room: DockRoom = TestBed.inject(DockRoom);
+      Object.defineProperty(room, 'enabled', { value: true });
+      const checked: (readonly string[])[] = [];
+      const landed: string[][] = [];
+      vi.spyOn(room, 'admits').mockImplementation(
+        (layout: DockNode, moved: readonly string[]): boolean => {
+          checked.push(moved);
+          landed.push(collectPanelIds(layout));
+          return true;
+        },
+      );
+      const panel: DockPanel = { id: 'agent', title: 'Agent', role: 'tool' } as DockPanel;
+
+      drag.hoverForeign(
+        {
+          kind: 'group',
+          stackId: 'elsewhere',
+          role: 'tool',
+          panel,
+          count: 2,
+          panels: ['agent', 'board'],
+        },
+        10,
+        10,
+        null,
+      );
+
+      expect(checked.length).toBeGreaterThan(0);
+      expect(checked.every((moved: readonly string[]): boolean => moved.length === 2)).toBe(true);
+      expect(landed.every((ids: string[]): boolean => ids.includes('board'))).toBe(true);
     });
   });
 });

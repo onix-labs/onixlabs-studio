@@ -792,6 +792,68 @@ describe('PanelPopout', () => {
     });
   });
 
+  describe('review fixes for #1818', () => {
+    /**
+     * Reads the drag of the dock rendered into a window.
+     */
+    function dragOf(window: FakeWindow): DockDrag {
+      const element: Element | null = window.contentHost.firstElementChild;
+      const found: DockDrag | undefined =
+        element === null ? undefined : getDebugNode(element)?.injector.get(DockDrag);
+      if (found === undefined) {
+        throw new Error('No dock was rendered into the window');
+      }
+      return found;
+    }
+
+    it('panelsThatLeftAGroupAtDifferentTimes_comeHomeInTheirOldOrder', async () => {
+      seed = (): DockNode =>
+        mkSplit('row', [
+          mkStack('tool', ['files', 'search', 'errors']),
+          mkStack('tool', ['agent']),
+        ]);
+      state.reset();
+      popout.popOut('search');
+      popout.popOutGroup(stackOf('files')!.id);
+      await flush();
+
+      // The window holding 'search' alone closes first, while its group has gone.
+      opened(0).close();
+      opened(1).close();
+
+      expect(stackOf('files')?.panels).toEqual(['files', 'search', 'errors']);
+    });
+
+    it('aGroupsLastPanelClosedInItsWindow_leavesNoRecordOfTheGroupBehind', async () => {
+      seed = (): DockNode =>
+        mkSplit('row', [mkStack('tool', ['files', 'search']), mkStack('tool', ['agent'])]);
+      state.reset();
+      popout.popOut('files');
+      popout.popOut('search');
+      await flush();
+      opened(0).close();
+
+      opened(1).dock().release('search');
+      await flush();
+
+      const returned: Map<string, unknown> = (
+        popout as unknown as { returned: Map<string, unknown> }
+      ).returned;
+      expect(returned.size).toBe(0);
+    });
+
+    it('theOnlyPanelOfAWindow_droppedOnItsOwnWindowsEdge_staysAsItIs', async () => {
+      popout.popOut('search');
+      await flush();
+
+      dragOf(opened(0)).applyForeign(tool('search'), { kind: 'edge', side: 'left' });
+
+      const layout: DockNode = opened(0).dock().layout();
+      expect(layout.kind).toBe('stack');
+      expect(collectPanelIds(layout)).toEqual(['search']);
+    });
+  });
+
   describe('closing a window', () => {
     it('close_returnsThePanelToTheTabItLeft', async () => {
       popout.popOut('search');

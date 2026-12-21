@@ -22,7 +22,7 @@ import { DockPanelRegistry } from './dock-panel-registry';
 import { DockNode, DockSide, isLocked, isStackNode, StackNode, StackRole } from './dock-node';
 import { DockRoom } from './dock-room';
 import { DockState } from './dock-state';
-import { findNode, findStackOfPanel, firstStackOfRole } from './dock-tree';
+import { findNode, findStackOfPanel, firstStackOfRole, tabInto } from './dock-tree';
 
 /**
  * Identifies a compass guide: the centre tab-into guide or one of the four split sides.
@@ -99,6 +99,12 @@ export type DragSubject =
        * Gets the number of panels the group shows.
        */
       readonly count: number;
+
+      /**
+       * Gets the identifiers of the panels the group shows, in tab order: what a drop moves, and so
+       * what another window checks there is room and a side for (#1817).
+       */
+      readonly panels: readonly string[];
     };
 
 /**
@@ -701,6 +707,7 @@ export class DockDrag {
         role: node.role,
         panel: active === undefined ? null : (this.registry.get(active) ?? null),
         count: shown.length,
+        panels: shown,
       },
       stackId,
       event,
@@ -1045,13 +1052,10 @@ export class DockDrag {
         [subject.panel.id],
       );
     }
-    // Another window's group is not in this layout: it would land as its panel in front does.
+    // Another window's group is not in this layout: it lands as its first panel does, the rest tabbed
+    // in beside it, and every one of them must have room and a side it allows there.
     if (this.foreign) {
-      return subject.panel === null
-        ? true
-        : this.room.admits(layoutAfterDrop(layout, subject.panel.id, subject.role, target), [
-            subject.panel.id,
-          ]);
+      return this.room.admits(foreignGroupLayout(layout, subject, target), subject.panels);
     }
     const stack: DockNode | null = findNode(layout, subject.stackId);
     return this.room.admits(
@@ -1145,6 +1149,15 @@ export class DockDrag {
     const source: StackNode | null = findStackOfPanel(this.dockState.layout(), panel.id);
     switch (target.kind) {
       case 'edge':
+        // A layout of this one panel alone has no other side to dock it to: lifting it would only
+        // leave its emptied group behind.
+        if (
+          source !== null &&
+          source.panels.length <= 1 &&
+          this.dockState.layout().id === source.id
+        ) {
+          return;
+        }
         this.dockState.removeFromLayout(panel.id);
         this.dockState.dockEdge(panel.id, target.side);
         return;
@@ -1215,6 +1228,35 @@ export class DockDrag {
     this.previewRect.set(null);
     this.workspaceRect.set(null);
   }
+}
+
+/**
+ * Builds the layout a group from another window would make here (#1817): its first panel dropped on
+ * the target, and the rest of its panels tabbed in beside it, as {@link DockDrag.applyForeignGroup}
+ * lands them.
+ * @param layout The layout here.
+ * @param subject The dragged group.
+ * @param target The drop's target.
+ * @returns Returns the layout, or the layout here unchanged when the group shows no panels.
+ */
+function foreignGroupLayout(
+  layout: DockNode,
+  subject: Extract<DragSubject, { readonly kind: 'group' }>,
+  target: DockTarget,
+): DockNode {
+  const [first, ...rest] = subject.panels;
+  if (first === undefined) {
+    return layout;
+  }
+  let next: DockNode = layoutAfterDrop(layout, first, subject.role, target);
+  const stack: StackNode | null = findStackOfPanel(next, first);
+  if (stack === null) {
+    return next;
+  }
+  for (const panelId of rest) {
+    next = tabInto(next, stack.id, panelId);
+  }
+  return next;
 }
 
 /**
