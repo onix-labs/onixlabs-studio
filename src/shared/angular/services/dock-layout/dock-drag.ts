@@ -145,6 +145,45 @@ const ALL_EDGES: Readonly<Record<DockSide, boolean>> = {
 export type ExternalDropHandler = (panel: DockPanel, event: MouseEvent) => boolean;
 
 /**
+ * Hears where a panel drag is while the pointer is outside the dock's own window (#1817), so another
+ * window under the pointer can show where the panel would land. Called with null once the pointer is
+ * back inside the window, or the drag has ended.
+ * @param panel The dragged panel, or null when the drag is no longer outside the window.
+ * @param screenX The pointer's screen x coordinate.
+ * @param screenY The pointer's screen y coordinate.
+ */
+export type ExternalHoverHandler = (
+  panel: DockPanel | null,
+  screenX: number,
+  screenY: number,
+) => void;
+
+/**
+ * A pointer position: in the dock window's own coordinates, and on the screen.
+ */
+interface PointerPosition {
+  /**
+   * Gets the viewport x coordinate.
+   */
+  readonly x: number;
+
+  /**
+   * Gets the viewport y coordinate.
+   */
+  readonly y: number;
+
+  /**
+   * Gets the screen x coordinate.
+   */
+  readonly screenX: number;
+
+  /**
+   * Gets the screen y coordinate.
+   */
+  readonly screenY: number;
+}
+
+/**
  * The distance, in pixels, the cursor must travel before a press becomes a drag. Below it a press
  * is treated as a click, so dragging never starts from a stationary mousedown.
  */
@@ -319,7 +358,7 @@ export class DockDrag {
    * observe state without waiting on a frame) and the flood behind it coalesces into one trailing
    * pass per frame.
    */
-  private pendingMove: { readonly x: number; readonly y: number } | null = null;
+  private pendingMove: PointerPosition | null = null;
 
   /**
    * Holds whether a trailing-frame pass is scheduled.
@@ -343,6 +382,24 @@ export class DockDrag {
    * Holds the external drop handler, or null when none is registered.
    */
   private externalDrop: ExternalDropHandler | null = null;
+
+  /**
+   * Holds the handler told where a panel drag is while it is outside this window, or null when none is
+   * registered.
+   */
+  private externalHover: ExternalHoverHandler | null = null;
+
+  /**
+   * Holds a value indicating whether the drag in progress is outside this window, with the hover handler
+   * told so.
+   */
+  private hoveringOutside: boolean = false;
+
+  /**
+   * Holds a value indicating whether the drag this dock shows is another window's (#1817): it has no
+   * listeners or ghost of its own here, and is driven by {@link hoverForeign}.
+   */
+  private foreign: boolean = false;
 
   /**
    * Gets what is being dragged, or null when idle.
@@ -439,6 +496,67 @@ export class DockDrag {
         this.externalDrop = null;
       }
     };
+  }
+
+  /**
+   * Registers the handler told where a panel drag is while it is outside this window.
+   * @param handler The external hover handler.
+   * @returns Returns a function that deregisters the handler (unless it was replaced since).
+   */
+  public registerExternalHover(handler: ExternalHoverHandler): () => void {
+    this.externalHover = handler;
+    return (): void => {
+      if (this.externalHover === handler) {
+        this.externalHover = null;
+      }
+    };
+  }
+
+  /**
+   * Shows where a panel dragged in ANOTHER window would land here, the pointer being over this window
+   * (#1817): the compass over the group under it, the edge guides and the drop preview, exactly as a drag
+   * of this dock's own shows them, but with no ghost. Ignored while this dock has a drag of its own.
+   * @param panel The dragged panel.
+   * @param x The pointer's x coordinate in this window.
+   * @param y The pointer's y coordinate in this window.
+   */
+  public hoverForeign(panel: DockPanel, x: number, y: number): void {
+    if (this.armed !== null) {
+      return;
+    }
+    if (!this.foreign || this.draggedSubject()?.panel?.id !== panel.id) {
+      this.foreign = true;
+      this.groupSnapshot = this.geometry.snapshot();
+      this.workspaceRect.set(this.geometry.workspaceRect());
+      this.draggedSubject.set({ kind: 'panel', panel });
+      this.guidesOfGroup.clear();
+      this.legalEdgeSides.set(this.computeLegalEdges());
+    }
+    this.resolveAt(x, y);
+  }
+
+  /**
+   * Ends showing another window's drag, returning where it would have landed.
+   * @returns Returns the target the pointer was over, or null when it was over none, or no other
+   * window's drag was being shown.
+   */
+  public endForeign(): DockTarget | null {
+    if (!this.foreign) {
+      return null;
+    }
+    const target: DockTarget | null = this.currentTarget;
+    this.foreign = false;
+    this.reset();
+    return target;
+  }
+
+  /**
+   * Docks a panel dropped here from another window at the target its drag resolved to.
+   * @param panel The panel, not in this dock's layout.
+   * @param target The target, from {@link endForeign}.
+   */
+  public applyForeign(panel: DockPanel, target: DockTarget): void {
+    this.applyDock(panel, target);
   }
 
   /**
@@ -553,12 +671,7 @@ export class DockDrag {
     this.workspaceRect.set(armed.workspace);
     this.draggedSubject.set(armed.subject);
     this.guidesOfGroup.clear();
-    this.legalEdgeSides.set({
-      left: this.admits({ kind: 'edge', side: 'left' }),
-      right: this.admits({ kind: 'edge', side: 'right' }),
-      top: this.admits({ kind: 'edge', side: 'top' }),
-      bottom: this.admits({ kind: 'edge', side: 'bottom' }),
-    });
+    this.legalEdgeSides.set(this.computeLegalEdges());
     this.ghostRect.set({
       left: x - armed.offset.x,
       top: y - armed.offset.y,
@@ -576,7 +689,12 @@ export class DockDrag {
     if (this.armed === null) {
       return;
     }
-    this.pendingMove = { x: event.clientX, y: event.clientY };
+    this.pendingMove = {
+      x: event.clientX,
+      y: event.clientY,
+      screenX: event.screenX,
+      screenY: event.screenY,
+    };
     if (this.moveFrameScheduled) {
       return;
     }
@@ -596,7 +714,7 @@ export class DockDrag {
    * state.
    */
   private flushMove(): void {
-    const point: { readonly x: number; readonly y: number } | null = this.pendingMove;
+    const point: PointerPosition | null = this.pendingMove;
     const armed: ArmedDrag | null = this.armed;
     if (point === null || armed === null) {
       return;
@@ -619,6 +737,81 @@ export class DockDrag {
     const ghost: Rect | null = this.ghostRect();
     if (ghost !== null) {
       this.ghostRect.set({ ...ghost, left: x - this.offset.x, top: y - this.offset.y });
+    }
+
+    // Outside this window, a tool panel's drag is another window's to show, if one is under the
+    // pointer (#1817): this window shows no target of its own meanwhile. A dock with no one to hear
+    // it keeps resolving as it always has.
+    if (
+      this.externalHover !== null &&
+      subject.kind === 'panel' &&
+      subject.panel.role === 'tool' &&
+      this.isOutside(x, y)
+    ) {
+      this.clearTarget();
+      this.hoveringOutside = true;
+      this.externalHover?.(subject.panel, point.screenX, point.screenY);
+      return;
+    }
+    this.leaveOutside();
+    this.resolveAt(x, y);
+  }
+
+  /**
+   * Determines whether a viewport point lies outside this dock's window.
+   * @param x The point's x coordinate.
+   * @param y The point's y coordinate.
+   * @returns Returns true when it does.
+   */
+  private isOutside(x: number, y: number): boolean {
+    const view: Window | null = this.document.defaultView;
+    return view !== null && (x < 0 || y < 0 || x > view.innerWidth || y > view.innerHeight);
+  }
+
+  /**
+   * Tells the hover handler the drag is no longer outside this window, when it had been.
+   */
+  private leaveOutside(): void {
+    if (this.hoveringOutside) {
+      this.hoveringOutside = false;
+      this.externalHover?.(null, 0, 0);
+    }
+  }
+
+  /**
+   * Clears the resolved target and everything the overlay shows for it.
+   */
+  private clearTarget(): void {
+    this.currentTarget = null;
+    this.previewRect.set(null);
+    this.hotEdgeSide.set(null);
+    this.compassState.set(null);
+  }
+
+  /**
+   * Works out which edges the dragged subject may be dropped on.
+   * @returns Returns each edge's legality.
+   */
+  private computeLegalEdges(): Readonly<Record<DockSide, boolean>> {
+    return {
+      left: this.admits({ kind: 'edge', side: 'left' }),
+      right: this.admits({ kind: 'edge', side: 'right' }),
+      top: this.admits({ kind: 'edge', side: 'top' }),
+      bottom: this.admits({ kind: 'edge', side: 'bottom' }),
+    };
+  }
+
+  /**
+   * Resolves the drop target under a point, and the overlay state showing it: an application edge, or
+   * a guide of the compass over the group under the point.
+   * @param x The point's x coordinate in this window.
+   * @param y The point's y coordinate in this window.
+   */
+  private resolveAt(x: number, y: number): void {
+    const subject: DragSubject | null = this.draggedSubject();
+    const role: StackRole | null = this.subjectRole();
+    if (subject === null || role === null) {
+      return;
     }
 
     // Either the border-proximity band or the edge guide square itself targets an edge, so the whole
@@ -779,6 +972,27 @@ export class DockDrag {
     const ghost: Rect | null = this.ghostRect();
     this.armed = null;
     this.reset();
+    // Whatever the drop does, the window the pointer was over stops showing the drag once it is done.
+    try {
+      this.release(subject, target, ghost, event);
+    } finally {
+      this.leaveOutside();
+    }
+  }
+
+  /**
+   * Commits a released drag (see {@link onRelease}).
+   * @param subject What was dragged, or null when the press never became a drag.
+   * @param target The resolved drop target, or null when there was none.
+   * @param ghost The ghost rectangle at the release.
+   * @param event The release event.
+   */
+  private release(
+    subject: DragSubject | null,
+    target: DockTarget | null,
+    ghost: Rect | null,
+    event: MouseEvent,
+  ): void {
     if (subject === null) {
       return;
     }

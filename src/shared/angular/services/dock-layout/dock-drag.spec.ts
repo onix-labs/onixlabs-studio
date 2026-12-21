@@ -5,6 +5,7 @@ import { DockDrag } from './dock-drag';
 import { DockNode, StackNode } from './dock-node';
 import { DockPanel } from './dock-panel';
 import { DockPanelAvailability } from './dock-panel-availability';
+import { DockPanelRegistry } from './dock-panel-registry';
 import { DockState } from './dock-state';
 import { findStackOfPanel, firstStackOfRole } from './dock-tree';
 
@@ -205,5 +206,133 @@ describe('DockDrag', () => {
     document.dispatchEvent(new MouseEvent('mouseup'));
 
     expect(offered).toBe(0);
+  });
+
+  describe('across windows (#1817)', () => {
+    /**
+     * Waits for the next frame, by when a drag has processed the moves held back since the last one.
+     */
+    function frame(): Promise<void> {
+      return new Promise<void>((resolve: () => void): void => {
+        requestAnimationFrame((): void => resolve());
+      });
+    }
+
+    it('aToolPanelDraggedOutsideTheWindow_isReportedWithItsScreenPoint_andWhenItComesBack', async () => {
+      const heard: [string | null, number, number][] = [];
+      drag.registerExternalHover((panel: DockPanel | null, x: number, y: number): void => {
+        heard.push([panel?.id ?? null, x, y]);
+      });
+      drag.begin('output', new MouseEvent('mousedown', { clientX: 100, clientY: 100 }));
+      document.dispatchEvent(new MouseEvent('mousemove', { clientX: 140, clientY: 140 }));
+      await frame();
+
+      document.dispatchEvent(
+        new MouseEvent('mousemove', { clientX: -40, clientY: 140, screenX: 900, screenY: 300 }),
+      );
+      await frame();
+      expect(heard).toEqual([['output', 900, 300]]);
+      expect(drag.compass()).toBeNull();
+      expect(drag.preview()).toBeNull();
+
+      document.dispatchEvent(new MouseEvent('mousemove', { clientX: 140, clientY: 140 }));
+      await frame();
+      expect(heard.at(-1)).toEqual([null, 0, 0]);
+
+      document.dispatchEvent(new MouseEvent('mouseup'));
+    });
+
+    it('aReleaseOutsideTheWindow_endsTheReport_afterTheDropIsOffered', () => {
+      const order: string[] = [];
+      drag.registerExternalHover((panel: DockPanel | null): void => {
+        order.push(panel === null ? 'left' : 'over');
+      });
+      drag.registerExternalDrop((): boolean => {
+        order.push('drop');
+        return true;
+      });
+      drag.begin('output', new MouseEvent('mousedown', { clientX: 100, clientY: 100 }));
+      document.dispatchEvent(new MouseEvent('mousemove', { clientX: 140, clientY: 140 }));
+      document.dispatchEvent(new MouseEvent('mousemove', { clientX: -40, clientY: 140 }));
+
+      document.dispatchEvent(new MouseEvent('mouseup', { clientX: -40, clientY: 140 }));
+
+      expect(order).toEqual(['over', 'drop', 'left']);
+    });
+
+    it('withNoOneToHear_aDragOutsideTheWindow_resolvesAsItAlwaysHas', () => {
+      drag.begin('output', new MouseEvent('mousedown', { clientX: 100, clientY: 100 }));
+      document.dispatchEvent(new MouseEvent('mousemove', { clientX: 140, clientY: 140 }));
+
+      document.dispatchEvent(new MouseEvent('mousemove', { clientX: -40, clientY: 140 }));
+
+      expect(drag.active()).toBe(true);
+      document.dispatchEvent(new MouseEvent('mouseup'));
+    });
+
+    it('aDocumentPanelDraggedOutside_isNotReported', () => {
+      const heard: (string | null)[] = [];
+      drag.registerExternalHover((panel: DockPanel | null): void => {
+        heard.push(panel?.id ?? null);
+      });
+      drag.begin('doc1', new MouseEvent('mousedown', { clientX: 50, clientY: 50 }));
+      document.dispatchEvent(new MouseEvent('mousemove', { clientX: 90, clientY: 90 }));
+
+      document.dispatchEvent(new MouseEvent('mousemove', { clientX: -40, clientY: 90 }));
+
+      expect(heard).toEqual([]);
+      document.dispatchEvent(new MouseEvent('mouseup'));
+    });
+
+    it('hoverForeign_showsTheDragHere_withoutAGhost', () => {
+      const panel: DockPanel = {
+        ...drag.panel(),
+        id: 'outside',
+        title: 'Outside',
+        role: 'tool',
+      } as DockPanel;
+
+      drag.hoverForeign(panel, 10, 10);
+
+      expect(drag.active()).toBe(true);
+      expect(drag.panel()?.id).toBe('outside');
+      expect(drag.showEdges()).toBe(true);
+      expect(drag.ghost()).toBeNull();
+    });
+
+    it('endForeign_returnsTheTargetAndStopsShowingTheDrag', () => {
+      const panel: DockPanel = { id: 'outside', title: 'Outside', role: 'tool' } as DockPanel;
+      drag.hoverForeign(panel, 10, 10);
+      // The pointer sits over the left application edge's band.
+      Object.assign(drag, {
+        currentTarget: { kind: 'edge', side: 'left' },
+      });
+
+      expect(drag.endForeign()).toEqual({ kind: 'edge', side: 'left' });
+      expect(drag.active()).toBe(false);
+      expect(drag.endForeign()).toBeNull();
+    });
+
+    it('hoverForeign_isIgnored_whileThisDockHasADragOfItsOwn', () => {
+      drag.begin('output', new MouseEvent('mousedown', { clientX: 100, clientY: 100 }));
+      document.dispatchEvent(new MouseEvent('mousemove', { clientX: 140, clientY: 140 }));
+
+      drag.hoverForeign({ id: 'outside', title: 'Outside', role: 'tool' } as DockPanel, 10, 10);
+
+      expect(drag.panel()?.id).toBe('output');
+      expect(drag.endForeign()).toBeNull();
+      document.dispatchEvent(new MouseEvent('mouseup'));
+    });
+
+    it('applyForeign_docksAPanelFromAnotherWindowAtItsTarget', () => {
+      const registry: DockPanelRegistry = TestBed.inject(DockPanelRegistry);
+      const panel: DockPanel = registry.get('output')!;
+      state.removeFromLayout('output');
+      const target: StackNode = stackOf('errors');
+
+      drag.applyForeign(panel, { kind: 'tab', stackId: target.id });
+
+      expect(stackOf('output').id).toBe(target.id);
+    });
   });
 });

@@ -15,7 +15,11 @@ import {
 import { Icon } from '@shared/angular/icons/icon';
 import { DOCK_BLUEPRINT } from '@shared/angular/services/dock-layout/dock-blueprint';
 import { DockAutoHide } from '@shared/angular/services/dock-layout/dock-auto-hide';
-import { DockDrag, ExternalDropHandler } from '@shared/angular/services/dock-layout/dock-drag';
+import {
+  DockDrag,
+  ExternalDropHandler,
+  ExternalHoverHandler,
+} from '@shared/angular/services/dock-layout/dock-drag';
 import { DockFloating } from '@shared/angular/services/dock-layout/dock-floating';
 import { DockFocus } from '@shared/angular/services/dock-layout/dock-focus';
 import { DockGeometry } from '@shared/angular/services/dock-layout/dock-geometry';
@@ -40,7 +44,7 @@ import {
 } from '@shared/angular/services/dock-layout/dock-tree';
 import { PopoutPanels } from '@shared/angular/services/dock-layout/popout-panels';
 import { Keybindings } from '@shared/angular/services/keybindings/keybindings';
-import { PanelPopout } from './panel-popout';
+import { clientPointIn, PanelPopout } from './panel-popout';
 
 /**
  * Stands in for a panel's content.
@@ -152,6 +156,7 @@ describe('PanelPopout', () => {
   let popped: PopoutPanels;
   let drops: ExternalDropHandler[];
   let liveDrops: Set<ExternalDropHandler>;
+  let hovers: ExternalHoverHandler[];
   let seed: (() => DockNode) | null;
 
   /**
@@ -185,7 +190,18 @@ describe('PanelPopout', () => {
     windows = new FakeWindows();
     seed = null;
     drops = [];
+    hovers = [];
     liveDrops = new Set<ExternalDropHandler>();
+    const originalHover: DockDrag['registerExternalHover'] =
+      // eslint-disable-next-line @typescript-eslint/unbound-method
+      DockDrag.prototype.registerExternalHover;
+    vi.spyOn(DockDrag.prototype, 'registerExternalHover').mockImplementation(function (
+      this: DockDrag,
+      handler: ExternalHoverHandler,
+    ): () => void {
+      hovers.push(handler);
+      return originalHover.call(this, handler);
+    });
     const original: DockDrag['registerExternalDrop'] =
       // eslint-disable-next-line @typescript-eslint/unbound-method
       DockDrag.prototype.registerExternalDrop;
@@ -575,6 +591,108 @@ describe('PanelPopout', () => {
       expect(collectPanelIds(opened(1).dock().layout())).toEqual(['files', 'search', 'errors']);
       expect(opened(0).closeCount).toBe(1);
       expect(popped.isPopped('files')).toBe(true);
+    });
+  });
+
+  describe('dragging between windows (#1817)', () => {
+    /**
+     * Reads the drag of the dock rendered into a window.
+     */
+    function dragOf(window: FakeWindow): DockDrag {
+      const element: Element | null = window.contentHost.firstElementChild;
+      const found: DockDrag | undefined =
+        element === null ? undefined : getDebugNode(element)?.injector.get(DockDrag);
+      if (found === undefined) {
+        throw new Error('No dock was rendered into the window');
+      }
+      return found;
+    }
+
+    it('clientPointIn_takesTheWindowsCorner_andItsZoom_outOfAScreenPoint', () => {
+      const plain: Window = {
+        screenX: 100,
+        screenY: 50,
+        innerWidth: 800,
+        outerWidth: 800,
+        innerHeight: 600,
+        outerHeight: 600,
+      } as Window;
+      const zoomed: Window = { ...plain, innerWidth: 400, innerHeight: 300 };
+
+      expect(clientPointIn(plain, 300, 150)).toEqual({ x: 200, y: 100 });
+      expect(clientPointIn(zoomed, 300, 150)).toEqual({ x: 100, y: 50 });
+    });
+
+    it('aDragFromTheMainWindow_overAPopOut_showsThere', () => {
+      popout.popOut('search');
+      const shown: Mock = vi.spyOn(dragOf(opened(0)), 'hoverForeign');
+      opened(0).over = true;
+
+      hovers[0](tool('files'), 300, 200);
+
+      expect(shown).toHaveBeenCalledTimes(1);
+      expect(shown.mock.calls[0]?.[0]).toEqual(expect.objectContaining({ id: 'files' }));
+    });
+
+    it('theWindowStopsShowingTheDrag_onceThePointerLeavesIt', () => {
+      popout.popOut('search');
+      const ended: Mock = vi.spyOn(dragOf(opened(0)), 'endForeign');
+      opened(0).over = true;
+      hovers[0](tool('files'), 300, 200);
+
+      opened(0).over = false;
+      hovers[0](tool('files'), 5000, 5000);
+
+      expect(ended).toHaveBeenCalled();
+    });
+
+    it('aDropOnAPopOutsGuide_landsThePanelThere', async () => {
+      popout.popOut('search');
+      await flush();
+      const windowDrag: DockDrag = dragOf(opened(0));
+      const group: string = findStackOfPanel(opened(0).dock().layout(), 'search')!.id;
+      vi.spyOn(windowDrag, 'endForeign').mockReturnValue({
+        kind: 'split',
+        stackId: group,
+        side: 'right',
+      });
+      opened(0).over = true;
+
+      drops[0](tool('files'), drop(-10, 10, 300, 200));
+
+      const layout: DockNode = opened(0).dock().layout();
+      expect(collectPanelIds(layout)).toEqual(['search', 'files']);
+      expect(findStackOfPanel(layout, 'files')?.id).not.toBe(group);
+      expect(popped.isPopped('files')).toBe(true);
+      expect(stackOf('files')).toBeNull();
+    });
+
+    it('aDropOnAPopOut_offNoGuide_stillJoinsItsFirstGroup', async () => {
+      popout.popOut('search');
+      await flush();
+      opened(0).over = true;
+
+      drops[0](tool('files'), drop(-10, 10, 300, 200));
+
+      expect(findStackOfPanel(opened(0).dock().layout(), 'files')?.panels).toEqual([
+        'search',
+        'files',
+      ]);
+    });
+
+    it('aDropOnTheMainWindowsGuide_landsThePanelThere_notWhereItLeft', async () => {
+      popout.popOut('search');
+      await flush();
+      const agentGroup: string = stackOf('agent')!.id;
+      vi.spyOn(TestBed.inject(DockDrag), 'endForeign').mockReturnValue({
+        kind: 'tab',
+        stackId: agentGroup,
+      });
+
+      drops[1](tool('search'), drop(-10, 10, 100, 100));
+
+      expect(stackOf('search')?.id).toBe(agentGroup);
+      expect(popped.isPopped('search')).toBe(false);
     });
   });
 

@@ -21,6 +21,7 @@ import {
   PopoutDockHost,
 } from '@shared/angular/components/popout-dock-host/popout-dock-host';
 import { DockDrag } from '@shared/angular/services/dock-layout/dock-drag';
+import { DockTarget } from '@shared/angular/services/dock-layout/dock-legality';
 import { DockFloating } from '@shared/angular/services/dock-layout/dock-floating';
 import {
   DockNode,
@@ -97,6 +98,11 @@ interface PopoutWindow {
   readonly reveal: DockReveal;
 
   /**
+   * Gets the window dock's drag, which shows other windows' drags over it (#1817).
+   */
+  readonly drag: DockDrag;
+
+  /**
    * Gets the watcher reconciling the window's panel membership (a panel closed inside the window
    * leaves the popped set; an emptied window closes).
    */
@@ -127,6 +133,57 @@ interface GroupToMove {
    * Gets the identifier of the panel shown in front.
    */
   readonly active: string;
+}
+
+/**
+ * A Studio window a drag from another window can drop into (#1817): its dock's drag, and the window
+ * itself, whose coordinates the pointer is converted into.
+ */
+interface DropWindow {
+  /**
+   * Gets the window dock's drag.
+   */
+  readonly drag: DockDrag;
+
+  /**
+   * Gets the window.
+   */
+  readonly view: Window;
+}
+
+/**
+ * Converts a screen point into a window's own coordinates. Studio's windows have no frame of their
+ * own (the page fills the window on every platform), so the point's offset from the window's corner,
+ * scaled from the window's outer size to its inner size, is the point in the window: the scale takes
+ * out the Interface Zoom, whichever units the platform reports screen positions in.
+ * @param view The window.
+ * @param screenX The point's screen x coordinate.
+ * @param screenY The point's screen y coordinate.
+ * @returns Returns the point in the window's coordinates.
+ */
+export function clientPointIn(
+  view: Window,
+  screenX: number,
+  screenY: number,
+): { readonly x: number; readonly y: number } {
+  const scaleX: number = view.outerWidth > 0 ? view.innerWidth / view.outerWidth : 1;
+  const scaleY: number = view.outerHeight > 0 ? view.innerHeight / view.outerHeight : 1;
+  return { x: (screenX - view.screenX) * scaleX, y: (screenY - view.screenY) * scaleY };
+}
+
+/**
+ * Determines whether a screen point lies within the main window's frame.
+ * @param screenX The point's screen x coordinate.
+ * @param screenY The point's screen y coordinate.
+ * @returns Returns true when it does.
+ */
+function isOverMain(screenX: number, screenY: number): boolean {
+  return (
+    screenX >= window.screenX &&
+    screenX <= window.screenX + window.outerWidth &&
+    screenY >= window.screenY &&
+    screenY <= window.screenY + window.outerHeight
+  );
 }
 
 /**
@@ -162,7 +219,9 @@ const TEAR_OFFSET: { readonly x: number; readonly y: number } = { x: 60, y: 20 }
  * Windows and the dock cooperate on gestures: a tool tab dragged beyond the main window's edge
  * tears out into a new window at the drop point; one dropped onto an open pop-out window joins its
  * dock; one dragged out of a pop-out window returns to the main dock (over the main window),
- * moves to another pop-out (over one), or tears out into a new window (over neither). Closing a
+ * moves to another pop-out (over one), or tears out into a new window (over neither). While such a
+ * drag is over another Studio window, that window shows its compass, edge guides and drop preview,
+ * and a drop on one of them lands the panel there (#1817). Closing a
  * window returns every panel it hosts to the main-dock position it left; closing a panel inside a
  * window closes it exactly as the main dock would. Provided per view alongside the dock services,
  * and instantiated eagerly so the dock chrome offers pop-out from the first render.
@@ -256,6 +315,11 @@ export class PanelPopout implements OnDestroy {
   private readonly returned: Map<string, ReturnedGroup> = new Map<string, ReturnedGroup>();
 
   /**
+   * Holds the window showing another window's drag, or null when none is (#1817).
+   */
+  private hovered: DropWindow | null = null;
+
+  /**
    * Holds the registration disposers.
    */
   private readonly unregister: (() => void)[] = [];
@@ -276,6 +340,10 @@ export class PanelPopout implements OnDestroy {
       this.popouts.registerGroup((stackId: string): void => this.popOutGroup(stackId)),
       this.dockDrag.registerExternalDrop((panel: DockPanel, event: MouseEvent): boolean =>
         this.handleMainDrop(panel, event),
+      ),
+      this.dockDrag.registerExternalHover(
+        (panel: DockPanel | null, screenX: number, screenY: number): void =>
+          this.handleHover(null, panel, screenX, screenY),
       ),
     );
   }
@@ -458,6 +526,7 @@ export class PanelPopout implements OnDestroy {
       state: host.injector.get(DockState),
       floating: host.injector.get(DockFloating),
       reveal: host.injector.get(DockReveal),
+      drag: host.injector.get(DockDrag),
       watcher: null,
       releaseDrop: null,
       tracked: new Set<string>(),
@@ -488,12 +557,19 @@ export class PanelPopout implements OnDestroy {
     );
 
     // The window's dock takes over outside drops released from ITS drags, so panels move between
-    // windows and back to the main dock by the same gesture.
-    popout.releaseDrop = host.injector
-      .get(DockDrag)
-      .registerExternalDrop((panel: DockPanel, event: MouseEvent): boolean =>
-        this.handleWindowDrop(popout, panel, event),
-      );
+    // windows and back to the main dock by the same gesture, and hears where those drags are while
+    // they are outside it, so the window under the pointer shows where they would land (#1817).
+    const releaseDrop: () => void = popout.drag.registerExternalDrop(
+      (panel: DockPanel, event: MouseEvent): boolean => this.handleWindowDrop(popout, panel, event),
+    );
+    const releaseHover: () => void = popout.drag.registerExternalHover(
+      (panel: DockPanel | null, screenX: number, screenY: number): void =>
+        this.handleHover(popout, panel, screenX, screenY),
+    );
+    popout.releaseDrop = (): void => {
+      releaseDrop();
+      releaseHover();
+    };
 
     // Reconcile membership as the window's dock changes: a panel closed there leaves the popped
     // set entirely (exactly as a close in the main dock would), and a window with nothing left —
@@ -536,6 +612,92 @@ export class PanelPopout implements OnDestroy {
   }
 
   /**
+   * Hears where a panel drag is while it is outside the window it started in (#1817), and has the
+   * Studio window under the pointer show where the panel would land there, converting the pointer into
+   * that window's own coordinates. The window that showed it before stops once the pointer leaves it.
+   * @param source The pop-out window the drag started in, or null for the main window.
+   * @param panel The dragged panel, or null once the drag is no longer outside its window.
+   * @param screenX The pointer's screen x coordinate.
+   * @param screenY The pointer's screen y coordinate.
+   */
+  private handleHover(
+    source: PopoutWindow | null,
+    panel: DockPanel | null,
+    screenX: number,
+    screenY: number,
+  ): void {
+    const target: DropWindow | null =
+      panel === null ? null : this.dropWindowAt(source, screenX, screenY);
+    if (this.hovered !== null && this.hovered.drag !== target?.drag) {
+      this.hovered.drag.endForeign();
+      this.hovered = null;
+    }
+    if (panel === null || target === null) {
+      return;
+    }
+    const point: { readonly x: number; readonly y: number } = clientPointIn(
+      target.view,
+      screenX,
+      screenY,
+    );
+    target.drag.hoverForeign(panel, point.x, point.y);
+    this.hovered = target;
+  }
+
+  /**
+   * Finds the Studio window under a screen point that a drag from another window can drop into: the
+   * newest pop-out window there, or else the main window for a drag from a pop-out window.
+   * @param source The pop-out window the drag started in, or null for the main window.
+   * @param screenX The point's screen x coordinate.
+   * @param screenY The point's screen y coordinate.
+   * @returns Returns the window, or null when the point is over none but the drag's own.
+   */
+  private dropWindowAt(
+    source: PopoutWindow | null,
+    screenX: number,
+    screenY: number,
+  ): DropWindow | null {
+    const popout: PopoutWindow | null = this.windowAt(screenX, screenY);
+    if (popout !== null) {
+      const view: Window | null = popout.document.defaultView;
+      return popout === source || view === null ? null : { drag: popout.drag, view };
+    }
+    return source !== null && isOverMain(screenX, screenY)
+      ? { drag: this.dockDrag, view: window }
+      : null;
+  }
+
+  /**
+   * Stops a window showing another window's drag, taking the target the drag was over there.
+   * @param drag The window dock's drag.
+   * @returns Returns the target, or null when the pointer was over none there.
+   */
+  private takeForeign(drag: DockDrag): DockTarget | null {
+    if (this.hovered?.drag === drag) {
+      this.hovered = null;
+    }
+    return drag.endForeign();
+  }
+
+  /**
+   * Moves a panel, already out of where it was, into a pop-out window: onto the target the window
+   * showed when there was one (#1817), or else tabbed into its first group.
+   * @param target The window.
+   * @param panel The panel.
+   * @param landing The target the window showed, or null.
+   */
+  private dropIntoWindow(target: PopoutWindow, panel: DockPanel, landing: DockTarget | null): void {
+    if (landing === null) {
+      this.addToWindow(target, panel.id);
+      return;
+    }
+    target.drag.applyForeign(panel, landing);
+    this.trackPanel(target, panel.id);
+    target.reveal.reveal(panel.id);
+    target.window.focus();
+  }
+
+  /**
    * Adds a panel to an existing window's dock, tabbed into its first tool stack.
    * @param popout The hosting window.
    * @param panelId The panel identifier.
@@ -554,7 +716,7 @@ export class PanelPopout implements OnDestroy {
 
   /**
    * Handles a drag released over none of the MAIN dock's targets: a drop onto an open pop-out
-   * window joins its dock; a drop beyond the window edge tears the panel out into a new window at
+   * window lands where that window showed it would, or else joins its first group; a drop beyond the window edge tears the panel out into a new window at
    * the drop point. In-window void drops are declined (the dock floats the panel, as ever), as are
    * document panels — only tool panels pop out.
    * @param panel The dragged panel.
@@ -575,9 +737,10 @@ export class PanelPopout implements OnDestroy {
     }
     const target: PopoutWindow | null = this.windowAt(event.screenX, event.screenY);
     if (target !== null) {
+      const landing: DockTarget | null = this.takeForeign(target.drag);
       this.origins.set(panel.id, this.originOf(panel.id));
       this.dockState.removeFromLayout(panel.id);
-      this.addToWindow(target, panel.id);
+      this.dropIntoWindow(target, panel, landing);
       return true;
     }
     this.popOut(panel.id, {
@@ -589,8 +752,9 @@ export class PanelPopout implements OnDestroy {
 
   /**
    * Handles a drag released over none of a POP-OUT window dock's targets: over the main window the
-   * panel returns to the dock position it originally left; over another pop-out window it moves
-   * into that window's dock; over neither it tears out into a new window at the drop point. Drops
+   * panel lands where the main dock showed it would, or else returns to the dock position it
+   * originally left; over another pop-out window it lands where that window showed, or else joins
+   * its first group; over neither it tears out into a new window at the drop point. Drops
    * inside the window itself are declined (its dock floats the panel).
    * @param source The window the drag came from.
    * @param panel The dragged panel.
@@ -613,22 +777,27 @@ export class PanelPopout implements OnDestroy {
 
     const target: PopoutWindow | null = this.windowAt(event.screenX, event.screenY);
     if (target !== null && target !== source) {
+      const landing: DockTarget | null = this.takeForeign(target.drag);
       source.state.removeFromLayout(panel.id);
-      this.addToWindow(target, panel.id);
+      this.dropIntoWindow(target, panel, landing);
       return true;
     }
     if (target === source) {
       return false;
     }
 
-    const overMain: boolean =
-      event.screenX >= window.screenX &&
-      event.screenX <= window.screenX + window.outerWidth &&
-      event.screenY >= window.screenY &&
-      event.screenY <= window.screenY + window.outerHeight;
-    if (overMain) {
+    if (isOverMain(event.screenX, event.screenY)) {
+      const landing: DockTarget | null = this.takeForeign(this.dockDrag);
       source.state.removeFromLayout(panel.id);
-      this.returnToMain(panel.id);
+      if (landing === null) {
+        this.returnToMain(panel.id);
+        return true;
+      }
+      // Dropped on a guide: the panel lands where the main dock showed it would, not where it left.
+      this.origins.delete(panel.id);
+      this.popouts.clear(panel.id);
+      this.dockDrag.applyForeign(panel, landing);
+      this.dockReveal.reveal(panel.id);
       return true;
     }
 
@@ -934,6 +1103,8 @@ export class PanelPopout implements OnDestroy {
    */
   public ngOnDestroy(): void {
     this.destroyed = true;
+    this.hovered?.drag.endForeign();
+    this.hovered = null;
     for (const dispose of this.unregister) {
       dispose();
     }
