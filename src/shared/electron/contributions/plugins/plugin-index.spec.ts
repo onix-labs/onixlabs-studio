@@ -778,6 +778,66 @@ describe('the bundled index', () => {
       expect(errors).toEqual([]);
     });
   });
+
+  describe('GitHub 0.9.0, which needs plugin API 1.36 for projects (#1787)', () => {
+    // 0.9.0 declares `projects`, which a build before plugin API 1.36 refuses in a manifest. Raising the
+    // published 0.8.0's API in place would have made every released build refuse that too; 0.8.0 is
+    // listed instead, so a build on 1.34 or 1.35 keeps installing it.
+    const github: unknown = entries.find(
+      (value: unknown): boolean => (value as { id?: unknown }).id === 'onixlabs.github',
+    );
+
+    /**
+     * Selects the GitHub release a build would install.
+     * @param supported The plugin API the build implements.
+     * @returns Returns the release's version and the capabilities it declares, or null when none.
+     */
+    function offered(supported: string): { version: string; capabilities: string[] } | null {
+      const manifest: PluginManifest | null = selectPluginRelease(github, 0, supported).manifest;
+      return manifest === null
+        ? null
+        : {
+            version: manifest.version,
+            capabilities: [...(manifest.contributes.hosting?.[0]?.capabilities ?? [])],
+          };
+    }
+
+    it('offersABuildOnPluginApi1_36TheReleaseWithProjects', () => {
+      expect(offered('1.36.0')?.version).toBe('0.9.0');
+      expect(offered('1.36.0')?.capabilities).toContain('projects');
+    });
+
+    it('keepsOfferingABuildOnPluginApi1_34Or1_35TheRelease080', () => {
+      for (const supported of ['1.34.0', '1.35.0']) {
+        expect(offered(supported)?.version, supported).toBe('0.8.0');
+        expect(offered(supported)?.capabilities, supported).not.toContain('projects');
+      }
+    });
+
+    // beta.12 (plugin API 1.31) reads `releases`, and had no GitHub release it could run once 0.8.0
+    // needed 1.34; 0.7.0, on 1.29, is listed for it.
+    it('offersABuildOnPluginApi1_31TheRelease070', () => {
+      expect(offered('1.31.0')?.version).toBe('0.7.0');
+      expect(offered('1.31.0')?.capabilities).not.toContain('issueTypes');
+    });
+  });
+
+  describe('Claude 0.23.0, which speaks agent protocol 1.20', () => {
+    // A build refuses a harness on a newer agent minor at session start, not at install. beta.11 speaks
+    // agent 1.19 and beta.12, plugin API 1.31, agent 1.20: so the entry needs 1.31, and beta.11 is
+    // told at install that it needs a newer Studio rather than failing every session.
+    const claude: unknown = entries.find(
+      (value: unknown): boolean => (value as { id?: unknown }).id === 'onixlabs.claude-harness',
+    );
+
+    it('isOfferedToABuildOnPluginApi1_31', () => {
+      expect(selectPluginRelease(claude, 0, '1.31.0').manifest?.version).toBe('0.23.0');
+    });
+
+    it('isNotOfferedToABuildOnPluginApi1_30', () => {
+      expect(selectPluginRelease(claude, 0, '1.30.0').manifest).toBeNull();
+    });
+  });
 });
 
 describe('the licences in the curated index (#1612)', () => {

@@ -8,13 +8,13 @@
       "name": "codex-harness",
       "version": "1.0.0",
       "dependencies": {
-        "@onixlabs/codex-harness": "https://github.com/onix-labs/onixlabs-studio/releases/download/plugin-codex-harness-v0.9.0/onixlabs-codex-harness-0.9.0.tgz"
+        "@onixlabs/codex-harness": "https://github.com/onix-labs/onixlabs-studio/releases/download/plugin-codex-harness-v0.10.0/onixlabs-codex-harness-0.10.0.tgz"
       }
     },
     "node_modules/@onixlabs/codex-harness": {
-      "version": "0.9.0",
-      "resolved": "https://github.com/onix-labs/onixlabs-studio/releases/download/plugin-codex-harness-v0.9.0/onixlabs-codex-harness-0.9.0.tgz",
-      "integrity": "sha512-BEIiNOWUNwukp04YOV6g/xpzi8rwZv4V6cK2xZQcAHWUwH0pCL3r603JkC88dd7xdB80EAU0HhuE81ymfMdGNw==",
+      "version": "0.10.0",
+      "resolved": "https://github.com/onix-labs/onixlabs-studio/releases/download/plugin-codex-harness-v0.10.0/onixlabs-codex-harness-0.10.0.tgz",
+      "integrity": "sha512-lgy6xIzQ7TaoKPImkJnFnH6PpYIB6MaeQQ9m50Zuda9e3tkCGUk4fKU0aERbgH8t0cklphND6rEgo7eDHlCRBQ==",
       "dependencies": {
         "@openai/codex": "0.162.1"
       }
