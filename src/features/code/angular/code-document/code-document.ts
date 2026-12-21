@@ -1,3 +1,5 @@
+import { RetainedModelSlot } from '@shared/angular/services/documents/retained-model';
+import { Alert } from '@shared/angular/components/alert/alert';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -12,12 +14,14 @@ import {
   OnInit,
   output,
   OutputEmitterRef,
-  signal,
   Signal,
+  signal,
   untracked,
   viewChild,
   WritableSignal,
 } from '@angular/core';
+import { DockTabContext } from '@shared/angular/services/dock-layout/dock-tab-context';
+import { Tabs } from '@shared/angular/services/tabs/tabs';
 import type * as MonacoApi from 'monaco-editor';
 import { Log } from '@shared/angular/services/log/log';
 import { MergeToolOpener } from '@shared/angular/services/merge-tool/merge-tool-opener';
@@ -37,7 +41,11 @@ import {
   CodeViewToggles,
   Documents,
 } from '@shared/angular/services/documents/documents';
-import { Breakpoint, Breakpoints } from '@shared/angular/services/debug/breakpoints';
+import {
+  Breakpoint,
+  BreakpointMove,
+  Breakpoints,
+} from '@shared/angular/services/debug/breakpoints';
 import { DebugLocation, Debugger } from '@shared/angular/services/debug/debugger';
 import { TextField } from '@shared/angular/components/forms/text-field/text-field';
 import { Toggle } from '@shared/angular/components/forms/toggle/toggle';
@@ -99,7 +107,7 @@ const CODE_EDITOR_OPTIONS: MonacoApi.editor.IEditorOptions = {
  */
 @Component({
   selector: 'app-code-document',
-  imports: [Button, ButtonRow, TextEditor, TextField, Toggle],
+  imports: [Alert, Button, ButtonRow, TextEditor, TextField, Toggle],
   templateUrl: './code-document.html',
   styleUrl: './code-document.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -240,6 +248,21 @@ export class CodeDocumentEditor implements OnInit, OnDestroy {
   );
 
   /**
+   * Gets whether the document's file is gone from disk, which the pane says above the editor.
+   */
+  protected readonly deleted: Signal<boolean> = computed(
+    (): boolean => this.backingDocument()?.deleted() === true,
+  );
+
+  /**
+   * Gets whether the document's file changed on disk past Large File Size Limit, so the pane cannot
+   * follow it, which the pane says above the editor.
+   */
+  protected readonly outgrown: Signal<boolean> = computed(
+    (): boolean => this.backingDocument()?.outgrown() === true,
+  );
+
+  /**
    * Holds the backing document, or null before initialisation.
    */
   private readonly backingDocument: WritableSignal<CodeDocument | null> =
@@ -285,6 +308,27 @@ export class CodeDocumentEditor implements OnInit, OnDestroy {
    * editors stay mounted so their state is preserved.
    */
   public readonly isActive: InputSignal<boolean> = input<boolean>(false);
+
+  /**
+   * Holds whether the tab hosting this is the one the user is working in; with no dock around it,
+   * there is no tab to ask, and it behaves as it always has.
+   */
+  private readonly currentTab: Signal<boolean> = ((): Signal<boolean> => {
+    const context: DockTabContext | null = inject(DockTabContext, { optional: true });
+    const current: Signal<boolean> = inject(Tabs).isCurrent((): string | undefined =>
+      context?.tabId(),
+    );
+    return computed((): boolean => context === null || current());
+  })();
+
+  /**
+   * Gets whether this is showing in the tab the user is working in — the active tab of the window in
+   * front — which is when it may claim what the app has one of: the ribbon's commands, the shortcuts,
+   * the active document (#1587). Showing alone ({@link isActive}) is enough for what only draws.
+   */
+  protected readonly isCurrent: Signal<boolean> = computed(
+    (): boolean => this.isActive() && this.currentTab(),
+  );
 
   /**
    * Emits once the pane's Monaco editor instance has been created, so the owning leaf can wire its
@@ -336,7 +380,7 @@ export class CodeDocumentEditor implements OnInit, OnDestroy {
    */
   public constructor() {
     effect((): void => {
-      if (this.isActive()) {
+      if (this.isCurrent()) {
         this.documents.setActiveDocument(this.documentId());
       }
     });
@@ -353,6 +397,15 @@ export class CodeDocumentEditor implements OnInit, OnDestroy {
       }
       const path: string | null = document.filePath();
       controller.render(path === null ? [] : this.breakpoints.forPath(path));
+    });
+    // Once the document matches its file again (saved, or reloaded), a running session is given the
+    // breakpoints where their text now is.
+    effect((): void => {
+      const document: CodeDocument | null = this.backingDocument();
+      const path: string | null = document?.filePath() ?? null;
+      if (path !== null && document?.dirty() === false) {
+        untracked((): void => this.breakpoints.settle(path));
+      }
     });
     // Redraw the conflict rows when what they say changes: the sides' names, which way round the
     // markers were written, or whether the file is still conflicted (the Mark Resolved offer).
@@ -573,7 +626,7 @@ export class CodeDocumentEditor implements OnInit, OnDestroy {
   private preparePrint(): (() => void) | void {
     const target: HTMLPreElement | undefined = this.printMirror()?.nativeElement;
     const document: CodeDocument | null = this.backingDocument();
-    if (!this.isActive() || target === undefined || document === null) {
+    if (!this.isCurrent() || target === undefined || document === null) {
       return;
     }
     const content: string = document.content();
@@ -628,6 +681,16 @@ export class CodeDocumentEditor implements OnInit, OnDestroy {
    */
   protected doc(): CodeDocument | null {
     return this.backingDocument();
+  }
+
+  /**
+   * Gets where the backing document keeps its editor model while it is open, so the editor made again
+   * after a move (#1587) carries on with the same undo history.
+   * @returns Returns the slot, or null before initialisation.
+   */
+  protected modelSlot(): RetainedModelSlot | null {
+    const id: string | null = this.registeredDocumentId;
+    return id === null ? null : this.documents.modelSlot(id);
   }
 
   /**
@@ -738,7 +801,48 @@ export class CodeDocumentEditor implements OnInit, OnDestroy {
    */
   protected onContentChange(text: string): void {
     this.documents.setContent(this.documentId(), text);
+    this.followBreakpoints();
     this.contentChange.emit(text);
+  }
+
+  /**
+   * Keeps the breakpoints on their text after the pane's text was replaced from outside. A replacement
+   * of only what differed carried the glyphs with their lines, so the breakpoints follow them; a
+   * wholesale one put the view back by position, so the glyphs are drawn back where the breakpoints
+   * are.
+   * @param wholesale Whether the replacement was wholesale.
+   */
+  protected onContentReplace(wholesale: boolean): void {
+    const controller: BreakpointGutterController | null = this.breakpointController();
+    const path: string | null = this.backingDocument()?.filePath() ?? null;
+    if (controller === null || path === null) {
+      return;
+    }
+    if (wholesale) {
+      controller.render(this.breakpoints.forPath(path));
+      return;
+    }
+    this.followBreakpoints();
+  }
+
+  /**
+   * Moves the file's breakpoints to the lines their glyphs were carried to by an edit, so the store,
+   * the debugger and a click on the glyph all agree with what the gutter shows.
+   */
+  private followBreakpoints(): void {
+    const controller: BreakpointGutterController | null = this.breakpointController();
+    const path: string | null = this.backingDocument()?.filePath() ?? null;
+    if (controller === null || path === null) {
+      return;
+    }
+    const moves: readonly BreakpointMove[] = controller.moves();
+    if (moves.length > 0) {
+      this.log.debug('code.document', 'Breakpoints follow their text', path, moves.length);
+      this.breakpoints.move(path, moves, this.backingDocument()?.dirty() === true);
+      // Drawn again at once rather than when the redraw effect next runs, so an edit straight after
+      // reads its moves against where the breakpoints now are.
+      controller.render(this.breakpoints.forPath(path));
+    }
   }
 
   /**

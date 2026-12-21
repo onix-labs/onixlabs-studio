@@ -63,6 +63,17 @@ export class Icon {
   public static readonly AGENT_HIDDEN: Icon = new Icon('ph-duotone ph-eye-slash');
 
   /**
+   * Gets the icon marking a tab shown in the title strip, on the tab menu's show/hide toggle.
+   */
+  public static readonly TAB_SHOWN: Icon = new Icon('ph-duotone ph-eye');
+
+  /**
+   * Gets the icon marking a tab hidden from the title strip, on the tab menu's show/hide toggle and a
+   * tab's Hide Tab command.
+   */
+  public static readonly TAB_HIDDEN: Icon = new Icon('ph-duotone ph-eye-slash');
+
+  /**
    * Gets the remote-control icon shown on an agent's Remote toggle (its tool strip and ribbon) and on
    * Mission Control's enable-for-every-agent toggle.
    */
@@ -539,6 +550,16 @@ export class Icon {
    * The bell shown when agent requests are waiting for the user.
    */
   public static readonly BELL: Icon = new Icon('ph-duotone ph-bell-ringing');
+
+  /**
+   * The hourglass on an agent work board's card waiting on other issues (#1693).
+   */
+  public static readonly BOARD_BLOCKED: Icon = new Icon('ph-duotone ph-hourglass-medium');
+
+  /**
+   * The people on an agent work board's standup summary toggle (#1693).
+   */
+  public static readonly BOARD_STANDUP: Icon = new Icon('ph-duotone ph-users-three');
 
   /**
    * The bell shown on the notification tray's trigger while notifications are muted.
@@ -1196,6 +1217,21 @@ export class Icon {
   public static readonly GIT_PULL_REQUEST: Icon = new Icon('ph-duotone ph-git-pull-request');
 
   /**
+   * Gets the agent work board's icon, on its panel and its tab beside an agent (#1683).
+   */
+  public static readonly BOARD: Icon = new Icon('ph-duotone ph-kanban');
+
+  /**
+   * Gets the workspace's Security & Permissions panel icon (#1167).
+   */
+  public static readonly SECURITY_PERMISSIONS: Icon = new Icon('ph-duotone ph-shield-check');
+
+  /**
+   * Gets the GitHub mark, beside a board kept in a GitHub project.
+   */
+  public static readonly GITHUB: Icon = new Icon('ph-duotone ph-github-logo');
+
+  /**
    * Gets the tag icon shown on the source-control tags section and tag refs.
    */
   public static readonly TAG: Icon = new Icon('ph-duotone ph-tag');
@@ -1206,8 +1242,7 @@ export class Icon {
   public static readonly STASH: Icon = new Icon('ph-duotone ph-archive');
 
   /**
-   * Gets the worktree icon shown on the Repository panel's worktrees, the ribbon's Promote action, and the
-   * status strip's active-checkout indicator.
+   * Gets the worktree icon shown on the Repository panel's worktrees.
    */
   public static readonly WORKTREE: Icon = new Icon('ph-duotone ph-tree-structure');
 
@@ -1322,9 +1357,9 @@ export class Icon {
   public static readonly PERMISSION_PROMPT: Icon = new Icon('ph-duotone ph-hand-palm');
 
   /**
-   * Gets the auto-allow-file-edits icon, shown on the `auto-edits` permission posture.
+   * Gets the per-permission-levels icon, shown on the `custom` permission posture.
    */
-  public static readonly PERMISSION_EDITS: Icon = new Icon('ph-duotone ph-pencil-line');
+  public static readonly PERMISSION_CUSTOM: Icon = new Icon('ph-duotone ph-sliders');
 
   /**
    * Gets the auto-allow-everything icon, shown on the `auto-all` permission posture.
@@ -1445,6 +1480,12 @@ export class Icon {
    * own OS window.
    */
   public static readonly POP_OUT: Icon = new Icon('ph-duotone ph-cards');
+
+  /**
+   * Gets the group pop-out icon, shown in a dock group's title bar to move the whole group into its
+   * own OS window.
+   */
+  public static readonly POP_OUT_GROUP: Icon = new Icon('ph-duotone ph-browsers');
 
   /**
    * Gets the filled pin icon, used to show an item is pinned.
@@ -1750,6 +1791,12 @@ export class Icon {
   public static readonly KEYBOARD: Icon = new Icon('ph ph-keyboard');
 
   /**
+   * Gets the Return key, drawn in a menu's shortcut hint in place of the ↩ character, which macOS
+   * renders as a colour emoji.
+   */
+  public static readonly KEY_RETURN: Icon = new Icon('ph ph-key-return');
+
+  /**
    * Gets the icon heading each skill in the Skills list (regular weight matches the accordion caret).
    */
   public static readonly SKILL: Icon = new Icon('ph ph-sparkle');
@@ -1844,6 +1891,11 @@ export class Icon {
   public static readonly API_REQUEST: Icon = new Icon('ph-duotone ph-brackets-angle');
 
   /**
+   * Gets the icon of a collection's proxy settings, on its menu in the API Explorer tree.
+   */
+  public static readonly API_PROXY: Icon = new Icon('ph-duotone ph-arrows-split');
+
+  /**
    * Gets the icon of an API collection in the explorer tree.
    */
   public static readonly API_COLLECTION: Icon = new Icon('ph-duotone ph-folder-simple');
@@ -1852,6 +1904,32 @@ export class Icon {
    * Gets the icon of an API environment — the variable set requests resolve against.
    */
   public static readonly API_ENVIRONMENT: Icon = new Icon('ph-duotone ph-stack');
+
+  /**
+   * Gets the icon of an API variable: Set as Variable, and a collection's or folder's variables,
+   * headers and auth.
+   */
+  public static readonly API_VARIABLE: Icon = new Icon('ph-duotone ph-brackets-curly');
+
+  /**
+   * Gets the icon of the button that shows what was typed into a password field.
+   */
+  public static readonly PASSWORD_SHOW: Icon = new Icon('ph ph-eye');
+
+  /**
+   * Gets the icon of the button that masks what was typed into a password field again.
+   */
+  public static readonly PASSWORD_HIDE: Icon = new Icon('ph ph-eye-slash');
+
+  /**
+   * Gets the icon of a value marked secret, kept in the keychain rather than in a file.
+   */
+  public static readonly SECRET: Icon = new Icon('ph-fill ph-lock-key');
+
+  /**
+   * Gets the icon of the button that marks a value secret, on a value that isn't.
+   */
+  public static readonly NOT_SECRET: Icon = new Icon('ph ph-lock-key-open');
 
   /**
    * Gets the icon of the API send history.
@@ -2538,6 +2616,11 @@ export class Icon {
   public static readonly SETUP_LIVE_SERVERS: Icon = new Icon('ph ph-broadcast');
 
   /**
+   * Gets the setup step for syntax-grammar plugins (#765).
+   */
+  public static readonly SETUP_GRAMMARS: Icon = new Icon('ph ph-highlighter');
+
+  /**
    * Gets the Tests panel's mark for a test that passed (#1352).
    */
   public static readonly TEST_PASSED: Icon = new Icon('ph-fill ph-check-circle');
@@ -2622,6 +2705,16 @@ export class Icon {
    * Gets the arrow trailing the setup wizard's Next button.
    */
   public static readonly ARROW_RIGHT: Icon = new Icon('ph-bold ph-arrow-right');
+
+  /**
+   * Gets the arrow against a line that moves something to the start of its row (a tab, in its strip).
+   */
+  public static readonly MOVE_TO_START: Icon = new Icon('ph ph-arrow-line-left');
+
+  /**
+   * Gets the arrow against a line that moves something to the end of its row.
+   */
+  public static readonly MOVE_TO_END: Icon = new Icon('ph ph-arrow-line-right');
 
   // --- Status bar ---
 
@@ -2854,6 +2947,46 @@ export class Icon {
    * Gets the open-source icon shown on the image viewer's action that opens an SVG as text.
    */
   public static readonly OPEN_SOURCE: Icon = new Icon('ph-duotone ph-file-code');
+
+  /**
+   * Gets the icon of the About dialog's About section.
+   */
+  public static readonly ABOUT_OVERVIEW: Icon = new Icon('ph ph-info');
+
+  /**
+   * Gets the icon of the About dialog's Licence section.
+   */
+  public static readonly ABOUT_LICENCE: Icon = new Icon('ph ph-scales');
+
+  /**
+   * Gets the icon of the About dialog's Components section.
+   */
+  public static readonly ABOUT_COMPONENTS: Icon = new Icon('ph ph-cpu');
+
+  /**
+   * Gets the icon of the About dialog's Third-Party Software section.
+   */
+  public static readonly ABOUT_THIRD_PARTY: Icon = new Icon('ph ph-package');
+
+  /**
+   * Gets the icon of the About dialog's Fonts and Artwork section.
+   */
+  public static readonly ABOUT_ARTWORK: Icon = new Icon('ph ph-paint-brush');
+
+  /**
+   * Gets the icon of the About dialog's Plugins section.
+   */
+  public static readonly ABOUT_PLUGINS: Icon = new Icon('ph ph-puzzle-piece');
+
+  /**
+   * Gets the icon of a link to a component's source, in the About dialog.
+   */
+  public static readonly ABOUT_SOURCE: Icon = new Icon('ph ph-code');
+
+  /**
+   * Gets the icon of a link to a component's home page, in the About dialog.
+   */
+  public static readonly ABOUT_HOMEPAGE: Icon = new Icon('ph ph-house');
 
   /**
    * Initialises a new instance of the {@link Icon} class.

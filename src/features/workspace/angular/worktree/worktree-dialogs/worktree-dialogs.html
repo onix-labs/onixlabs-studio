@@ -1,8 +1,8 @@
-<!-- Names the new worktree: a branch from the picker (branches other worktrees hold are excluded) or a
-     brand-new branch, plus an optional alias. -->
+<!-- New Worktree (#1677): a branch made for it from a base, or one that exists and no worktree has
+     checked out — git allows a branch in one worktree at a time. -->
 <app-modal
   [open]="worktrees.addOpen()"
-  [width]="26"
+  [width]="28"
   [frameless]="true"
   ariaLabel="New worktree"
   (dismiss)="cancelAdd()"
@@ -10,48 +10,69 @@
   <ng-template appModalContent>
     <h2 class="worktree-dialog__title">New Worktree</h2>
     <p class="worktree-dialog__message">
-      Clones the repository into a new worktree on the chosen branch. Branches already checked out
-      by another worktree are not offered.
+      Another working folder for this repository, on a branch of its own, sharing its history. It
+      opens as a workspace of its own.
     </p>
-    <!-- The picker only when it offers a real choice. With every branch checked out somewhere, it
-         would hold "New branch…" alone — a choice of one — so the name field stands by itself. -->
-    @if (branchesLoaded() && hasFreeBranches()) {
-      <app-dropdown
-        class="worktree-dialog__dropdown"
-        [options]="branchOptions()"
-        [value]="branchPick()"
-        [fullWidth]="true"
-        label="Branch"
-        ariaLabel="Branch"
-        (valueChange)="branchPick.set($event)"
-      />
-    } @else if (branchesLoaded()) {
-      <p class="worktree-dialog__note">
-        Every branch is checked out in a worktree — name a new one.
-      </p>
-    }
-    @if (branchPick() === NEW_BRANCH) {
+    <app-dropdown
+      class="worktree-dialog__dropdown"
+      [options]="choiceOptions"
+      [value]="choice()"
+      [fullWidth]="true"
+      label="Branch"
+      ariaLabel="New or existing branch"
+      (valueChange)="choice.set($event === 'existing' ? 'existing' : 'new')"
+    />
+    @if (choice() === 'new') {
       <app-text-field
         class="worktree-dialog__input"
         variant="floating"
         label="New branch name"
-        [value]="addBranch()"
-        (valueChange)="addBranch.set($event)"
+        [value]="newBranch()"
+        (valueChange)="newBranch.set($event)"
         (enter)="confirmAdd()"
         (escape)="cancelAdd()"
+      />
+      <app-dropdown
+        class="worktree-dialog__dropdown"
+        [options]="baseOptions()"
+        [value]="base()"
+        [fullWidth]="true"
+        label="From"
+        ariaLabel="Branch to start from"
+        (valueChange)="base.set($event)"
+      />
+    } @else if (freeOptions().length > 0) {
+      <app-dropdown
+        class="worktree-dialog__dropdown"
+        [options]="freeOptions()"
+        [value]="existing()"
+        [fullWidth]="true"
+        label="Existing branch"
+        ariaLabel="Existing branch"
+        (valueChange)="existing.set($event)"
       />
     }
     <app-text-field
       class="worktree-dialog__input"
       variant="floating"
-      label="Alias (optional)"
-      [value]="addAlias()"
-      (valueChange)="addAlias.set($event)"
+      label="Folder"
+      [value]="folder()"
+      (valueChange)="onFolder($event)"
       (enter)="confirmAdd()"
       (escape)="cancelAdd()"
     />
+    <p class="worktree-dialog__note">In {{ folderRoot }}/, kept out of version control here.</p>
+    @if (problem() ?? failure(); as reason) {
+      <p class="worktree-dialog__error" role="alert">{{ reason }}</p>
+    }
     <app-button-row>
-      <app-button variant="solid" label="Create" [disabled]="!canCreate()" (click)="confirmAdd()" />
+      <app-button
+        variant="solid"
+        label="Create"
+        [disabled]="!canCreate()"
+        [loading]="worktrees.busy()"
+        (click)="confirmAdd()"
+      />
       <app-button variant="none" label="Cancel" (click)="cancelAdd()" />
     </app-button-row>
   </ng-template>
@@ -66,37 +87,39 @@
   (dismiss)="cancelRemove()"
 >
   <ng-template appModalContent>
-    <h2 class="worktree-dialog__title">Remove {{ removeLabel() }}?</h2>
+    <h2 class="worktree-dialog__title">Remove {{ worktrees.removeTarget()?.label }}?</h2>
     <p class="worktree-dialog__message">
-      Its directory moves to the Trash, including any uncommitted work. Commits that were pushed
-      remain on the remote.
+      Its folder is deleted. Its branch stays, with every commit made on it.
     </p>
     <app-button-row>
-      <app-button variant="solid" tone="danger" label="Remove" (click)="confirmRemove()" />
+      <app-button variant="solid" tone="danger" label="Remove" (click)="worktrees.remove(false)" />
       <app-button variant="none" label="Cancel" (click)="cancelRemove()" />
     </app-button-row>
   </ng-template>
 </app-modal>
 
-<!-- Asked before a flat repository becomes worktrees: it restructures the folder on disk, so it is
-     never run from a bare menu choice. -->
+<!-- Asked only when git would not remove it for the changes it holds: removing it anyway loses them. -->
 <app-modal
-  [open]="worktrees.convertOpen()"
-  [width]="28"
+  [open]="worktrees.forceTarget() !== null"
+  [width]="26"
   [frameless]="true"
-  ariaLabel="Convert to worktrees"
-  (dismiss)="cancelConvert()"
+  ariaLabel="Remove worktree anyway"
+  (dismiss)="cancelRemove()"
 >
   <ng-template appModalContent>
-    <h2 class="worktree-dialog__title">Convert to Worktrees?</h2>
+    <h2 class="worktree-dialog__title">Remove It Anyway?</h2>
     <p class="worktree-dialog__message">
-      Everything in this folder moves into a worktree, so the repository can have several, each on
-      its own branch with its own terminals, agent and debugger. The folder you open stays the same,
-      and the agent conversation carries on.
+      <strong>{{ worktrees.forceTarget()?.label }}</strong> has changes that are not committed, or
+      files git does not track. Removing it now loses them.
     </p>
     <app-button-row>
-      <app-button variant="solid" label="Convert" (click)="worktrees.convert()" />
-      <app-button variant="none" label="Cancel" (click)="cancelConvert()" />
+      <app-button
+        variant="solid"
+        tone="danger"
+        label="Remove Anyway"
+        (click)="worktrees.remove(true)"
+      />
+      <app-button variant="none" label="Cancel" (click)="cancelRemove()" />
     </app-button-row>
   </ng-template>
 </app-modal>

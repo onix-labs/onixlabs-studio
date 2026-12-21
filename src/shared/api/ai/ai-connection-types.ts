@@ -102,6 +102,23 @@ export interface AiConnection {
   readonly headers?: Readonly<Record<string, string>>;
 
   /**
+   * Gets the command line that starts the agent this connection runs, for a harness that runs a local
+   * agent program rather than calling a model API (the Agent Client Protocol harness, #813). Absent
+   * leaves the choice to the harness, which starts the agent its kind names.
+   *
+   * ⛔ Something the user typed, passed to the harness as it stands; the harness finds the program
+   * on this machine and never downloads one.
+   */
+  readonly agentCommand?: string;
+
+  /**
+   * Gets whether the user has acknowledged that the agent this connection runs does so with their full
+   * user rights, outside any sandbox Studio can apply (#813). A harness that cannot confine its agent
+   * refuses to run until this is set. Absent means not acknowledged.
+   */
+  readonly unsandboxedAgentAcknowledged?: boolean;
+
+  /**
    * Gets how the connection authenticates.
    */
   readonly auth: AiAuthKind;

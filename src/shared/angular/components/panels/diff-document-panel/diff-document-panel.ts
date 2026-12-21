@@ -251,17 +251,21 @@ export class DiffDocumentPanel {
       const file: GitFileChange | null = this.file();
       const summary: DiffSummary | null = this.summary();
       if (!this.isActive() || file === null) {
-        this.documentStatus.clear(this.panel().id);
+        this.documentStatus.clear(this.panel().id, this);
         return;
       }
-      this.documentStatus.set(this.panel().id, {
-        chip: changeChip(file.status),
-        language: file.language,
-        changes: summary?.changes ?? 0,
-        ...(summary?.currentChange === undefined ? {} : { currentChange: summary.currentChange }),
-        linesAdded: summary?.linesAdded ?? 0,
-        linesRemoved: summary?.linesRemoved ?? 0,
-      });
+      this.documentStatus.set(
+        this.panel().id,
+        {
+          chip: changeChip(file.status),
+          language: file.language,
+          changes: summary?.changes ?? 0,
+          ...(summary?.currentChange === undefined ? {} : { currentChange: summary.currentChange }),
+          linesAdded: summary?.linesAdded ?? 0,
+          linesRemoved: summary?.linesRemoved ?? 0,
+        },
+        this,
+      );
     });
 
     // Offer the changed side to the Search panel's in-memory scopes (#1007), read-only.
@@ -284,7 +288,7 @@ export class DiffDocumentPanel {
     });
 
     destroyRef.onDestroy((): void => {
-      this.documentStatus.clear(this.panel().id);
+      this.documentStatus.clear(this.panel().id, this);
       if (searchable !== null) {
         this.diffs.unregisterEditor(searchable);
       }

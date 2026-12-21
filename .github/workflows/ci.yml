@@ -45,8 +45,10 @@ jobs:
 
       - name: Lint
         env:
-          # Type-aware linting holds the whole program in memory, past Node's default heap.
-          NODE_OPTIONS: --max-old-space-size=6144
+          # Type-aware linting holds the whole program in memory, past Node's default heap. 6 GB
+          # stopped being enough as the codebase grew (main ran out on 2026-12-04); the runners
+          # have 16 GB, and 12 GB matches what the wiki's local lint command uses.
+          NODE_OPTIONS: --max-old-space-size=12288
         run: npm run lint
 
       - name: Build renderer (Angular)
@@ -54,6 +56,11 @@ jobs:
 
       - name: Build Electron main + preload (typecheck + bundle)
         run: npm run build:electron
+
+      # A plugin's tarball is built only when its release is tagged; building each here checks the
+      # licences of what it bundles (#1612) while the pull request that changed them is still open.
+      - name: Check the plugins' licences
+        run: npm run licences:plugins
 
       # esbuild strips a plugin's types without checking them, so nothing else in this gate would
       # notice a plugin that does not compile — including a harness somebody's agent runs on.
@@ -122,7 +129,9 @@ jobs:
   e2e:
     name: E2E (Playwright + Electron)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # The suite takes 15–19 minutes and the markdown editor's suites (#1609) add about 8; 40 leaves room.
+    # The editor's soak runs nightly instead (markdown-soak.yml).
+    timeout-minutes: 40
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -221,6 +230,17 @@ jobs:
           ! test -e "$UNPACKED/@anthropic-ai" || { echo "the app must not ship the Claude Agent SDK"; exit 1; }
           ! test -e "$UNPACKED/@openai" || { echo "the app must not ship the Codex SDK"; exit 1; }
           echo "asar-unpack verified: node-pty (+.node) and rg present; no agent SDKs"
+
+      # The licences must reach the user (#1612): Studio's own, the generated third-party notices, and the
+      # list the About dialog reads, with the build's date and commit beside it (#1614). `npm run build` fails before this on a licence outside the allowlist.
+      - name: Verify the licences are packaged
+        run: |
+          RESOURCES="release/linux-unpacked/resources"
+          test -s "$RESOURCES/LICENSE" || { echo "::error::LICENSE is not packaged"; exit 1; }
+          test -s "$RESOURCES/THIRD-PARTY-NOTICES.txt" || { echo "::error::THIRD-PARTY-NOTICES.txt is not packaged"; exit 1; }
+          npx asar list "$RESOURCES/app.asar" | grep -qx '/dist/onixlabs-studio/browser/licences.json' || { echo "::error::licences.json is not in the renderer build"; exit 1; }
+          npx asar list "$RESOURCES/app.asar" | grep -qx '/dist/onixlabs-studio/browser/build-info.json' || { echo "::error::build-info.json is not in the renderer build"; exit 1; }
+          echo "licences packaged"
 
       # electron-builder copies every package in `dependencies` into the asar whatever `files` says, so
       # a renderer library declared there ships a second, never-loaded copy beside the one Angular

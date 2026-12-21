@@ -1,3 +1,4 @@
+import { WORKTREE_FOLDERS } from './worktree-folders';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { Launcher, launchStudioOwned } from './process/launch';
 import { promises as fs } from 'node:fs';
@@ -627,6 +628,8 @@ function fileArgs(files: SearchFileFilter | undefined): string[] {
   args.push(...(files?.include ?? []).map((pattern: string): string => `--glob=${pattern}`));
   if (files?.excluded !== true) {
     args.push(...EXCLUDED_FOLDERS.map((folder: string): string => `--glob=!${folder}`));
+    // A worktree kept inside the repository is a whole other copy of its files (#1677).
+    args.push(...WORKTREE_FOLDERS.map((folder: string): string => `--glob=!**/${folder}`));
   }
   args.push(...(files?.exclude ?? []).map((pattern: string): string => `--glob=!${pattern}`));
   return args;

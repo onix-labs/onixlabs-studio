@@ -69,6 +69,29 @@ export class AgentPermissionCard {
   );
 
   /**
+   * Gets whether this prompt is the network card (#1161): one host a sandboxed command wants to reach,
+   * answered Allow for this conversation, Allow always or Deny rather than with the remember dropdown.
+   */
+  protected readonly network: Signal<boolean> = computed(
+    (): boolean => this.item().permissionRemembers === 'host',
+  );
+
+  /**
+   * Gets where the network card's Allow always applies, offered when the run has a workspace. Without
+   * one there is only everywhere.
+   */
+  protected readonly alwaysOptions: readonly DropdownOption[] = [
+    { value: 'workspace', label: 'Always in this workspace' },
+    { value: 'always', label: 'Always, everywhere' },
+  ];
+
+  /**
+   * Holds where the network card's Allow always applies. The workspace is the default because it is
+   * the narrower of the two: allowing a host everywhere is a choice to make on purpose.
+   */
+  protected readonly alwaysScope: WritableSignal<string> = signal<string>('workspace');
+
+  /**
    * Holds whether an answered card shows its change again, having folded it away.
    */
   protected readonly showChange: WritableSignal<boolean> = signal<boolean>(false);
@@ -152,6 +175,16 @@ export class AgentPermissionCard {
     if (item.permissionState !== 'allowed') {
       return 'Denied';
     }
+    if (item.permissionRemembers === 'host') {
+      switch (item.permissionRemember) {
+        case 'workspace':
+          return 'Always allowed in this workspace';
+        case 'always':
+          return 'Always allowed, everywhere';
+        default:
+          return 'Allowed for this conversation';
+      }
+    }
     const command: boolean = item.permissionRemembers === 'command';
     switch (item.permissionRemember) {
       case 'session':
@@ -178,6 +211,24 @@ export class AgentPermissionCard {
         ? { granted, remember: scope }
         : { granted },
     );
+  }
+
+  /**
+   * Answers the network card with Allow always, in the place picked: this workspace, or everywhere
+   * when the run has no workspace to remember it for.
+   */
+  public allowAlways(): void {
+    const scope: string =
+      this.item().permissionHasWorkspace === true ? this.alwaysScope() : 'always';
+    this.respond.emit({ granted: true, remember: scope === 'workspace' ? 'workspace' : 'always' });
+  }
+
+  /**
+   * Records where the network card's Allow always applies.
+   * @param scope The place.
+   */
+  public setAlwaysScope(scope: string): void {
+    this.alwaysScope.set(scope);
   }
 
   /**

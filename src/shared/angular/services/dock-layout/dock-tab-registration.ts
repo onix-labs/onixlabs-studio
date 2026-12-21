@@ -1,7 +1,7 @@
 import { DestroyRef, inject } from '@angular/core';
 import { DockReveal } from './dock-reveal';
 import { DockTabContext } from './dock-tab-context';
-import { TabDocks } from './tab-docks';
+import { TabDock, TabDocks } from './tab-docks';
 
 /**
  * A view's registration of its dock against its tab, created in an injection context and completed once
@@ -29,7 +29,16 @@ export function createDockTabRegistrar(): DockTabRegistrar {
   return {
     register(tabId: string): void {
       context.setTabId(tabId);
-      destroyRef.onDestroy(docks.register(tabId, reveal));
+      // A registration of this view's own: the dock is kept with the tab when it moves to another
+      // window (#1587), and the view made there registers the same dock, so a release keyed on the
+      // dock itself would take the new view's registration away with the old view.
+      const dock: TabDock = {
+        isOpen: (panelId: string): boolean => reveal.isOpen(panelId),
+        open: (panelId: string): void => reveal.open(panelId),
+        close: (panelId: string): void => reveal.close(panelId),
+        toggle: (panelId: string): void => reveal.toggle(panelId),
+      };
+      destroyRef.onDestroy(docks.register(tabId, dock));
     },
   };
 }

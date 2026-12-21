@@ -7,11 +7,14 @@ import {
   inject,
   input,
   InputSignal,
+  Service,
   Signal,
   signal,
   untracked,
   WritableSignal,
 } from '@angular/core';
+import { DockTabContext } from '@shared/angular/services/dock-layout/dock-tab-context';
+import { Tabs } from '@shared/angular/services/tabs/tabs';
 import { Button } from '@shared/angular/components/forms/button/button';
 import { CategoryItem } from '@shared/angular/components/category-list/category-list';
 import { AppIcon } from '@shared/angular/components/icon/app-icon';
@@ -135,6 +138,50 @@ function referenceKey(reference: string): string {
 }
 
 /**
+ * Holds what the AI Manager's Models section is doing and showing — an install or pull under way, the
+ * search, the group in front — for as long as its tab is open, so a move to another window (#1587)
+ * keeps it, and an operation still running is not offered again.
+ */
+@Service({ autoProvided: false })
+export class ModelManagerState {
+  /**
+   * Holds the in-flight managed install's progress, or null when none is running.
+   */
+  public readonly installProgress: WritableSignal<RuntimeInstallProgress | null> =
+    signal<RuntimeInstallProgress | null>(null);
+
+  /**
+   * Holds whether a start, stop, install or remove is in flight, so the controls disable rather than
+   * letting the user queue conflicting operations.
+   */
+  public readonly busy: WritableSignal<boolean> = signal<boolean>(false);
+
+  /**
+   * Holds the catalogue search text.
+   */
+  public readonly searchText: WritableSignal<string> = signal<string>('');
+
+  /**
+   * Holds the name of the model being removed, or null, so its row shows the work in progress as a
+   * plugin row does.
+   */
+  public readonly removing: WritableSignal<string | null> = signal<string | null>(null);
+
+  /**
+   * Holds the in-flight pulls' progress, keyed by model reference. Several models can be pulled at
+   * once, so this is a map rather than a single value.
+   */
+  public readonly pulls: WritableSignal<ReadonlyMap<string, ModelPullProgress>> = signal<
+    ReadonlyMap<string, ModelPullProgress>
+  >(new Map<string, ModelPullProgress>());
+
+  /**
+   * Holds the list the user chose in the side panel. Installed is shown to begin with.
+   */
+  public readonly selectedGroup: WritableSignal<ModelGroupId> = signal<ModelGroupId>('installed');
+}
+
+/**
  * The AI Manager's Local Models sub-view: the local model lifecycle in one place. Its side panel
  * searches and chooses the list — Installed, Available or Loaded — and the list fills the rest.
  *
@@ -154,6 +201,13 @@ function referenceKey(reference: string): string {
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class ModelManagerView {
+  /**
+   * Holds what the section shows and what is in hand, kept with the AI Manager tab so a move to
+   * another window (#1587) keeps it. Made here when the section is shown outside one.
+   */
+  private readonly viewState: ModelManagerState =
+    inject(ModelManagerState, { optional: true }) ?? new ModelManagerState();
+
   /**
    * Gets the icon set, exposed for the template.
    */
@@ -179,6 +233,27 @@ export class ModelManagerView {
    * this section only then. The status strip is the AI Manager's to publish, not the section's.
    */
   public readonly isActive: InputSignal<boolean> = input<boolean>(false);
+
+  /**
+   * Holds whether the tab hosting this is the one the user is working in; with no dock around it,
+   * there is no tab to ask, and it behaves as it always has.
+   */
+  private readonly currentTab: Signal<boolean> = ((): Signal<boolean> => {
+    const context: DockTabContext | null = inject(DockTabContext, { optional: true });
+    const current: Signal<boolean> = inject(Tabs).isCurrent((): string | undefined =>
+      context?.tabId(),
+    );
+    return computed((): boolean => context === null || current());
+  })();
+
+  /**
+   * Gets whether this is showing in the tab the user is working in — the active tab of the window in
+   * front — which is when it may claim what the app has one of: the ribbon's commands, the shortcuts,
+   * the active document (#1587). Showing alone ({@link isActive}) is enough for what only draws.
+   */
+  protected readonly isCurrent: Signal<boolean> = computed(
+    (): boolean => this.isActive() && this.currentTab(),
+  );
 
   /**
    * Holds the runtime client the view reads and controls through.
@@ -244,13 +319,13 @@ export class ModelManagerView {
    * Holds the in-flight managed install's progress, or null when none is running.
    */
   protected readonly installProgress: WritableSignal<RuntimeInstallProgress | null> =
-    signal<RuntimeInstallProgress | null>(null);
+    this.viewState.installProgress;
 
   /**
    * Holds whether a start, stop, install or remove is in flight, so the controls disable rather than
    * letting the user queue conflicting operations.
    */
-  protected readonly busy: WritableSignal<boolean> = signal<boolean>(false);
+  protected readonly busy: WritableSignal<boolean> = this.viewState.busy;
 
   /**
    * Holds the catalogue's current results.
@@ -270,13 +345,13 @@ export class ModelManagerView {
   /**
    * Holds the catalogue search text.
    */
-  protected readonly searchText: WritableSignal<string> = signal<string>('');
+  protected readonly searchText: WritableSignal<string> = this.viewState.searchText;
 
   /**
    * Holds the name of the model being removed, or null, so its row shows the work in progress as a
    * plugin row does.
    */
-  protected readonly removing: WritableSignal<string | null> = signal<string | null>(null);
+  protected readonly removing: WritableSignal<string | null> = this.viewState.removing;
 
   /**
    * Holds every catalogue description seen this session, by model reference, so an installed model can
@@ -295,9 +370,8 @@ export class ModelManagerView {
    * Holds the in-flight pulls' progress, keyed by model reference. Several models can be pulled at
    * once, so this is a map rather than a single value.
    */
-  protected readonly pulls: WritableSignal<ReadonlyMap<string, ModelPullProgress>> = signal<
-    ReadonlyMap<string, ModelPullProgress>
-  >(new Map<string, ModelPullProgress>());
+  protected readonly pulls: WritableSignal<ReadonlyMap<string, ModelPullProgress>> =
+    this.viewState.pulls;
 
   /**
    * The pending debounce timer for the catalogue search.
@@ -437,7 +511,7 @@ export class ModelManagerView {
   /**
    * Holds the list the user chose in the side panel. Installed is shown to begin with.
    */
-  private readonly selectedGroup: WritableSignal<ModelGroupId> = signal<ModelGroupId>('installed');
+  private readonly selectedGroup: WritableSignal<ModelGroupId> = this.viewState.selectedGroup;
 
   /**
    * Gets the list actually shown: the chosen one, unless it is Loaded and nothing is loaded any more,
@@ -607,7 +681,7 @@ export class ModelManagerView {
     }
 
     effect((): void => {
-      if (this.isActive()) {
+      if (this.isCurrent()) {
         this.commands.register(this.commandHandler);
       } else {
         this.commands.unregister(this.commandHandler);

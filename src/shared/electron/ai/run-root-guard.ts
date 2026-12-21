@@ -21,7 +21,7 @@ export type RunRootCheck = { readonly ok: true } | { readonly ok: false; readonl
  * Checks the workspace root an untrusted run request names (#810). The root becomes the agent's
  * working directory and the root of its write confinement, and is stamped into the scope every
  * capability request carries, so main accepts it only when it is an open workspace root or lies inside
- * one — which is where a worktree container's checkouts live (#351). A run with no root (an editor or
+ * one — which is where a repository's git worktrees live (#1677). A run with no root (an editor or
  * top-level agent) is unaffected.
  * @param root The root the renderer sent.
  * @param open The open workspace roots.

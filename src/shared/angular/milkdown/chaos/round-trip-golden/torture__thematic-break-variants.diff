@@ -1,0 +1,16 @@
+Index: torture/thematic-break-variants
+===================================================================
+--- torture/thematic-break-variants	as written
++++ torture/thematic-break-variants	as saved
+@@ -5,9 +5,9 @@
+ b
+ 
+-___
++***
+ 
+ c
+ 
+-- - -
++***
+ 
+ d

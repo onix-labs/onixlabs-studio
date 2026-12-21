@@ -13,7 +13,11 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { TextEditor } from '@shared/angular/components/text-editor/text-editor';
 import { DockPanel } from '@shared/angular/services/dock-layout/dock-panel';
 import { Documents } from '@shared/angular/services/documents/documents';
-import { MergeTools } from '@shared/angular/services/merge-tool/merge-tools';
+import {
+  MERGE_AGENT,
+  MergeProposal,
+  MergeTools,
+} from '@shared/angular/services/merge-tool/merge-tools';
 import {
   CONFLICT_CONTEXT,
   ConflictContext,
@@ -228,6 +232,7 @@ describe('MergeToolPanel', () => {
   let swapped: WritableSignal<boolean>;
   let marked: [readonly string[], boolean | undefined][];
   let saved: string[];
+  let handed: string[];
 
   /**
    * Gets the stub editor of one pane.
@@ -254,6 +259,15 @@ describe('MergeToolPanel', () => {
    */
   function control(testId: string): HTMLButtonElement | null {
     return host.querySelector<HTMLButtonElement>(`[data-testid="${testId}"] button`);
+  }
+
+  /**
+   * Builds the agent's proposal for the rendered file, made over the file as the merge left it.
+   * @param proposed The proposed text.
+   * @returns Returns the proposal.
+   */
+  function proposal(proposed: string): MergeProposal {
+    return { documentId, previous: MERGED, proposed, saved: MERGED };
   }
 
   /**
@@ -302,6 +316,7 @@ describe('MergeToolPanel', () => {
     swapped = signal<boolean>(false);
     marked = [];
     saved = [];
+    handed = [];
     const context: ConflictContext = {
       conflictSides: sides,
       conflictMarkersSwapped: swapped,
@@ -316,7 +331,18 @@ describe('MergeToolPanel', () => {
       add: { imports: [StubTextEditor] },
     });
     TestBed.configureTestingModule({
-      providers: [{ provide: CONFLICT_CONTEXT, useValue: context }],
+      providers: [
+        { provide: CONFLICT_CONTEXT, useValue: context },
+        {
+          provide: MERGE_AGENT,
+          useValue: {
+            resolve: (candidate: string): Promise<boolean> => {
+              handed.push(candidate);
+              return Promise.resolve(true);
+            },
+          },
+        },
+      ],
     });
     documents = TestBed.inject(Documents);
     documents.save = (id: string): Promise<boolean> => {
@@ -430,6 +456,62 @@ describe('MergeToolPanel', () => {
 
     expect(saved).toEqual([documentId]);
     expect(marked).toEqual([[[path], false]]);
+  });
+
+  it('offersResolveWithAgent_whileConflictsAreLeft_andHandsTheFileOver', async () => {
+    await render(MERGED);
+
+    control('merge-tool-resolve-with-agent')?.click();
+    documents.setContent(documentId, 'before\nmine\nafter');
+    fixture.detectChanges();
+
+    expect(handed).toEqual([path]);
+    expect(control('merge-tool-resolve-with-agent')).toBeNull();
+  });
+
+  it('saysTheAgentsProposalIsInTheFile_andDiscardPutsTheFileBack', async () => {
+    await render(MERGED);
+    const tools: MergeTools = TestBed.inject(MergeTools);
+    tools.recordProposal(path, proposal('before\nmerged\nafter'));
+    documents.setContent(documentId, 'before\nmerged\nafter');
+    fixture.detectChanges();
+    expect(host.querySelector('[data-testid="merge-tool-proposal"]')).not.toBeNull();
+
+    control('merge-tool-discard-proposal')?.click();
+    fixture.detectChanges();
+
+    expect(documents.get(documentId)?.content()).toBe(MERGED);
+    expect(tools.proposalFor(path)).toBeNull();
+    expect(host.querySelector('[data-testid="merge-tool-proposal"]')).toBeNull();
+  });
+
+  it('markResolved_acceptsTheProposal_savingTheFileAndForgettingTheProposal', async () => {
+    await render(MERGED);
+    const tools: MergeTools = TestBed.inject(MergeTools);
+    tools.recordProposal(path, proposal('before\nmerged\nafter'));
+    documents.setContent(documentId, 'before\nmerged\nafter');
+    fixture.detectChanges();
+
+    control('merge-tool-mark-resolved')?.click();
+    await fixture.whenStable();
+
+    expect(saved).toEqual([documentId]);
+    expect(marked).toEqual([[[path], false]]);
+    expect(tools.proposalFor(path)).toBeNull();
+  });
+
+  it('markResolved_stillRefusesAProposalThatLeftMarkers_keepingIt', async () => {
+    await render(MERGED);
+    const tools: MergeTools = TestBed.inject(MergeTools);
+    tools.recordProposal(path, proposal(MERGED));
+    fixture.detectChanges();
+
+    control('merge-tool-mark-resolved')?.click();
+    await fixture.whenStable();
+
+    expect(marked).toEqual([]);
+    expect(saved).toEqual([]);
+    expect(tools.proposalFor(path)).not.toBeNull();
   });
 
   it('bringsTheConflictItWasAskedFor_intoView', async () => {

@@ -46,7 +46,10 @@ export class OverlayScrollbars {
    * @param doc The document.
    */
   public detach(doc: Document): void {
-    this.layers.get(doc)?.dispose();
+    const layer: ScrollbarLayer | undefined = this.layers.get(doc);
+    // Forgotten before it is disposed, so a dispose that throws (a destroyed window refuses access
+    // to its members) cannot leave the layer, and the document it holds, behind.
     this.layers.delete(doc);
+    layer?.dispose();
   }
 }

@@ -43,6 +43,13 @@ import type { HierarchyNode, HierarchySource } from '@shared/angular/services/hi
 import type { LspCompletionSupport, LspSignatureHelpSupport } from './lsp-completion';
 import { readFileSync } from 'node:fs';
 import * as path from 'node:path';
+import { languageModifier } from '@shared/angular/services/monaco/syntax-colour-overrides';
+
+/**
+ * Holds the modifier bit every semantic token carries: its language's own, first in the legend each
+ * language's provider declares (#1003).
+ */
+const LANGUAGE_BIT: number = 1;
 
 /**
  * A fake Monaco emitter that records how often it fired, so refresh scoping can be asserted.
@@ -2489,7 +2496,7 @@ describe('LspFeatures', () => {
           range: { start: { line: 10, character: 0 }, end: { line: 18, character: 0 } },
         },
       });
-      expect([...(tokens?.data ?? [])]).toEqual([10, 4, 6, 2, 0]);
+      expect([...(tokens?.data ?? [])]).toEqual([10, 4, 6, 2, 1]);
     });
 
     it('aRangesTokens_bringTheServerUpToDateFirst_soAKeystrokeIsColouredAsTyped', async () => {
@@ -2672,7 +2679,7 @@ describe('LspFeatures', () => {
         const tokens: { data: Uint32Array } | undefined =
           await captured.semantic?.provideDocumentSemanticTokens(model);
 
-        expect([...(tokens?.data ?? [])]).toEqual([0, 0, 6, 1, 0, 0, 7, 3, 12, 0]);
+        expect([...(tokens?.data ?? [])]).toEqual([0, 0, 6, 1, 1, 0, 7, 3, 12, 1]);
         expect(tokenization.calls).toEqual([]);
         expect(captured.rangeEmitters?.get('csharp')?.fired).toBe(0);
       },
@@ -2701,7 +2708,7 @@ describe('LspFeatures', () => {
       const tokens: { data: Uint32Array } | undefined =
         await captured.semantic?.provideDocumentSemanticTokens(model);
 
-      expect([...(tokens?.data ?? [])]).toEqual([0, 0, 6, 1, 0, 0, 7, 3, 12, 0]);
+      expect([...(tokens?.data ?? [])]).toEqual([0, 0, 6, 1, 1, 0, 7, 3, 12, 1]);
     });
 
     it('aRefresh_alsoAsksForTheRangesOfItsLanguagesOnly', async () => {
@@ -2729,7 +2736,7 @@ describe('LspFeatures', () => {
           fakeModel(MODEL_URI, 'csharp', 'Widget Run()'),
         );
 
-      expect([...(tokens?.data ?? [])]).toEqual([0, 0, 6, 1, 0, 0, 7, 3, 12, 0]);
+      expect([...(tokens?.data ?? [])]).toEqual([0, 0, 6, 1, 1, 0, 7, 3, 12, 1]);
     });
 
     it('anEmptyWholeDocument_fromAServerThatColoursRanges_stillFallsBackToTheHeuristic', async () => {
@@ -2744,7 +2751,7 @@ describe('LspFeatures', () => {
           fakeModel(MODEL_URI, 'csharp', 'Widget Run()'),
         );
 
-      expect([...(tokens?.data ?? [])]).toEqual([0, 0, 6, 1, 0, 0, 7, 3, 12, 0]);
+      expect([...(tokens?.data ?? [])]).toEqual([0, 0, 6, 1, 1, 0, 7, 3, 12, 1]);
     });
 
     it('aDocumentWhoseServerGivesNone_isLeftToTheHeuristics', async () => {
@@ -4394,7 +4401,7 @@ describe('LspFeatures', () => {
       await captured.semantic?.provideDocumentSemanticTokens(model);
 
     expect(requests[0]?.method).toBe('textDocument/semanticTokens/full');
-    expect([...(tokens?.data ?? [])]).toEqual([0, 0, 5, 15, 0, 0, 6, 6, 2, 0, 1, 4, 4, 13, 8]);
+    expect([...(tokens?.data ?? [])]).toEqual([0, 0, 5, 15, 1, 0, 6, 6, 2, 1, 1, 4, 4, 13, 17]);
   });
 
   it('semanticTokens_coloursRoslynsCustomTypes_soARecordIsAType (#1137)', async () => {
@@ -4416,7 +4423,7 @@ describe('LspFeatures', () => {
 
     // Fixed legend: class=2, enumMember=10, method=13, struct=5.
     expect([...(tokens?.data ?? [])]).toEqual([
-      0, 0, 6, 2, 0, 0, 7, 5, 10, 0, 1, 0, 3, 13, 0, 0, 4, 5, 5, 0,
+      0, 0, 6, 2, 1, 0, 7, 5, 10, 1, 1, 0, 3, 13, 1, 0, 4, 5, 5, 1,
     ]);
   });
 
@@ -4431,7 +4438,7 @@ describe('LspFeatures', () => {
       await captured.semantic?.provideDocumentSemanticTokens(model);
 
     // Fixed legend: method=13, static=3 (bit value 8).
-    expect([...(tokens?.data ?? [])]).toEqual([0, 0, 4, 13, 8]);
+    expect([...(tokens?.data ?? [])]).toEqual([0, 0, 4, 13, 17]);
   });
 
   it.each([
@@ -4480,7 +4487,7 @@ describe('LspFeatures', () => {
         5,
         2,
         SEMANTIC_TOKEN_TYPES.indexOf('keyword'),
-        0,
+        LANGUAGE_BIT,
       ]);
     },
   );
@@ -4513,10 +4520,24 @@ describe('LspFeatures', () => {
     const tokens: { data: Uint32Array } | undefined =
       await captured.semantic?.provideDocumentSemanticTokens(model);
 
+    // Each standard modifier sits a bit above the language's own, which every token carries (#1003).
     expect(tokens?.data[4]).toBe(
-      (1 << SEMANTIC_TOKEN_MODIFIERS.indexOf('readonly')) |
-        (1 << SEMANTIC_TOKEN_MODIFIERS.indexOf('declaration')),
+      (1 << (SEMANTIC_TOKEN_MODIFIERS.indexOf('readonly') + 1)) |
+        (1 << (SEMANTIC_TOKEN_MODIFIERS.indexOf('declaration') + 1)) |
+        LANGUAGE_BIT,
     );
+  });
+
+  it('semanticTokens_declareTheLanguagesOwnModifierFirst (#1003)', async () => {
+    await build();
+    // The provider captured is the last language's registered.
+    const language: string = [...captured.semanticEmitters.keys()].at(-1) ?? '';
+
+    expect(language).not.toBe('');
+    expect(captured.semantic?.getLegend().tokenModifiers).toEqual([
+      languageModifier(language),
+      ...SEMANTIC_TOKEN_MODIFIERS,
+    ]);
   });
 
   it('semanticTokens_coloursClangdsConceptsAsTypes_itsInactiveCodeAsComments_andLeavesBrackets (#1213)', async () => {
@@ -4532,7 +4553,7 @@ describe('LspFeatures', () => {
       await captured.semantic?.provideDocumentSemanticTokens(model);
 
     // Fixed legend: type=1, comment=17. The dropped bracket leaves the comment on the next line.
-    expect([...(tokens?.data ?? [])]).toEqual([0, 0, 6, 1, 0, 1, 0, 9, 17, 0]);
+    expect([...(tokens?.data ?? [])]).toEqual([0, 0, 6, 1, 1, 1, 0, 9, 17, 1]);
   });
 
   describe("rust-analyzer's own navigations (#1210)", () => {
@@ -4642,7 +4663,7 @@ describe('LspFeatures', () => {
       await captured.semantic?.provideDocumentSemanticTokens(model);
 
     // class -> type index 2; method -> 13, re-encoded from the class token (line 1, char 0).
-    expect([...(tokens?.data ?? [])]).toEqual([0, 0, 6, 2, 0, 1, 0, 4, 13, 0]);
+    expect([...(tokens?.data ?? [])]).toEqual([0, 0, 6, 2, 1, 1, 0, 4, 13, 1]);
   });
 
   it('semanticTokens_whenSemanticHighlightingIsOff_makesNoRequest', async () => {
@@ -4680,7 +4701,7 @@ describe('LspFeatures', () => {
       await captured.semantic?.provideDocumentSemanticTokens(model);
 
     // 'Widget' is PascalCase -> type (fixed index 1); 'Run(' -> function (fixed index 12).
-    expect([...(tokens?.data ?? [])]).toEqual([0, 0, 6, 1, 0, 0, 7, 3, 12, 0]);
+    expect([...(tokens?.data ?? [])]).toEqual([0, 0, 6, 1, 1, 0, 7, 3, 12, 1]);
   });
 
   it('semanticTokens_serverRequestFailure_fallsBackToHeuristicTokens', async () => {
@@ -4694,7 +4715,7 @@ describe('LspFeatures', () => {
     const tokens: { data: Uint32Array } | undefined =
       await captured.semantic?.provideDocumentSemanticTokens(failing);
 
-    expect([...(tokens?.data ?? [])]).toEqual([0, 0, 6, 1, 0, 0, 7, 3, 12, 0]);
+    expect([...(tokens?.data ?? [])]).toEqual([0, 0, 6, 1, 1, 0, 7, 3, 12, 1]);
   });
 
   it('semanticTokens_emptyServerResult_forNonHeuristicLanguage_returnsUndefined', async () => {

@@ -1,0 +1,16 @@
+@use '../api-dialog';
+
+// A collection's TLS dialog: two lists, each under a heading, then the actions.
+
+.api-tls__heading {
+  margin: 1rem 0 0.5rem;
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: var(--body-foreground-color);
+}
+
+.api-tls__note {
+  margin: 0 0 0.75rem;
+  font-size: 0.9rem;
+  color: var(--settings-muted-foreground-color);
+}

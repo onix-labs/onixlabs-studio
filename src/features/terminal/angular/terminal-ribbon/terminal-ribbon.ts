@@ -23,7 +23,7 @@ import {
   TerminalListing,
   TerminalLocation,
 } from '@features/terminal/angular/terminal-commands/shell-commands';
-import { Tabs } from '@shared/angular/services/tabs/tabs';
+import { SHELL_WINDOW, Tabs } from '@shared/angular/services/tabs/tabs';
 import { TabDocks } from '@shared/angular/services/dock-layout/tab-docks';
 import { TERMINAL_AGENT_PANEL_ID } from '@features/terminal/angular/terminal-dock-blueprint';
 import { TerminalShells } from '@shared/angular/services/terminal-shells/terminal-shells';
@@ -129,6 +129,13 @@ export class TerminalRibbon {
   private readonly tabs: Tabs = inject(Tabs);
 
   /**
+   * Gets the active tab of the window this ribbon belongs to, which its commands act on (#1587).
+   */
+  private readonly windowTabId: Signal<string | undefined> = this.tabs.activeTabIdIn(
+    inject(SHELL_WINDOW),
+  );
+
+  /**
    * Holds the tabs' docks, which the agent panel is toggled in.
    */
   private readonly docks: TabDocks = inject(TabDocks);
@@ -201,10 +208,12 @@ export class TerminalRibbon {
           // text box docked beside it serves that one. A feature entry claiming the accelerator would
           // replace the core's and send every ⌘C on this tab to the terminal. The ribbon's clipboard
           // buttons remain, since pressing one is an explicit instruction to act on the terminal.
+          // The terminal view registers Find for the keyboard itself; the menu only shows its chord.
           {
             id: 'terminal.find',
             label: 'Find',
-            accelerator: 'CmdOrCtrl+F',
+            binding: 'terminal.find',
+            servedInEditor: true,
             run: (): void => this.onFind(),
           },
           { id: 'terminal.clear', label: 'Clear', run: (): void => this.onClear() },
@@ -389,7 +398,7 @@ export class TerminalRibbon {
    * Toggles the active terminal tab's docked agent panel.
    */
   protected onAgent(): void {
-    const id: string | undefined = this.tabs.activeTabId();
+    const id: string | undefined = this.windowTabId();
     this.log.info('terminal.ribbon', 'Toggled terminal agent panel', id);
     this.docks.toggle(id, TERMINAL_AGENT_PANEL_ID);
   }

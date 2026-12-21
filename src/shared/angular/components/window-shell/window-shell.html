@@ -1,0 +1,18 @@
+@if (hasTabs()) {
+  <app-title-strip-container class="title-strip" />
+  @if (activeChrome().ribbon) {
+    <app-ribbon-strip-container class="ribbon-strip" />
+  }
+  <main class="content">
+    <app-content-host />
+  </main>
+  @if (activeChrome().status) {
+    <app-status-strip-container class="status-strip" />
+  }
+}
+
+<!-- Toasts overlay the content cell's bottom-right corner, above the status strip, in the window the
+     user is in (#1587). -->
+@if (inFront()) {
+  <app-toast-host class="toast-host" />
+}

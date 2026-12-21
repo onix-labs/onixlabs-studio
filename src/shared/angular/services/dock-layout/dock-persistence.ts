@@ -1,5 +1,5 @@
 import { DockNode, DockSide, isSplitNode, reserveNodeIds, StackNode } from './dock-node';
-import { countStacks, findPrimaryStack, firstStackOfRole, withSize } from './dock-tree';
+import { countStacks, findLanes, findPrimaryStack, firstStackOfRole, withSize } from './dock-tree';
 
 /**
  * The dock sides a persisted {@link StackNode.side} may carry, used to reject hand-edited storage.
@@ -33,10 +33,13 @@ export function restoreLayout(
   }
   const sanitized: DockNode | null = sanitizeNode(raw, knownPanelIds, new Set<string>());
   // A usable layout must retain a documents-home: either a document well, or the primary centre slot
-  // (which may be tool-occupied but reverts to a well when emptied). Without either, seed fresh.
+  // (which may be tool-occupied but reverts to a well when emptied), or else a row of lanes, which its
+  // view fills. Without any of them, seed fresh.
   if (
     sanitized === null ||
-    (firstStackOfRole(sanitized, 'document') === null && findPrimaryStack(sanitized) === null)
+    (firstStackOfRole(sanitized, 'document') === null &&
+      findPrimaryStack(sanitized) === null &&
+      findLanes(sanitized) === null)
   ) {
     return null;
   }
@@ -96,14 +99,18 @@ function isPersistedNode(value: unknown): value is DockNode {
       (node['collapsed'] === undefined || typeof node['collapsed'] === 'boolean') &&
       (node['side'] === undefined || DOCK_SIDES.includes(node['side'] as DockSide)) &&
       (node['primary'] === undefined || typeof node['primary'] === 'boolean') &&
-      (node['yielded'] === undefined || typeof node['yielded'] === 'boolean')
+      (node['yielded'] === undefined || typeof node['yielded'] === 'boolean') &&
+      (node['locked'] === undefined || typeof node['locked'] === 'boolean')
     );
   }
   if (node['kind'] === 'split') {
+    const lanes: unknown = node['lanes'];
     return (
       (node['dir'] === 'row' || node['dir'] === 'col') &&
+      (lanes === undefined || typeof lanes === 'boolean') &&
       Array.isArray(node['children']) &&
-      node['children'].length > 0 &&
+      // A row of lanes may be saved with none: its view fills it.
+      (node['children'].length > 0 || lanes === true) &&
       node['children'].every((child: unknown): boolean => isPersistedNode(child)) &&
       Array.isArray(node['sizes']) &&
       node['sizes'].length === (node['children'] as readonly unknown[]).length &&
@@ -140,6 +147,10 @@ function sanitizeNode(
         sizes.push(node.sizes[index]);
       }
     });
+    // A row of lanes stays one, however few of its lanes survive: its view fills it.
+    if (node.lanes === true) {
+      return { ...node, children, sizes };
+    }
     if (children.length === 0) {
       return null;
     }

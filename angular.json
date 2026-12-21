@@ -70,7 +70,8 @@
               "cytoscape-cose-bilkent",
               "extend",
               "@braintree/sanitize-url",
-              "elkjs/lib/elk.bundled.js"
+              "elkjs/lib/elk.bundled.js",
+              "format"
             ]
           },
           "configurations": {

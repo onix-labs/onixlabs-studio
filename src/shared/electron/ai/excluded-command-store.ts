@@ -3,8 +3,10 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
 import type { AiWorkspaceExclusions } from '@shared/api/ai-types';
 import { sanitizeExcludedCommands } from '@shared/api/excluded-commands';
-import { parseWorkspace, STUDIO_DIR, STUDIO_WORKSPACE_FILE } from '@shared/api/studio';
+import { parseWorkspace, STUDIO_WORKSPACE_FILE } from '@shared/api/studio';
 import { logger } from '@shared/electron/logger';
+import { readStudioFile, StudioFileRead } from '../studio/read-studio-file';
+import { FolderIdentity, folderIdentity } from './workspace-permission-store';
 
 /**
  * The file (under userData) the per-workspace exclusions live in.
@@ -18,6 +20,7 @@ const STORE_FILE: string = 'agent-excluded-commands.json';
 interface StoredWorkspace {
   readonly private: readonly string[];
   readonly reviewedShared?: readonly string[];
+  readonly reviewedIn?: string;
 }
 
 /**
@@ -52,7 +55,9 @@ export function sameExclusions(left: readonly string[], right: readonly string[]
  * Kept in Studio's own data, keyed by workspace root, rather than in the repository: a clone cannot
  * bring a private exclusion with it, and an agent cannot add one by editing a file. The repository's
  * shared list is read from disk at the moment it is needed and applies only while it is exactly the
- * list the user reviewed, so a teammate's commit, a pull or an agent's edit asks again. Best-effort
+ * list the user reviewed, so a teammate's commit, a pull or an agent's edit asks again; and only in the
+ * folder it was reviewed in ({@link folderIdentity}: the same folder on disk and, for a checkout, the same
+ * repository), so a different checkout made at the same path asks again too. Best-effort
  * like the other stores: a corrupt or unwritable file forgets rather than crashes.
  */
 export class ExcludedCommandStore {
@@ -69,11 +74,13 @@ export class ExcludedCommandStore {
   /**
    * Initializes a new instance of the {@link ExcludedCommandStore} class.
    * @param readShared Reads a workspace's shared list; injected so the store is testable without one.
+   * @param identify Identifies a folder; injected so the store is testable without one on disk.
    */
   public constructor(
     private readonly readShared: (
       root: string,
     ) => Promise<readonly string[]> = readSharedExclusions,
+    private readonly identify: (root: string) => FolderIdentity | undefined = folderIdentity,
   ) {}
 
   /**
@@ -92,7 +99,9 @@ export class ExcludedCommandStore {
       sharedReviewed:
         shared.length > 0 &&
         stored?.reviewedShared !== undefined &&
-        sameExclusions(shared, stored.reviewedShared),
+        sameExclusions(shared, stored.reviewedShared) &&
+        stored.reviewedIn !== undefined &&
+        stored.reviewedIn === this.identify(root)?.identity,
     };
   }
 
@@ -139,11 +148,13 @@ export class ExcludedCommandStore {
     this.ensureLoaded();
     const seen: readonly string[] = sanitizeExcludedCommands(patterns);
     const shared: readonly string[] = await this.readShared(root);
-    if (sameExclusions(seen, shared)) {
+    const folder: FolderIdentity | undefined = this.identify(root);
+    if (sameExclusions(seen, shared) && folder !== undefined) {
       const current: StoredWorkspace | undefined = this.workspaces.get(root);
       this.workspaces.set(root, {
         private: current?.private ?? [],
         reviewedShared: identity(seen),
+        reviewedIn: folder.identity,
       });
       this.persist();
     } else {
@@ -180,6 +191,7 @@ export class ExcludedCommandStore {
           ...(Array.isArray(record['reviewedShared'])
             ? { reviewedShared: identity(sanitizeExcludedCommands(record['reviewedShared'])) }
             : {}),
+          ...(typeof record['reviewedIn'] === 'string' ? { reviewedIn: record['reviewedIn'] } : {}),
         });
       }
     } catch {
@@ -225,8 +237,11 @@ export function readSharedExclusions(root: string): Promise<readonly string[]> {
   try {
     // Read synchronously, as the other agent stores are: a small file, once per run, and an await on
     // the thread pool here would delay every run's start behind disk I/O for nothing.
-    const text: string = readFileSync(join(root, STUDIO_DIR, STUDIO_WORKSPACE_FILE), 'utf8');
-    return Promise.resolve(parseWorkspace(JSON.parse(text)).excludedCommands ?? []);
+    // Why: through the bounded reader (#1167), so a committed link to `/dev/zero` is not read.
+    const read: StudioFileRead = readStudioFile(root, STUDIO_WORKSPACE_FILE);
+    return Promise.resolve(
+      read.kind === 'read' ? (parseWorkspace(JSON.parse(read.text)).excludedCommands ?? []) : [],
+    );
   } catch {
     return Promise.resolve([]);
   }

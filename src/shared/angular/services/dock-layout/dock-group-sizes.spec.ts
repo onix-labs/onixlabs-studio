@@ -3,7 +3,7 @@ import { Icon } from '@shared/angular/icons/icon';
 import { DockGroupSizes } from './dock-group-sizes';
 import { DockPanelAvailability } from './dock-panel-availability';
 import { DockPanelRegistry } from './dock-panel-registry';
-import { DockNode, mkSplit, mkStack, SplitNode } from './dock-node';
+import { DockNode, mkLane, mkLanes, mkSplit, mkStack, SplitNode } from './dock-node';
 
 describe('DockGroupSizes (#1567)', () => {
   let sizes: DockGroupSizes;
@@ -113,5 +113,22 @@ describe('DockGroupSizes (#1567)', () => {
     expect(sizes.sizeOf(group, mkSplit('col', [mkStack('main', ['editor']), group]))?.size).toBe(
       260,
     );
+  });
+  describe('lanes (#1689)', () => {
+    it('besideARowOfLanes_aPanelsPreferenceIsKept_asBesideAMainGroup', () => {
+      const agents: DockNode = mkStack('tool', ['agent']);
+      const row: SplitNode = mkSplit('row', [agents, mkLanes('row')]);
+
+      expect(sizes.sizeOf(agents, row)?.size).toBe(360);
+      expect(sizes.sizeOf(row.children[1], row)).toBeNull();
+    });
+
+    it('aLane_keepsTheSizeADividerGaveIt_unbounded', () => {
+      const lanes: SplitNode = mkLanes('row');
+      const sized: DockNode = mkLane({ panels: ['notes'], size: 2400 });
+
+      expect(sizes.sizeOf(sized, lanes)).toEqual({ size: 2400, max: Number.POSITIVE_INFINITY });
+      expect(sizes.sizeOf(mkLane({ panels: ['find'] }), lanes)).toBeNull();
+    });
   });
 });

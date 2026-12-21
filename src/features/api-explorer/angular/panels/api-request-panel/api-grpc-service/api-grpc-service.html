@@ -1,0 +1,71 @@
+<!-- Where the services come from, and the method called. -->
+<div class="grpc__row">
+  <span class="grpc__label">{{ text.source }}</span>
+  <app-dropdown
+    class="grpc__source"
+    data-testid="grpc-source"
+    [options]="sourceOptions"
+    [value]="grpc().source"
+    [ariaLabel]="text.source"
+    (valueChange)="setSource($event)"
+  />
+  <app-button
+    variant="solid"
+    data-testid="grpc-load"
+    [icon]="Icon.REFRESH"
+    [label]="text.load"
+    [loading]="services()?.kind === 'loading'"
+    (click)="load()"
+  />
+</div>
+
+@if (grpc().source === 'proto') {
+  <h4 class="grpc__heading">{{ text.files }}</h4>
+  <ul class="grpc__files" data-testid="grpc-files">
+    @for (path of grpc().protoFiles; track path) {
+      <li class="grpc__file">
+        <span class="grpc__path" [title]="path">{{ fileName(path) }}</span>
+        <app-button
+          size="small"
+          [icon]="Icon.TRASH"
+          [ariaLabel]="text.remove"
+          [tooltip]="text.remove"
+          (click)="removeFile(path)"
+        />
+      </li>
+    } @empty {
+      <li class="grpc__hint">{{ text.noFiles }}</li>
+    }
+  </ul>
+  <div class="grpc__row">
+    <app-button [icon]="Icon.FOLDER_OPEN" [label]="text.addFiles" (click)="addFiles()" />
+  </div>
+  <p class="grpc__hint">{{ text.protoHint }}</p>
+} @else {
+  <p class="grpc__hint">{{ text.reflectionHint }}</p>
+}
+
+@if (services(); as state) {
+  @if (state.kind === 'failed') {
+    <p class="grpc__problem" data-testid="grpc-services-problem">
+      <app-icon [icon]="Icon.WARNING" />
+      {{ state.message }}
+    </p>
+  }
+}
+
+<div class="grpc__row">
+  <span class="grpc__label">{{ text.method }}</span>
+  <app-dropdown
+    class="grpc__method"
+    data-testid="grpc-method"
+    [options]="methodOptions()"
+    [value]="chosen()"
+    [placeholder]="text.pick"
+    [ariaLabel]="text.method"
+    (valueChange)="setMethod($event)"
+  />
+</div>
+@if (services()?.kind !== 'ready') {
+  <p class="grpc__hint">{{ text.loadFirst }}</p>
+}

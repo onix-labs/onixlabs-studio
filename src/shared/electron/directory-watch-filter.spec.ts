@@ -124,3 +124,22 @@ describe('shouldPollInside', () => {
     expect(shouldPollInside('.svn/pristine', svn)).toBe(true);
   });
 });
+
+describe('worktree folders (#1677)', () => {
+  it('forwardsNoEventFromInsideAWorktreeKeptInTheRepository', () => {
+    expect(shouldForwardTreeEvent('.studio/worktrees/feat-x/src/index.ts')).toBe(false);
+    expect(shouldForwardTreeEvent('.claude/worktrees/agent-1/README.md')).toBe(false);
+  });
+
+  it('stillForwardsTheWorktreesFolderItself_andTheRestOfDotStudio', () => {
+    expect(shouldForwardTreeEvent('.studio/worktrees')).toBe(true);
+    expect(shouldForwardTreeEvent('.studio/worktrees/feat-x')).toBe(false);
+    expect(shouldForwardTreeEvent('.studio/workspace.json')).toBe(true);
+  });
+
+  it('pollsNothingInsideAWorktreeFolder', () => {
+    expect(shouldPollInside('.studio/worktrees')).toBe(false);
+    expect(shouldPollInside('.claude/worktrees/agent-1')).toBe(false);
+    expect(shouldPollInside('.studio')).toBe(true);
+  });
+});

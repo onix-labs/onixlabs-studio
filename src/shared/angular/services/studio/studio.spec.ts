@@ -53,14 +53,16 @@ describe('Studio', () => {
     let sends: RecordedCall[];
     let invokes: RecordedCall[];
     let bridged: Studio;
+    let reply: unknown;
 
     beforeEach(() => {
       sends = [];
       invokes = [];
+      reply = true;
       const bridge: Bridge = {
         invoke: <T>(channel: string, ...args: unknown[]): Promise<T> => {
           invokes.push({ channel, args });
-          return Promise.resolve(true as T);
+          return Promise.resolve(reply as T);
         },
         send: (channel: string, ...args: unknown[]): void => {
           // The logger writes through the same bridge; only the window channels are under test.
@@ -115,6 +117,27 @@ describe('Studio', () => {
 
     it('isWindowMaximized_forAChildWithoutAChildName_resolvesFalseWithoutAsking', async () => {
       await expect(bridged.isWindowMaximized({ name: '' } as Window)).resolves.toBe(false);
+
+      expect(invokes).toEqual([]);
+    });
+
+    it('modalStandIn_forANamedModal_asksWhereItWasPlaced', async () => {
+      const welcome: string = 'studio-window-00000000-0000-4000-8000-000000000009';
+      reply = welcome;
+
+      await expect(bridged.modalStandIn({ name: CHILD_NAME } as Window)).resolves.toBe(welcome);
+
+      expect(invokes).toEqual([{ channel: WindowChannel.ModalStandIn, args: [CHILD_NAME] }]);
+    });
+
+    it('modalStandIn_whenTheAnswerIsNotAName_resolvesNull', async () => {
+      reply = null;
+
+      await expect(bridged.modalStandIn({ name: CHILD_NAME } as Window)).resolves.toBeNull();
+    });
+
+    it('modalStandIn_forAWindowWithoutAChildName_resolvesNullWithoutAsking', async () => {
+      await expect(bridged.modalStandIn({ name: '' } as Window)).resolves.toBeNull();
 
       expect(invokes).toEqual([]);
     });

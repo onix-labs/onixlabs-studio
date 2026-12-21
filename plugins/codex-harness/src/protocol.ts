@@ -16,6 +16,40 @@
 export const PROTOCOL_VERSION: string = '1.7.0';
 
 /**
+ * The Studio protocol version that draws the card for a run outside the sandbox (1.18.0, #1159): a
+ * `permission` request named `Run outside the sandbox` whose detail is the whole command, remembered
+ * at most for that command and this session.
+ *
+ * ⚠️ Why the version above stays where it is. Studio refuses a harness declaring a newer minor than its
+ * own, and a plugin release reaches every Studio already installed. What this harness uses from later
+ * versions is optional on the wire, so it is offered by reading Studio's `initialize` instead: an older
+ * Studio would draw the request as an ordinary tool, and offer to allow it always.
+ */
+export const UNSANDBOXED_CARD_PROTOCOL: string = '1.18.0';
+
+/**
+ * Determines whether a declared protocol version is at least a given one, by major, minor and patch.
+ * @param declared The version declared, such as Studio's at the handshake.
+ * @param floor The version required.
+ * @returns Returns true when the declared version is the floor or later; false when either is unreadable.
+ */
+export function speaksAtLeast(declared: string, floor: string): boolean {
+  const pattern: RegExp = /^(\d+)\.(\d+)\.(\d+)$/;
+  const left: RegExpExecArray | null = pattern.exec(declared);
+  const right: RegExpExecArray | null = pattern.exec(floor);
+  if (left === null || right === null) {
+    return false;
+  }
+  for (let part: number = 1; part <= 3; part += 1) {
+    const difference: number = Number(left[part]) - Number(right[part]);
+    if (difference !== 0) {
+      return difference > 0;
+    }
+  }
+  return true;
+}
+
+/**
  * What a harness declares it can do, once, at the handshake.
  *
  * `answers` lists the optional host messages this harness replies to; Studio sends nothing absent
@@ -53,7 +87,17 @@ export interface TurnRequest {
   readonly allowedWritePaths: readonly string[];
   readonly deniedWritePaths: readonly string[];
   readonly allowedNetworkLocations: readonly string[];
+  /**
+   * Hosts reached without asking on top of the allowed list (protocol 1.22.0, #1161). They only ever
+   * widen, so they never turn Codex's one network switch off; absent from an older Studio.
+   */
+  readonly trustedNetworkLocations?: readonly string[];
   readonly deniedNetworkLocations: readonly string[];
+  /**
+   * The command patterns the user declared may run outside the sandbox (protocol 1.19.0, #1163);
+   * absent from an older Studio, which means none. Codex runs one outside only when it asks to.
+   */
+  readonly excludedCommands?: readonly string[];
   readonly tokenCap: number;
   readonly resumeSessionId: string | null;
   readonly forkSession: boolean;
@@ -65,6 +109,7 @@ export interface TurnRequest {
     readonly path: string;
     readonly kind: 'file' | 'folder' | 'selection';
     readonly content?: string;
+    readonly origin?: 'repository';
   }[];
   readonly remoteControl: 'off' | 'mirror' | 'control';
   readonly agentShell: string | null;
@@ -150,6 +195,10 @@ export type HarnessMessage =
       readonly name: string;
       readonly detail: string;
       readonly source: string;
+      // Whether a shell command ran inside the sandbox (1.18.0, #1159), and the tool use it records
+      // (#1160). Optional, so an older Studio reads the record as before.
+      readonly sandboxed?: boolean;
+      readonly toolId?: string;
     }
   | {
       readonly type: 'turn.completed';

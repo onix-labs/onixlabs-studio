@@ -1,4 +1,3 @@
-import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 
 import { SourceControlCommandHandler, SourceControlCommands } from './source-control-commands';
@@ -6,24 +5,15 @@ import { SourceControlCommandHandler, SourceControlCommands } from './source-con
 /**
  * Builds a handler that records the name of each command invoked on it.
  * @param calls The array invocation names are pushed to.
- * @param canPromote Whether the handler reports itself promotable.
  * @returns Returns the recording handler.
  */
-function createRecordingHandler(
-  calls: string[],
-  canPromote: boolean = true,
-): SourceControlCommandHandler {
+function createRecordingHandler(calls: string[]): SourceControlCommandHandler {
   return {
     fetch: (): void => {
       calls.push('fetch');
     },
     stash: (): void => {
       calls.push('stash');
-    },
-    canPromoteToWorktree: signal<boolean>(canPromote),
-    promoteBlocker: signal<string | null>(null),
-    promoteToWorktree: (): void => {
-      calls.push('promoteToWorktree');
     },
   };
 }
@@ -52,26 +42,14 @@ describe('SourceControlCommands', () => {
 
     commands.fetch();
     commands.stash();
-    commands.promoteToWorktree();
 
-    expect(calls).toEqual(['fetch', 'stash', 'promoteToWorktree']);
-  });
-
-  it('canPromoteToWorktree_mirrorsTheHandler_andIsFalseWithoutOne', () => {
-    expect(commands.canPromoteToWorktree()).toBe(false);
-
-    commands.register(createRecordingHandler([], true));
-    expect(commands.canPromoteToWorktree()).toBe(true);
-
-    commands.register(createRecordingHandler([], false));
-    expect(commands.canPromoteToWorktree()).toBe(false);
+    expect(calls).toEqual(['fetch', 'stash']);
   });
 
   it('commands_whenNoHandlerRegistered_areNoOps', () => {
     expect((): void => {
       commands.fetch();
       commands.stash();
-      commands.promoteToWorktree();
     }).not.toThrow();
   });
 

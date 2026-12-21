@@ -95,6 +95,22 @@ export interface PluginDescriptor {
   readonly origin?: PluginOrigin;
 
   /**
+   * Gets the licence the user takes the plugin under, as an SPDX expression, or undefined when the
+   * descriptor does not say.
+   */
+  readonly licence?: string;
+
+  /**
+   * Gets the https URL of the plugin's source, or undefined when the descriptor does not say.
+   */
+  readonly repository?: string;
+
+  /**
+   * Gets the https URL of the plugin's home page, or undefined when the descriptor does not say.
+   */
+  readonly homepage?: string;
+
+  /**
    * Removes any of this plugin's installs other than the version it currently offers, after that
    * version has installed successfully. Absent for a descriptor whose installs are not version-scoped.
    * @param context The surface the descriptor reaches the application through.

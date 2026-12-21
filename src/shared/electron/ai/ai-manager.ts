@@ -29,24 +29,29 @@ import type {
   AiProviderInfo,
   AiRevokePermissionGrant,
   AiWorkspaceExclusions,
+  AiWorkspacePermissions,
   AiRunRequest,
-  AiToolPolicy,
   AiRunState,
   AiSteerRequest,
   ClaudeExecutableChoice,
   CodexExecutableChoice,
+  RunPermissions,
   AiSignInProgress,
   AiSignInRequest,
   AiSignInStatus,
 } from '@shared/api/ai-types';
-import { isAgentSurface, SEED_CONNECTIONS } from '@shared/api/ai-types';
+import { isAgentSurface, NETWORK_PERMISSION, SEED_CONNECTIONS } from '@shared/api/ai-types';
 
 /**
  * The permission postures accepted from the renderer, used to validate the untrusted run request.
  */
 const PERMISSION_POSTURES: readonly AiPermissionPosture[] = ['prompt', 'auto-edits', 'auto-all'];
 import { AiChannel } from '@shared/api/ai-channels';
-import { sanitizeNetworkLocations } from '@shared/api/network-locations';
+import {
+  isAlwaysDeniedHost,
+  readRequestedHost,
+  sanitizeNetworkLocations,
+} from '@shared/api/network-locations';
 import type {
   AgentAuth,
   AgentModelReport,
@@ -97,6 +102,8 @@ import { sanitizeLanguage, sanitizePromptExtra } from './prompt-guard';
 import { retirementFor, type Retirement } from './live-session-retirement';
 import { checkRunRoot, type OpenRoots, type RunRootCheck } from './run-root-guard';
 import { ExcludedCommandStore } from './excluded-command-store';
+import { WorkspacePermissionStore } from './workspace-permission-store';
+import { WorkspaceRunPermissions, workspaceRunPermissions } from './workspace-run-permissions';
 import { sanitizeExcludedCommands } from '@shared/api/excluded-commands';
 import type { SkillOfferer } from './skills/skill-library';
 import { bindPersona, type PersonaQuestionSource } from './persona/persona-access';
@@ -315,6 +322,7 @@ const UNSANDBOXED_REASONS: Readonly<Record<AuditGrantSource, string>> = {
   posture: 'Ran outside the sandbox: Allow All is on.',
   'gated-or-auto': 'Ran outside the sandbox: you allowed it.',
   excluded: 'Ran outside the sandbox: you excluded this command from it.',
+  'not-asked': 'Ran outside the sandbox: the agent did this on its own, without asking.',
 };
 
 /**
@@ -430,6 +438,12 @@ export class AiManager {
    * Holds each workspace's excluded commands (#1163): the private list, and the shared list reviewed.
    */
   private readonly exclusions: ExcludedCommandStore = new ExcludedCommandStore();
+
+  /**
+   * Holds each workspace's own agent permissions (#1167): read from its `.studio/workspace.json`, with
+   * the widening values this computer's user accepted.
+   */
+  private readonly workspacePermissions: WorkspacePermissionStore = new WorkspacePermissionStore();
 
   /**
    * Holds the append-only audit log of granted agent actions (#308), created lazily on first grant so
@@ -657,6 +671,27 @@ export class AiManager {
         return this.isExclusionRoot(root)
           ? this.exclusions.reviewShared(root, this.field(request, 'patterns'))
           : Promise.resolve(null);
+      },
+    );
+    ipcMain.handle(
+      AiChannel.GetWorkspacePermissions,
+      (_event: IpcMainInvokeEvent, root: unknown): AiWorkspacePermissions | null =>
+        this.isExclusionRoot(root)
+          ? this.workspacePermissions.describe(root, mayRunIn(this.trust, root))
+          : null,
+    );
+    ipcMain.handle(
+      AiChannel.SetWorkspacePermissionConsent,
+      (_event: IpcMainInvokeEvent, request: unknown): AiWorkspacePermissions | null => {
+        const root: unknown = this.field(request, 'workspaceRoot');
+        return this.isExclusionRoot(root)
+          ? this.workspacePermissions.decide(
+              root,
+              this.field(request, 'accept'),
+              this.field(request, 'forget'),
+              mayRunIn(this.trust, root),
+            )
+          : null;
       },
     );
     ipcMain.on(AiChannel.InputReply, (_event: IpcMainEvent, reply: unknown): void => {
@@ -1135,15 +1170,25 @@ export class AiManager {
     )
       ? request.model
       : provider.defaultModelId;
+    const workspaceTrusted: boolean =
+      request.workspaceRoot !== null && mayRunIn(this.trust, request.workspaceRoot);
+    // The workspace's own permissions (#1167), read here for the run's root whatever the window sent:
+    // what the repository's file narrows always holds, and what it widens only once accepted here.
     // Validate the posture and clamp the token cap; the request comes from the renderer.
-    const permissionPosture: AiPermissionPosture = PERMISSION_POSTURES.includes(
-      request.permissionPosture,
-    )
-      ? request.permissionPosture
-      : 'prompt';
-    const toolPolicies: Readonly<Record<string, AiToolPolicy>> = sanitizeToolPolicies(
-      request.toolPolicies,
-    );
+    const workspace: WorkspaceRunPermissions = workspaceRunPermissions(this.workspacePermissions, {
+      requested: {
+        permissionPosture: PERMISSION_POSTURES.includes(request.permissionPosture)
+          ? request.permissionPosture
+          : 'prompt',
+        toolPolicies: sanitizeToolPolicies(request.toolPolicies),
+      },
+      model: request.permissionModel,
+      root: request.workspaceRoot ?? null,
+      trusted: workspaceTrusted,
+      isOpen: (path: string): boolean => this.openRoots.isWithin(path),
+    });
+    const { permissionPosture, toolPolicies }: RunPermissions = workspace.run;
+    // A workspace's own file never allows a write path (#1167): only Settings does.
     const allowedWritePaths: readonly string[] = sanitizeWritePaths(
       request.allowedWritePaths,
       true,
@@ -1153,14 +1198,26 @@ export class AiManager {
     // outside every agent boundary on the next start.
     const deniedWritePaths: readonly string[] = [
       ...sanitizeWritePaths(request.deniedWritePaths, false),
+      ...sanitizeWritePaths(workspace.lists.deniedWritePaths, false),
       app.getPath('userData'),
     ];
     const allowedNetworkLocations: readonly string[] = sanitizeNetworkLocations(
       request.allowedNetworkLocations,
     );
-    const deniedNetworkLocations: readonly string[] = sanitizeNetworkLocations(
-      request.deniedNetworkLocations,
-    );
+    const deniedNetworkLocations: readonly string[] = sanitizeNetworkLocations([
+      ...sanitizeNetworkLocations(request.deniedNetworkLocations),
+      ...workspace.lists.deniedHosts,
+    ]);
+    // Kept apart from the allowed list (#1161): the development hosts, and the hosts the user allowed
+    // always for this workspace, only ever widen. A harness whose network is one switch reads a
+    // non-empty allowed list as "only these", and must be narrowed only by hosts the user chose.
+    const trustedNetworkLocations: readonly string[] = [
+      ...new Set<string>([
+        ...sanitizeNetworkLocations(request.developmentHosts),
+        ...sanitizeNetworkLocations(this.rules.allowedHosts(request.workspaceRoot ?? null)),
+        ...sanitizeNetworkLocations(workspace.lists.allowedHosts),
+      ]),
+    ];
     // Excluded commands (#1163): the global list the renderer sends, joined here, in main, with the
     // workspace's own — read for the run's root rather than whichever workspace has focus, and with the
     // repository's shared list only once the user has reviewed exactly it.
@@ -1275,8 +1332,7 @@ export class AiManager {
       requestId: request.requestId,
       prompt: request.prompt,
       workspaceRoot: request.workspaceRoot,
-      workspaceTrusted:
-        request.workspaceRoot !== null && mayRunIn(this.trust, request.workspaceRoot),
+      workspaceTrusted,
       model,
       agentSessionId: request.agentSessionId ?? null,
       effort,
@@ -1286,6 +1342,7 @@ export class AiManager {
       allowedWritePaths,
       deniedWritePaths,
       allowedNetworkLocations,
+      trustedNetworkLocations,
       deniedNetworkLocations,
       excludedCommands,
       tokenCap,
@@ -2142,6 +2199,16 @@ export class AiManager {
     cancel?: AbortSignal,
     change?: AiProposedChange,
   ): Promise<boolean> {
+    // A network prompt names one host (#1161). The harness checks it too, but this is where the card
+    // is drawn: anything that is not exactly a host, or is a host nobody may reach, is refused
+    // without asking, so the user is never shown a request they cannot read or should never grant.
+    if (name === NETWORK_PERMISSION) {
+      const host: string | null = readRequestedHost(detail);
+      if (host !== detail || isAlwaysDeniedHost(detail)) {
+        logger.warn('AiManager.requestPermission', `Refused a network request for "${detail}"`);
+        return Promise.resolve(false);
+      }
+    }
     // A command tool's rule names its exact command (#979); a session grant still covers the tool.
     const ruleKey: string | null = permissionRuleKey(name, detail);
     const sessionKey: string = permissionSessionKey(name, detail);
@@ -2278,7 +2345,12 @@ export class AiManager {
         'AiManager.resolvePermission',
         `Remembering grant for "${pending.name}" (scope ${reply.remember})`,
       );
-      if (reply.remember === 'session') {
+      if (
+        reply.remember === 'session' ||
+        // A host allowed always, everywhere, goes on the trusted hosts, which the renderer writes and
+        // every later run carries (#1161); here it only needs to hold until that run starts.
+        (reply.remember === 'always' && pending.name === NETWORK_PERMISSION)
+      ) {
         this.sessionAllowed.add(pending.sessionKey);
       } else if (pending.ruleKey === null) {
         // The prompt only offered the session; a longer scope cannot name the whole command.
@@ -2302,6 +2374,8 @@ export class AiManager {
    */
   private revokeGrant(request: AiRevokePermissionGrant): boolean {
     this.sessionAllowed.delete(permissionRuleTool(request.key));
+    // A network host's session grant is held under the host itself (#1161).
+    this.sessionAllowed.delete(request.key);
     return this.rules.revoke(request.key, request.workspaceRoot);
   }
 
@@ -2658,7 +2732,14 @@ export class AiManager {
       })
       .map((ref: AgentContextRef): AgentContextRef =>
         // Content rides only on selections; strip any stray payload from path references.
-        ref.kind === 'selection' ? ref : { path: ref.path, kind: ref.kind },
+        ref.kind === 'selection'
+          ? {
+              path: ref.path,
+              kind: ref.kind,
+              content: ref.content,
+              ...(ref.origin === 'repository' ? { origin: ref.origin } : {}),
+            }
+          : { path: ref.path, kind: ref.kind },
       );
   }
 }

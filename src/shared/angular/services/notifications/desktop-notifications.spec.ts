@@ -2,6 +2,7 @@ import { TestBed } from '@angular/core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Bridge } from '@shared/api/bridge';
 import { DesktopNotificationChannel } from '@shared/api/desktop-notification-channels';
+import { Log } from '@shared/angular/services/log/log';
 import { Settings } from '@shared/angular/services/settings/settings';
 import { DesktopNotifications } from './desktop-notifications';
 
@@ -52,10 +53,30 @@ describe('DesktopNotifications', () => {
     expect(reveal).toHaveBeenCalledTimes(1);
   });
 
-  it('show_sendsNothingWhenTheUserHasTurnedThemOff', () => {
+  it('show_sendsNothingWhenTheUserHasTurnedThemOff_andLogsTheSkipByKind', () => {
+    // #927: the skip is traceable in the log, without the notification's text.
+    const info: ReturnType<typeof vi.spyOn> = vi
+      .spyOn(TestBed.inject(Log), 'info')
+      .mockImplementation((): void => undefined);
     TestBed.inject(Settings).set('notifications.desktop', false);
-    TestBed.inject(DesktopNotifications).show('Build failed');
+    TestBed.inject(DesktopNotifications).show('Build failed', undefined, undefined, 'run.failed');
 
     expect(sent).toEqual([]);
+    expect(info).toHaveBeenCalledWith(
+      'DesktopNotifications',
+      'Desktop notification skipped: turned off in settings',
+      'run.failed',
+    );
+  });
+
+  it('show_sendsTheKindAlong', () => {
+    TestBed.inject(DesktopNotifications).show('Build failed', 'Exit 1', undefined, 'run.failed');
+
+    expect(sent).toEqual([
+      {
+        channel: DesktopNotificationChannel.Show,
+        args: [{ id: 1, title: 'Build failed', body: 'Exit 1', source: 'run.failed' }],
+      },
+    ]);
   });
 });

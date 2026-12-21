@@ -17,6 +17,16 @@
   white-space: nowrap;
 }
 
+// The note over the file while the agent's proposal is in it (#1531), its Discard after the words.
+.merge-tool__proposal {
+  flex: 0 0 auto;
+  margin: 0.25rem 0.5rem;
+}
+
+.merge-tool__discard {
+  margin-inline-start: 0.5rem;
+}
+
 .merge-tool__sides {
   display: grid;
   flex: 1 1 0;

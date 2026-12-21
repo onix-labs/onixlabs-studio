@@ -1,9 +1,45 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Ctx } from '@milkdown/ctx';
+import { type Node as ProseMirrorNode, Schema } from '@milkdown/kit/prose/model';
+import { EditorState, TextSelection } from '@milkdown/kit/prose/state';
 import type { MarkdownEditor } from '@shared/angular/components/markdown-editor/markdown-editor';
 import { Icon } from '@shared/angular/icons/icon';
 import { MarkdownToolstrip } from './markdown-toolstrip';
+
+/**
+ * The slice of the markdown schema the strip's derivation reads: blocks, a list with task items, and
+ * the marks.
+ */
+const schema: Schema = new Schema({
+  nodes: {
+    doc: { content: 'block+' },
+    paragraph: { group: 'block', content: 'text*' },
+    heading: { group: 'block', content: 'text*', attrs: { level: { default: 1 } } },
+    blockquote: { group: 'block', content: 'block+' },
+    ordered_list: { group: 'block', content: 'list_item+' },
+    list_item: { content: 'paragraph block*', attrs: { checked: { default: null } } },
+    text: {},
+  },
+  marks: { strong: {}, emphasis: {} },
+});
+
+/**
+ * Builds an editor state over one block, with the caret inside its text.
+ * @param block The block.
+ * @returns Returns the state.
+ */
+function stateWithCaretIn(block: ProseMirrorNode): EditorState {
+  const state: EditorState = EditorState.create({ doc: schema.node('doc', null, [block]) });
+  let inText: number = -1;
+  state.doc.descendants((node: ProseMirrorNode, pos: number): boolean => {
+    if (inText === -1 && node.isText) {
+      inText = pos + 1;
+    }
+    return inText === -1;
+  });
+  return state.apply(state.tr.setSelection(TextSelection.create(state.doc, inText)));
+}
 
 /**
  * Builds a fake markdown-editor pane whose `run` records each action it is handed.
@@ -12,37 +48,23 @@ import { MarkdownToolstrip } from './markdown-toolstrip';
 function fakePane(): {
   pane: MarkdownEditor;
   runs: ((ctx: Ctx) => unknown)[];
-  moveTo: (selection: unknown) => void;
+  moveTo: (state: EditorState) => void;
 } {
   const runs: ((ctx: Ctx) => unknown)[] = [];
-  let listener: ((selection: unknown) => void) | null = null;
+  let listener: ((state: EditorState) => void) | null = null;
   const pane: MarkdownEditor = {
     run: (action: (ctx: Ctx) => unknown): void => {
       runs.push(action);
     },
     getEditorView: (): null => null,
-    selectionChange: {
-      subscribe: (next: (selection: unknown) => void): { unsubscribe(): void } => {
+    stateChange: {
+      subscribe: (next: (state: EditorState) => void): { unsubscribe(): void } => {
         listener = next;
         return { unsubscribe: (): void => undefined };
       },
     },
   } as unknown as MarkdownEditor;
-  return { pane, runs, moveTo: (selection: unknown): void => listener?.(selection) };
-}
-
-/**
- * Builds a selection inside a block of the given type, as ProseMirror reports one.
- * @param name The block node's type name.
- * @param attrs The node's attributes.
- * @returns Returns the selection.
- */
-function selectionIn(name: string, attrs: Record<string, unknown> = {}): unknown {
-  const nodes: { type: { name: string }; attrs: Record<string, unknown> }[] = [
-    { type: { name: 'doc' }, attrs: {} },
-    { type: { name }, attrs },
-  ];
-  return { $from: { depth: 1, node: (depth: number): unknown => nodes[depth] } };
+  return { pane, runs, moveTo: (state: EditorState): void => listener?.(state) };
 }
 
 /**
@@ -214,15 +236,39 @@ describe('MarkdownToolstrip', () => {
         onBlockType(value: string): void;
       };
 
-    moveTo(selectionIn('heading', { level: 2 }));
+    moveTo(stateWithCaretIn(schema.node('heading', { level: 2 }, [schema.text('Title')])));
     expect(strip.blockType()).toBe('heading-2');
-    moveTo(selectionIn('blockquote'));
+    moveTo(
+      stateWithCaretIn(
+        schema.node('blockquote', null, [schema.node('paragraph', null, [schema.text('Quoted')])]),
+      ),
+    );
     expect(strip.blockType()).toBe('blockquote');
 
     strip.onBlockType('code-block');
 
     expect(runs).toHaveLength(1);
-    expect(strip.blockType()).toBe('code-block');
+  });
+
+  it('theMarkAndListButtons_arePressedForWhatAppliesAtTheCursor_severalAtOnce', () => {
+    const { pane, moveTo } = fakePane();
+    const fixture: ComponentFixture<MarkdownToolstrip> = createStrip(pane);
+    const bold: ProseMirrorNode = schema.text('bold', [schema.mark('strong')]);
+
+    moveTo(
+      stateWithCaretIn(
+        schema.node('ordered_list', null, [
+          schema.node('list_item', null, [schema.node('paragraph', null, [bold])]),
+        ]),
+      ),
+    );
+    fixture.detectChanges();
+
+    const pressedLabels: readonly string[] = FORMATTING_LABELS.filter(
+      (label: string): boolean =>
+        buttonNamed(fixture, label).getAttribute('aria-pressed') === 'true',
+    );
+    expect(pressedLabels).toEqual(['Bold', 'Numbered list']);
   });
 
   it('everyFormattingButton_runsAnActionAgainstTheBoundPane', () => {

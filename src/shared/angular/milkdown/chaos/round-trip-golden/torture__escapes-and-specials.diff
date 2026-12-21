@@ -1,0 +1,10 @@
+Index: torture/escapes-and-specials
+===================================================================
+--- torture/escapes-and-specials	as written
++++ torture/escapes-and-specials	as saved
+@@ -8,4 +8,4 @@
+ makes a break.
+ 
+-Trailing two spaces  
++Trailing two spaces\
+ also break.

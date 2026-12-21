@@ -1,0 +1,178 @@
+@let current = board();
+<app-panel-toolbar class="board__toolbar">
+  <span class="board__repository">{{ current.repository }}</span>
+  <!-- Where the board is kept: Studio's own, or a GitHub project it is linked to. -->
+  @if (projectMenu(); as items) {
+    <!-- Where the surface lets it be changed (#1681): a project created, linked or unlinked here. -->
+    <app-button
+      class="board__project"
+      variant="none"
+      [icon]="Icon.GITHUB"
+      [label]="current.project ?? studioBoardLabel"
+      [tooltip]="projectTooltip"
+      [cdkMenuTriggerFor]="projectMenuPanel.panel() ?? null"
+      [cdkMenuPosition]="projectMenuPanel.position()"
+      (cdkMenuOpened)="projectMenuOpened.emit()"
+    />
+    <app-menu #projectMenuPanel [items]="items" (selected)="projectChosen.emit($event)" />
+  } @else if (current.project; as project) {
+    <app-chip tone="info" [icon]="Icon.GITHUB">{{ project }}</app-chip>
+  } @else {
+    <app-chip>Studio board</app-chip>
+  }
+  @if (current.agentLimit; as limit) {
+    <!-- The team's limit on agents at work (#1680), from its committed .studio/board.json. -->
+    <span
+      class="board__agents"
+      [class.board__agents--over]="overLimit()"
+      [title]="'The team lets at most ' + limit + ' work at once, in .studio/board.json'"
+      >{{ working() }} of {{ limit }} {{ limit === 1 ? 'agent' : 'agents' }} working</span
+    >
+  } @else {
+    <span class="board__agents"
+      >{{ working() }} {{ working() === 1 ? 'agent' : 'agents' }} working</span
+    >
+  }
+  <span class="panel-toolbar__spacer"></span>
+  @if (issueFilter() !== null) {
+    <!-- Narrowed to one issue's cards by a part card's issue tag (#1756); pressed, it shows them all. -->
+    <app-button
+      class="board__issue-filter"
+      variant="none"
+      [icon]="Icon.CLOSE"
+      [label]="issueFilterLabel()"
+      [pressed]="true"
+      [disabled]="standupShown()"
+      [tooltip]="issueFilterTooltip"
+      (click)="clearIssueFilter()"
+    />
+  }
+  <app-button
+    variant="none"
+    [icon]="Icon.BELL"
+    [label]="'Needs you (' + needsYouCount() + ')'"
+    [tone]="needsYouCount() > 0 ? 'warning' : 'neutral'"
+    [pressed]="needsYouOnly()"
+    [disabled]="standupShown()"
+    tooltip="Show only the cards waiting on you (not while the standup is shown)"
+    (click)="toggleNeedsYou()"
+  />
+  <app-button
+    variant="none"
+    [icon]="Icon.BOARD_STANDUP"
+    label="Standup"
+    [pressed]="standupShown()"
+    tooltip="Show what moved since yesterday, what is being worked today, and what is blocked"
+    (click)="toggleStandup()"
+  />
+</app-panel-toolbar>
+
+@if (current.settingsProblem; as problem) {
+  <!-- Never blocks the board: it goes on with Studio's own columns until the file is put right. -->
+  <app-alert class="board__settings-problem" tone="warning">
+    <strong>.studio/board.json can't be used:</strong> {{ problem }} The board shows Studio's own
+    columns until it is fixed.
+  </app-alert>
+}
+
+@if (current.projectProblem; as problem) {
+  <!-- The board goes on in Studio whatever the project's trouble (#1681). -->
+  <app-alert class="board__settings-problem" tone="warning">
+    <strong
+      i18n="Lead-in of the warning on the agent work board when its GitHub project is not in step"
+      >The GitHub project isn't in step:</strong
+    >
+    {{ problem }}
+  </app-alert>
+}
+
+@if (standupShown()) {
+  @let summary = standup();
+  <!-- The standup's three questions: what moved since this time yesterday, what is being worked now
+       and by whom, and what is held up — by another issue, then by the user. -->
+  <div class="board__standup">
+    <section class="board__standup-section" aria-label="Yesterday">
+      <h3 class="board__standup-title">Yesterday</h3>
+      @for (card of summary.yesterday; track cardKey(card)) {
+        <p class="board__standup-item">
+          <span class="board__standup-number">#{{ card.issue }}</span>
+          <span class="board__standup-text"
+            >{{ card.part ?? card.title }} — {{ stageTitles[card.stage]
+            }}{{ card.note === undefined ? '' : '. ' + card.note }}</span
+          >
+        </p>
+      } @empty {
+        <p class="board__standup-empty">Nothing moved since this time yesterday.</p>
+      }
+    </section>
+
+    <section class="board__standup-section" aria-label="Today">
+      <h3 class="board__standup-title">Today</h3>
+      @for (card of summary.today; track cardKey(card)) {
+        <p class="board__standup-item">
+          <span class="board__standup-number">#{{ card.issue }}</span>
+          <span class="board__standup-text"
+            >{{ card.part ?? card.title }} — {{ stageTitles[card.stage]
+            }}{{ card.worker === undefined ? '' : ', ' + card.worker.name }}</span
+          >
+        </p>
+      } @empty {
+        <p class="board__standup-empty">Nothing is being worked.</p>
+      }
+    </section>
+
+    <section class="board__standup-section" aria-label="Blocked">
+      <h3 class="board__standup-title">Blocked</h3>
+      @for (card of summary.blocked; track cardKey(card)) {
+        <p class="board__standup-item">
+          <span class="board__standup-number">#{{ card.issue }}</span>
+          <span class="board__standup-text"
+            >{{ card.part ?? card.title }} — waiting on {{ blockersOf(card) }}</span
+          >
+        </p>
+      }
+      @for (card of summary.needsYou; track cardKey(card)) {
+        <p class="board__standup-item">
+          <span class="board__standup-number">#{{ card.issue }}</span>
+          <span class="board__standup-text"
+            >{{ card.part ?? card.title }} — needs you: {{ card.needsYou }}</span
+          >
+        </p>
+      }
+      @if (summary.blocked.length === 0 && summary.needsYou.length === 0) {
+        <p class="board__standup-empty">Nothing is blocked.</p>
+      }
+    </section>
+  </div>
+} @else {
+  <div class="board__columns">
+    @for (column of columns(); track column.title) {
+      <section class="board__column" [attr.aria-label]="column.title">
+        <header class="board__column-header">
+          <span class="board__column-title">{{ column.title }}</span>
+          <span class="board__column-count">{{ column.cards.length }}</span>
+        </header>
+        <div class="board__cards">
+          @for (card of column.cards; track cardKey(card)) {
+            @let menu = withMenu().has(cardKey(card));
+            <app-agent-board-card
+              [card]="card"
+              (issueChosen)="showIssue($event)"
+              [cdkContextMenuTriggerFor]="
+                cardMenu() === null ? null : (cardMenuPanel.panel() ?? null)
+              "
+              [appMenuSubject]="card"
+              [cdkContextMenuDisabled]="!menu"
+              [attr.tabindex]="menu ? 0 : null"
+            />
+          } @empty {
+            <p class="board__column-empty">Nothing here</p>
+          }
+        </div>
+      </section>
+    }
+  </div>
+}
+
+<!-- A card's menu (#1680): what the surface showing the board can open from it. -->
+<app-menu #cardMenuPanel [itemsFor]="menuItemsFor" (chosen)="onCardChoice($event)" />

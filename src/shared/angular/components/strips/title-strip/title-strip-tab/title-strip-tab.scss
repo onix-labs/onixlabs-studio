@@ -124,6 +124,17 @@
       text-overflow: ellipsis;
     }
 
+    // A file gone from disk reads struck through, with its mark kept whole beside it.
+    .tab-title--deleted {
+      text-decoration: line-through;
+    }
+
+    .tab-deleted {
+      flex-shrink: 0;
+      opacity: 0.7;
+      white-space: nowrap;
+    }
+
     // A terminal tab's title is a shell prompt/path; truncate it from the left (ellipsis on the
     // leading edge) so the tail — the current directory — stays visible when the tab is squeezed,
     // rather than the default right truncation that would keep the user@host head and hide the path.

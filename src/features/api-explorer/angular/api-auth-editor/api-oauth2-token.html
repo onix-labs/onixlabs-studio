@@ -1,0 +1,25 @@
+<div class="oauth2-token" data-testid="oauth2-token">
+  <p class="oauth2-token__status" data-testid="oauth2-token-status" aria-live="polite">
+    {{ busy() ? text.busy : summary() }}
+  </p>
+  @if (problem() !== '') {
+    <p class="oauth2-token__problem" data-testid="oauth2-token-problem" role="alert">
+      {{ problem() }}
+    </p>
+  }
+  <div class="oauth2-token__actions">
+    @if (busy()) {
+      <app-button size="small" [label]="text.cancel" (click)="cancel()" />
+    } @else {
+      <app-button
+        data-testid="oauth2-get-token"
+        size="small"
+        [label]="text.get"
+        (click)="getToken()"
+      />
+      @if (status()?.state === 'valid' || status()?.state === 'expired') {
+        <app-button size="small" [label]="text.forget" (click)="forget()" />
+      }
+    }
+  </div>
+</div>

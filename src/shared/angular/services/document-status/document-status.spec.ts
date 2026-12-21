@@ -53,4 +53,18 @@ describe('DocumentStatus', () => {
 
     expect(service.info()?.language).toBe('markdown');
   });
+
+  it('clear_byASurfaceThatNoLongerPublishesTheDocument_leavesTheOneThatDoes', () => {
+    const leaving: object = {};
+    const arriving: object = {};
+    service.set('doc-1', status('typescript'), leaving);
+    // The same document drawn again in another window (#1587) publishes before the old one goes.
+    service.set('doc-1', status('markdown'), arriving);
+
+    service.clear('doc-1', leaving);
+    expect(service.info()?.language).toBe('markdown');
+
+    service.clear('doc-1', arriving);
+    expect(service.info()).toBeNull();
+  });
 });

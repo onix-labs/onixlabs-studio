@@ -1,0 +1,40 @@
+@if (examples().length === 0) {
+  <p class="examples__hint" data-testid="examples-none">{{ text['none'] }}</p>
+} @else {
+  <div class="examples">
+    <ul class="examples__list" [attr.aria-label]="text['list']" data-testid="examples-list">
+      @for (example of examples(); track example.id) {
+        <li class="examples__item" [class.examples__item--chosen]="example.id === chosen()?.id">
+          <app-button
+            variant="none"
+            size="small"
+            [label]="example.status.toString()"
+            [pressed]="example.id === chosen()?.id"
+            (click)="chosenId.set(example.id)"
+          />
+          <app-text-field
+            variant="none"
+            [value]="example.name"
+            [ariaLabel]="text['name']"
+            (valueChange)="rename(example.id, $event)"
+          />
+          <app-button
+            variant="none"
+            size="small"
+            [icon]="Icon.CLOSE"
+            [ariaLabel]="text['remove']"
+            [tooltip]="text['remove']"
+            (click)="remove(example.id)"
+          />
+        </li>
+      }
+    </ul>
+    @if (shown(); as response) {
+      <app-api-response-view
+        [response]="response"
+        [requestName]="requestName()"
+        [canKeep]="false"
+      />
+    }
+  </div>
+}

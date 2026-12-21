@@ -9,6 +9,12 @@ import { DockPanel } from '@shared/angular/services/dock-layout/dock-panel';
 import { FileOpener } from '@shared/angular/services/file-opener/file-opener';
 import { Settings } from '@shared/angular/services/settings/settings';
 import { Icon } from '@shared/angular/icons/icon';
+import { FileIconSet } from '@shared/angular/services/file-icons/file-icon-set';
+import { FILE_ICON_THEME } from '@shared/angular/services/file-icons/file-icons';
+import {
+  THEME_ICON,
+  UniformFileIconSet,
+} from '@shared/angular/services/file-icons/file-icons.testing';
 import { MenuItem } from '@shared/angular/components/menu/menu';
 import {
   Notifications,
@@ -30,6 +36,7 @@ import {
 import { OPEN_IN_FILE_SYSTEM_LABEL } from '@shared/angular/services/shell/shell-labels';
 import { LiveServerSession } from '@features/workspace/angular/live-server/live-server-session';
 import { TreePanel } from './tree-panel';
+import { OpenOptions } from '@shared/angular/services/tabs/tab';
 
 /**
  * Stands in for this tab's live server: offered on HTML pages, recording what it was asked to open.
@@ -215,9 +222,10 @@ class FakeShell {
  */
 class FakeFileOpener {
   public readonly opened: string[] = [];
+  public readonly previewed: string[] = [];
 
-  public openPath(path: string): Promise<boolean> {
-    this.opened.push(path);
+  public openPath(path: string, options?: OpenOptions): Promise<boolean> {
+    (options?.preview === true ? this.previewed : this.opened).push(path);
     return Promise.resolve(true);
   }
 }
@@ -236,6 +244,7 @@ class FakeNotifications {
 describe('TreePanel', () => {
   let component: TreePanel;
   let fixture: ComponentFixture<TreePanel>;
+  let theme: WritableSignal<FileIconSet | undefined>;
 
   const panel: DockPanel = {
     id: 'files',
@@ -246,9 +255,10 @@ describe('TreePanel', () => {
   };
 
   beforeEach(async () => {
+    theme = signal<FileIconSet | undefined>(undefined);
     await TestBed.configureTestingModule({
       imports: [TreePanel],
-      providers: [ExplorerExclusions],
+      providers: [ExplorerExclusions, { provide: FILE_ICON_THEME, useValue: theme }],
     }).compileComponents();
 
     fixture = TestBed.createComponent(TreePanel);
@@ -276,6 +286,18 @@ describe('TreePanel', () => {
       Icon.FOLDER_OPEN,
     );
   });
+
+  it('iconFor_whenAThemeIsChosen_drawsAFileFromIt', () => {
+    theme.set(new UniformFileIconSet());
+
+    expect(component.iconFor(node('main.ts', '/ws/main.ts', 'file'))).toBe(THEME_ICON);
+  });
+
+  it('iconFor_whenAThemeIsChosen_drawsAFolderFromIt', () => {
+    theme.set(new UniformFileIconSet());
+
+    expect(component.iconFor(node('src', '/ws/src', 'directory'))).toBe(THEME_ICON);
+  });
 });
 
 describe('TreePanel row context menu', () => {
@@ -286,6 +308,7 @@ describe('TreePanel row context menu', () => {
   let opener: FakeFileOpener;
   let notifications: FakeNotifications;
   let liveServer: FakeLiveServer;
+  let rowTheme: WritableSignal<FileIconSet | undefined>;
 
   const panel: DockPanel = {
     id: 'files',
@@ -302,10 +325,12 @@ describe('TreePanel row context menu', () => {
     opener = new FakeFileOpener();
     notifications = new FakeNotifications();
     liveServer = new FakeLiveServer();
+    rowTheme = signal<FileIconSet | undefined>(undefined);
 
     await TestBed.configureTestingModule({
       imports: [TreePanel],
       providers: [
+        { provide: FILE_ICON_THEME, useValue: rowTheme },
         { provide: Workspace, useValue: workspace },
         { provide: LiveServerSession, useValue: liveServer },
         {
@@ -330,6 +355,8 @@ describe('TreePanel row context menu', () => {
       ],
     }).compileComponents();
 
+    // Off, so a click's own behaviour is what these cases see; the preview has cases of its own.
+    TestBed.inject(Settings).set('workspaces.showFilePreview', false);
     fixture = TestBed.createComponent(TreePanel);
     component = fixture.componentInstance;
     fixture.componentRef.setInput('panel', panel);
@@ -507,6 +534,42 @@ describe('TreePanel row context menu', () => {
       component.onRowSelect({ row: treeRow(b), mode: 'toggle' });
 
       expect(status()).toEqual(['ws', '2 selections']);
+    });
+
+    /**
+     * Gets the class list of the icon beside the selected item.
+     * @returns Returns the classes, or undefined when nothing is selected.
+     */
+    function selectionIcon(): string | undefined {
+      fixture.detectChanges();
+      return (fixture.nativeElement as HTMLElement).querySelector<HTMLElement>(
+        'app-panel-status .panel-status__item--push i',
+      )?.className;
+    }
+
+    it('theSelectedFile_wearsItsFileIcon_andRedrawsWhenTheThemeChanges', () => {
+      const main: WorkspaceTreeNode = node('main.ts', '/ws/main.ts', 'file');
+      workspace.rows.set([{ node: main, depth: 0, expanded: false }]);
+      component.onRowSelect({ row: treeRow(main), mode: 'replace' });
+      const before: string | undefined = selectionIcon();
+
+      rowTheme.set(new UniformFileIconSet());
+
+      expect([before, selectionIcon()]).toEqual([
+        Icon.FILE_TYPESCRIPT.classList,
+        THEME_ICON.classList,
+      ]);
+    });
+
+    it('theSelectedFolder_wearsAClosedFolder_andRedrawsWhenTheThemeChanges', () => {
+      const src: WorkspaceTreeNode = node('src', '/ws/src', 'directory');
+      workspace.rows.set([{ node: src, depth: 0, expanded: true }]);
+      component.onRowSelect({ row: treeRow(src), mode: 'replace' });
+      const before: string | undefined = selectionIcon();
+
+      rowTheme.set(new UniformFileIconSet());
+
+      expect([before, selectionIcon()]).toEqual([Icon.DIRECTORY.classList, THEME_ICON.classList]);
     });
   });
 
@@ -798,6 +861,19 @@ describe('TreePanel row context menu', () => {
       'rename',
       'delete',
     ]);
+  });
+
+  it('contextMenuFor_aFile_namesTheChordsOfOpenRenameAndDelete', () => {
+    // The chords the tree runs a row's commands by, and shows beside them. Outside Electron the
+    // platform is `browser`, where Delete is the Delete key.
+    const chords: Record<string, string | undefined> = Object.fromEntries(
+      component
+        .contextMenuFor(treeRow(node('main.ts', '/ws/main.ts', 'file')))
+        .filter((item: MenuItem): boolean => item.chord !== undefined)
+        .map((item: MenuItem): [string, string | undefined] => [item.id, item.chord]),
+    );
+
+    expect(chords).toEqual({ open: 'Enter', rename: 'F2', delete: 'Delete' });
   });
 
   it('contextMenuFor_anHtmlPage_offersOpenWithLiveServer_andRunsIt (#1062)', () => {
@@ -1431,6 +1507,27 @@ describe('TreePanel row context menu', () => {
 
       expect(workspace.deleted).toEqual(['/ws/main.ts']);
       expect(notifications.sent).toEqual([]);
+    });
+
+    it('showFilePreview_previewsAFileOnItsClick_andADoubleClickOpensIt', () => {
+      TestBed.inject(Settings).set('workspaces.showFilePreview', true);
+      // Open Files With is not consulted while the preview is on.
+      TestBed.inject(Settings).set('workspaces.openFilesWith', 'single');
+
+      component.onRowClick(treeRow(node('main.ts', '/ws/main.ts', 'file')));
+      expect(opener.previewed).toEqual(['/ws/main.ts']);
+      expect(opener.opened).toEqual([]);
+
+      component.onRowOpen(treeRow(node('main.ts', '/ws/main.ts', 'file')));
+      expect(opener.opened).toEqual(['/ws/main.ts']);
+    });
+
+    it('showFilePreview_leavesAFolderToggling', () => {
+      TestBed.inject(Settings).set('workspaces.showFilePreview', true);
+
+      component.onRowClick(treeRow(node('src', '/ws/src', 'directory')));
+
+      expect(opener.previewed).toEqual([]);
     });
 
     it('openFilesWithSingleClick_opensAFileOnItsClick', () => {

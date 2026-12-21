@@ -110,6 +110,14 @@ export class DockTemplatePanel implements OnInit, OnDestroy {
   public readonly closable: InputSignal<boolean> = input<boolean>(true);
 
   /**
+   * Gets what the group's title bar shows while the panel is in front, in place of its title; undefined
+   * for the title.
+   */
+  public readonly panelHeader: InputSignal<TemplateRef<void> | undefined> = input<
+    TemplateRef<void> | undefined
+  >();
+
+  /**
    * Gets the panel as the dock knows it.
    */
   private readonly panel: Signal<DockPanel> = computed((): DockPanel => {
@@ -129,6 +137,7 @@ export class DockTemplatePanel implements OnInit, OnDestroy {
       maxInlineSize: this.maxInlineSize(),
       maxBlockSize: this.maxBlockSize(),
     };
+    const header: TemplateRef<void> | undefined = this.panelHeader();
     return {
       id: this.appDockPanel(),
       title: this.panelTitle(),
@@ -137,6 +146,7 @@ export class DockTemplatePanel implements OnInit, OnDestroy {
       template: this.template,
       sides: this.sides(),
       closable: this.closable(),
+      ...(header === undefined ? {} : { header }),
       ...sizes,
     };
   });

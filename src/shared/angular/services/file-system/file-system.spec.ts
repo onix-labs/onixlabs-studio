@@ -82,7 +82,7 @@ describe('FileSystem over the bridge', () => {
 
     // Written in UTF-8 unless an encoding is named (#1236).
     expect(calls).toEqual([
-      { channel: FileChannel.Write, args: ['/tmp/out.csv', 'a,b', true, 'utf8'] },
+      { channel: FileChannel.Write, args: ['/tmp/out.csv', 'a,b', true, 'utf8', false] },
     ]);
   });
 
@@ -94,7 +94,7 @@ describe('FileSystem over the bridge', () => {
       await fileSystem.read('/tmp/a.txt', 'utf16le');
 
       expect(calls).toEqual([
-        { channel: FileChannel.Write, args: ['/tmp/a.txt', 'x', false, 'iso88591'] },
+        { channel: FileChannel.Write, args: ['/tmp/a.txt', 'x', false, 'iso88591', false] },
         {
           channel: FileChannel.Read,
           args: ['/tmp/a.txt', { fallback: 'windows1252', autoDetect: true, encoding: 'utf16le' }],

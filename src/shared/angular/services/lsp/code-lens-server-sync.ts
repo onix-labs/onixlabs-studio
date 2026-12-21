@@ -1,15 +1,15 @@
 import { effect, inject, Service, untracked } from '@angular/core';
-import type { LspServerSettingValue, LspServerSummary } from '@shared/api/lsp-channels';
+import type { LspServerSettingValue } from '@shared/api/lsp-channels';
 import { Log } from '@shared/angular/services/log/log';
 import { LspSettings } from '@shared/angular/services/lsp-settings/lsp-settings';
 import { Settings, TextEditorSettings } from '@shared/angular/services/settings/settings';
 import {
-  CODE_LENS_SERVER_SWITCHES,
   CodeLensKind,
   CodeLensServerSwitch,
   CodeLensServerSwitchChange,
-  CodeLensSwitches,
   codeLensServerSwitchChanges,
+  codeLensServerSwitches,
+  CodeLensSwitches,
 } from './code-lens-kinds';
 
 /**
@@ -29,9 +29,10 @@ const FIELD_OF_KIND: Readonly<Record<CodeLensKind, keyof TextEditorSettings>> = 
 };
 
 /**
- * Keeps the servers' own lens switches in step with the code-lens switches (#1215): C#'s reference
- * counts, TypeScript's and Java's, gopls's test lens. Each is answered from whether its language shows
- * its kind, so a server neither computes lenses nobody sees nor hides ones the user asked for.
+ * Keeps the servers' own lens switches in step with the code-lens switches (#1215): every switch a
+ * server declares a `lensKind` for (#1537) — C#'s reference counts, TypeScript's and Java's, gopls's
+ * test lens, and any a plugin's server declares. Each is answered from whether its language shows its
+ * kind, so a server neither computes lenses nobody sees nor hides ones the user asked for.
  *
  * The first time it runs, a server switch the user had already changed from its default becomes that
  * language's override of the kind — C#'s Reference Counts turned off stays off for C# — so moving the
@@ -63,32 +64,32 @@ export class CodeLensServerSync {
       if (!this.lspSettings.settingsLoaded() || !this.lspSettings.catalogueLoaded()) {
         return;
       }
-      const installed: ReadonlySet<string> = new Set<string>(
-        this.lspSettings.catalogue().map((server: LspServerSummary): string => server.id),
+      const switches: readonly CodeLensServerSwitch[] = codeLensServerSwitches(
+        this.lspSettings.catalogue(),
       );
       // Read for their changes: the switches, every language's overrides, and the stored values.
       this.settings.globalTextEditor();
       this.settings.languageOverrides();
       this.lspSettings.settings();
-      untracked((): void => this.sync(installed));
+      untracked((): void => this.sync(switches));
     });
   }
 
   /**
    * Stores whatever server switches differ from what the code-lens switches say, carrying the user's
    * own choices over first, once.
-   * @param installed The servers installed.
+   * @param switches The servers' own lens switches.
    */
-  private sync(installed: ReadonlySet<string>): void {
+  private sync(switches: readonly CodeLensServerSwitch[]): void {
     if (!adopted()) {
-      this.adopt(installed);
+      this.adopt(switches);
       remember();
     }
     const changes: CodeLensServerSwitchChange[] = codeLensServerSwitchChanges(
+      switches,
       (language: string): CodeLensSwitches => this.settings.resolveSettingsForLanguage(language),
       (serverId: string, section: string): LspServerSettingValue | undefined =>
         this.lspSettings.serverSetting(serverId, section),
-      installed,
     );
     if (changes.length > 0) {
       this.log.debug('CodeLens', `Keeping ${changes.length} server lens switch(es) in step`);
@@ -99,23 +100,26 @@ export class CodeLensServerSync {
   /**
    * Makes each server switch the user changed from its default into its language's override of the
    * kind, unless the language already overrides it.
-   * @param installed The servers installed.
+   * @param switches The servers' own lens switches.
    */
-  private adopt(installed: ReadonlySet<string>): void {
-    for (const entry of CODE_LENS_SERVER_SWITCHES) {
-      const stored: LspServerSettingValue | undefined = installed.has(entry.serverId)
-        ? this.lspSettings.serverSetting(entry.serverId, entry.section)
-        : undefined;
-      if (typeof stored !== 'boolean' || stored === entry.serverDefault) {
+  private adopt(switches: readonly CodeLensServerSwitch[]): void {
+    for (const entry of switches) {
+      const stored: LspServerSettingValue | undefined = this.lspSettings.serverSetting(
+        entry.serverId,
+        entry.section,
+      );
+      if (stored === undefined || stored === entry.serverDefault) {
         continue;
       }
       const field: keyof TextEditorSettings = FIELD_OF_KIND[entry.kind];
       if (overrides(this.settings, entry, field)) {
         continue;
       }
-      if (this.settings.resolveSettingsForLanguage(entry.language)[field] !== stored) {
+      // A choice set to anything but its off value shows some of its lenses: Java's "Types" is on.
+      const shown: boolean = stored !== entry.off;
+      if (this.settings.resolveSettingsForLanguage(entry.language)[field] !== shown) {
         this.log.info('CodeLens', `Carrying ${entry.section} over as a ${entry.language} override`);
-        this.settings.setLanguageOverride(entry.language, field, stored);
+        this.settings.setLanguageOverride(entry.language, field, shown);
       }
     }
   }

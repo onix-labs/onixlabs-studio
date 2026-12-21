@@ -11,8 +11,14 @@
     <app-version-control-plugins />
   }
   @case ('hosting') {
+    <!-- What applies to every host. Each hosting plugin's hosts are on a page of its own beside this. -->
     <app-settings-section sectionId="vc-hosting" />
-    <app-hosting-accounts />
+    @if (noHostingPlugin()) {
+      <app-setting-row [label]="noHostingLabel" [description]="noHostingDescription" />
+    }
+  }
+  @case ('hosting-provider') {
+    <app-hosting-provider-page [pluginId]="hostingPluginId()" />
   }
   @case ('cloning') {
     <!-- The folder is the main process's to remember, chosen in its own dialog, so it is a row of its

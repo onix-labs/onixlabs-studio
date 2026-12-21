@@ -1,8 +1,8 @@
 import * as http from 'node:http';
 import { AddressInfo } from 'node:net';
-import { Locator, Page } from '@playwright/test';
+import { ElectronApplication, Locator, Page } from '@playwright/test';
 import { expect, test } from './fixtures';
-import { MOD, openTabFromWelcome } from './helpers';
+import { isModalWindow, MOD, openTabFromWelcome, ribbonButton } from './helpers';
 
 /**
  * Adds a request from the ribbon, waiting for its panel so what follows is done to it and not to the
@@ -106,4 +106,79 @@ test.describe('the API Explorer', () => {
     await expect(find.locator('.search-view__results .tree-row')).toHaveCount(3);
     await expect(find).toHaveCount(1);
   });
+
+  test('aFolder_madeFromTheRibbon_takesARequestDraggedIntoIt_whichThenSends (#1664)', async ({
+    app,
+    page,
+  }) => {
+    await openTabFromWelcome(app, page, 'New API Explorer', 'app-api-explorer-view');
+    const request: Locator = await addRequest(page);
+    const tree: Locator = page.locator('app-api-explorer-panel');
+    const row: (name: string) => Locator = (name: string): Locator =>
+      tree.locator('.tree-row').filter({ hasText: name });
+
+    // The dialog asks inside which collection; the one the ribbon's request went into is the default.
+    await (await ribbonButton(page, 'Folder')).click();
+    const dialog: Page = await dialogWith(app, 'new-folder-title');
+    await dialog.locator('app-text-field input').fill('Orders');
+    await dialog.getByRole('button', { name: 'Add', exact: true }).click();
+    await expect(row('Orders')).toBeVisible();
+
+    await row('New request').locator('.api-explorer__row').dragTo(row('Orders'));
+
+    // Inside the folder: folding it hides the request, and unfolding brings it back beneath it.
+    await row('Orders').click();
+    await expect(row('New request')).toHaveCount(0);
+    await row('Orders').click();
+    await expect(row('New request')).toBeVisible();
+    const indent: (name: string) => Promise<number> = async (name: string): Promise<number> =>
+      (await row(name).boundingBox())!.x +
+      Number.parseFloat(
+        await row(name).evaluate(
+          (element: Element): string => getComputedStyle(element).paddingLeft,
+        ),
+      );
+    expect(await indent('New request')).toBeGreaterThan(await indent('Orders'));
+
+    await row('New request').click();
+    await request.locator('.request__url input').fill(url);
+    await request.getByRole('button', { name: 'Send', exact: true }).click();
+    await expect(request.locator('.request__status')).toContainText('200');
+    await expect(request.locator('[data-testid="response-first-byte"]')).toContainText(
+      'ms to first byte',
+    );
+  });
 });
+
+/**
+ * Finds a dialog by something in it: dialogs open in modal windows of their own, and the welcome
+ * screen may still be open in another.
+ * @param app The launched application.
+ * @param testId The test id of an element only that dialog has.
+ * @returns Returns the dialog's window.
+ */
+async function dialogWith(app: ElectronApplication, testId: string): Promise<Page> {
+  let found: Page | undefined;
+  await expect
+    .poll(
+      async (): Promise<boolean> => {
+        for (const window of app.windows().filter(isModalWindow)) {
+          const has: boolean = await window
+            .locator(`[data-testid="${testId}"]`)
+            .count()
+            .then(
+              (count: number): boolean => count > 0,
+              (): boolean => false,
+            );
+          if (has) {
+            found = window;
+            return true;
+          }
+        }
+        return false;
+      },
+      { timeout: 15_000 },
+    )
+    .toBe(true);
+  return found!;
+}

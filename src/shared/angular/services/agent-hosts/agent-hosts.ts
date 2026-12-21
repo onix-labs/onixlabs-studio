@@ -1,3 +1,4 @@
+import { Board } from '@shared/angular/services/agent-board/agent-board';
 import {
   computed,
   inject,
@@ -10,6 +11,7 @@ import {
 import type { AgentSurface } from '@shared/api/ai-types';
 import type { RunConfiguration } from '@shared/api/studio';
 import { Log } from '@shared/angular/services/log/log';
+import { Tabs } from '@shared/angular/services/tabs/tabs';
 import type { Agent } from '@shared/angular/services/agent/agent';
 import type { AgentConversation } from '@shared/angular/services/agent-conversation/agent-conversation';
 
@@ -71,6 +73,13 @@ export interface AgentHost {
   readonly tabId: string | null;
 
   /**
+   * Gets the identifier of the Studio window the host is shown in (#1587), so a surface such as
+   * Mission Control lists only its own window's agents. A tab moving to another window re-creates its
+   * views, which register again from there.
+   */
+  readonly windowId: string;
+
+  /**
    * Gets the display label the host is attributed to (the tab title, or a panel name), read reactively
    * so a renamed tab updates.
    */
@@ -91,6 +100,20 @@ export interface AgentHost {
    * exactly where it makes sense.
    */
   readonly run?: HostRunLauncher;
+
+  /**
+   * Gets the agent work board of the repository the host's project is in (#1684), or undefined for a host
+   * with no project behind it. Null while the project is in no repository on a host. Shown as the Board
+   * tab beside the agent in Mission Control whenever it has issues.
+   */
+  readonly board?: Signal<Board | null>;
+
+  /**
+   * Keeps the host's {@link board} current while a surface attached to it is shown (#1683, #1679), or
+   * undefined for a host with no board. Takes whether the surface shows the board now, and returns a
+   * function the surface calls when it goes.
+   */
+  readonly attachBoard?: (shown: Signal<boolean>) => () => void;
 
   /**
    * Gets the tool surface the host's runs act on.
@@ -120,6 +143,46 @@ export interface AgentHost {
 export const AGENT_HOST: InjectionToken<AgentHost> = new InjectionToken<AgentHost>('AGENT_HOST');
 
 /**
+ * The live agent hosts of one Studio window (#1587), and what a surface such as Mission Control does to
+ * them all at once. A host whose tab is hidden from the title strip is left out: it is not listed, not
+ * counted, and not stopped or exposed by these bulk actions, until its tab is shown again.
+ */
+export interface WindowAgentHosts {
+  /**
+   * Gets the window's live hosts, less those whose tab is hidden from the title strip, in the
+   * registry's display order.
+   */
+  readonly hosts: Signal<readonly AgentHost[]>;
+
+  /**
+   * Gets the number of the window's hosts whose agent is running.
+   */
+  readonly runningCount: Signal<number>;
+
+  /**
+   * Gets the window's hosts whose provider supports Remote Control.
+   */
+  readonly remoteCapableHosts: Signal<readonly AgentHost[]>;
+
+  /**
+   * Gets whether every remote-capable host in the window is exposed via Remote Control; false when
+   * none can be.
+   */
+  readonly allRemoteControlled: Signal<boolean>;
+
+  /**
+   * Exposes every remote-capable host in the window via Remote Control, or stops exposing them.
+   * @param enabled Whether the sessions are exposed.
+   */
+  setRemoteControlAll(enabled: boolean): void;
+
+  /**
+   * Stops every running host in the window.
+   */
+  stopAll(): void;
+}
+
+/**
  * The app-wide registry of live agent conversation hosts. Every mounted agent conversation registers
  * its live session here (once, from its {@link import('../../components/agent-chat/agent-chat').AgentChat}
  * leaf), and a mirror — such as a Mission Control tile — renders the shared agent UI against the same
@@ -128,6 +191,12 @@ export const AGENT_HOST: InjectionToken<AgentHost> = new InjectionToken<AgentHos
  */
 @Service()
 export class AgentHosts {
+  /**
+   * Holds the registrations onto an agent another surface already holds, oldest first, each waiting
+   * to take over when the one ahead of it goes.
+   */
+  private reserve: AgentHost[] = [];
+
   /**
    * Holds the registered live hosts.
    */
@@ -139,6 +208,11 @@ export class AgentHosts {
    * Holds the structured logger.
    */
   private readonly log: Log = inject(Log);
+
+  /**
+   * Holds the tab registry, which says whose tab is hidden from the title strip.
+   */
+  private readonly tabs: Tabs = inject(Tabs);
 
   /**
    * Tracks the counter that assigns each registration a unique identity.
@@ -164,29 +238,44 @@ export class AgentHosts {
    *
    * A live agent maps to exactly one host: if the same {@link Agent} instance is already registered
    * (an IDE view registers its agent up front, and the same agent's docked chat would otherwise
-   * register it again when its panel mounts), the duplicate is dropped and its unregister is a no-op,
-   * so the up-front registration keeps ownership.
+   * register it again when its panel mounts), the duplicate is held in reserve rather than listed, so
+   * the up-front registration keeps ownership. A reserve takes over when the registration ahead of it
+   * goes: a tab moving to another window (#1587) re-creates its views, and the new window's may
+   * register before the old window's have let go.
    * @param host The host to register, without its assigned identity.
    * @returns Returns a function that unregisters the host.
    */
   public register(host: Omit<AgentHost, 'id'>): () => void {
-    if (this.hostList().some((existing: AgentHost): boolean => existing.agent === host.agent)) {
-      return (): void => {
-        // Already registered by another surface onto the same agent; nothing to remove.
-      };
-    }
     this.sequence += 1;
     const full: AgentHost = { ...host, id: `agent-host-${this.sequence}` };
+    if (this.hostList().some((existing: AgentHost): boolean => existing.agent === host.agent)) {
+      // Another surface onto the same agent holds it; this one waits in reserve.
+      this.reserve.push(full);
+      return (): void => {
+        this.reserve = this.reserve.filter((waiting: AgentHost): boolean => waiting !== full);
+      };
+    }
     this.hostList.update((current: readonly AgentHost[]): readonly AgentHost[] => [
       ...current,
       full,
     ]);
     this.log.info('AgentHosts', 'Host registered', full.id, full.tabId);
     return (): void => {
+      // The next surface onto the same agent takes its place, in its place: a tab moving to another
+      // window keeps its column where the user put it (#1587).
+      const next: AgentHost | undefined = this.reserve.find(
+        (waiting: AgentHost): boolean => waiting.agent === full.agent,
+      );
       this.hostList.update((current: readonly AgentHost[]): readonly AgentHost[] =>
-        current.filter((existing: AgentHost): boolean => existing !== full),
+        current.flatMap((existing: AgentHost): AgentHost[] =>
+          existing !== full ? [existing] : next === undefined ? [] : [next],
+        ),
       );
       this.log.info('AgentHosts', 'Host unregistered', full.id);
+      if (next !== undefined) {
+        this.reserve = this.reserve.filter((waiting: AgentHost): boolean => waiting !== next);
+        this.log.info('AgentHosts', 'Host registered from reserve', next.id, next.tabId);
+      }
     };
   }
 
@@ -260,5 +349,61 @@ export class AgentHosts {
         host.agent.stop();
       }
     }
+  }
+
+  /**
+   * Holds each window's view of the hosts, made once per window.
+   */
+  private readonly windows: Map<string, WindowAgentHosts> = new Map<string, WindowAgentHosts>();
+
+  /**
+   * Gets the live hosts of one Studio window, and what can be done to them all at once (#1587).
+   * @param windowId The window's identifier.
+   * @returns Returns the window's hosts.
+   */
+  public inWindow(windowId: string): WindowAgentHosts {
+    let view: WindowAgentHosts | undefined = this.windows.get(windowId);
+    if (view === undefined) {
+      const hosts: Signal<readonly AgentHost[]> = computed((): readonly AgentHost[] =>
+        this.hostList().filter(
+          (host: AgentHost): boolean =>
+            host.windowId === windowId && (host.tabId === null || !this.tabs.isHidden(host.tabId)),
+        ),
+      );
+      const remoteCapableHosts: Signal<readonly AgentHost[]> = computed((): readonly AgentHost[] =>
+        hosts().filter((host: AgentHost): boolean => host.agent.supportsRemoteControl()),
+      );
+      view = {
+        hosts,
+        runningCount: computed(
+          (): number => hosts().filter((host: AgentHost): boolean => host.agent.isRunning()).length,
+        ),
+        remoteCapableHosts,
+        allRemoteControlled: computed((): boolean => {
+          const capable: readonly AgentHost[] = remoteCapableHosts();
+          return (
+            capable.length > 0 &&
+            capable.every((host: AgentHost): boolean => host.agent.remoteControlEnabled())
+          );
+        }),
+        setRemoteControlAll: (enabled: boolean): void => {
+          const capable: readonly AgentHost[] = remoteCapableHosts();
+          this.log.info('AgentHosts', 'Setting remote control in window', windowId, enabled);
+          for (const host of capable) {
+            host.agent.setRemoteControlEnabled(enabled);
+          }
+        },
+        stopAll: (): void => {
+          this.log.info('AgentHosts', 'Stopping running hosts in window', windowId);
+          for (const host of hosts()) {
+            if (host.agent.isRunning()) {
+              host.agent.stop();
+            }
+          }
+        },
+      };
+      this.windows.set(windowId, view);
+    }
+    return view;
   }
 }

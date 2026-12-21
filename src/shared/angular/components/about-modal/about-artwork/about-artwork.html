@@ -1,0 +1,61 @@
+@switch (licences.status()) {
+  @case ('ready') {
+    <ul class="artwork">
+      @for (entry of licences.artwork(); track entry.name) {
+        <li class="artwork__entry" data-testid="about-artwork-entry">
+          <div class="artwork__heading">
+            <span class="artwork__name">{{ entry.name }}</span>
+            @if (entry.version) {
+              <span class="artwork__version">{{ entry.version }}</span>
+            }
+            <span class="artwork__licence">{{ entry.licence }}</span>
+            <span class="artwork__links">
+              @if (entry.repository; as repository) {
+                <button
+                  type="button"
+                  class="artwork__link"
+                  [attr.aria-label]="sourceLabel"
+                  [appTooltip]="sourceLabel"
+                  (click)="open(repository)"
+                >
+                  <app-icon [icon]="Icon.ABOUT_SOURCE" />
+                </button>
+              }
+              @if (entry.homepage; as homepage) {
+                <button
+                  type="button"
+                  class="artwork__link"
+                  [attr.aria-label]="homepageLabel"
+                  [appTooltip]="homepageLabel"
+                  (click)="open(homepage)"
+                >
+                  <app-icon [icon]="Icon.ABOUT_HOMEPAGE" />
+                </button>
+              }
+            </span>
+          </div>
+          @if (entry.notice; as notice) {
+            <p class="artwork__credit">{{ notice }}</p>
+          }
+        </li>
+      }
+    </ul>
+  }
+  @case ('unavailable') {
+    <p
+      class="artwork__hint"
+      i18n="
+        Shown in the About dialog's Fonts and Artwork section when the build carries no third-party
+        list, as a development build does not
+      "
+    >
+      This build of Studio has no list of its fonts and artwork: a development build makes none. An
+      installed Studio carries the list, and every credit is in THIRD-PARTY-NOTICES.txt beside it.
+    </p>
+  }
+  @default {
+    <p class="artwork__hint" i18n="Shown while the About dialog reads its third-party list">
+      Reading the list…
+    </p>
+  }
+}

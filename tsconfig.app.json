@@ -10,6 +10,7 @@
   "exclude": [
     "src/shared/**/*.spec.ts",
     "src/features/**/*.spec.ts",
+    "src/shared/angular/testing/**/*.ts",
     "src/shared/electron/**/*.ts",
     "src/features/**/electron/**/*.ts"
   ]

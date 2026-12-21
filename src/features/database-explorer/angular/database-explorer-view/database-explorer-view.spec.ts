@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NgTemplateOutlet } from '@angular/common';
 import { NO_ERRORS_SCHEMA, signal, WritableSignal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { TabScopeOnce } from '@shared/angular/services/tab-scopes/tab-scopes';
 import { By } from '@angular/platform-browser';
 import { DatabaseConnection, DatabaseQuery } from '@shared/api/database-document';
 import { DatabaseEngineInfo } from '@shared/api/database-engine-protocol';
@@ -250,6 +251,7 @@ describe('DatabaseExplorerView', () => {
           PopoutPanels,
           PanelPopout,
           { provide: DOCK_BLUEPRINT, useValue: DATABASE_EXPLORER_DOCK_BLUEPRINT },
+          TabScopeOnce,
         ],
       },
     });
@@ -778,6 +780,7 @@ describe('DatabaseExplorerView connection dialog', () => {
           PopoutPanels,
           PanelPopout,
           { provide: DOCK_BLUEPRINT, useValue: DATABASE_EXPLORER_DOCK_BLUEPRINT },
+          TabScopeOnce,
         ],
       },
     });

@@ -1,9 +1,13 @@
 import { Signal, signal, WritableSignal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 
-import type { AiPermissionPosture, AiRemoteControlPosture } from '@shared/api/ai-types';
+import type { AgentPosture, AiRemoteControlPosture } from '@shared/api/ai-types';
 import type { Agent } from '@shared/angular/services/agent/agent';
-import { AgentHost, AgentHosts } from '@shared/angular/services/agent-hosts/agent-hosts';
+import {
+  AgentHost,
+  AgentHosts,
+  WindowAgentHosts,
+} from '@shared/angular/services/agent-hosts/agent-hosts';
 import { AppMenu } from '@shared/angular/services/app-menu/app-menu';
 import { RibbonAlignment, Settings } from '@shared/angular/services/settings/settings';
 import {
@@ -11,7 +15,10 @@ import {
   SettingsKey,
   SettingsValues,
 } from '@shared/angular/services/settings/settings-registry';
-import { MissionControl } from '@features/mission-control/angular/mission-control/mission-control';
+import {
+  MissionControl,
+  MissionControlState,
+} from '@features/mission-control/angular/mission-control/mission-control';
 import { MissionControlRibbon } from './mission-control-ribbon';
 
 /**
@@ -22,7 +29,7 @@ interface RibbonInternals {
   readonly remoteCapableCount: Signal<number>;
   readonly allRemoteControlled: Signal<boolean>;
   readonly remoteConfirmOpen: Signal<boolean>;
-  readonly permissionPosture: Signal<AiPermissionPosture>;
+  readonly permissionPosture: Signal<AgentPosture>;
   onStopAll(): void;
   onRemoteToggle(): void;
   onRemoteConfirmed(): void;
@@ -30,7 +37,7 @@ interface RibbonInternals {
   onResetLayout(): void;
   onToggleHideEmpty(): void;
   onToggleHideIdle(): void;
-  onPosture(posture: AiPermissionPosture): void;
+  onPosture(posture: AgentPosture): void;
 }
 
 describe('MissionControlRibbon', () => {
@@ -43,7 +50,7 @@ describe('MissionControlRibbon', () => {
   let hideWorking: WritableSignal<boolean>;
   let remoteCapable: WritableSignal<readonly AgentHost[]>;
   let allRemote: WritableSignal<boolean>;
-  let posture: WritableSignal<AiPermissionPosture>;
+  let posture: WritableSignal<AgentPosture>;
   let calls: string[];
 
   beforeEach(() => {
@@ -53,10 +60,10 @@ describe('MissionControlRibbon', () => {
     hideWorking = signal<boolean>(false);
     remoteCapable = signal<readonly AgentHost[]>([]);
     allRemote = signal<boolean>(false);
-    posture = signal<AiPermissionPosture>('prompt');
+    posture = signal<AgentPosture>('prompt');
     calls = [];
 
-    const missionControlStub: Partial<MissionControl> = {
+    const missionControlStub: Partial<MissionControlState> = {
       hideEmpty: hideEmpty.asReadonly(),
       hideIdle: hideIdle.asReadonly(),
       hideWorking: hideWorking.asReadonly(),
@@ -74,7 +81,7 @@ describe('MissionControlRibbon', () => {
         hideWorking.set(value);
       },
     };
-    const agentHostsStub: Partial<AgentHosts> = {
+    const windowHostsStub: Partial<WindowAgentHosts> = {
       runningCount: runningCount.asReadonly(),
       remoteCapableHosts: remoteCapable.asReadonly(),
       allRemoteControlled: allRemote.asReadonly(),
@@ -93,7 +100,7 @@ describe('MissionControlRibbon', () => {
       aiPermissionPosture: posture.asReadonly(),
       aiRemoteControlPosture: signal<AiRemoteControlPosture>('control').asReadonly(),
       ribbonAlignment: signal<RibbonAlignment>('left').asReadonly(),
-      setAiPermissionPosture: (value: AiPermissionPosture): void => {
+      setAiPermissionPosture: (value: AgentPosture): void => {
         calls.push(`setPosture:${value}`);
         posture.set(value);
       },
@@ -102,8 +109,14 @@ describe('MissionControlRibbon', () => {
     TestBed.configureTestingModule({
       imports: [MissionControlRibbon],
       providers: [
-        { provide: MissionControl, useValue: missionControlStub },
-        { provide: AgentHosts, useValue: agentHostsStub },
+        {
+          provide: MissionControl,
+          useValue: { inWindow: (): Partial<MissionControlState> => missionControlStub },
+        },
+        {
+          provide: AgentHosts,
+          useValue: { inWindow: (): Partial<WindowAgentHosts> => windowHostsStub },
+        },
         { provide: Settings, useValue: settingsStub },
       ],
     });
@@ -137,7 +150,8 @@ describe('MissionControlRibbon', () => {
     expect(button('Hide Idle')).toBeTruthy();
     expect(button('Hide Working')).toBeTruthy();
     expect(button('Prompt All')).toBeTruthy();
-    expect(button('Allow Edits')).toBeTruthy();
+    expect(button('Custom')).toBeTruthy();
+    expect((): HTMLButtonElement => button('Allow Edits')).toThrow();
     expect(button('Allow All')).toBeTruthy();
     // The bulk Remote toggle has nothing to expose until an agent registers.
     expect(button('Remote Control').disabled).toBe(true);
@@ -276,9 +290,9 @@ describe('MissionControlRibbon', () => {
   it('postureButtons_whenPressed_moveThePosture', () => {
     fixture.detectChanges();
 
-    button('Allow Edits').click();
+    button('Custom').click();
 
-    expect(calls).toEqual(['setPosture:auto-edits']);
+    expect(calls).toEqual(['setPosture:custom']);
   });
 
   it('menu_whenACommandIsChosen_runsTheSameHandlerAsTheRibbon', () => {

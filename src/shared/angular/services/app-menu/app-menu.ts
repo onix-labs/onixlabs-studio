@@ -51,8 +51,8 @@ enum ChordClaim {
  *
  * An entry's shortcut comes from the keyboard catalogue: it names a catalogued command as its
  * `binding`, and the menu shows and binds that command's effective chord, so a shortcut changed in
- * Settings changes the menu with it. Only a chord the user cannot change (one an embedded editor
- * owns, or a native editing role) is written as a fixed `accelerator`. The same catalogued chords are
+ * Settings changes the menu with it. Only a chord the user cannot change (a native editing role) is
+ * written as a fixed `accelerator` (#1036). The same catalogued chords are
  * matched from the window's key listener ({@link dispatchChord}) too, which is what makes the menu's
  * shortcuts work on Windows and Linux, where there is no native menu bar to bind them.
  *
@@ -227,22 +227,59 @@ export class AppMenu {
    * The active view's own accelerators are offered the event first; this serves the menu's commands
    * nobody else binds — the application's (Open File, Close Tab) and a view's menu-only ones (Print,
    * Refresh) — on every platform, where the native bar would bind them only on macOS. A disabled
-   * command does not consume its chord.
+   * command does not consume its chord, and an entry whose chord the tab's editor serves
+   * ({@link MenuEntry.servedInEditor}) is not run from here at all.
    * @param event The keyboard event to match.
    * @returns Returns true when a command ran, so the caller can suppress the event's default.
    */
   public dispatchChord(event: KeyboardEvent): boolean {
-    if (this.suspensions() > 0) {
+    // An embedded editor that acted on the press itself has said so (ProseMirror bolds on ⌘B and
+    // prevents the default without stopping the event), so the menu's entry for the same chord must
+    // not act a second time and undo it. Why here and not in Keybindings.dispatch: that router runs
+    // the active view's registered commands, which views register precisely because no embedded
+    // control serves those chords, and a control may prevent a key's default without acting on it
+    // (a text field guarding its caret) — skipping there would leave a view's shortcut dead whenever
+    // the caret sits in such a control. The menu's chords, by contrast, include ones an editor serves.
+    if (event.defaultPrevented) {
       return false;
+    }
+    const entry: MenuEntry | null = this.entryForChord(event);
+    if (entry?.run === undefined) {
+      return false;
+    }
+    this.log.info(
+      'AppMenu',
+      `Menu shortcut '${entry.binding ?? entry.id ?? ''}'`,
+      this.keybindings.chordFromEvent(event),
+    );
+    entry.run();
+    return true;
+  }
+
+  /**
+   * Determines whether a key press spells a shortcut {@link dispatchChord} would run, without running
+   * it. For a control that keeps keys to itself (a text box inside another editor) but must still let
+   * the menu's shortcuts through to the window's key listener.
+   * @param event The keyboard event to match.
+   * @returns Returns true when an enabled menu command the window's key listener runs holds the chord.
+   */
+  public runsChord(event: KeyboardEvent): boolean {
+    return this.entryForChord(event) !== null;
+  }
+
+  /**
+   * Finds the enabled, runnable entry a key press's chord belongs to while the shortcuts stand.
+   * @param event The keyboard event to match.
+   * @returns Returns the entry, or null when the shortcuts are suspended or no runnable entry holds the
+   * chord.
+   */
+  private entryForChord(event: KeyboardEvent): MenuEntry | null {
+    if (this.suspensions() > 0) {
+      return null;
     }
     const chord: string | null = this.keybindings.chordFromEvent(event);
     const entry: MenuEntry | undefined = chord === null ? undefined : this.chords.get(chord);
-    if (entry?.run === undefined || entry.enabled === false) {
-      return false;
-    }
-    this.log.info('AppMenu', `Menu shortcut '${entry.binding ?? entry.id ?? ''}'`, chord);
-    entry.run();
-    return true;
+    return entry?.run === undefined || entry.enabled === false ? null : entry;
   }
 
   /**
@@ -295,7 +332,9 @@ export class AppMenu {
     const chords: Map<string, MenuEntry> = new Map<string, MenuEntry>();
     for (const entry of AppMenu.collectEntries(sections).values()) {
       const chord: string | null =
-        entry.binding === undefined || entry.accelerator === undefined
+        entry.binding === undefined ||
+        entry.accelerator === undefined ||
+        entry.servedInEditor === true
           ? null
           : this.keybindings.chordFor(entry.binding);
       if (chord !== null && chord !== '' && !chords.has(chord)) {

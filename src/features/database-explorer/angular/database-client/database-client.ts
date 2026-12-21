@@ -9,6 +9,8 @@ import {
   ConnectOutcome,
   DatabaseEngineInfo,
   DatabaseValue,
+  EditOutcome,
+  EditRequest,
   ExecuteOutcome,
   ExecuteRequest,
   ExpandOutcome,
@@ -198,6 +200,18 @@ export class DatabaseClient {
     return (
       this.bridge?.invoke<ExplainOutcome>(DatabaseChannel.Explain, request) ??
       Promise.resolve({ plans: [], failed: true, message: UNAVAILABLE })
+    );
+  }
+
+  /**
+   * Previews or applies cell edits to a table's rows.
+   * @param request The edit.
+   * @returns Returns a promise resolving what it came to.
+   */
+  public edit(request: EditRequest): Promise<EditOutcome> {
+    return (
+      this.bridge?.invoke<EditOutcome>(DatabaseChannel.Edit, request) ??
+      Promise.resolve({ statements: [], applied: false, failed: true, message: UNAVAILABLE })
     );
   }
 

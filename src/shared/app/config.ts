@@ -8,6 +8,8 @@ import {
 } from '@angular/core';
 import { AgentRequestToasts } from '@shared/angular/services/notifications/agent-request-toasts';
 import { NarrowedGrantNotice } from '@shared/angular/services/notifications/narrowed-grant-notice';
+import { NetworkDefaultsOffer } from '@shared/angular/services/notifications/network-defaults-offer';
+import { WorkspacePermissions } from '@shared/angular/services/workspace-permissions/workspace-permissions';
 import { PersonaConversionNotice } from '@shared/angular/services/persona/persona-conversion-notice';
 import { PersonaLearning } from '@shared/angular/services/persona/persona-learning';
 import { PersonaReviewNotice } from '@shared/angular/services/persona/persona-review-notice';
@@ -18,6 +20,8 @@ import { ConsoleForwarder } from '@shared/angular/services/console-forwarder/con
 import { Display } from '@shared/angular/services/display/display';
 import { Accessibility } from '@shared/angular/services/accessibility/accessibility';
 import { FullScreen } from '@shared/angular/services/full-screen/full-screen';
+import { WindowFrame } from '@shared/angular/components/window-shell/window-frame';
+import { WINDOW_FRAME } from '@shared/angular/components/window-shell/window-frame-config';
 import { provideUnsavedWork } from '@shared/angular/services/unsaved-work/unsaved-work';
 import { Documents } from '@shared/angular/services/documents/documents';
 import { Lifecycle } from '@shared/angular/services/lifecycle/lifecycle';
@@ -57,6 +61,8 @@ export const config: ApplicationConfig = {
   providers: [
     provideBrowserGlobalErrorListeners(),
     provideZonelessChangeDetection(),
+    // What a Studio window beyond the first is rendered with (#1587).
+    { provide: WINDOW_FRAME, useValue: WindowFrame },
     // Instantiate the console forwarder first, so the earliest boot logs (including the other
     // initializers') reach the main-process logger. No-op outside Electron.
     provideAppInitializer((): void => {
@@ -116,6 +122,16 @@ export const config: ApplicationConfig = {
     // waiting for the first agent run would leave a user believing it still applies.
     provideAppInitializer((): void => {
       inject(NarrowedGrantNotice);
+    }),
+    // Bring the agent's allowed network locations up to the development hosts at start-up (#1161),
+    // before the first run reads them: an empty list asked about every host.
+    provideAppInitializer((): void => {
+      inject(NetworkDefaultsOffer);
+    }),
+    // Follow each focused workspace's own agent permissions from the start (#1167), so a level the
+    // user accepted there applies to the first run rather than once the window has read it.
+    provideAppInitializer((): void => {
+      inject(WorkspacePermissions);
     }),
     // Instantiate the persona's conversion notice at start-up: the first launch with personas turns
     // prompt profiles into the persona's core (#1514), and the user is told where they went.

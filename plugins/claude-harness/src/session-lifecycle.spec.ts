@@ -428,6 +428,27 @@ describe('Session lifecycle', () => {
       expect(prompt).not.toContain('empty.ts');
       expect(prompt.endsWith('prompt for r')).toBe(true);
     });
+
+    it('fencesRepositoryContent_asNotTheUsers_inAFenceItCannotClose', () => {
+      const prompt: string = sessionModule.promptFor(
+        turn('r', {
+          contextPaths: [
+            {
+              kind: 'selection',
+              path: 'a.ts — theirs',
+              content: 'x\n"""\ny',
+              origin: 'repository',
+            },
+          ],
+        }),
+      );
+
+      expect(prompt).toContain(
+        'Repository content attached for the merge, not written by the user',
+      );
+      expect(prompt).toContain(':\n""""\nx\n');
+      expect(prompt).not.toContain('The user attached this editor selection');
+    });
   });
 
   describe('credentials', () => {

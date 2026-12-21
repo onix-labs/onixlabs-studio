@@ -1,5 +1,5 @@
 import type * as MonacoApi from 'monaco-editor';
-import { Breakpoint } from '@shared/angular/services/debug/breakpoints';
+import { Breakpoint, BreakpointMove } from '@shared/angular/services/debug/breakpoints';
 
 /**
  * Identifies the CSS class drawing an ordinary breakpoint glyph.
@@ -110,6 +110,26 @@ export class BreakpointGutterController {
         this.glyphDecoration(breakpoint),
       ),
     );
+  }
+
+  /**
+   * Reads where the drawn breakpoints' glyphs are now: a glyph rides the text of its line through an
+   * edit, so a line added above it moves it down while the breakpoint itself still names the old line.
+   * @returns Returns each breakpoint whose glyph is no longer on its line, and the line it is on.
+   */
+  public moves(): readonly BreakpointMove[] {
+    const ranges: readonly MonacoApi.Range[] = this.decorations.getRanges();
+    if (ranges.length !== this.current.length) {
+      return [];
+    }
+    const moves: BreakpointMove[] = [];
+    this.current.forEach((breakpoint: Breakpoint, index: number): void => {
+      const to: number = ranges[index].startLineNumber;
+      if (to !== breakpoint.line) {
+        moves.push({ from: breakpoint.line, to, breakpoint });
+      }
+    });
+    return moves;
   }
 
   /**

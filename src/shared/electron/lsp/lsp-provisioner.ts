@@ -589,6 +589,16 @@ export class LspProvisioner {
   }
 
   /**
+   * Gets the directory an archive installs into on this platform, whether or not it is installed yet,
+   * for a file in the payload other than its entry point (#765).
+   * @param provision The provisioning recipe.
+   * @returns Returns the install directory, or null when the platform is unsupported.
+   */
+  public archiveDirectory(provision: ArchiveProvision): string | null {
+    return this.archives.directoryOf(provision);
+  }
+
+  /**
    * Removes an archive install.
    * @param provision The provisioning recipe.
    * @returns Returns a promise that resolves once the install is gone.

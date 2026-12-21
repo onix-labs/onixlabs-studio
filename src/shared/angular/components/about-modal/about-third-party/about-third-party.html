@@ -1,0 +1,122 @@
+@switch (licences.status()) {
+  @case ('ready') {
+    <div class="third-party">
+      <div class="third-party__toolbar">
+        <app-text-field
+          class="third-party__search"
+          kind="search"
+          data-testid="about-third-party-search"
+          [placeholder]="searchPlaceholder"
+          [ariaLabel]="searchPlaceholder"
+          [(value)]="query"
+          (escape)="query.set('')"
+        />
+        <span
+          class="third-party__count"
+          data-testid="about-third-party-count"
+          i18n="
+            How many of the About dialog's third-party entries a search shows; the placeholders are
+            numbers
+          "
+        >
+          {{ shown().length }} of {{ licences.entries().length }}
+        </span>
+      </div>
+
+      <app-table
+        class="third-party__table"
+        data-testid="about-third-party-table"
+        [columns]="columns"
+        [rows]="rows()"
+        [virtual]="true"
+        [striped]="true"
+        [selectedIds]="selectedIds()"
+        [emptyText]="emptyText"
+        (rowClick)="choose($event)"
+      >
+        <ng-template appTableRow let-row>
+          @let entry = entryOf(row);
+          <td class="third-party__name" [attr.title]="entry.name">{{ entry.name }}</td>
+          <td class="third-party__version">{{ entry.version ?? '—' }}</td>
+          <td class="third-party__licence" [attr.title]="entry.offered ?? entry.licence">
+            {{ entry.licence }}
+          </td>
+          <td class="third-party__links">
+            @if (entry.repository; as repository) {
+              <button
+                type="button"
+                class="third-party__link"
+                [attr.aria-label]="sourceLabel"
+                [appTooltip]="sourceLabel"
+                (click)="$event.stopPropagation(); open(repository)"
+              >
+                <app-icon [icon]="Icon.ABOUT_SOURCE" />
+              </button>
+            }
+            @if (entry.homepage; as homepage) {
+              @if (homepage !== entry.repository) {
+                <button
+                  type="button"
+                  class="third-party__link"
+                  [attr.aria-label]="homepageLabel"
+                  [appTooltip]="homepageLabel"
+                  (click)="$event.stopPropagation(); open(homepage)"
+                >
+                  <app-icon [icon]="Icon.ABOUT_HOMEPAGE" />
+                </button>
+              }
+            }
+          </td>
+        </ng-template>
+      </app-table>
+
+      <div class="third-party__text" data-testid="about-third-party-text">
+        @if (selected(); as entry) {
+          <p class="third-party__caption">
+            <strong>{{ entry.name }}</strong>
+            @if (entry.version) {
+              {{ entry.version }}
+            }
+            · {{ entry.licence }}
+            @if (entry.offered; as offered) {
+              <span
+                i18n="
+                  Says which licences a dual-licensed dependency is offered under; the placeholder
+                  is a licence expression
+                "
+              >
+                (offered as {{ offered }})
+              </span>
+            }
+          </p>
+          <pre class="third-party__body">{{ selectedText() }}</pre>
+        } @else {
+          <p
+            class="third-party__hint"
+            i18n="Shown beneath the About dialog's third-party table before a row is chosen"
+          >
+            Choose a row to read its licence.
+          </p>
+        }
+      </div>
+    </div>
+  }
+  @case ('unavailable') {
+    <p
+      class="third-party__hint"
+      data-testid="about-licences-unavailable"
+      i18n="
+        Shown in the About dialog when the build carries no third-party list, as a development build
+        does not
+      "
+    >
+      This build of Studio has no list of third-party software: a development build makes none. An
+      installed Studio carries the list, and every text is in THIRD-PARTY-NOTICES.txt beside it.
+    </p>
+  }
+  @default {
+    <p class="third-party__hint" i18n="Shown while the About dialog reads its third-party list">
+      Reading the list…
+    </p>
+  }
+}

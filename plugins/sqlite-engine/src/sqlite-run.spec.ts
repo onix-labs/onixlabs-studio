@@ -6,7 +6,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { EngineExecution, MAX_RESULT_ROWS } from '../../protocol/database/engine';
-import { runScript, toValue } from './sqlite-run';
+import { readsOneTable, runScript, toValue } from './sqlite-run';
 
 describe('runScript', (): void => {
   let database: DatabaseSync;
@@ -219,6 +219,75 @@ describe('runScript column keys', (): void => {
       identifier: [{ kind: 'primary', name: 'PRIMARY KEY' }],
       email: [{ kind: 'unique', name: 'UNIQUE (email)' }],
     });
+  });
+
+  /**
+   * Runs a query on a writable database and reads where its rows can be changed.
+   * @param sql The query.
+   * @returns Returns the result's editable target, or undefined.
+   */
+  function editableOf(sql: string): unknown {
+    return runScript(database, sql, 1, undefined, true).resultSets[0].editable;
+  }
+
+  it('saysWhereAResultCanBeEdited_withACompositeKeyInItsOwnOrder', (): void => {
+    expect(editableOf('select c, b, a + 1 as e, a from child')).toEqual({
+      table: { schema: 'main', name: 'child' },
+      columns: ['c', 'b', null, 'a'],
+      key: [3, 1],
+    });
+  });
+
+  it('leavesAResultReadOnly_withoutItsWholeKey', (): void => {
+    expect(editableOf('select a, c from child')).toBeUndefined();
+  });
+
+  it('leavesAResultReadOnly_whenItReadsMoreThanOneTable', (): void => {
+    expect(
+      editableOf('select child.a, child.b, child.c from child join parent on parent.id = child.d'),
+    ).toBeUndefined();
+    expect(
+      editableOf('select id, email from parent union all select id, email from parent'),
+    ).toBeUndefined();
+  });
+
+  it('leavesATemporaryTablesResultReadOnly', (): void => {
+    // The plugin's own connection, which saves edits, cannot see this connection's temp tables.
+    database.exec('create temp table scratch (id integer primary key, note text)');
+
+    expect(editableOf('select id, note from scratch')).toBeUndefined();
+  });
+
+  it('leavesAResultReadInsideAnOpenTransactionReadOnly', (): void => {
+    const execution: EngineExecution = runScript(
+      database,
+      'select id, email from parent',
+      1,
+      { manualTransaction: true },
+      true,
+    );
+    database.exec('rollback');
+
+    expect(execution.resultSets[0].editable).toBeUndefined();
+  });
+
+  it('leavesAResultReadOnly_whenTheDatabaseCannotBeWritten', (): void => {
+    expect(runScript(database, 'select id from parent', 1).resultSets[0].editable).toBeUndefined();
+  });
+});
+
+describe('readsOneTable', (): void => {
+  it('countsOneScan_andRefusesASelfJoin', (): void => {
+    const database: DatabaseSync = new DatabaseSync(':memory:');
+    database.exec('create table t (id integer primary key, name text)');
+
+    const plain: boolean = readsOneTable(database, 'select * from t order by name');
+    const joined: boolean = readsOneTable(database, 'select a.id, b.name from t a join t b');
+    const none: boolean = readsOneTable(database, 'select 1');
+    const broken: boolean = readsOneTable(database, 'select * from nowhere');
+    database.close();
+
+    expect([plain, joined, none, broken]).toEqual([true, false, false, false]);
   });
 });
 

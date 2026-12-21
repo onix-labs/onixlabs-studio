@@ -178,7 +178,10 @@
   }
 
   // Layout only: `app-button` owns how each control is drawn, as it does in a tool panel's header.
+  // The same glyph size as a docked group's title bar, which matches the document well's controls.
   &-buttons {
+    --btn-icon-size: 0.875rem;
+
     display: flex;
     gap: 0.125rem;
     font-weight: 400;

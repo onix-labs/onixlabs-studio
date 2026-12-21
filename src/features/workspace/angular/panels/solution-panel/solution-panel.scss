@@ -25,3 +25,20 @@
   line-height: 1.5;
   color: var(--body-foreground-color);
 }
+
+// Under the search box while some projects are still loading, so the matches are not all there yet.
+.solution-panel__note {
+  margin: 0;
+  padding: 0.25rem 0.75rem;
+  font-size: 0.8125rem;
+  line-height: 1.4;
+  color: var(--dock-tab-foreground-color);
+  opacity: 0.75;
+}
+
+// On a project whose contents could not be loaded.
+.solution-panel__failed {
+  flex: 0 0 auto;
+  font-size: 0.8125rem;
+  color: var(--warning-color);
+}

@@ -45,6 +45,13 @@ export class FakeModalWindows {
   public refuseOpen: boolean = false;
 
   /**
+   * Holds the name of the window the main process placed the next modal over instead of the window
+   * that raised it, or null (the usual case) for that window itself — so a spec can stand in for a
+   * modal raised from the hidden main window landing over the welcome screen.
+   */
+  public standInName: string | null = null;
+
+  /**
    * Holds the closer of the most recently opened window, so {@link notifyClosed} can stand in for the
    * user closing it through its own chrome.
    */
@@ -86,6 +93,7 @@ export class FakeModalWindows {
       }
     };
     this.lastClose = doClose;
+    const standIn: string | null = this.standInName;
 
     return {
       contentHost,
@@ -94,6 +102,7 @@ export class FakeModalWindows {
       fit: (width: number, height: number): void => {
         this.fitted.push({ width, height });
       },
+      standIn: (): Promise<string | null> => Promise.resolve(standIn),
       focus: (): void => undefined,
       close: (): void => doClose(),
       onClosed: (listener: () => void): void => {

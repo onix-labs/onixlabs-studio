@@ -28,6 +28,24 @@ describe('hostingWriteDecision', () => {
     ).toBe('allow');
   });
 
+  it('readsCodeHostWrites_whenTheToolHasNoPolicyOfItsOwn', () => {
+    expect(
+      hostingWriteDecision('hosting_rerun_ci_run', 'auto-all', { 'Code-host writes': 'deny' }),
+    ).toBe('deny');
+    expect(
+      hostingWriteDecision('hosting_rerun_ci_run', 'prompt', { 'Code-host writes': 'allow' }),
+    ).toBe('allow');
+  });
+
+  it('letsTheToolsOwnPolicyWin_overCodeHostWrites', () => {
+    expect(
+      hostingWriteDecision('hosting_rerun_ci_run', 'prompt', {
+        hosting_rerun_ci_run: 'deny',
+        'Code-host writes': 'allow',
+      }),
+    ).toBe('deny');
+  });
+
   it('ignoresAPolicyForAnotherTool', () => {
     expect(
       hostingWriteDecision('hosting_cancel_ci_run', 'prompt', { hosting_rerun_ci_run: 'allow' }),
@@ -124,6 +142,29 @@ describe('describeHostingWrite', () => {
     expect(describeHostingWrite('GitHub', 'updateIssue', { repository, issue: 12 })).toBe(
       'GitHub: edit #12 in onix-labs/studio (no changes)',
     );
+  });
+
+  it('saysWhichTypeIsSetOrCleared', () => {
+    // #1634: an issue's type is approved like its labels, by name.
+    expect(
+      describeHostingWrite('GitHub', 'createIssue', { repository, title: 'Windows', type: 'Epic' }),
+    ).toBe('GitHub: open an issue “Windows” in onix-labs/studio (set type “Epic”)');
+    expect(
+      describeHostingWrite('GitHub', 'updateIssue', { repository, issue: 12, type: 'Feature' }),
+    ).toBe('GitHub: edit #12 in onix-labs/studio (set type “Feature”)');
+    expect(
+      describeHostingWrite('GitHub', 'updateIssue', { repository, issue: 12, type: null }),
+    ).toBe('GitHub: edit #12 in onix-labs/studio (clear the type)');
+  });
+
+  it('cutsAnOverlongTypeShort_soItCannotCrowdOutThePrompt', () => {
+    expect(
+      describeHostingWrite('GitHub', 'updateIssue', {
+        repository,
+        issue: 12,
+        type: 'x'.repeat(100),
+      }),
+    ).toBe(`GitHub: edit #12 in onix-labs/studio (set type “${'x'.repeat(64)}…”)`);
   });
 
   it('copesWithMalformedParameters_ratherThanThrowing', () => {

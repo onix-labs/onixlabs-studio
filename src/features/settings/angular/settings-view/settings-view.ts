@@ -32,9 +32,13 @@ import { PersonaLearningConnection } from './sections/persona-learning-connectio
 import { PersonalDictionary } from './sections/personal-dictionary/personal-dictionary';
 import { FileNestingRules } from './sections/file-nesting-rules/file-nesting-rules';
 import { FileAssociations } from './sections/file-associations/file-associations';
+import { SyntaxColourOverridesSection } from './sections/syntax-colour-overrides/syntax-colour-overrides';
 import { PollingFolders } from './sections/polling-folders/polling-folders';
+import { ApiCertificatesSettings } from './sections/api-certificates/api-certificates';
+import { ApiProxyPassword } from './sections/api-proxy-password/api-proxy-password';
 import { NotificationTypesSettings } from './sections/notification-types/notification-types';
 import { ReadAloudVoice } from './sections/read-aloud-voice/read-aloud-voice';
+import { BrowserChoice } from './sections/browser-choice/browser-choice';
 import { PluginsFolder } from './sections/plugins-folder/plugins-folder';
 import { PluginSuggestionsDismissed } from './sections/plugin-suggestions-dismissed/plugin-suggestions-dismissed';
 import { RememberedFileAccess } from './sections/remembered-file-access/remembered-file-access';
@@ -42,7 +46,10 @@ import { SpellCheckingLanguages } from './sections/spell-checking-languages/spel
 import { SettingsRestart } from '@features/settings/angular/settings-restart';
 import type { ProviderPage } from '@shared/api/ai-types';
 import { AiProviders } from '@shared/angular/services/ai-providers/ai-providers';
-import { installedContributions } from '@shared/api/plugin-channels';
+import {
+  installedContributions,
+  type UnkeyedPluginContribution,
+} from '@shared/api/plugin-channels';
 import { Plugins } from '@shared/angular/services/plugins/plugins';
 import { Icon } from '@shared/angular/icons/icon';
 import { AppIcon } from '@shared/angular/components/icon/app-icon';
@@ -106,13 +113,15 @@ const AI_PAGE_KEYS: Readonly<Partial<Record<SettingsSectionId, ReadonlySet<strin
   'ai-security': new Set<string>([
     'ai.permissionPosture',
     'ai.remoteControlPosture',
-    'ai.toolPolicies',
+    'ai.permissionLevels',
+    'ai.deniedTools',
     'ai.blockHostCommandLine',
     'ai.requireOsSandbox',
     'ai.autoAllowSandboxedShell',
     'ai.allowedWritePaths',
     'ai.deniedWritePaths',
     'ai.allowedNetworkLocations',
+    'ai.developmentHosts',
     'ai.deniedNetworkLocations',
     'ai.excludedCommands',
   ]),
@@ -126,6 +135,7 @@ type SettingsSectionId =
   | 'accessibility'
   | 'notifications'
   | 'printing'
+  | 'browser'
   | 'code-general'
   | 'code-appearance'
   | 'code-highlighting'
@@ -150,6 +160,8 @@ type SettingsSectionId =
   | 'mission-control'
   | 'system-monitor'
   | 'api-explorer'
+  | 'api-explorer-certificates'
+  | 'api-explorer-proxy'
   | 'containers'
   | 'ai-manager'
   | 'ai-manager-persona'
@@ -164,6 +176,9 @@ type SettingsSectionId =
   | `ai-provider-${string}`
   | 'source-control'
   | 'vc-hosting'
+  // One per installed hosting plugin, named by its contribution id, so a new provider brings its own
+  // page under Version Control › Hosting with no change to core (#1320).
+  | `hosting-provider-${string}`
   | 'vc-cloning'
   | 'language-providers'
   | 'security'
@@ -217,21 +232,23 @@ const SETTINGS_GROUPS: Readonly<Record<SettingsGroupId, string>> = {
 };
 
 /**
- * Maps each root to the keyboard catalogue view whose shortcuts its Keyboard leaf shows. A shortcut
+ * Maps each root to the keyboard catalogue views whose shortcuts its Keyboard leaf shows. A shortcut
  * belongs with the rest of its capability's settings, rather than in one list covering every view.
+ * Code's page holds the text editor's shortcuts too (find, go to, rename, format…), which work in
+ * every editor, as Code holds the text editor's other settings (#1036).
  */
-const KEYBOARD_PAGES: Readonly<Record<string, string>> = {
-  workspaces: 'Workspace',
-  code: 'Code Editor',
-  markdown: 'Markdown Editor',
-  images: 'Image Viewer',
-  terminal: 'Terminal',
-  ai: 'Agent',
-  'api-explorer': 'API Explorer',
-  'database-explorer': 'Database Explorer',
-  'system-monitor': 'System Monitor',
-  containers: 'Containers',
-  'ai-manager': 'AI Manager',
+const KEYBOARD_PAGES: Readonly<Record<string, readonly string[]>> = {
+  workspaces: ['Workspace'],
+  code: ['Code Editor', 'Text Editor'],
+  markdown: ['Markdown Editor'],
+  images: ['Image Viewer'],
+  terminal: ['Terminal'],
+  ai: ['Agent'],
+  'api-explorer': ['API Explorer'],
+  'database-explorer': ['Database Explorer'],
+  'system-monitor': ['System Monitor'],
+  containers: ['Containers'],
+  'ai-manager': ['AI Manager'],
 };
 
 /**
@@ -274,9 +291,9 @@ interface SettingsNavNode {
   readonly language?: string;
 
   /**
-   * Gets the keyboard catalogue view a capability's Keyboard leaf shows. Absent everywhere else.
+   * Gets the keyboard catalogue views a capability's Keyboard leaf shows. Absent everywhere else.
    */
-  readonly keyboardView?: string;
+  readonly keyboardViews?: readonly string[];
 
   /**
    * Gets the node's children, for a branch; absent for a leaf.
@@ -334,9 +351,13 @@ interface SettingsTreeData {
     PersonalDictionary,
     FileNestingRules,
     FileAssociations,
+    SyntaxColourOverridesSection,
     PollingFolders,
+    ApiCertificatesSettings,
+    ApiProxyPassword,
     NotificationTypesSettings,
     ReadAloudVoice,
+    BrowserChoice,
     PluginsFolder,
     PluginSuggestionsDismissed,
     RememberedFileAccess,
@@ -487,6 +508,11 @@ export class SettingsView {
         { id: 'application-accessibility', label: 'Accessibility', sectionId: 'accessibility' },
         { id: 'application-notifications', label: 'Notifications', sectionId: 'notifications' },
         { id: 'application-printing', label: 'Printing', sectionId: 'printing' },
+        {
+          id: 'application-browser',
+          label: $localize`:Settings page title, under Application:Browser`,
+          sectionId: 'browser',
+        },
         { id: 'application-security', label: 'Privacy & Content', sectionId: 'security' },
         // The app-wide shortcuts; each root's own are on a Keyboard leaf under it.
         { id: 'application-keyboard', label: 'Keyboard', sectionId: 'keyboard' },
@@ -510,7 +536,15 @@ export class SettingsView {
       icon: Icon.SOURCE_CONTROL,
       children: [
         { id: 'source-control-general', label: 'General', sectionId: 'source-control' },
-        { id: 'source-control-hosting', label: 'Hosting', sectionId: 'vc-hosting' },
+        {
+          // A branch (#1320): General for what applies to every host, then a page per installed
+          // hosting plugin, added by withHostingPages.
+          id: 'source-control-hosting',
+          label: 'Hosting',
+          children: [
+            { id: 'source-control-hosting-general', label: 'General', sectionId: 'vc-hosting' },
+          ],
+        },
         { id: 'source-control-cloning', label: 'Cloning', sectionId: 'vc-cloning' },
       ],
     },
@@ -618,7 +652,19 @@ export class SettingsView {
       group: 'capabilities',
       label: 'API Explorer',
       icon: Icon.API_EXPLORER,
-      children: [{ id: 'api-explorer-general', label: 'General', sectionId: 'api-explorer' }],
+      children: [
+        { id: 'api-explorer-general', label: 'General', sectionId: 'api-explorer' },
+        {
+          id: 'api-explorer-proxy-leaf',
+          label: $localize`:Settings page title, under API Explorer:Proxy`,
+          sectionId: 'api-explorer-proxy',
+        },
+        {
+          id: 'api-explorer-certificates-leaf',
+          label: $localize`:Settings page title, under API Explorer:Certificates`,
+          sectionId: 'api-explorer-certificates',
+        },
+      ],
     },
     {
       id: 'database-explorer',
@@ -672,7 +718,9 @@ export class SettingsView {
       // Leaves before branches: each root's Keyboard leaf comes before its Providers or Languages
       // branch, so the branch's open list of entries never pushes the root's own pages out of sight.
       this.withLanguageProviderPages(
-        this.withProviderPages(this.withKeyboardPages(this.withoutUninstalledPages())),
+        this.withProviderPages(
+          this.withHostingPages(this.withKeyboardPages(this.withoutUninstalledPages())),
+        ),
       ).filter(
         (node: SettingsNavNode): boolean =>
           (node.children?.length ?? 1) > 0 &&
@@ -715,8 +763,10 @@ export class SettingsView {
       this.keybindings.resolvedCatalogue().map((binding: ResolvedBinding): string => binding.view),
     );
     return sections.map((node: SettingsNavNode): SettingsNavNode => {
-      const view: string | undefined = KEYBOARD_PAGES[node.id];
-      if (view === undefined || !views.has(view)) {
+      const shown: readonly string[] = (KEYBOARD_PAGES[node.id] ?? []).filter(
+        (view: string): boolean => views.has(view),
+      );
+      if (shown.length === 0) {
         return node;
       }
       return {
@@ -727,7 +777,7 @@ export class SettingsView {
             id: `${node.id}-keyboard`,
             label: 'Keyboard',
             sectionId: `keyboard-${node.id}`,
-            keyboardView: view,
+            keyboardViews: shown,
           },
         ],
       };
@@ -814,6 +864,40 @@ export class SettingsView {
   }
 
   /**
+   * Puts a page per installed hosting plugin into Version Control › Hosting, after its General page
+   * (#1320).
+   *
+   * On the rule the Providers and Languages branches follow: a provider with no plugin installed is a
+   * plugin to install, not a page with nothing on it, so it gets none. Each page is named by the
+   * plugin's own display name, so a new provider needs no change here.
+   * @param sections The sections.
+   * @returns Returns the sections with the hosting pages added, or unchanged when none is installed.
+   */
+  private withHostingPages(sections: readonly SettingsNavNode[]): readonly SettingsNavNode[] {
+    const pages: readonly SettingsNavNode[] = installedContributions(
+      this.plugins.plugins(),
+      'hosting',
+    ).map((contribution: UnkeyedPluginContribution): SettingsNavNode => ({
+      id: `source-control-hosting-${contribution.id}`,
+      // A contribution read from an older catalogue may lack its display name; its id still reads.
+      label: contribution.displayName || contribution.id,
+      sectionId: `hosting-provider-${contribution.id}`,
+    }));
+    if (pages.length === 0) {
+      return sections;
+    }
+    const withPages: (node: SettingsNavNode) => SettingsNavNode = (
+      node: SettingsNavNode,
+    ): SettingsNavNode =>
+      node.id === 'source-control-hosting'
+        ? { ...node, children: [...(node.children ?? []), ...pages] }
+        : node.children === undefined
+          ? node
+          : { ...node, children: node.children.map(withPages) };
+    return sections.map(withPages);
+  }
+
+  /**
    * Consumes a pending deep-link request (see {@link SettingsNavigation}): when another surface asks to
    * open a specific section, switch to it and clear the request so a later manual change stands.
    */
@@ -844,13 +928,28 @@ export class SettingsView {
   });
 
   /**
-   * Gets the keyboard catalogue view a capability's Keyboard leaf shows, or null when the selection
+   * Gets the hosting plugin whose page the selected section names, or null when the selection is not
+   * a hosting plugin's page. Like the AI provider pages they are an open set, resolved by prefix.
+   */
+  protected readonly selectedHostingProvider: Signal<string | null> = computed(
+    (): string | null => {
+      const section: string = this.section();
+      return section.startsWith('hosting-provider-')
+        ? section.slice('hosting-provider-'.length)
+        : null;
+    },
+  );
+
+  /**
+   * Gets the keyboard catalogue views a capability's Keyboard leaf shows, or null when the selection
    * is not one.
    */
-  protected readonly selectedKeyboardView: Signal<string | null> = computed((): string | null => {
-    const path: readonly SettingsNavNode[] | null = this.pathToSection(this.section());
-    return path?.[path.length - 1].keyboardView ?? null;
-  });
+  protected readonly selectedKeyboardViews: Signal<readonly string[] | null> = computed(
+    (): readonly string[] | null => {
+      const path: readonly SettingsNavNode[] | null = this.pathToSection(this.section());
+      return path?.[path.length - 1].keyboardViews ?? null;
+    },
+  );
 
   /**
    * Gets the breadcrumb trail shown above the content pane: the labels along the path to the selected
@@ -1054,13 +1153,14 @@ export class SettingsView {
    */
   private shortcutsOnPage(leaf: SettingsNavNode): readonly string[] {
     const application: boolean = leaf.sectionId === 'keyboard';
-    if (leaf.keyboardView === undefined && !application) {
+    const views: readonly string[] | undefined = leaf.keyboardViews;
+    if (views === undefined && !application) {
       return [];
     }
     return this.keybindings
       .resolvedCatalogue()
       .filter((binding: ResolvedBinding): boolean =>
-        application ? binding.global : binding.view === leaf.keyboardView,
+        application ? binding.global : (views ?? []).includes(binding.view),
       )
       .map((binding: ResolvedBinding): string => `${binding.description} shortcut`);
   }

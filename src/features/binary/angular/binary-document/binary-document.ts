@@ -8,6 +8,7 @@ import {
   Service,
   signal,
   Signal,
+  untracked,
   WritableSignal,
 } from '@angular/core';
 import { AssembleResult, DecodedInstruction } from '@shared/api/binary-channels';
@@ -16,6 +17,7 @@ import { DecoderDescription } from '@shared/api/decoder-protocol';
 import { BinaryChunk, BinaryPatch } from '@shared/api/workspace-channels';
 import { FileConflicts } from '@shared/angular/services/file-conflicts/file-conflicts';
 import { FileWatch } from '@shared/angular/services/file-watch/file-watch';
+import { SaveEcho, stampFromBytes } from '@shared/angular/services/file-watch/save-echo';
 import { Log } from '@shared/angular/services/log/log';
 import { OpenOptions, Tab } from '@shared/angular/services/tabs/tab';
 import { Tabs } from '@shared/angular/services/tabs/tabs';
@@ -105,12 +107,6 @@ const DISASSEMBLY_DEBOUNCE_MS: number = 120;
  * instruction.
  */
 const DISASSEMBLY_PAD: number = 16;
-
-/**
- * Specifies the window, in milliseconds, within which a file-watch notification after the document's
- * own save is treated as that save's echo rather than an external change.
- */
-const SAVE_ECHO_WINDOW_MS: number = 2000;
 
 /**
  * Specifies the largest number of disassembled ranges cached before the cache is cleared, bounding
@@ -212,11 +208,12 @@ export class BinaryDocumentEntry {
   private lastRange: { offset: number; length: number } | null = null;
 
   /**
-   * Holds when the document last wrote itself to disk, so the file-watch echo of the application's
-   * own save is not mistaken for an external change (which would needlessly reload — or, had the user
-   * already typed again, raise a conflict against their own save).
+   * Tells the file-watch echo of the application's own save from an external change (which would
+   * needlessly reload — or, had the user already typed again, raise a conflict against their own save).
    */
-  private lastSavedAt: number = 0;
+  private readonly saveEcho: SaveEcho = new SaveEcho(
+    stampFromBytes((): Promise<BinaryChunk | null> => this.workspace.readBytes(this.path, 0, 1)),
+  );
 
   /**
    * Holds the undo stack of pre-edit snapshots, most recent last.
@@ -237,6 +234,13 @@ export class BinaryDocumentEntry {
    * Holds whether the document has unsaved edits.
    */
   public readonly dirty: WritableSignal<boolean> = signal<boolean>(false);
+
+  /**
+   * Holds whether the file is gone from disk — deleted, or moved away, outside Studio. The document
+   * stays open with its edits, but they cannot be saved: they are patches over the file's bytes, and
+   * the bytes are gone.
+   */
+  public readonly deleted: WritableSignal<boolean> = signal<boolean>(false);
 
   /**
    * Holds whether typing inserts bytes (true) or overwrites them (false, the default).
@@ -515,6 +519,10 @@ export class BinaryDocumentEntry {
     if (!this.dirty()) {
       return true;
     }
+    // Written over a file that is not there, the patches would make a file of nothing else.
+    if (this.deleted()) {
+      return false;
+    }
     // A second save while one writes joins it: the pending patches are the same ones.
     this.saveInFlight ??= this.writeEdits();
     return this.saveInFlight;
@@ -528,7 +536,9 @@ export class BinaryDocumentEntry {
   private async writeEdits(): Promise<boolean> {
     let written: boolean;
     try {
-      written = this.table.isStructural() ? await this.saveByRewrite() : await this.saveInPlace();
+      written = await this.saveEcho.saving(
+        this.table.isStructural() ? this.saveByRewrite() : this.saveInPlace(),
+      );
     } catch {
       written = false;
     }
@@ -536,7 +546,6 @@ export class BinaryDocumentEntry {
     if (!written) {
       return false;
     }
-    this.lastSavedAt = Date.now();
     this.undoStack = [];
     this.redoStack = [];
     this.dirty.set(false);
@@ -570,13 +579,12 @@ export class BinaryDocumentEntry {
   }
 
   /**
-   * Determines whether the document wrote itself to disk within the given window, so the watch echo
-   * of the application's own save can be told apart from an external change.
-   * @param withinMs The window, in milliseconds.
-   * @returns Returns true when the document saved within the window.
+   * Determines whether the file is as the document last saved it, so the watch echo of the
+   * application's own save can be told apart from an external change.
+   * @returns Returns true when the notification is the save's echo.
    */
-  public recentlySaved(withinMs: number): boolean {
-    return Date.now() - this.lastSavedAt < withinMs;
+  public isOwnSaveEcho(): Promise<boolean> {
+    return this.saveEcho.isEcho();
   }
 
   /**
@@ -1337,15 +1345,30 @@ export class BinaryDocuments implements UnsavedWorkSource {
       entry.readOnly.set(this.settings.get('binaryEditor.openReadOnly'));
       this.entries.set(tab.id, entry);
       this.tabs.rename(tab.id, fileName);
-      // Mirror the document's dirty flag onto its tab, so edited binary files show the same dirty
-      // indicator as edited code and markdown tabs.
+      // Mirror the document's dirty flag and deleted mark onto its tab, so edited binary files show
+      // the same indicators as code and markdown tabs.
       this.dirtyEffects.set(
         tab.id,
-        effect((): void => this.tabs.setDirty(tab.id, entry.dirty()), { injector: this.injector }),
+        effect(
+          (): void => {
+            const dirty: boolean = entry.dirty();
+            const deleted: boolean = entry.deleted();
+            // Untracked: setting the marks reads the tab list, which must not re-run this effect.
+            untracked((): void => {
+              this.tabs.setDirty(tab.id, dirty);
+              this.tabs.setDeleted(tab.id, deleted);
+            });
+          },
+          { injector: this.injector },
+        ),
       );
       this.watchDisposers.set(
         tab.id,
-        this.fileWatch.watchPath(path, (): void => this.onDiskChange(tab.id)),
+        this.fileWatch.watchPath(
+          path,
+          (): void => void this.onDiskChange(tab.id),
+          (): void => this.onDiskRemoval(tab.id),
+        ),
       );
       entry.prime();
     }
@@ -1386,10 +1409,25 @@ export class BinaryDocuments implements UnsavedWorkSource {
    * external change to a clean document does what Reload Files Changed on Disk says, and raises a keep-or-reload conflict for a
    * dirty one so the user's unsaved edits are never silently discarded.
    * @param tabId The owning tab identifier.
+   * @returns Returns a promise that resolves once the change is handled.
    */
-  private onDiskChange(tabId: string): void {
+  private async onDiskChange(tabId: string): Promise<void> {
     const entry: BinaryDocumentEntry | undefined = this.entries.get(tabId);
-    if (entry === undefined || entry.recentlySaved(SAVE_ECHO_WINDOW_MS)) {
+    if (entry === undefined) {
+      return;
+    }
+    const echo: boolean = await entry.isOwnSaveEcho();
+    if (this.entries.get(tabId) !== entry) {
+      return;
+    }
+    if (entry.deleted()) {
+      // The file is back: what it holds now is a change like any other.
+      entry.deleted.set(false);
+      this.log.info('binary.document', 'File is back on disk', entry.path);
+    }
+    if (echo) {
+      // The file is as the document last saved it: a question still waiting has nothing left to decide.
+      this.fileConflicts.clear(tabId);
       return;
     }
     if (!entry.dirty()) {
@@ -1412,6 +1450,22 @@ export class BinaryDocuments implements UnsavedWorkSource {
         reload: (): void => void entry.reloadFromDisk(),
       },
     );
+  }
+
+  /**
+   * Handles a document's file going from disk — deleted, or moved away. The document stays open with
+   * its edits and is marked so the user knows.
+   * @param tabId The owning tab identifier.
+   */
+  private onDiskRemoval(tabId: string): void {
+    const entry: BinaryDocumentEntry | undefined = this.entries.get(tabId);
+    if (entry === undefined || entry.deleted()) {
+      return;
+    }
+    entry.deleted.set(true);
+    // A question still waiting about an earlier change would reload a file that is no longer there.
+    this.fileConflicts.clear(tabId);
+    this.log.warn('binary.document', 'File was deleted from disk', entry.path);
   }
 
   /**

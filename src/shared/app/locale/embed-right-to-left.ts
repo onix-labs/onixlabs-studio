@@ -1,3 +1,5 @@
+import type { SpokenLanguage } from '@shared/angular/services/locale/spoken-language';
+
 /**
  * Holds the start of a right-to-left embedding (U+202B) followed by a right-to-left mark (U+200F).
  */
@@ -7,6 +9,21 @@ const EMBED: string = String.fromCodePoint(0x202b, 0x200f);
  * Holds the end of the embedding (U+202C).
  */
 const END: string = String.fromCodePoint(0x202c);
+
+/**
+ * Holds the languages Studio speaks that are written right to left.
+ */
+const RIGHT_TO_LEFT: readonly SpokenLanguage[] = ['ar', 'he'];
+
+/**
+ * Determines whether a language is written right to left, so its messages need embedding (see
+ * `embedRightToLeft`).
+ * @param language The language.
+ * @returns Returns true for Arabic and Hebrew.
+ */
+export function isRightToLeft(language: SpokenLanguage): boolean {
+  return RIGHT_TO_LEFT.includes(language);
+}
 
 /**
  * Lays each message of a right-to-left language out right to left, wherever it is shown.

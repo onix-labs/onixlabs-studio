@@ -2,7 +2,10 @@ import { Crepe } from '@milkdown/crepe';
 import type { Ctx } from '@milkdown/ctx';
 import type { MilkdownPlugin } from '@milkdown/ctx';
 import { editorViewOptionsCtx } from '@milkdown/kit/core';
+import { blockConfig } from '@milkdown/kit/plugin/block';
 import { historyProviderConfig } from '@milkdown/kit/plugin/history';
+import { syncListOrderPlugin } from '@milkdown/kit/preset/commonmark';
+import type { EditorState } from '@milkdown/kit/prose/state';
 import type { EditorView } from '@milkdown/kit/prose/view';
 import type { CursorBlinkingStyle } from '@shared/angular/services/settings/settings';
 import type {
@@ -10,17 +13,25 @@ import type {
   MarkdownOpenLinks,
   MarkdownRichPaste,
 } from '@shared/angular/services/settings/settings-registry';
-import { blockReorderPlugin } from './block-reorder-plugin';
+import { blockHandleReaches, createBlockReorderPlugin } from './block-reorder-plugin';
+import type { ReorderDeclined } from './block-reorder-plugin';
 import { createCaretPlugin } from './caret-plugin';
 import { collapsePlugin } from './collapse-plugin';
 import { colorPreviewPlugin } from './color-preview-plugin';
 import { dividerSelectPlugin } from './divider-select-plugin';
 import { emojiPlugin } from './emoji-plugin';
 import { footnotePlugin } from './footnote-plugin';
+import { frontMatterPlugin } from './front-matter-plugin';
+import { headerOnlyTablePlugin } from './header-only-table-plugin';
 import { blockquoteToAlertPlugin, githubAlertPlugin } from './github-alert-plugin';
 import { htmlImagePlugin, htmlImageNode } from './html-image-plugin';
+import { imageAltPlugin } from './image-alt-plugin';
 import { imageTitlePlugin } from './image-title-plugin';
 import { createLinkOpenPlugin } from './link-open-plugin';
+import { listKindsKeymap, listOrderPlugin } from './list-order-plugin';
+import { detectMarkdownConventions, markdownConventionsPlugin } from './markdown-conventions';
+import { markdownEscapesPlugin } from './markdown-escapes';
+import { markdownSaveShapesPlugin } from './markdown-save-shapes';
 import { basicRichPastePlugin, imageFilesOf, pasteClipboardText } from './markdown-paste';
 import { fileToDataUrl } from './media-source';
 import { mermaidPlugin } from './mermaid-plugin';
@@ -29,6 +40,7 @@ import { pasteCleanPlugin } from './paste-clean-plugin';
 import { placeImages } from './place-images';
 import { searchPlugin } from './search-plugin';
 import { smartPunctuationPlugin } from './smart-punctuation-plugin';
+import { createStateChangePlugin } from './state-change-plugin';
 import {
   subscriptSuperscriptInputPlugin,
   subscriptSuperscriptPlugin,
@@ -196,6 +208,18 @@ export interface StudioCrepeOptions {
    * Hears about a pasted or dropped image that could not be placed in the document.
    */
   readonly imageFailed?: (file: File, cause: unknown) => void;
+
+  /**
+   * Hears each new state that changed the selection, the stored marks or the document, once the view
+   * has it — or undefined when nothing follows the editor's state.
+   */
+  readonly stateChanged?: (state: EditorState) => void;
+
+  /**
+   * Hears why a block drag was left to Crepe's drop line rather than reordered, or undefined when
+   * nothing is told.
+   */
+  readonly reorderDeclined?: ReorderDeclined;
 }
 
 /**
@@ -226,9 +250,6 @@ export function createStudioCrepe(options: StudioCrepeOptions): Crepe {
   const store: (file: File) => Promise<string> = options.storeImage ?? fileToDataUrl;
   const imageFailed: (file: File, cause: unknown) => void =
     options.imageFailed ?? ((): void => undefined);
-  // The browser's caret blinks one way, so any other style draws its own, which also stands in for the
-  // virtual cursor Crepe shows at the edge of a mark.
-  const drawsCaret: boolean = behaviour.cursorBlinking !== 'blink';
   const crepe: Crepe = new Crepe({
     root: options.root,
     defaultValue: options.defaultValue,
@@ -251,7 +272,9 @@ export function createStudioCrepe(options: StudioCrepeOptions): Crepe {
         ...(behaviour.blockHandles ? {} : { blockHandle: { shouldShow: (): boolean => false } }),
         ...(behaviour.slashMenu ? {} : { textGroup: null, listGroup: null, advancedGroup: null }),
       },
-      [Crepe.Feature.Cursor]: { virtual: !drawsCaret },
+      // The caret plugin owns the caret in every window; the feature keeps the gap cursor and drop
+      // indicator (#1607).
+      [Crepe.Feature.Cursor]: { virtual: false },
       [Crepe.Feature.Placeholder]: { text: 'Start writing...' },
       [Crepe.Feature.CodeMirror]: { previewOnlyByDefault: true },
       // Embed a pasted or dropped image as a self-contained data URL so it persists across a save
@@ -263,6 +286,9 @@ export function createStudioCrepe(options: StudioCrepeOptions): Crepe {
   });
 
   crepe.editor.config((ctx: Ctx): void => {
+    // In place of Crepe's choice, set as it loaded its features: a block inside a quote gets a handle
+    // of its own, so a quote's blocks reorder the way a list's items do (#1605).
+    ctx.set(blockConfig.key, { filterNodes: blockHandleReaches });
     ctx.update(historyProviderConfig.key, (previous: object): object => ({
       ...previous,
       depth: behaviour.undoHistory,
@@ -298,6 +324,22 @@ export function createStudioCrepe(options: StudioCrepeOptions): Crepe {
     }));
   });
 
+  // Milkdown's list-order plugin changes the wrong place in the document (#1749); ours replaces it.
+  // Removing a plugin before the editor is created takes it out of the store there and then.
+  void crepe.editor.remove(syncListOrderPlugin);
+  crepe.editor.use(listOrderPlugin);
+  // Backspace lifts a list's first item out rather than join lists of the two kinds (#1775).
+  crepe.editor.use(listKindsKeymap);
+  // The escapes a save needs to read back as itself (#1660). Ahead of the conventions, which wrap the
+  // handlers it sets.
+  crepe.editor.use(markdownEscapesPlugin);
+  // Inline maths and links of only spaces written so they read back as themselves (#1722, #1723).
+  crepe.editor.use(markdownSaveShapesPlugin);
+  // Written back in the file's own conventions, read from the text it opens with (#1608). After
+  // Crepe's features, so its schema for code blocks gives way to the one that keeps a latex fence.
+  crepe.editor.use(markdownConventionsPlugin(detectMarkdownConventions(options.defaultValue)));
+  crepe.editor.use(headerOnlyTablePlugin);
+  crepe.editor.use(frontMatterPlugin);
   crepe.editor.use(pasteCleanPlugin);
   if (behaviour.richPaste === 'basic') {
     crepe.editor.use(basicRichPastePlugin);
@@ -322,6 +364,7 @@ export function createStudioCrepe(options: StudioCrepeOptions): Crepe {
   // Without its parsing step the node never appears, and raw HTML stays the text the file holds.
   crepe.editor.use(behaviour.renderHtmlBlocks ? htmlImagePlugin : [htmlImageNode]);
   crepe.editor.use(imageTitlePlugin);
+  crepe.editor.use(imageAltPlugin);
   crepe.editor.use(collapsePlugin);
   crepe.editor.use(
     without(githubAlertPlugin, behaviour.convertAlerts ? null : blockquoteToAlertPlugin),
@@ -334,18 +377,19 @@ export function createStudioCrepe(options: StudioCrepeOptions): Crepe {
   if (behaviour.convertEmoji) {
     crepe.editor.use(emojiPlugin);
   }
-  crepe.editor.use(blockReorderPlugin);
+  crepe.editor.use(createBlockReorderPlugin(options.reorderDeclined));
   if (behaviour.smartPunctuation) {
     crepe.editor.use(smartPunctuationPlugin);
   }
-  if (drawsCaret) {
-    crepe.editor.use(createCaretPlugin(behaviour.cursorBlinking));
-  }
+  crepe.editor.use(createCaretPlugin(behaviour.cursorBlinking));
   if (options.openLink !== undefined) {
     crepe.editor.use(createLinkOpenPlugin(behaviour.openLinks, options.openLink));
   }
   crepe.editor.use(dividerSelectPlugin);
   crepe.editor.use(searchPlugin);
+  if (options.stateChanged !== undefined) {
+    crepe.editor.use(createStateChangePlugin(options.stateChanged));
+  }
 
   return crepe;
 }

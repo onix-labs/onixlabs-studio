@@ -41,6 +41,15 @@ describe('parseStartupSettings', () => {
       }),
     ).toEqual({ ...DEFAULT_STARTUP_SETTINGS, cornerStyle: 'rounded' });
   });
+
+  it('browser_keepsAChoiceAndAnAbsolutePath_andDropsAnythingElse', () => {
+    expect(
+      parseStartupSettings({ browser: 'firefox', browserPath: '/opt/browser/run' }),
+    ).toMatchObject({ browser: 'firefox', browserPath: '/opt/browser/run' });
+    expect(
+      parseStartupSettings({ browser: 'Fire Fox; rm', browserPath: 'relative/browser' }),
+    ).toMatchObject({ browser: 'system', browserPath: '' });
+  });
 });
 
 describe('parseStartupSettings interface zoom', () => {

@@ -8,3 +8,6 @@ package-lock.json
 resources
 coverage
 .idea
+
+# Frozen markdown the round-trip corpus spec holds the editor to; never reformatted.
+src/shared/angular/milkdown/chaos/corpus

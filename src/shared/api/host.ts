@@ -98,6 +98,11 @@ export interface HostVersions {
    * Gets the Node version the main process runs.
    */
   readonly node: string;
+
+  /**
+   * Gets the V8 version behind both the renderer and Node.
+   */
+  readonly v8: string;
 }
 
 /**

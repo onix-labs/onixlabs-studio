@@ -71,11 +71,12 @@ describe('the gopls settings (#1211)', () => {
       functionTypeParameters: false,
     });
     expect(answer['codelenses']).toEqual({
+      test: false,
       generate: true,
       tidy: true,
       upgrade_dependency: true,
       vendor: true,
-      run_govulncheck: false,
+      run_govulncheck: true,
     });
     expect(answer['vulncheck']).toBe('Off');
   });

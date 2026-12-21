@@ -3,8 +3,9 @@
   [readOnly]="readOnly()"
   [isActive]="isActive()"
   [baseDirectory]="documentDirectory()"
+  saveCommand="markdown.save"
   (ready)="onReady()"
   (contentChange)="onContentChange($event)"
-  (selectionChange)="onSelectionChange($event)"
+  (stateChange)="onStateChange($event)"
   (saveRequested)="onSaveRequested()"
 />

@@ -545,6 +545,15 @@ export class WorkspaceGit implements ConflictContext {
   }
 
   /**
+   * Gets whether the repository's status is known: false while no status provider is bound, as during
+   * a refresh, when every file reads as not conflicted (#1531).
+   * @returns Returns true once {@link isConflicted} can be believed.
+   */
+  public conflictsKnown(): boolean {
+    return this.provider !== null;
+  }
+
+  /**
    * Marks a conflicted file resolved, which is what staging it means: the version now on disk becomes
    * the one it carries — exactly what the Repository panel's Mark Resolved does (#1042).
    * @param paths The absolute paths, files or folders, all inside the repository.

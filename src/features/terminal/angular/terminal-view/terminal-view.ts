@@ -1,3 +1,4 @@
+import { StudioWindows } from '@shared/angular/services/studio-windows/studio-windows';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -10,8 +11,9 @@ import {
   OnInit,
   output,
   OutputEmitterRef,
-  signal,
+  Provider,
   Signal,
+  signal,
   untracked,
   viewChild,
   WritableSignal,
@@ -67,6 +69,22 @@ import {
   createViewInjectorRegistrar,
   ViewInjectorRegistrar,
 } from '@shared/angular/services/view-injectors/view-injector-registration';
+import {
+  provideTabScoped,
+  TabScopedProviders,
+} from '@shared/angular/services/tab-scopes/tab-scopes';
+
+/**
+ * A terminal tab's docked agent conversation, which a move to another window keeps. (#1587)
+ */
+export const TERMINAL_TAB_SCOPE: TabScopedProviders = {
+  tokens: [Agent, AgentConversation, AGENT_CONVERSATION_KIND],
+  providers: (): Provider[] => [
+    Agent,
+    AgentConversation,
+    { provide: AGENT_CONVERSATION_KIND, useValue: 'terminal' },
+  ],
+};
 
 /**
  * Represents the terminal feature view: the shared {@link Terminal} pane in the main group of
@@ -88,9 +106,7 @@ import {
     // One per terminal tab: the status strip reads this view's own context through its injector.
     TerminalStatus,
     ...dockProviders(TERMINAL_DOCK_BLUEPRINT),
-    Agent,
-    AgentConversation,
-    { provide: AGENT_CONVERSATION_KIND, useValue: 'terminal' },
+    ...provideTabScoped(TERMINAL_TAB_SCOPE),
   ],
 })
 export class TerminalView implements OnInit, OnDestroy {
@@ -98,6 +114,19 @@ export class TerminalView implements OnInit, OnDestroy {
    * Gets the icon set, exposed for the template.
    */
   protected readonly Icon: typeof Icon = Icon;
+
+  /**
+   * Holds the Studio windows, whose moves re-create this view in another window (#1587).
+   */
+  private readonly studioWindows: StudioWindows = inject(StudioWindows);
+
+  /**
+   * Gets whether this tab is moving to another window, when its pane keeps its shell running for the
+   * pane that replaces it there.
+   */
+  protected readonly moving: Signal<boolean> = computed((): boolean =>
+    this.studioWindows.moving().has(this.tabId()),
+  );
 
   /**
    * Exposes the sides a panel may dock to to the template.
@@ -260,6 +289,20 @@ export class TerminalView implements OnInit, OnDestroy {
   public readonly isActive: InputSignal<boolean> = input<boolean>(false);
 
   /**
+   * Holds whether this view's tab is the one the user is working in.
+   */
+  private readonly currentTab: Signal<boolean> = inject(Tabs).isCurrent((): string => this.tabId());
+
+  /**
+   * Gets whether this is showing in the tab the user is working in — the active tab of the window in
+   * front — which is when it may claim what the app has one of: the ribbon's commands, the shortcuts,
+   * the active document (#1587). Showing alone ({@link isActive}) is enough for what only draws.
+   */
+  protected readonly isCurrent: Signal<boolean> = computed(
+    (): boolean => this.isActive() && this.currentTab(),
+  );
+
+  /**
    * Publishes this view's injector so the shell's status strip can mount the terminal status
    * component inside it. Declared after {@link isActive}, whose signal it reads, and finalised in
    * {@link ngOnInit} once the tab id is readable.
@@ -303,7 +346,7 @@ export class TerminalView implements OnInit, OnDestroy {
 
     // Register the ribbon command handler while the terminal is active so copy/paste/clear act on it.
     effect((): void => {
-      if (this.isActive() && this.paneReady()) {
+      if (this.isCurrent() && this.paneReady()) {
         if (this.commandHandler === null) {
           this.registerCommandHandler();
         }
@@ -477,13 +520,16 @@ export class TerminalView implements OnInit, OnDestroy {
   }
 
   /**
-   * Registers the terminal's keyboard accelerators for the active tab. Only Mod+Shift chords are used:
-   * a bare Mod (Ctrl on Windows and Linux) collides with the shell's own control codes, whereas
-   * Mod+Shift chords are never sent to the pty, so they compose safely with the terminal's input.
+   * Registers the terminal's keyboard accelerators for the active tab. Only Mod+Shift chords are used
+   * (Find's ⌘F on a Mac aside, where ⌘ never reaches the shell): a bare Mod (Ctrl on Windows and
+   * Linux) collides with the shell's own control codes, whereas Mod+Shift chords are never sent to the
+   * pty, so they compose safely with the terminal's input. xterm passes both on to the window, where
+   * the keybinding router runs them (#1036).
    */
   private registerKeybindings(): void {
     this.keybindings.register(this.tabId(), [
       { id: 'terminal.clear', command: (): void => this.terminalCommands.clear() },
+      { id: 'terminal.find', command: (): void => this.showFind() },
     ]);
   }
 

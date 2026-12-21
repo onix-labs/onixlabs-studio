@@ -18,8 +18,8 @@ import type { RepositoryTrustDecision } from '@shared/api/source-control-channel
 import { GitBranch } from '@shared/angular/services/repository/repository-data';
 import { DirectoryListing } from '@shared/api/workspace-channels';
 import { Workspace } from '@shared/angular/services/workspace/workspace';
-import { WorktreeSession } from '@features/workspace/angular/worktree/worktree-session';
 import { LiveServerSession } from '@features/workspace/angular/live-server/live-server-session';
+import { Browsers } from '@shared/angular/services/browsers/browsers';
 import type { LiveServerInfo } from '@shared/api/live-server-channels';
 
 /**
@@ -35,9 +35,7 @@ const LIVE_SERVER_STOP: string = 'live-server.stop';
  * changes, and the commits waiting to be pushed and pulled.
  *
  * Mounted by the status strip through the active workspace view's injector, so it reads that view's
- * own {@link Workspace} and {@link Repository}. A worktree container tab holds one sub-view per
- * checkout, and the injector published for the tab is the selected checkout's — so this reports the
- * checkout the user is actually looking at, with no owner key to qualify.
+ * own {@link Workspace} and {@link Repository}.
  */
 @Component({
   selector: 'app-directory-status-strip',
@@ -61,11 +59,6 @@ export class DirectoryStatusStrip {
   private readonly repository: Repository = inject(Repository);
 
   /**
-   * Holds the tab's worktree session, naming the container and the selected checkout.
-   */
-  private readonly worktreeSession: WorktreeSession = inject(WorktreeSession);
-
-  /**
    * Holds the trust question's client, which reads and asks for the folder's trust.
    */
   private readonly trust: RepositoryTrust = inject(RepositoryTrust);
@@ -74,6 +67,11 @@ export class DirectoryStatusStrip {
    * Holds the view's live server, whose chip shows while it runs (#1062).
    */
   private readonly liveServer: LiveServerSession = inject(LiveServerSession);
+
+  /**
+   * Holds the browsers the Live Server's address can open in just this once (Browse With).
+   */
+  private readonly browsers: Browsers = inject(Browsers);
 
   /**
    * Holds what the user decided about the open folder, read again whenever a decision changes.
@@ -135,6 +133,7 @@ export class DirectoryStatusStrip {
                 label: $localize`:Opens the Live Server's address in the browser:Open in Browser`,
                 icon: Icon.LIVE_SERVER,
               },
+              this.browsers.browseWithItem(),
               {
                 id: LIVE_SERVER_COPY,
                 label: $localize`:Copies the Live Server's address:Copy Address`,
@@ -159,6 +158,11 @@ export class DirectoryStatusStrip {
    * @param id The chosen row.
    */
   private chooseLiveServer(id: string): void {
+    const browser: string | undefined = this.browsers.browserOfMenuChoice(id);
+    if (browser !== undefined) {
+      void this.liveServer.openAddress(browser);
+      return;
+    }
     switch (id) {
       case LIVE_SERVER_OPEN:
         void this.liveServer.openAddress();
@@ -185,10 +189,9 @@ export class DirectoryStatusStrip {
         return [];
       }
       // The workspace segment: the open folder, always shown while the workspace is in view — whether
-      // or not it is a git repository. A checkout's directory is a GUID, so a container tab names the
-      // container instead. No icon (#882): the strip's kind segment before it already wears the
+      // or not it is a git repository. No icon (#882): the strip's kind segment before it already wears the
       // folder, and a second would read as the same thing twice.
-      const workspaceName: string = this.containerName() ?? root.name ?? this.repository.repoName();
+      const workspaceName: string = root.name ?? this.repository.repoName();
       const segments: StatusSegment[] = [
         { id: 'ws-folder', text: workspaceName, title: workspaceName, shrink: 'end' },
       ];
@@ -214,21 +217,6 @@ export class DirectoryStatusStrip {
       }
       // The git segments follow: branch, then the commits to push and to pull, left to right.
       const branch: GitBranch | undefined = this.repository.currentBranch();
-      // The worktree indicator: which checkout the container tab is scoped to. Shown only when it
-      // says something the branch segment does not (an alias) — an unaliased checkout's label IS its
-      // branch, and "main main" is noise.
-      if (this.worktreeSession.isContainer()) {
-        const label: string | null = this.worktreeSession.activeLabel();
-        if (label !== null && label !== (branch?.name ?? '')) {
-          segments.push({
-            id: 'ws-worktree',
-            text: label,
-            icon: Icon.WORKTREE,
-            title: label,
-            shrink: 'end',
-          });
-        }
-      }
       const branchName: string = branch?.name ?? 'detached HEAD';
       segments.push({
         id: 'ws-branch',
@@ -269,22 +257,4 @@ export class DirectoryStatusStrip {
       return segments;
     },
   );
-
-  /**
-   * Gets the container tab's name — the last segment of the worktree session's root — or null when
-   * the tab is a plain workspace.
-   * @returns Returns the container name, or null.
-   */
-  private containerName(): string | null {
-    const root: string | null = this.worktreeSession.root();
-    if (root === null) {
-      return null;
-    }
-    return (
-      root
-        .split(/[\\/]/)
-        .filter((part: string): boolean => part.length > 0)
-        .pop() ?? null
-    );
-  }
 }

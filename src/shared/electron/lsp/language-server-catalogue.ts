@@ -152,6 +152,7 @@ const TYPESCRIPT: LanguageServerDescriptor = {
       description:
         'Show how many references a TypeScript declaration has above it; clicking the count lists them. Each costs a line.',
       default: false,
+      lensKind: 'references',
     },
     {
       section: 'typescript.implementationsCodeLens.enabled',
@@ -159,6 +160,7 @@ const TYPESCRIPT: LanguageServerDescriptor = {
       description:
         'Show how many implementations an interface or abstract member has above it; clicking the count lists them.',
       default: false,
+      lensKind: 'implementations',
     },
     {
       section: 'javascript.referencesCodeLens.enabled',
@@ -166,6 +168,8 @@ const TYPESCRIPT: LanguageServerDescriptor = {
       description:
         'Show how many references a JavaScript declaration has above it; clicking the count lists them. Each costs a line.',
       default: false,
+      lensKind: 'references',
+      lensLanguage: 'javascript',
     },
     {
       section: 'typescript.inlayHints.includeInlayParameterNameHints',
@@ -396,6 +400,7 @@ const JAVA: LanguageServerDescriptor = {
       description:
         'Show how many references a type or member has above it; clicking the count lists them. Each costs a line.',
       default: true,
+      lensKind: 'references',
     },
     {
       section: 'java.implementationCodeLens',
@@ -409,6 +414,9 @@ const JAVA: LanguageServerDescriptor = {
         { value: 'methods', label: 'Methods' },
         { value: 'all', label: 'Types and methods' },
       ],
+      // jdtls reads this choice, not a switch: the Implementations switch sets it to all or none.
+      lensKind: 'implementations',
+      lensValues: { on: 'all', off: 'none' },
     },
     {
       section: 'java.inlayHints.parameterNames.enabled',
@@ -711,6 +719,14 @@ const CSHARP: LanguageServerDescriptor = {
       description:
         'Show how many references a type or member has above it; clicking the count lists them. Each costs a line.',
       default: true,
+      lensKind: 'references',
+    },
+    {
+      section: 'csharp|code_lens.dotnet_enable_tests_code_lens',
+      label: 'Test Lenses',
+      description: 'Show Run Test and Debug Test above each test.',
+      default: true,
+      lensKind: 'tests',
     },
     {
       section: 'projects.dotnet_enable_automatic_restore',

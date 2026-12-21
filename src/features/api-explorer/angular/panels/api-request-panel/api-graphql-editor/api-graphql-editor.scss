@@ -1,0 +1,36 @@
+// A GraphQL request's Query section: its bar at its natural height, the document filling the rest.
+:host {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 0.5rem;
+  min-block-size: 0;
+
+  > app-code-field {
+    flex: 1 1 auto;
+    min-block-size: 0;
+  }
+}
+
+.graphql__bar {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.graphql__operation {
+  flex: 0 1 16rem;
+  min-inline-size: 8rem;
+}
+
+.graphql__status {
+  overflow: hidden;
+  font-size: 0.75rem;
+  color: var(--form-muted-foreground-color);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+
+  &[data-state='failed'] {
+    color: var(--error-color);
+  }
+}

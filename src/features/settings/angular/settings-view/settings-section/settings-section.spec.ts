@@ -137,9 +137,9 @@ describe('SettingsSection', () => {
   });
 
   it('render_whenCodeAppearanceSection_rendersEverySetting', async () => {
-    // How code looks wherever it appears, Print Margins among them.
+    // How code looks wherever it appears, Print Margins and the two Syntax Colours among them.
     const element: HTMLElement = await render('code-appearance');
-    expect(element.querySelectorAll('app-setting-row').length).toBe(20);
+    expect(element.querySelectorAll('app-setting-row').length).toBe(22);
   });
 
   it('render_whenTheQuickFixIndicatorIsOff_hidesItsDelay', async () => {
@@ -218,7 +218,7 @@ describe('SettingsSection', () => {
     // quitting behaviour, setup after updates, the window lock, spell checking. The workspace
     // texture moved to Workspaces › General.
     const element: HTMLElement = await render('application');
-    expect(element.querySelectorAll('app-setting-row').length).toBe(15);
+    expect(element.querySelectorAll('app-setting-row').length).toBe(17);
     // The accent picker renders a dropdown with an option per preset plus the trailing Custom entry.
     expect(element.querySelector('app-accent-picker')).toBeTruthy();
     expect(element.querySelectorAll('app-accent-picker option').length).toBe(
@@ -246,6 +246,8 @@ describe('SettingsSection', () => {
       'Ribbon Alignment',
       'Window Size on Launch',
       'Restore Full Screen',
+      'Open Tabs in New Windows (Experimental)',
+      'When a Window Closes',
       'Quit When the Last Window Closes',
       'Confirm Before Quitting',
       'Run Setup After Updates',

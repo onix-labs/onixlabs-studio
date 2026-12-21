@@ -9,7 +9,7 @@
     />
   </app-ribbon-strip-group>
 
-  <!-- The three things a collection is built out of. Send is not here: it belongs to the request open
+  <!-- The things a collection is built out of. Send is not here: it belongs to the request open
        in the well, and lives in that request's own tool strip. -->
   <app-ribbon-strip-group title="New">
     <app-ribbon-strip-column>
@@ -19,14 +19,39 @@
         (action)="onNewCollection()"
       />
       <app-ribbon-strip-button-small
-        [icon]="Icon.API_ENVIRONMENT"
-        label="Environment"
-        (action)="onNewEnvironment()"
+        [icon]="Icon.FOLDER_PLUS"
+        [label]="folderLabel"
+        (action)="onNewFolder()"
       />
       <app-ribbon-strip-button-small
         [icon]="Icon.API_REQUEST"
         label="Request"
         (action)="onNewRequest()"
+      />
+    </app-ribbon-strip-column>
+    <!-- The tree's things stack in threes; the environment, which sits beside the tree rather than in
+         it, takes a column of its own. -->
+    <app-ribbon-strip-column>
+      <app-ribbon-strip-button-small
+        [icon]="Icon.API_ENVIRONMENT"
+        label="Environment"
+        (action)="onNewEnvironment()"
+      />
+    </app-ribbon-strip-column>
+  </app-ribbon-strip-group>
+
+  <!-- The other ways in, beside the new ones: another tool's file, or a cURL command. -->
+  <app-ribbon-strip-group [title]="importText.group">
+    <app-ribbon-strip-column>
+      <app-ribbon-strip-button-small
+        [icon]="Icon.DOWNLOAD"
+        [label]="importText.file"
+        (action)="onImportFile()"
+      />
+      <app-ribbon-strip-button-small
+        [icon]="Icon.TERMINAL"
+        [label]="importText.curl"
+        (action)="onImportCurl()"
       />
     </app-ribbon-strip-column>
   </app-ribbon-strip-group>

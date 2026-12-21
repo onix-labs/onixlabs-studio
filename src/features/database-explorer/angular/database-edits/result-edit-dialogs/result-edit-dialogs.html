@@ -1,0 +1,119 @@
+<!-- Edit Value: one cell's new value, kept as a pending change. Nothing is written from here. -->
+<app-modal
+  [open]="editor().editing() !== null"
+  [width]="32"
+  [frameless]="true"
+  [ariaLabel]="text.editLabel"
+  (dismiss)="editor().cancel()"
+>
+  <ng-template appModalContent>
+    @if (editor().editing(); as editing) {
+      <h2 class="database-dialog__title">{{ text.editTitle }}</h2>
+      <p class="database-dialog__message edit__column" data-testid="edit-column">
+        {{ editing.heading.name }}
+        @if (editing.heading.type) {
+          <span class="edit__type">{{ editing.heading.type }}</span>
+        }
+      </p>
+      <div class="edit__fields">
+        <app-textarea
+          data-testid="edit-value"
+          [label]="text.value"
+          [ariaLabel]="text.value"
+          [monospace]="true"
+          [rows]="4"
+          [value]="editing.text"
+          [placeholder]="editing.isNull ? 'NULL' : ''"
+          (valueChange)="editor().setText($event)"
+        />
+        <app-setting-row
+          [label]="text.setNull"
+          [description]="editing.nullable ? '' : text.keyNotNull"
+        >
+          <app-toggle
+            data-testid="edit-null"
+            [ariaLabel]="text.setNull"
+            [checked]="editing.isNull && editing.nullable"
+            [disabled]="!editing.nullable"
+            (checkedChange)="editor().setNull($event)"
+          />
+        </app-setting-row>
+      </div>
+      <div class="edit__actions">
+        <app-button-row>
+          <app-button
+            variant="solid"
+            data-testid="edit-done"
+            [label]="text.done"
+            (click)="editor().confirm()"
+          />
+          <app-button variant="none" [label]="text.cancel" (click)="editor().cancel()" />
+        </app-button-row>
+      </div>
+    }
+  </ng-template>
+</app-modal>
+
+<!-- The review: the exact statements, each value a parameter shown as the engine binds it, and Apply,
+     the only way pending changes are written. -->
+<app-modal
+  [open]="editor().review() !== null"
+  [width]="44"
+  [frameless]="true"
+  [dismissable]="editor().review()?.state !== 'applying'"
+  [ariaLabel]="text.reviewLabel"
+  (dismiss)="editor().closeReview()"
+>
+  <ng-template appModalContent>
+    @if (editor().review(); as review) {
+      <h2 class="database-dialog__title">{{ text.reviewTitle }}</h2>
+      <p class="database-dialog__message">{{ text.reviewMessage }}</p>
+      @if (review.state === 'preparing') {
+        <p class="edit__progress"><app-icon [icon]="Icon.SPINNER" /> {{ text.preparing }}</p>
+      }
+      <ol class="edit__statements" data-testid="edit-statements">
+        @for (statement of review.statements; track $index) {
+          <li class="edit__statement">
+            <pre class="edit__sql">{{ statement.text }}</pre>
+            @if (statement.parameters.length > 0) {
+              <dl class="edit__parameters" [attr.aria-label]="text.parameters">
+                @for (parameter of statement.parameters; track parameter.name) {
+                  <div class="edit__parameter">
+                    <dt>{{ parameter.name }}</dt>
+                    <dd>{{ parameterLabel(parameter) }}</dd>
+                  </div>
+                }
+              </dl>
+            }
+          </li>
+        }
+      </ol>
+      @if (review.state === 'failed') {
+        <app-alert class="edit__alert" tone="danger" data-testid="edit-failed">
+          {{ review.message }}
+        </app-alert>
+      }
+      @if (review.state === 'applying') {
+        <p class="edit__progress"><app-icon [icon]="Icon.SPINNER" /> {{ text.applying }}</p>
+      }
+      <div class="edit__actions">
+        <app-button-row>
+          <app-button
+            variant="solid"
+            data-testid="edit-apply"
+            [label]="text.apply"
+            [disabled]="review.state !== 'ready'"
+            [loading]="review.state === 'applying'"
+            (click)="editor().apply()"
+          />
+          <app-button
+            variant="none"
+            [label]="text.cancel"
+            [disabled]="review.state === 'applying'"
+            (click)="editor().closeReview()"
+          />
+        </app-button-row>
+      </div>
+    }
+  </ng-template>
+</app-modal>

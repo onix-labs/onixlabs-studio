@@ -2,6 +2,7 @@ import {
   app,
   BrowserWindow,
   Event as ElectronEvent,
+  type WebContentsWillFrameNavigateEventParams,
   HandlerDetails,
   ipcMain,
   IpcMainEvent,
@@ -15,12 +16,20 @@ import {
 } from 'electron';
 import { pluginNodeRuntime } from './plugin-node-runtime';
 import { showMessageBox } from './dialog-parent';
+import { chromiumNoticesPath } from './chromium-notices';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { AppChannel } from '@shared/api/app-channels';
 import { ShellChannel } from '@shared/api/shell-channels';
+import { isBrowserId, type BrowserInfo } from '@shared/api/browsers';
+import { isListening } from '@shared/electron/browsers/address-listening';
+import { BrowserLauncher } from '@shared/electron/browsers/browser-launcher';
+import { nodeBrowserProbe } from '@shared/electron/browsers/node-browser-probe';
+import { startBrowser } from '@shared/electron/browsers/node-browser-starter';
 import { SecurityChannel } from '@shared/api/security-channels';
+import type { HostingParams, HostingResponse } from '@shared/api/hosting-protocol';
+import type { BoardHostOp } from './agent-board/settle-board';
 import { AUX_PANEL_URL, MODAL_WINDOW_URL, WindowChannel } from '@shared/api/window-channels';
 import { AgentConversationStore } from './ai/agent-conversation-store';
 import { useDevelopmentUserData } from './development-user-data';
@@ -35,6 +44,7 @@ import { LibraryTransferHandlers } from './ai/skills/library-transfer-handlers';
 import { SkillHandlers } from './ai/skills/skill-handlers';
 import { SkillLibrary } from './ai/skills/skill-library';
 import { mainContributions } from '@shared/electron/contributions';
+import { agentBoardContribution } from '@shared/electron/contributions/agent-board/agent-board.contribution';
 import { databaseContribution } from '@shared/electron/contributions/database/database.contribution';
 import { systemMonitorContribution } from '@shared/electron/contributions/system-monitor/system-monitor.contribution';
 import {
@@ -143,13 +153,27 @@ import { createHostingCredentialStore } from '@shared/electron/hosting/hosting-c
 import type { NodeRuntimeSpec } from '@shared/electron/contributions/plugins/plugin-loader';
 import { SearchManager } from '@shared/electron/search-manager';
 import { StudioStore } from '@shared/electron/studio/studio-store';
-import { WorktreeManager } from '@shared/electron/worktree/worktree-manager';
+import {
+  cachedBoardConfigReader,
+  writeBoardProject,
+} from '@shared/electron/studio/board-config-file';
+import { agentBoards } from '@shared/electron/agent-board/agent-boards';
+import type { BoardConfigRead } from '@shared/api/board-config';
+import {
+  BoardProjectSync,
+  type ProjectRequest,
+} from '@shared/electron/agent-board/board-project-sync';
+import { BoardProjectManager } from '@shared/electron/agent-board/board-project-manager';
+import { BoardProjectConsents } from '@shared/electron/agent-board/board-project-consents';
+import { BoardProjectMemories } from '@shared/electron/agent-board/board-project-memories';
+import type { HostedRepositoryRef } from '@shared/api/hosting-protocol';
 import { CloneManager } from '@shared/electron/clone/clone-manager';
 import { NewProjectManager } from '@shared/electron/new-project/new-project-manager';
 import { TerminalManager } from '@shared/electron/terminal-manager';
 import { TrustedPaths } from './trusted-paths';
-import { RepositoryTrust } from './repository-trust';
+import { mayRunIn, RepositoryTrust } from './repository-trust';
 import { Launcher, launcherForFolder, RunTokens } from './process/launch';
+import { ProjectItemsCache } from './project-system/project-items-cache';
 import { TrustManager } from './trust/trust-manager';
 import { WindowTrustAsker } from './trust/trust-asker';
 import { TrustChannel, type TrustChange, type TrustScanRequest } from '@shared/api/trust-channels';
@@ -347,6 +371,18 @@ class Program {
   private pendingPark: ((proceed: boolean) => void) | null = null;
 
   /**
+   * Holds how many Studio windows are open besides the first, as the renderer last reported (#1587).
+   * While there are any, closing the first window closes its tabs and hides it, rather than quitting.
+   */
+  private studioWindowCount: number = 0;
+
+  /**
+   * Holds whether the renderer last asked for its window to be hidden rather than shown, so a hide
+   * held back while the window leaves full screen does not undo a show asked for meanwhile.
+   */
+  private mainWantsHidden: boolean = false;
+
+  /**
    * Holds a value indicating whether the quit in progress was asked for as a relaunch, so Studio
    * starts again once it is confirmed (and not when it is cancelled).
    */
@@ -406,6 +442,14 @@ class Program {
    * folder the user trusts.
    */
   private readonly runTokens: RunTokens = new RunTokens(this.repositoryTrust);
+
+  /**
+   * Keeps each root's last evaluated project contents in the user-data folder, so a solution reopens
+   * showing its tree at once (#1601).
+   */
+  private readonly projectItemsCache: ProjectItemsCache = new ProjectItemsCache(
+    path.join(app.getPath('userData'), 'project-items'),
+  );
 
   /**
    * Puts the trust question to the user in the application window (#1504).
@@ -725,7 +769,10 @@ class Program {
   /**
    * Exports the current document to a PDF on behalf of the renderer's editors.
    */
-  private readonly printManager: PrintManager = new PrintManager();
+  private readonly printManager: PrintManager = new PrintManager(
+    (sender: WebContents, name: unknown): BrowserWindow | null =>
+      this.windows.targetWindow(sender, name),
+  );
 
   /**
    * Applies the spell-checking settings to the session every window shares.
@@ -742,6 +789,49 @@ class Program {
   );
 
   /**
+   * Keeps each open workspace's agent work board in step with the project on its host that its
+   * `.studio/board.json` names (#1681), acting as the user through the hosting host.
+   */
+  private readonly boardProjectManager: BoardProjectManager = ((): BoardProjectManager => {
+    const request: ProjectRequest = (op, params) =>
+      this.hostingHost.request(op, params, { kind: 'user' });
+    const readSettings: (root: string) => Promise<BoardConfigRead> = cachedBoardConfigReader();
+    // The repository is worked out here from the folder's own remotes, never taken from a window.
+    const access: HostingAgentAccess = new HostingAgentAccess(
+      this.hostingHost,
+      this.versionControlHost,
+    );
+    const resolveRepository: (root: string) => Promise<HostedRepositoryRef | null> = async (
+      root: string,
+    ): Promise<HostedRepositoryRef | null> => (await access.resolve(root))?.repository ?? null;
+    const consents: BoardProjectConsents = new BoardProjectConsents(
+      path.join(app.getPath('userData'), 'board-project-consents.json'),
+    );
+    const trusted: (root: string) => boolean = (root: string): boolean =>
+      mayRunIn(this.repositoryTrust, root);
+    return new BoardProjectManager({
+      sync: new BoardProjectSync({
+        request,
+        boards: agentBoards,
+        readSettings,
+        resolveRepository,
+        trusted,
+        consents,
+        memories: new BoardProjectMemories(
+          path.join(app.getPath('userData'), 'board-project-memories.json'),
+        ),
+      }),
+      workspace: this.workspaceContext,
+      request,
+      readSettings,
+      resolveRepository,
+      trusted,
+      consents,
+      writeProject: writeBoardProject,
+    });
+  })();
+
+  /**
    * Handles workspace (open folder) and directory operations on behalf of the renderer.
    */
   private readonly workspaceManager: WorkspaceManager = new WorkspaceManager(
@@ -749,16 +839,7 @@ class Program {
     this.workspaceContext,
     this.trustedPaths,
     this.runTokens,
-  );
-
-  /**
-   * Handles worktree-container operations (kind resolution, promotion, checkout add/remove) on
-   * behalf of the renderer, confined to trusted paths and the open workspace roots.
-   */
-  private readonly worktreeManager: WorktreeManager = new WorktreeManager(
-    this.workspaceContext,
-    this.trustedPaths,
-    this.versionControlHost,
+    this.projectItemsCache,
   );
 
   /**
@@ -798,6 +879,17 @@ class Program {
    * stdout in development and to rotating files under `userData/logs` in packaged builds.
    */
   private readonly logger: Logger = appLogger;
+
+  /**
+   * Finds the browsers on the machine and opens web addresses in the one Settings › Browser chooses
+   * (#1060). Detection runs once, on the first link or the first visit to the setting.
+   */
+  private readonly browserLauncher: BrowserLauncher = new BrowserLauncher(
+    { platform: process.platform, home: os.homedir() },
+    nodeBrowserProbe(process.env['PATH'] ?? ''),
+    startBrowser,
+    (message: string): void => this.logger.warn('shell', message),
+  );
 
   /**
    * Disassembles native machine code for the binary/hex editor. It decodes bytes the renderer sends
@@ -1142,17 +1234,49 @@ class Program {
         this.windows.targetWindow(event.sender, name)?.isMaximized() ?? false,
     );
 
+    ipcMain.handle(
+      WindowChannel.ModalStandIn,
+      (event: IpcMainInvokeEvent, name: unknown): string | null =>
+        BrowserWindow.fromWebContents(event.sender) === null
+          ? null
+          : this.windows.modalStandIn(name),
+    );
+
     ipcMain.on(WindowChannel.Show, (event: IpcMainEvent): void => {
       this.windows.claimMainPresence();
+      this.mainWantsHidden = false;
       const targetWindow: BrowserWindow | null = BrowserWindow.fromWebContents(event.sender);
       if (targetWindow !== null) {
         this.windows.showWindow(targetWindow);
       }
     });
 
+    ipcMain.on(WindowChannel.Focus, (event: IpcMainEvent): void => {
+      const window: BrowserWindow | null = BrowserWindow.fromWebContents(event.sender);
+      // Never a hidden window: raising it would show an empty first window, or wake a parked one.
+      if (window !== null && !window.isDestroyed() && window.isVisible() && !window.isFocused()) {
+        window.focus();
+      }
+    });
+
     ipcMain.on(WindowChannel.Hide, (event: IpcMainEvent): void => {
       this.windows.claimMainPresence();
-      BrowserWindow.fromWebContents(event.sender)?.hide();
+      const window: BrowserWindow | null = BrowserWindow.fromWebContents(event.sender);
+      // A full-screen window hidden in place leaves an empty space behind (the first window hides
+      // whenever its last tab goes while other Studio windows are open, #1587): it leaves full
+      // screen first.
+      this.mainWantsHidden = true;
+      if (window?.isFullScreen() === true) {
+        // Unless the renderer asked to show it again meanwhile (a tab arrived while it left).
+        window.once('leave-full-screen', (): void => {
+          if (this.mainWantsHidden) {
+            window.hide();
+          }
+        });
+        window.setFullScreen(false);
+        return;
+      }
+      window?.hide();
     });
 
     ipcMain.on(WindowChannel.SetMovable, (event: IpcMainEvent, movable: unknown): void => {
@@ -1197,6 +1321,23 @@ class Program {
       this.resolveClose(proceed === true);
     });
 
+    ipcMain.on(AppChannel.StudioWindowCount, (_event: IpcMainEvent, count: unknown): void => {
+      if (typeof count !== 'number' || !Number.isInteger(count) || count < 0) {
+        return;
+      }
+      this.studioWindowCount = count;
+      // The other windows' pages run in the first window's renderer, timers and all: while there are
+      // any, the first window must not be slowed down for being hidden or behind them.
+      const main: BrowserWindow | null = this.windows.main();
+      if (main !== null && !main.isDestroyed()) {
+        main.webContents.setBackgroundThrottling(count === 0);
+      }
+    });
+
+    ipcMain.on(AppChannel.CloseLastWindow, (): void => {
+      this.closeLastWindow();
+    });
+
     ipcMain.on(AppChannel.ConfirmPark, (_event: IpcMainEvent, proceed: unknown): void => {
       const resolver: ((proceed: boolean) => void) | null = this.pendingPark;
       this.pendingPark = null;
@@ -1221,12 +1362,13 @@ class Program {
         // Development-only menu items (developer tools, reload) are left out of a packaged build.
         packaged: app.isPackaged,
         // The versions ride with the startup facts because only main can read the app's own version,
-        // and the About dialog needs all four together.
+        // and the About dialog needs them all together.
         versions: {
           studio: app.getVersion(),
           electron: process.versions.electron ?? '',
           chromium: process.versions.chrome ?? '',
           node: process.versions.node,
+          v8: process.versions.v8,
         },
       };
     });
@@ -1342,8 +1484,24 @@ class Program {
 
     ipcMain.handle(
       ShellChannel.OpenExternal,
-      (event: IpcMainInvokeEvent, url: unknown, origin: unknown): Promise<void> =>
-        this.openExternalUrl(url, event.sender, origin === 'studio'),
+      (event: IpcMainInvokeEvent, url: unknown, origin: unknown, browser: unknown): Promise<void> =>
+        this.openExternalUrl(
+          url,
+          event.sender,
+          origin === 'studio',
+          isBrowserId(browser) ? browser : undefined,
+        ),
+    );
+
+    ipcMain.handle(
+      ShellChannel.ListBrowsers,
+      (_event: IpcMainInvokeEvent, refresh: unknown): Promise<readonly BrowserInfo[]> =>
+        this.browserLauncher.list(refresh === true),
+    );
+
+    ipcMain.handle(
+      ShellChannel.IsListening,
+      (_event: IpcMainInvokeEvent, url: unknown): Promise<boolean> => isListening(url),
     );
 
     ipcMain.handle(SecurityChannel.ListRememberedAccess, (): readonly string[] =>
@@ -1359,6 +1517,20 @@ class Program {
     ipcMain.handle(SecurityChannel.ClearRememberedAccess, (): readonly string[] => {
       this.trustedPaths.clear();
       return this.trustedPaths.list();
+    });
+
+    ipcMain.handle(ShellChannel.OpenChromiumNotices, async (): Promise<boolean> => {
+      const notices: string | null = chromiumNoticesPath(
+        process.execPath,
+        process.resourcesPath,
+        fs.existsSync,
+      );
+      if (notices === null) {
+        this.logger.warn('shell', "Chromium's notices are not installed with this build");
+        return false;
+      }
+      // `openPath` resolves to an error message, empty when the file was handed over.
+      return (await shell.openPath(notices)) === '';
     });
 
     ipcMain.handle(ShellChannel.RevealPath, (_event: IpcMainInvokeEvent, target: unknown): void => {
@@ -1388,10 +1560,12 @@ class Program {
       this.liveServerHost.stopWithin(root),
     );
     this.workspaceManager.register();
+    // Roots not opened in months, or past the most kept, lose their cached trees; nothing waits on it.
+    void this.projectItemsCache.prune();
     this.packageManagerChannels.register();
     this.searchManager.register();
     this.studioStore.register();
-    this.worktreeManager.register();
+    this.boardProjectManager.register();
     this.cloneManager.register();
     this.newProjectManager.register();
     this.decoderHost.register();
@@ -1471,6 +1645,21 @@ class Program {
       void this.openExternalUrl(url, contents, false);
     });
 
+    // A frame inside a window — the API Explorer's preview of an HTML response (#1672) — never
+    // navigates: its page is written in, not loaded, so a link in it mustn't fetch a page from
+    // anywhere. The window's own policy forbids frames from elsewhere too; this holds even so.
+    contents.on(
+      'will-frame-navigate',
+      (details: ElectronEvent<WebContentsWillFrameNavigateEventParams>): void => {
+        // Only a navigation that would fetch a page or read a file is stopped — the app's own
+        // included, since no frame of it loads either: the frame's own page, written in as
+        // `srcdoc`, still loads.
+        if (!details.isMainFrame && /^(?:https?|ftp|file):/i.test(details.url)) {
+          details.preventDefault();
+        }
+      },
+    );
+
     contents.setWindowOpenHandler((details: HandlerDetails): WindowOpenHandlerResponse => {
       // The two allowed window.open targets, both same-renderer children the opener scripts
       // directly: an auxiliary panel window (a dock panel popping out with its services intact) and
@@ -1489,6 +1678,7 @@ class Program {
           overrideBrowserWindowOptions: this.windows.modalWindowOptions(
             details.features,
             BrowserWindow.fromWebContents(contents),
+            details.frameName,
           ),
         };
       }
@@ -1547,18 +1737,25 @@ class Program {
   }
 
   /**
-   * Opens a URL in the operating system's default browser when it is a safe external URL; otherwise
-   * does nothing. Asks first when Confirm Before Opening External Links says to: always, or for any
-   * link that is not one of Studio's own.
+   * Opens a URL when it is a safe external URL; otherwise does nothing. Asks first when Confirm Before
+   * Opening External Links says to: always, or for any link that is not one of Studio's own.
+   *
+   * This is the one place Studio opens a link (#1060): every renderer's links and every page's own
+   * navigation arrive here, so Settings › Browser applies to them all. A web address opens in the
+   * browser chosen there, or in the one named this once; the system's default, and anything that is not
+   * a web address (`mailto:`), goes to the operating system as it always did, as does an address whose
+   * chosen browser is not there or would not start.
    * @param url The candidate URL.
    * @param sender The web contents the link was opened from, which the question is shown over.
    * @param trusted Whether the link is one of Studio's own (help, releases) rather than content.
+   * @param browser The browser to use this once instead of Settings' (Browse With), or undefined.
    * @returns Returns a promise that resolves once the URL has been opened (or rejected).
    */
   private async openExternalUrl(
     url: unknown,
     sender: WebContents,
     trusted: boolean,
+    browser?: string,
   ): Promise<void> {
     const safe: string | null = this.safeExternalUrl(url);
     if (safe === null) {
@@ -1584,7 +1781,14 @@ class Program {
         return;
       }
     }
-    await shell.openExternal(safe);
+    const opened: boolean = await this.browserLauncher.open(safe, {
+      choice: this.startupSettings.browser,
+      customPath: this.startupSettings.browserPath,
+      ...(browser === undefined ? {} : { override: browser }),
+    });
+    if (!opened) {
+      await shell.openExternal(safe);
+    }
   }
 
   /**
@@ -1627,6 +1831,12 @@ class Program {
     // Keep the GPU's history from launch, as GPU Monitoring says, so the System Monitor's longer spans
     // have readings whether or not it is ever opened.
     systemMonitorContribution.setGpuHistory(this.startupSettings.gpuMonitoring);
+    // The agent work boards ask the host which claimed issues have finished as a window reads them
+    // (#1773): a read on the user's behalf, as the Repository panel's are.
+    agentBoardContribution.setHosting(
+      <Op extends BoardHostOp>(op: Op, params: HostingParams<Op>): Promise<HostingResponse<Op>> =>
+        this.hostingHost.request(op, params, { kind: 'user' }),
+    );
     // Resolve the GPU rendering recommendation before the window exists, so the value is ready when
     // the renderer's preload reads it synchronously (before the first paint).
     await this.resolveGpuRenderingRecommendation();
@@ -1823,6 +2033,7 @@ class Program {
     this.aiManager.disposeAll();
     this.lspManager.disposeAll();
     this.debugManager.disposeAll();
+    this.projectItemsCache.flushSync();
     void this.contributions.disposeAll();
     // Last, after the disposals above have logged their own records: land everything the logger has
     // coalesced, so a session's final records are never lost to the flush window.
@@ -1839,6 +2050,21 @@ class Program {
       return;
     }
     event.preventDefault();
+    // Other Studio windows carry on (#1587): the first window's tabs close, and with none left the
+    // window hides, its renderer still running the others.
+    if (this.studioWindowCount > 0) {
+      this.logger.info('lifecycle', 'First window closed; Studio carries on in its other windows');
+      this.windows.main()?.webContents.send(AppChannel.RequestCloseWindow);
+      return;
+    }
+    this.closeLastWindow();
+  }
+
+  /**
+   * Closes Studio's last window: quits, or on macOS keeps Studio running in the Dock when the user
+   * chose that.
+   */
+  private closeLastWindow(): void {
     if (
       process.platform === 'darwin' &&
       this.startupSettings.quitWhenLastWindowCloses === 'keep-running'
@@ -1944,6 +2170,10 @@ class Program {
     this.confirming = false;
     if (proceed) {
       this.quitConfirmed = true;
+      // The other windows go without being asked: a Studio window asks about its tabs as it closes
+      // (#1587), and a renderer that ran out of time to answer has not let them go, so their asking
+      // would stop the quit.
+      this.windows.closeAllSecondaryWindows();
       if (this.relaunchOnQuit) {
         app.relaunch();
       }

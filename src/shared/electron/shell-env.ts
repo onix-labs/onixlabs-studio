@@ -445,7 +445,7 @@ export function hydrateLoginShellEnvironment(cacheFile?: string): void {
     cacheFile === undefined ? null : readShellEnvironmentCache(cacheFile);
   process.env[CAPTURED_MARKER] = '1';
 
-  if (remembered !== null && remembered.shell === shell) {
+  if (remembered?.shell === shell) {
     apply(remembered.variables, shell, 'remembered');
     if (sameStamps(remembered.stamps, stamps)) {
       return;

@@ -17,6 +17,7 @@ import {
   safeBuildFolder,
 } from '@shared/api/studio';
 import { Settings } from '@shared/angular/services/settings/settings';
+import { RunBrowser } from '@shared/angular/services/browsers/run-browser';
 import {
   Diagnostic,
   Diagnostics,
@@ -183,6 +184,11 @@ export class BuildRunner implements BuildHandler, OnDestroy {
    * Holds the settings a run goes by.
    */
   private readonly settings: Settings = inject(Settings);
+
+  /**
+   * Holds what opens a run's address in a browser once its program is up (#1060).
+   */
+  private readonly runBrowser: RunBrowser = inject(RunBrowser);
 
   /**
    * Holds the builds waiting for the Build terminal, oldest first.
@@ -481,6 +487,16 @@ export class BuildRunner implements BuildHandler, OnDestroy {
    * @param token The launch token guarding against superseded completions.
    */
   private async runInSession(task: BuildTask, sessionId: string, token: symbol): Promise<void> {
+    // Watching starts before the program does, so the address it prints first is not missed.
+    const stopWatching: () => void =
+      task.openBrowser === undefined
+        ? (): void => undefined
+        : this.runBrowser.watch({
+            sessionId,
+            key: `${this.workspace.root()?.path ?? ''}\u0000${task.id}`,
+            openBrowser: task.openBrowser,
+            ...(task.browser === undefined ? {} : { browser: task.browser }),
+          });
     let launch: TerminalLaunch;
     try {
       launch = await this.sessions.launch({
@@ -496,11 +512,15 @@ export class BuildRunner implements BuildHandler, OnDestroy {
         reveal: this.settings.get('workspaces.revealTerminalOnRun') === 'always',
         keepOutput: this.settings.get('workspaces.runTerminal') === 'reuse-keep',
       });
+    } catch (error: unknown) {
+      stopWatching();
+      throw error;
     } finally {
       // The terminal has started (or the launch failed): the launching window is over either way.
       this.markLaunching(task.id, false);
     }
     const exitCode: number = await launch.exited;
+    stopWatching();
     const stoppedByUser: boolean = this.stoppedRuns.delete(sessionId);
     if (this.currentRuns.get(sessionId) !== token) {
       return;
@@ -830,6 +850,8 @@ export class BuildRunner implements BuildHandler, OnDestroy {
       env: configuration.env,
       cwd,
       presentation: configuration.presentation,
+      openBrowser: configuration.openBrowser,
+      browser: configuration.browser,
     };
   }
 

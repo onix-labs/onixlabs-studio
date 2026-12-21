@@ -107,11 +107,6 @@
   }
 }
 
-// "Clone as": the same dropdown as Get Started's recent-items filter.
-.source__layout-choice {
-  @include dropdown;
-}
-
 .source__clone {
   @include primary-button;
   @include control-metrics;

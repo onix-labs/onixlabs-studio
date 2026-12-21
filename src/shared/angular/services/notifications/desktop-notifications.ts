@@ -1,4 +1,5 @@
-import { inject, Service, Signal, signal, WritableSignal } from '@angular/core';
+import { inject, Service, Signal } from '@angular/core';
+import { AppFocus } from '@shared/angular/services/app-focus/app-focus';
 import type { Bridge } from '@shared/api/bridge';
 import {
   DesktopNotificationChannel,
@@ -48,21 +49,14 @@ export class DesktopNotifications {
   private nextId: number = 1;
 
   /**
-   * Holds whether this window has focus.
+   * Gets whether one of Studio's windows has focus — false while the user is in another application.
    */
-  private readonly focusedSignal: WritableSignal<boolean> = signal<boolean>(document.hasFocus());
-
-  /**
-   * Gets whether this window has focus — false while the user is in another application.
-   */
-  public readonly focused: Signal<boolean> = this.focusedSignal.asReadonly();
+  public readonly focused: Signal<boolean> = inject(AppFocus).focused;
 
   /**
    * Follows the window's focus, and runs a notification's handler when it is clicked.
    */
   public constructor() {
-    window.addEventListener('focus', (): void => this.focusedSignal.set(true));
-    window.addEventListener('blur', (): void => this.focusedSignal.set(false));
     this.bridge?.on(DesktopNotificationChannel.Clicked, (id: unknown): void => {
       const handler: (() => void) | undefined =
         typeof id === 'number' ? this.handlers.get(id) : undefined;
@@ -77,9 +71,20 @@ export class DesktopNotifications {
    * @param title The headline.
    * @param body The line under it, if any.
    * @param reveal What clicking it brings into view, if anything beyond Studio itself.
+   * @param source What raised it — its kind, such as `build.failed` — logged in place of its text.
    */
-  public show(title: string, body?: string, reveal?: () => void): void {
-    if (this.bridge === undefined || !this.settings.get('notifications.desktop')) {
+  public show(title: string, body?: string, reveal?: () => void, source?: string): void {
+    if (this.bridge === undefined) {
+      return;
+    }
+    if (!this.settings.get('notifications.desktop')) {
+      // #927: logged so a notification that never reached the desktop can be traced; its kind only,
+      // since the text can carry what the user would not want in a log.
+      this.log.info(
+        'DesktopNotifications',
+        'Desktop notification skipped: turned off in settings',
+        source ?? 'untyped',
+      );
       return;
     }
     const id: number = this.nextId++;
@@ -93,6 +98,7 @@ export class DesktopNotifications {
       id,
       title,
       ...(body === undefined ? {} : { body }),
+      ...(source === undefined ? {} : { source }),
     };
     this.bridge.send(DesktopNotificationChannel.Show, request);
   }

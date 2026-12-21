@@ -15,7 +15,7 @@ import {
   QueryPlan,
 } from '../../protocol/database/protocol';
 import { encodePath, EngineSession } from '../../protocol/database/engine';
-import { SqliteEngine } from './sqlite-engine';
+import { SqliteEngine, sqliteBinding } from './sqlite-engine';
 
 /**
  * A schema with something in every folder: tables joined by a foreign key, a unique constraint (whose
@@ -34,6 +34,20 @@ create index books_by_title on books (title);
 create view titles as select title from books;
 create trigger books_touch after insert on books begin select 1; end;
 `;
+
+describe('sqliteBinding', (): void => {
+  it('bindsABooleanAsSqliteStoresOne_andABigIntegerExactly', (): void => {
+    expect([true, false].map(sqliteBinding)).toEqual([1, 0]);
+    expect(sqliteBinding({ type: 'bigint', value: '9007199254740993' })).toBe(
+      BigInt('9007199254740993'),
+    );
+  });
+
+  it('bindsTextNumbersNullAndTimesAsTheyAre', (): void => {
+    expect([null, 2.5, 'text'].map(sqliteBinding)).toEqual([null, 2.5, 'text']);
+    expect(sqliteBinding({ type: 'temporal', value: '2026-12-04' })).toBe('2026-12-04');
+  });
+});
 
 describe('SqliteEngine', (): void => {
   let directory: string;
@@ -88,6 +102,7 @@ describe('SqliteEngine', (): void => {
       'completion',
       'transactions',
       'explain',
+      'edit',
     ]);
     expect(engine.info.connectionFields.map((field: { id: string }): string => field.id)).toEqual([
       'file',

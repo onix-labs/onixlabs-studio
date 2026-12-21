@@ -170,6 +170,13 @@ export class WindowManager {
   private readonly childWindows: Map<string, BrowserWindow> = new Map<string, BrowserWindow>();
 
   /**
+   * Holds, by the name each modal window was opened with, the name of the window it was placed over
+   * instead of the window that raised it (see {@link modalStandIn}). Only modals placed elsewhere are
+   * recorded; each entry goes when its modal closes.
+   */
+  private readonly modalStandIns: Map<string, string> = new Map<string, string>();
+
+  /**
    * Holds the application-supplied options.
    */
   private readonly options: WindowManagerOptions;
@@ -539,11 +546,14 @@ export class WindowManager {
    * the pending parent is always the one the next adoption consumes.
    * @param features The raw features string of the window-open request.
    * @param opener The window the modal was raised from, or null when it could not be resolved.
+   * @param name The name the modal window is being opened with, under which the window it is placed
+   * over is recorded for {@link modalStandIn}.
    * @returns Returns the constructor options for the modal window.
    */
   public modalWindowOptions(
     features: string,
     opener: BrowserWindow | null,
+    name: string = '',
   ): Electron.BrowserWindowConstructorOptions {
     logger.trace('WindowManager.modalWindowOptions', 'building modal options', features);
     const resizable: boolean = parseFeatureFlag(features, 'resizable', false);
@@ -551,8 +561,13 @@ export class WindowManager {
     // Raised from a window that is hidden — the main window, while the welcome screen stands in for it
     // — the modal belongs to the modal window the user is looking at instead: centred over it and
     // moving with it, rather than placed over a window they cannot see.
-    const standIn: BrowserWindow | null = unparented ? null : this.visibleStandIn(opener);
+    // Raised for a window of Studio's own (#1587) — whose pages run in the main window's renderer, so
+    // the opener is the main window — the modal belongs to the window the user is in.
+    const standIn: BrowserWindow | null = unparented
+      ? null
+      : (this.focusedPopout(opener) ?? this.visibleStandIn(opener));
     this.pendingModalParent = unparented ? null : (standIn ?? opener);
+    this.recordModalStandIn(name, standIn);
     // A modal may state its own resize bounds; otherwise it may shrink to the size of a short
     // confirmation and has no ceiling but the display.
     const stated: { width: number; height: number } = parseNamedSize(features, 'min') ?? {
@@ -578,9 +593,14 @@ export class WindowManager {
       width: Math.min(stated.width, area.width),
       height: Math.min(stated.height, area.height),
     };
+    // Placed over a window other than the one it was sized against, it is held within that window
+    // as the opener would have held it (#1583), so it opens at the size it settles at rather than
+    // being refitted once the opener learns where it went.
+    const held: { width: number; height: number } =
+      standIn === null ? requested : heldWithinWindow(requested, standIn);
     const size: { width: number; height: number } = {
-      width: Math.max(minimum.width, Math.min(requested.width, maximum?.width ?? Infinity)),
-      height: Math.max(minimum.height, Math.min(requested.height, maximum?.height ?? Infinity)),
+      width: Math.max(minimum.width, Math.min(held.width, maximum?.width ?? Infinity)),
+      height: Math.max(minimum.height, Math.min(held.height, maximum?.height ?? Infinity)),
     };
     // What the modal asked for before the display held it, in CSS pixels, so a later zoom change can
     // give it back what the display took (see ModalSizing).
@@ -614,12 +634,18 @@ export class WindowManager {
       minimum.width,
       minimum.height,
     );
+    // Restoring only keeps a window's title strip grabbable; a modal is held wholly on its display.
+    const placed: { x: number; y: number } | null =
+      rect === null || position === null
+        ? null
+        : heldWithin(rect, rect, screen.getDisplayMatching(rect).workArea);
     logger.debug('WindowManager.modalWindowOptions', 'resolved modal geometry', {
       parented: this.pendingModalParent !== null,
       resizable,
       size,
       positioned: position !== null,
       rect,
+      placed,
     });
     return {
       // 🔥 Created hidden, and shown by {@link adoptModalWindow} a moment later through the same
@@ -634,7 +660,7 @@ export class WindowManager {
       acceptFirstMouse: true,
       width: rect?.width ?? size.width,
       height: rect?.height ?? size.height,
-      ...(rect !== null && position !== null ? { x: rect.x, y: rect.y } : {}),
+      ...(placed ?? {}),
       minWidth: minimum.width,
       minHeight: minimum.height,
       ...(maximum === null ? {} : { maxWidth: maximum.width, maxHeight: maximum.height }),
@@ -648,6 +674,48 @@ export class WindowManager {
         ? { frame: false }
         : this.chrome()),
     };
+  }
+
+  /**
+   * Finds the window of Studio's own (or pop-out, or a modal over one) the user is in, for a modal
+   * raised from the main window's renderer on its behalf (#1587); with no Studio window focused and the
+   * main window hidden, the newest one on screen.
+   * @param opener The window the modal was raised from.
+   * @returns Returns that window, or null when the main window is the right parent.
+   */
+  private focusedPopout(opener: BrowserWindow | null): BrowserWindow | null {
+    if (opener === null || opener !== this.main()) {
+      return null;
+    }
+    const shown: (window: BrowserWindow) => boolean = (window: BrowserWindow): boolean =>
+      !window.isDestroyed() && window.isVisible();
+    const focused: BrowserWindow | null = BrowserWindow.getFocusedWindow();
+    if (focused !== null && focused !== opener && shown(focused)) {
+      // A pop-out, a Studio window, or a modal over one of them: wherever the user is.
+      return this.registry
+        .all()
+        .some(
+          (entry: RegisteredWindow<BrowserWindow>): boolean =>
+            (entry.kind === 'popout' || entry.kind === 'modal') && entry.window === focused,
+        )
+        ? focused
+        : null;
+    }
+    if (focused !== null || shown(opener)) {
+      return null;
+    }
+    // No Studio window has focus (the user is in another application) and the main window is hidden:
+    // the newest window on screen, rather than one nobody can see.
+    return (
+      this.registry
+        .all()
+        .filter(
+          (entry: RegisteredWindow<BrowserWindow>): boolean =>
+            entry.kind === 'popout' && shown(entry.window),
+        )
+        .map((entry: RegisteredWindow<BrowserWindow>): BrowserWindow => entry.window)
+        .at(-1) ?? null
+    );
   }
 
   /**
@@ -666,6 +734,59 @@ export class WindowManager {
       .map((entry: RegisteredWindow<BrowserWindow>): BrowserWindow => entry.window)
       .filter((window: BrowserWindow): boolean => !window.isDestroyed() && window.isVisible());
     return modals.at(-1) ?? null;
+  }
+
+  /**
+   * Records the window a modal window is placed over instead of the window that raised it, by name,
+   * so the renderer can blur that window and size the modal against it (see {@link modalStandIn}).
+   * @param name The name the modal window is being opened with.
+   * @param standIn The window it is placed over, or null when it sits over the window that raised it.
+   */
+  private recordModalStandIn(name: string, standIn: BrowserWindow | null): void {
+    if (!CHILD_WINDOW_NAME_PATTERN.test(name)) {
+      return;
+    }
+    const standInName: string | null = standIn === null ? null : this.childName(standIn);
+    if (standInName === null) {
+      this.modalStandIns.delete(name);
+    } else {
+      this.modalStandIns.set(name, standInName);
+    }
+  }
+
+  /**
+   * Names the window a modal window was placed over instead of the window that raised it (#1583):
+   * the welcome screen, when the main window that raised the modal is hidden behind it, or the Studio
+   * window the user is in (#1587). The renderer that raised the modal cannot tell — it asked for the
+   * modal over its own window — so it asks here, and blurs and sizes against the window named.
+   * @param name The name the modal window was opened with.
+   * @returns Returns the name of the window it sits over, or null when it sits over the window that
+   * raised it, stands free, or is not a modal window this manager knows.
+   */
+  public modalStandIn(name: unknown): string | null {
+    if (typeof name !== 'string' || !CHILD_WINDOW_NAME_PATTERN.test(name)) {
+      return null;
+    }
+    const standIn: string | undefined = this.modalStandIns.get(name);
+    if (standIn === undefined) {
+      return null;
+    }
+    const window: BrowserWindow | undefined = this.childWindows.get(standIn);
+    return window === undefined || window.isDestroyed() ? null : standIn;
+  }
+
+  /**
+   * Finds the name a pop-out or modal window was opened with.
+   * @param window The window.
+   * @returns Returns its name, or null when it was not opened with one (the main window).
+   */
+  private childName(window: BrowserWindow): string | null {
+    for (const [name, child] of this.childWindows) {
+      if (child === window) {
+        return name;
+      }
+    }
+    return null;
   }
 
   /**
@@ -880,9 +1001,8 @@ export class WindowManager {
    * Rescales a modal window for a change of Interface Zoom. Its opener sized it, and set its limits,
    * from CSS pixels, which the zoom draws larger or smaller on screen: so the size and limits it
    * means to have (see {@link ModalSizing}) are worked out again at the new zoom, about the window's
-   * centre (and a third of the way down, as the opener places it). The renderer cannot do this
-   * itself, because its window may not be resized past limits only the main process can change, and
-   * the limits must move first.
+   * centre. The renderer cannot do this itself, because its window may not be resized past limits
+   * only the main process can change, and the limits must move first.
    *
    * Nothing is allowed past the display's work area: a modal that filled most of the screen at 100%
    * would otherwise open off it at 200%. Its content scrolls instead. Because the size is worked out
@@ -909,14 +1029,11 @@ export class WindowManager {
     }
     this.modalSizings.set(window, { ...sizing, zoom: factor, applied: { width, height } });
     const bounds: Electron.Rectangle = window.getBounds();
-    const x: number = Math.round(bounds.x + (bounds.width - width) / 2);
-    const y: number = Math.round(bounds.y + (bounds.height - height) / 3);
-    window.setBounds({
-      x: Math.max(area.x, Math.min(x, area.x + area.width - width)),
-      y: Math.max(area.y, Math.min(y, area.y + area.height - height)),
-      width,
-      height,
-    });
+    const centred: { x: number; y: number } = {
+      x: Math.round(bounds.x + (bounds.width - width) / 2),
+      y: Math.round(bounds.y + (bounds.height - height) / 2),
+    };
+    window.setBounds({ ...heldWithin(centred, { width, height }, area), width, height });
     logger.debug('WindowManager.rescaleModal', 'rescaled modal for interface zoom', {
       factor,
       width,
@@ -1007,20 +1124,74 @@ export class WindowManager {
     window.on('closed', (): void => {
       logger.info('WindowManager.adoptModalWindow', 'modal window closed');
       this.registry.remove(entry.id);
+      this.modalStandIns.delete(name);
     });
     if (parent !== null && !parent.isDestroyed() && parent.isVisible()) {
       logger.debug('WindowManager.adoptModalWindow', 'parenting modal to its opener');
       window.setParentWindow(parent);
+      this.followParent(window, parent);
     } else {
       logger.debug(
         'WindowManager.adoptModalWindow',
         'modal opens free-standing (no visible parent)',
       );
+      // Whatever it was to be placed over has gone, so it is over nothing its opener should dim or
+      // measure against.
+      this.modalStandIns.delete(name);
     }
     // Parented first, then shown: a window that is already on screen when it is given a parent is
     // re-ordered in front of the user, which is the jump this whole path exists to avoid.
     this.showWindow(window);
     logger.info('WindowManager.adoptModalWindow', 'modal window adopted');
+  }
+
+  /**
+   * Keeps a modal window centred over its parent for as long as both live. The parent still takes
+   * input through its title strip and its edges while the modal is up, so it can be moved, resized,
+   * maximized or taken full screen beneath it. macOS carries a child window along when its parent
+   * moves, but nothing else; Windows and Linux do not even do that. Whatever the change, the modal is
+   * put back in the middle of its parent, held on the display that holds most of the parent (so a
+   * parent straddling two displays has its modal wholly on one of them, not split across both).
+   * A minimized parent is left alone: Windows parks it far off screen, and the modal follows it back
+   * when it is restored.
+   * @param window The modal window.
+   * @param parent The window it is centred over.
+   */
+  private followParent(window: BrowserWindow, parent: BrowserWindow): void {
+    const recentre: () => void = (): void => {
+      if (window.isDestroyed() || parent.isDestroyed() || parent.isMinimized()) {
+        return;
+      }
+      const bounds: Electron.Rectangle = parent.getBounds();
+      const current: Electron.Rectangle = window.getBounds();
+      const size: { width: number; height: number } = {
+        width: current.width,
+        height: current.height,
+      };
+      const { x, y }: { x: number; y: number } = heldWithin(
+        centredOver(bounds, size),
+        size,
+        screen.getDisplayMatching(bounds).workArea,
+      );
+      if (x !== current.x || y !== current.y) {
+        window.setPosition(x, y);
+      }
+    };
+    parent.on('move', recentre);
+    parent.on('resize', recentre);
+    parent.on('enter-full-screen', recentre);
+    parent.on('leave-full-screen', recentre);
+    parent.on('restore', recentre);
+    window.once('closed', (): void => {
+      if (parent.isDestroyed()) {
+        return;
+      }
+      parent.off('move', recentre);
+      parent.off('resize', recentre);
+      parent.off('enter-full-screen', recentre);
+      parent.off('leave-full-screen', recentre);
+      parent.off('restore', recentre);
+    });
   }
 
   /**
@@ -1043,13 +1214,18 @@ export class WindowManager {
   /**
    * Closes every secondary window — pop-outs and modals alike. Called when the main window reloads:
    * both kinds share the main renderer's JS context, so a reload leaves them dead — they cannot
-   * outlive it.
+   * outlive it. They are destroyed rather than asked to close: a Studio window asks about its tabs as
+   * it closes (#1587), and the page that would answer is the one going away.
    */
   public closeAllSecondaryWindows(): void {
     logger.info('WindowManager.closeAllSecondaryWindows', 'closing all pop-out and modal windows');
     for (const entry of this.registry.all()) {
       if (entry.kind !== 'main' && !entry.window.isDestroyed()) {
-        entry.window.close();
+        // Saved here, as a close would have: a destroyed window emits no close event.
+        if (entry.kind === 'popout') {
+          this.saveBounds('popout', entry.window);
+        }
+        entry.window.destroy();
       }
     }
   }
@@ -1099,8 +1275,8 @@ export class WindowManager {
 }
 
 /**
- * Computes where a window of a given size sits centred over another: horizontally centred, and a
- * little above centre vertically, as the renderer centres a modal over the window that raised it.
+ * Computes where a window of a given size sits centred over another, both ways, as the renderer
+ * centres a modal over the window that raised it.
  * @param bounds The window to centre over.
  * @param size The size of the window being placed.
  * @returns Returns the position of its top-left corner.
@@ -1111,6 +1287,50 @@ function centredOver(
 ): { x: number; y: number } {
   return {
     x: Math.round(bounds.x + (bounds.width - size.width) / 2),
-    y: Math.round(bounds.y + Math.max(0, (bounds.height - size.height) / 3)),
+    y: Math.round(bounds.y + (bounds.height - size.height) / 2),
+  };
+}
+
+/**
+ * Holds a position within a display's work area, so a window placed there is fully on screen when it
+ * fits, and pinned to the top-left of the area when it does not.
+ * @param position The position wanted for the window's top-left corner.
+ * @param size The window's size.
+ * @param area The work area to stay within.
+ * @returns Returns the held position.
+ */
+function heldWithin(
+  position: { x: number; y: number },
+  size: { width: number; height: number },
+  area: Electron.Rectangle,
+): { x: number; y: number } {
+  return {
+    x: Math.max(area.x, Math.min(position.x, area.x + area.width - size.width)),
+    y: Math.max(area.y, Math.min(position.y, area.y + area.height - size.height)),
+  };
+}
+
+/**
+ * Holds the share of the window it sits over that a modal may take, the same share the opener holds it
+ * to (`MAX_WINDOW_FRACTION` in the modal component).
+ */
+const MODAL_WINDOW_FRACTION: number = 0.9;
+
+/**
+ * Holds a modal's requested size within the window it is placed over, as its opener holds it within
+ * the window it measured against. Both sizes are in screen pixels, so the Interface Zoom the opener
+ * measured in cancels out.
+ * @param requested The size the opener asked for.
+ * @param over The window the modal is placed over.
+ * @returns Returns the size, no larger than the share of that window's content a modal may take.
+ */
+function heldWithinWindow(
+  requested: { width: number; height: number },
+  over: BrowserWindow,
+): { width: number; height: number } {
+  const [width, height]: number[] = over.getContentSize();
+  return {
+    width: Math.min(requested.width, Math.ceil(width * MODAL_WINDOW_FRACTION)),
+    height: Math.min(requested.height, Math.ceil(height * MODAL_WINDOW_FRACTION)),
   };
 }

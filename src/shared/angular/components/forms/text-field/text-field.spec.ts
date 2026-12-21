@@ -1,6 +1,11 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 
-import { TextField, TextFieldVariant } from './text-field';
+import {
+  TextField,
+  TextFieldCompleter,
+  TextFieldCompletions,
+  TextFieldVariant,
+} from './text-field';
 
 describe('TextField', () => {
   let component: TextField;
@@ -160,4 +165,110 @@ describe('TextField', () => {
       expect(host.querySelector('input')?.getAttribute('placeholder')).toBe('Click to expand');
     },
   );
+
+  describe('completion (#1667)', () => {
+    /**
+     * Offers two names after `{{`.
+     * @param value The text.
+     * @param caret The caret.
+     * @returns Returns the suggestions.
+     */
+    const completer: TextFieldCompleter = (
+      value: string,
+      caret: number,
+    ): TextFieldCompletions | null =>
+      value.slice(0, caret).endsWith('{{')
+        ? {
+            from: caret,
+            items: [
+              { label: 'host', insert: 'host}}', detail: 'From the environment Dev' },
+              { label: 'token', insert: 'token}}' },
+            ],
+          }
+        : null;
+
+    /**
+     * Types a value into the field with the caret at its end.
+     * @param text The value.
+     * @returns Returns the control.
+     */
+    function type(text: string): HTMLInputElement {
+      const input: HTMLInputElement = (fixture.nativeElement as HTMLElement).querySelector(
+        'input',
+      )!;
+      input.value = text;
+      input.setSelectionRange(text.length, text.length);
+      input.dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+      return input;
+    }
+
+    /**
+     * Gets the suggestions shown.
+     * @returns Returns their labels.
+     */
+    function shown(): string[] {
+      return [
+        ...(fixture.nativeElement as HTMLElement).querySelectorAll('.text-field__completion-label'),
+      ].map((item: Element): string => item.textContent ?? '');
+    }
+
+    beforeEach(() => {
+      fixture.componentRef.setInput('completer', completer);
+      fixture.detectChanges();
+    });
+
+    it('completer_offersItsSuggestions_whereItSays', () => {
+      const input: HTMLInputElement = type('https://{{');
+
+      expect(shown()).toEqual(['host', 'token']);
+      expect(input.getAttribute('aria-expanded')).toBe('true');
+      expect(type('https://').getAttribute('aria-expanded')).toBe('false');
+      expect(shown()).toEqual([]);
+    });
+
+    it('enter_takesTheHighlightedSuggestion_ratherThanCommitting', () => {
+      let committed: number = 0;
+      component.enter.subscribe((): void => void (committed += 1));
+      const input: HTMLInputElement = type('a{{');
+
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown' }));
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+      fixture.detectChanges();
+
+      expect(component.value()).toBe('a{{token}}');
+      expect(committed).toBe(0);
+      expect(shown()).toEqual([]);
+    });
+
+    it('escape_closesTheList_ratherThanAbandoning', () => {
+      let abandoned: number = 0;
+      component.escape.subscribe((): void => void (abandoned += 1));
+      const input: HTMLInputElement = type('{{');
+
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+      fixture.detectChanges();
+
+      expect(shown()).toEqual([]);
+      expect(abandoned).toBe(0);
+    });
+
+    it('aPress_onASuggestion_takesIt', () => {
+      type('{{');
+
+      (fixture.nativeElement as HTMLElement)
+        .querySelectorAll('.text-field__completion')[0]
+        .dispatchEvent(new MouseEvent('mousedown', { cancelable: true }));
+
+      expect(component.value()).toBe('{{host}}');
+    });
+
+    it('selection_reportsWhatIsSelected_orNull', () => {
+      const input: HTMLInputElement = type('https://api.test');
+
+      expect(component.selection()).toBeNull();
+      input.setSelectionRange(8, 16);
+      expect(component.selection()).toEqual({ start: 8, end: 16 });
+    });
+  });
 });

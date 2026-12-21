@@ -55,7 +55,12 @@
   color: var(--accent-color);
 }
 
-// The activate button fills the row up to the close button.
+// A tab hidden from the strip is still listed here, dimmed so the list says which ones are hidden.
+.title-strip-tab-menu__item--hidden .title-strip-tab-menu__select {
+  opacity: 0.6;
+}
+
+// The activate button fills the row up to the show/hide and close buttons.
 .title-strip-tab-menu__select {
   display: flex;
   flex: 1;
@@ -78,6 +83,7 @@
   }
 }
 
+.title-strip-tab-menu__toggle,
 .title-strip-tab-menu__close {
   display: inline-flex;
   flex-shrink: 0;
@@ -103,14 +109,34 @@
     opacity: 1;
   }
 
-  &:hover {
-    background: var(--title-strip-tab-close-button-background-color--hover);
-    color: var(--title-strip-tab-close-button-foreground-color--hover);
+  // The show/hide button stays in view on a hidden tab, so the list shows which tabs are hidden.
+  .title-strip-tab-menu__item--hidden &.title-strip-tab-menu__toggle {
+    opacity: 1;
   }
 
   &:focus-visible {
     outline: none;
   }
+}
+
+// Sits just before the close button, and takes the accent rather than the close button's warning.
+.title-strip-tab-menu__toggle {
+  margin-inline-end: 0.1rem;
+
+  // The last tab in the strip cannot be hidden; its button stays dimmed even on hover.
+  &:disabled {
+    color: var(--settings-muted-foreground-color);
+  }
+
+  &:hover:enabled {
+    background: var(--accent-surface-background-color);
+    color: var(--accent-surface-foreground-color);
+  }
+}
+
+.title-strip-tab-menu__close:hover {
+  background: var(--title-strip-tab-close-button-background-color--hover);
+  color: var(--title-strip-tab-close-button-foreground-color--hover);
 }
 
 .title-strip-tab-menu__item-label {
@@ -131,6 +157,11 @@
 
 // The shared drop-menu surface used by the app-menu atom: a popup panel of activatable rows.
 .app-menu-panel {
+  // A menu opened at the pointer inside the title strip (a tab's) can sit over the window's drag
+  // region, where a click would move the window rather than reach the row. The panel carves itself
+  // out of that region; only the panel, never the whole overlay layer, which covers the window and
+  // would leave nothing to drag it by.
+  -webkit-app-region: no-drag;
   display: flex;
   flex-direction: column;
   min-inline-size: 12rem;
@@ -282,9 +313,17 @@
 // A shortcut hint, right-aligned the same way and muted like a status; held apart from the label so
 // a column of hints reads as one, and never wrapped, since half a chord is no hint at all.
 .app-menu-panel__item-shortcut {
+  display: inline-flex;
+  align-items: center;
   margin-inline-start: 1.5rem;
   color: var(--form-muted-foreground-color);
   white-space: nowrap;
+
+  // A key drawn as an icon (Return) stays muted with the rest of the hint, whatever a row's tone
+  // does to its leading glyph.
+  & app-icon.app-menu-panel__item-shortcut-key {
+    color: inherit;
+  }
 }
 
 // A row that is a binary switch draws the checkbox control's box in place of an icon, so a menu

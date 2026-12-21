@@ -1,12 +1,21 @@
 import { signal, WritableSignal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import type * as MonacoApi from 'monaco-editor';
-import type { MockInstance } from 'vitest';
-import type { ApiRequest, HttpOutcome, HttpResponse } from '@shared/api/api-client-types';
-import { Settings } from '@shared/angular/services/settings/settings';
+import type {
+  ApiHistoryEntry,
+  ApiRequest,
+  HttpOutcome,
+  HttpResponse,
+} from '@shared/api/api-client-types';
+import {
+  type ApiVariableReference,
+  type ApiVariableSources,
+  referencesIn,
+  substituteVariables,
+} from '@shared/api/api-variables';
 import { ApiFind } from '../../api-find/api-find';
 import { ApiRequestOpener } from '../../api-request-opener/api-request-opener';
-import { ApiWorkspace } from '../../api-workspace/api-workspace';
+import { ApiVariableUse, ApiWorkspace } from '../../api-workspace/api-workspace';
 import { ApiRequestPanel } from './api-request-panel';
 
 /**
@@ -20,7 +29,14 @@ interface PanelHandlers {
   outcome(): HttpOutcome | null;
   response(): HttpResponse | null;
   responseVisible(): boolean;
-  resolvedUrl(): string;
+  resolvedUrl(): readonly { text: string; title: string; missing: boolean }[];
+  undefinedVariables(): string;
+  variableUses(): readonly ApiVariableUse[];
+  inheritedAuth(): { kind: string | null; from: string | null };
+  setAsVariable(): void;
+  editVariable(edit: object): void;
+  addVariable(row: object): void;
+  removeVariable(id: string): void;
   send(): void;
   rename(name: string): void;
   updateField(list: string, edit: object): void;
@@ -30,13 +46,17 @@ interface PanelHandlers {
   setAuthKind(kind: string): void;
   updateAuth(changes: Record<string, string>): void;
   formatSize(bytes: number): string;
-  prettyBody(response: HttpResponse): string;
+  firstByteText(response: HttpResponse): string;
+  wireSizeText(response: HttpResponse): string | null;
   setTimeoutChoice(value: string): void;
+  setTags(text: string): void;
+  tagsText(tags: readonly string[] | undefined): string;
   setRedirectChoice(value: string): void;
+  setHttp2Choice(value: string): void;
   statusTone(status: number): string;
-  headerEntries(response: HttpResponse): readonly (readonly [string, string])[];
   bodyLanguage(kind: string): string;
-  responseLanguage(response: HttpResponse): string;
+  keepExample(response: HttpResponse): void;
+  cookieJar(request: ApiRequest): string | null;
 }
 
 /**
@@ -70,8 +90,88 @@ class FakeWorkspace {
     return this.outcomes.get(id) ?? null;
   }
 
+  public cookieJarOf(): string | null {
+    return 'doc:collection';
+  }
+
+  public readonly history: WritableSignal<readonly ApiHistoryEntry[]> = signal<
+    readonly ApiHistoryEntry[]
+  >([]);
+
   public substitute(text: string): string {
     return this.variables.get(text) ?? text;
+  }
+
+  /**
+   * Gets the scopes the fake resolves against: one environment, named by the active one, holding
+   * {@link values}. Reads the active environment, so a preview tracks it.
+   * @returns Returns the sources.
+   */
+  private sources(): ApiVariableSources {
+    return {
+      layers: [
+        {
+          scope: 'environment',
+          label: this.activeEnvironment() ?? '',
+          variables: [...this.values].map(([name, value]: [string, string]) => ({ name, value })),
+        },
+      ],
+    };
+  }
+
+  public values: Map<string, string> = new Map<string, string>();
+
+  public preview(text: string): string {
+    return substituteVariables(text, this.sources(), { preview: true });
+  }
+
+  public variableUses(texts: readonly string[]): readonly ApiVariableUse[] {
+    const sources: ApiVariableSources = this.sources();
+    return texts
+      .flatMap((text: string): readonly ApiVariableReference[] => referencesIn(text))
+      .map((reference: ApiVariableReference): ApiVariableUse => {
+        const value: string | undefined = this.values.get(reference.name);
+        return {
+          reference,
+          resolved:
+            value === undefined || sources.layers.length === 0
+              ? undefined
+              : {
+                  name: reference.name,
+                  value,
+                  origin: 'environment',
+                  label: this.activeEnvironment() ?? '',
+                  secret: false,
+                },
+        };
+      });
+  }
+
+  public undefinedVariables(request: ApiRequest): readonly string[] {
+    this.activeEnvironment();
+    return referencesIn(request.url)
+      .map((reference: ApiVariableReference): string => reference.name)
+      .filter((name: string): boolean => !this.values.has(name));
+  }
+
+  public requestTexts(request: ApiRequest): readonly string[] {
+    return [request.url];
+  }
+
+  public effectiveAuth(request: ApiRequest): { auth: ApiRequest['auth']; from: null } {
+    return { auth: request.auth, from: null };
+  }
+
+  public folderPath(): readonly never[] {
+    return [];
+  }
+
+  public request(id: string): ApiRequest | undefined {
+    return this.requests().find((candidate: ApiRequest): boolean => candidate.id === id);
+  }
+
+  public variableNames(): readonly never[] {
+    return [];
   }
 
   public async send(id: string): Promise<null> {
@@ -140,6 +240,21 @@ describe('ApiRequestPanel', () => {
     panel = fixture.componentInstance as unknown as PanelHandlers;
   });
 
+  describe('docs (#1675)', () => {
+    it('sectionTabs_offerDocs_beforeSettings', () => {
+      const tabs: readonly { readonly value: string }[] = (
+        fixture.componentInstance as unknown as {
+          sectionTabs: () => readonly { readonly value: string }[];
+        }
+      ).sectionTabs();
+      const ids: readonly string[] = tabs.map(
+        (tab: { readonly value: string }): string => tab.value,
+      );
+
+      expect(ids.indexOf('docs')).toBe(ids.indexOf('settings') - 1);
+    });
+  });
+
   describe('sending', () => {
     it('send_sendsTheRequest', () => {
       panel.send();
@@ -184,19 +299,74 @@ describe('ApiRequestPanel', () => {
   });
 
   describe('the url preview', () => {
-    it('resolvedUrl_showsOnlyWhenAVariableChangedIt', () => {
-      expect(panel.resolvedUrl()).toBe('');
+    /**
+     * Gets the preview as the text it shows.
+     * @returns Returns the text.
+     */
+    function shown(): string {
+      return panel
+        .resolvedUrl()
+        .map((piece: { text: string }): string => piece.text)
+        .join('');
+    }
 
-      workspace.variables.set(request.url, 'https://x.test/things');
+    it('resolvedUrl_ofAnUndefinedVariable_showsItAsWritten_markedMissing_andWarns', () => {
+      expect(shown()).toBe('{{base}}/things');
+      expect(panel.resolvedUrl()[0]).toMatchObject({ missing: true });
+      expect(panel.resolvedUrl()[0].title).toContain('base');
+      expect(panel.undefinedVariables()).toBe('{{base}}');
+    });
+
+    it('resolvedUrl_showsTheValue_withAHoverSayingWhereItCameFrom', () => {
+      workspace.values.set('base', 'https://x.test');
       workspace.activeEnvironment.set('production');
 
-      expect(panel.resolvedUrl()).toBe('https://x.test/things');
+      expect(shown()).toBe('https://x.test/things');
+      expect(panel.resolvedUrl()[0]).toMatchObject({ missing: false });
+      expect(panel.resolvedUrl()[0].title).toBe(
+        'base = https://x.test — From the environment production',
+      );
+      expect(panel.undefinedVariables()).toBe('');
+    });
+
+    it('resolvedUrl_ofAUrlWithNoReference_isEmpty', () => {
+      workspace.updateRequest(request.id, { url: 'https://plain.test' });
+
+      expect(panel.resolvedUrl()).toEqual([]);
     });
 
     it('resolvedUrl_ofARequestThatHasGone_isEmpty', () => {
       workspace.requests.set([]);
 
-      expect(panel.resolvedUrl()).toBe('');
+      expect(panel.resolvedUrl()).toEqual([]);
+    });
+  });
+
+  describe('its own variables (#1667)', () => {
+    it('variables_areAdded_edited_andRemoved_onTheRequest', () => {
+      panel.addVariable({ id: 'v1', name: 'page', value: '1' });
+      panel.editVariable({ id: 'v1', value: '2' });
+
+      expect(panel.request()?.variables).toEqual([
+        { id: 'v1', name: 'page', value: '2', enabled: true },
+      ]);
+
+      panel.removeVariable('v1');
+
+      expect(panel.request()?.variables).toEqual([]);
+    });
+
+    it('variableUses_listsEachReferenceTheRequestMakes', () => {
+      expect(panel.variableUses().map((use: ApiVariableUse): string => use.reference.name)).toEqual(
+        ['base'],
+      );
+    });
+
+    it('authKind_inherit_isOffered_andSaysNothingIsInheritedWhenNothingIsAbove', () => {
+      panel.setAuthKind('inherit');
+
+      expect(panel.request()?.auth).toEqual({ kind: 'inherit' });
+      expect(panel.inheritedAuth()).toEqual({ kind: null, from: null, token: false });
     });
   });
 
@@ -275,6 +445,15 @@ describe('ApiRequestPanel', () => {
       expect(panel.request()?.timeoutSeconds).toBeUndefined();
     });
 
+    it('setTags_keepsTheTagsTyped_andNoneAsNone (#1670)', () => {
+      panel.setTags(' smoke, orders,, smoke');
+      expect(panel.request()?.tags).toEqual(['smoke', 'orders']);
+      expect(panel.tagsText(panel.request()?.tags)).toBe('smoke, orders');
+
+      panel.setTags(' , ');
+      expect(panel.request()?.tags).toBeUndefined();
+    });
+
     it('redirectChoice_blankMeansTheSetting', () => {
       panel.setRedirectChoice('report');
       expect(panel.request()?.followRedirects).toBe(false);
@@ -285,6 +464,17 @@ describe('ApiRequestPanel', () => {
       panel.setRedirectChoice('');
       expect(panel.request()?.followRedirects).toBeUndefined();
     });
+
+    it('http2Choice_blankMeansTheSetting_offMeansHttp11Only', () => {
+      panel.setHttp2Choice('off');
+      expect(panel.request()?.allowHttp2).toBe(false);
+
+      panel.setHttp2Choice('on');
+      expect(panel.request()?.allowHttp2).toBe(true);
+
+      panel.setHttp2Choice('');
+      expect(panel.request()?.allowHttp2).toBeUndefined();
+    });
   });
 
   describe('reading a response', () => {
@@ -294,55 +484,98 @@ describe('ApiRequestPanel', () => {
       expect(panel.formatSize(5 * 1024 * 1024)).toBe('5.0 MB');
     });
 
+    it('wireSizeText_ofACompressedBody_givesTheSizeOnTheWireBesideTheDecodedOne (#1664)', () => {
+      const response: HttpResponse = {
+        ...jsonResponse('x'.repeat(2048)),
+        sizeBytes: 2048,
+        wireBytes: 340,
+      };
+
+      expect([panel.formatSize(response.sizeBytes), panel.wireSizeText(response)]).toEqual([
+        '2.0 KB',
+        '340 B on the wire',
+      ]);
+    });
+
+    it('wireSizeText_ofABodyThatWasNotCompressed_saysNothingMore', () => {
+      const plain: HttpResponse = {
+        ...jsonResponse('{}'),
+        sizeBytes: 2,
+        wireBytes: 2,
+      };
+      const kept: HttpResponse = { ...jsonResponse('{}'), sizeBytes: 2 };
+
+      expect([panel.wireSizeText(plain), panel.wireSizeText(kept)]).toEqual([null, null]);
+    });
+
+    it('wireSizeText_ofABodyCutAtTheLimit_saysNothing_sinceOnlyPartOfItCame', () => {
+      const cut: HttpResponse = {
+        ...jsonResponse('x'),
+        sizeBytes: 100,
+        wireBytes: 5000,
+        truncated: true,
+      };
+
+      expect(panel.wireSizeText(cut)).toBeNull();
+    });
+
+    it('firstByteText_roundsTheTimeToFirstByte (#1664)', () => {
+      const response: HttpResponse = {
+        ...jsonResponse('{}'),
+        timings: { firstByteMs: 11.6, totalMs: 40 },
+      };
+
+      expect(panel.firstByteText(response)).toBe('12 ms to first byte');
+    });
+
     it('statusTone_groupsByClass', () => {
       expect(panel.statusTone(204)).toBe('ok');
       expect(panel.statusTone(304)).toBe('redirect');
       expect(panel.statusTone(500)).toBe('error');
     });
 
-    it('prettyBody_indentsJson', () => {
-      vi.spyOn(TestBed.inject(Settings), 'get').mockReturnValue(true);
-
-      expect(panel.prettyBody(jsonResponse('{"a":1}'))).toBe('{\n  "a": 1\n}');
-    });
-
-    it('prettyBody_ofBrokenJson_showsItAsItCame', () => {
-      vi.spyOn(TestBed.inject(Settings), 'get').mockReturnValue(true);
-
-      expect(panel.prettyBody(jsonResponse('{"a":'))).toBe('{"a":');
-    });
-
-    it('prettyBody_keepsTheDigitsOfALargeInteger', () => {
-      vi.spyOn(TestBed.inject(Settings), 'get').mockReturnValue(true);
-
-      expect(panel.prettyBody(jsonResponse('{"id":12345678901234567890}'))).toBe(
-        '{\n  "id": 12345678901234567890\n}',
-      );
-    });
-
-    it('prettyBody_leavesOtherTypesAlone_andRespectsTheSetting', () => {
-      const get: MockInstance<Settings['get']> = vi
-        .spyOn(TestBed.inject(Settings), 'get')
-        .mockReturnValue(true);
-      expect(panel.prettyBody(jsonResponse('{"a":1}', 'text/plain'))).toBe('{"a":1}');
-
-      get.mockReturnValue(false);
-
-      expect(panel.prettyBody(jsonResponse('{"a":1}'))).toBe('{"a":1}');
-    });
-
-    it('prettyBody_withoutAContentType_showsTheBody', () => {
-      const response: HttpResponse = { headers: {}, body: '{}' } as unknown as HttpResponse;
-
-      expect(panel.prettyBody(response)).toBe('{}');
-    });
-
     it('languages_followTheContent', () => {
       expect(panel.bodyLanguage('json')).toBe('json');
-      expect(panel.responseLanguage(jsonResponse('{}'))).toBe('json');
-      expect(panel.headerEntries(jsonResponse('{}'))).toEqual([
-        ['content-type', 'application/json'],
+    });
+
+    it('keepExample_keepsTheResponseOnTheRequest_withoutItsCookies (#1672)', () => {
+      const response: HttpResponse = {
+        ...jsonResponse('{"a":1}'),
+        headers: { 'content-type': 'application/json', 'set-cookie': 'sid=1' },
+      };
+
+      panel.keepExample(response);
+
+      const kept: ApiRequest = workspace.requests()[0];
+      expect(kept.examples).toHaveLength(1);
+      expect(kept.examples?.[0]).toMatchObject({
+        status: 200,
+        body: '{"a":1}',
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+
+    it('keepExample_takesTheHistorysMaskedCopy_soNoEchoedSecretReachesTheFile (#1672)', () => {
+      const shown: HttpResponse = jsonResponse('{"token":"s3cret"}');
+      workspace.history.set([
+        {
+          id: 'h1',
+          requestId: 'request-1',
+          name: 'r',
+          method: 'GET',
+          url: 'https://a.test/',
+          at: 0,
+          outcome: { ...shown, body: '{"token":"••••"}' },
+        },
       ]);
+
+      panel.keepExample(shown);
+
+      expect(workspace.requests()[0].examples?.[0].body).toBe('{"token":"••••"}');
+    });
+
+    it('cookieJar_isTheCollections (#1672)', () => {
+      expect(panel.cookieJar(workspace.requests()[0])).toBe('doc:collection');
     });
   });
 

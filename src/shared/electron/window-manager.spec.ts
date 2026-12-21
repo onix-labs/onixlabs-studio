@@ -26,6 +26,18 @@ class FakeEmitter {
     return this.on(event, listener);
   }
 
+  public off(event: string, listener: Listener): this {
+    this.listeners.set(
+      event,
+      (this.listeners.get(event) ?? []).filter((held: Listener): boolean => held !== listener),
+    );
+    return this;
+  }
+
+  public listenerCount(event: string): number {
+    return this.listeners.get(event)?.length ?? 0;
+  }
+
   public emit(event: string, ...args: unknown[]): void {
     for (const listener of this.listeners.get(event) ?? []) {
       listener(...args);
@@ -111,6 +123,11 @@ class FakeWindow extends FakeEmitter {
     this.contentSize = [bounds.width, bounds.height - 40];
   }
 
+  public setPosition(x: number, y: number): void {
+    this.bounds = { ...this.bounds, x, y };
+    this.calls.push(`setPosition ${x},${y}`);
+  }
+
   public getMaximumSize(): [number, number] {
     return this.maximumSize;
   }
@@ -173,6 +190,10 @@ class FakeWindow extends FakeEmitter {
 
   public close(): void {
     this.calls.push('close');
+  }
+
+  public destroy(): void {
+    this.calls.push('destroy');
   }
 
   public setParentWindow(parent: unknown): void {
@@ -707,8 +728,124 @@ describe('WindowManager', () => {
       );
       manager.adoptModalWindow(real(question), 'question');
 
-      expect(options).toMatchObject({ x: 650, y: 300 });
+      expect(options).toMatchObject({ x: 650, y: 350 });
       expect(question.parent).toBe(welcome);
+    });
+
+    describe('modalStandIn (#1583)', () => {
+      /**
+       * Holds the name the welcome screen was opened with.
+       */
+      const WELCOME_NAME: string = 'studio-window-00000000-0000-0000-0000-000000000002';
+
+      /**
+       * Raises the trust question from the hidden main window while the welcome screen stands in.
+       * @returns Returns the welcome screen and the question.
+       */
+      function questionOverTheWelcomeScreen(): { welcome: FakeWindow; question: FakeWindow } {
+        const welcome: FakeWindow = new FakeWindow();
+        welcome.visible = true;
+        manager.adoptModalWindow(real(welcome), WELCOME_NAME);
+        const question: FakeWindow = new FakeWindow();
+        manager.modalWindowOptions('width=500,height=400', real(new FakeWindow()), CHILD_NAME);
+        manager.adoptModalWindow(real(question), CHILD_NAME);
+        return { welcome, question };
+      }
+
+      it('namesTheWindowAModalWasPlacedOver_insteadOfTheHiddenWindowThatRaisedIt', () => {
+        questionOverTheWelcomeScreen();
+
+        expect(manager.modalStandIn(CHILD_NAME)).toBe(WELCOME_NAME);
+      });
+
+      it('isKnownAsSoonAsTheModalsOptionsAreBuilt_beforeItIsAdopted', () => {
+        // The opener asks once `window.open` returns, which may be before the window is adopted.
+        const welcome: FakeWindow = new FakeWindow();
+        welcome.visible = true;
+        manager.adoptModalWindow(real(welcome), WELCOME_NAME);
+
+        manager.modalWindowOptions('width=500,height=400', real(new FakeWindow()), CHILD_NAME);
+
+        expect(manager.modalStandIn(CHILD_NAME)).toBe(WELCOME_NAME);
+      });
+
+      it('namesNothing_forAModalOverTheWindowThatRaisedIt', () => {
+        const opener: FakeWindow = new FakeWindow();
+        opener.visible = true;
+        const welcome: FakeWindow = new FakeWindow();
+        welcome.visible = true;
+        manager.adoptModalWindow(real(welcome), WELCOME_NAME);
+        manager.modalWindowOptions('width=500,height=400', real(opener), CHILD_NAME);
+        manager.adoptModalWindow(real(new FakeWindow()), CHILD_NAME);
+
+        expect(manager.modalStandIn(CHILD_NAME)).toBeNull();
+      });
+
+      it('namesNothing_onceTheModalHasClosed', () => {
+        const { question } = questionOverTheWelcomeScreen();
+
+        question.emit('closed');
+
+        expect(manager.modalStandIn(CHILD_NAME)).toBeNull();
+      });
+
+      it('namesNothing_onceTheWindowItWasPlacedOverHasClosed', () => {
+        const { welcome } = questionOverTheWelcomeScreen();
+
+        welcome.emit('closed');
+
+        expect(manager.modalStandIn(CHILD_NAME)).toBeNull();
+      });
+
+      it('namesNothing_whenTheWindowItWasToSitOverIsHiddenByTheTimeItIsAdopted', () => {
+        // It then opens free-standing, so there is nothing its opener should dim or measure against.
+        const welcome: FakeWindow = new FakeWindow();
+        welcome.visible = true;
+        manager.adoptModalWindow(real(welcome), WELCOME_NAME);
+        manager.modalWindowOptions('width=500,height=400', real(new FakeWindow()), CHILD_NAME);
+        welcome.visible = false;
+
+        manager.adoptModalWindow(real(new FakeWindow()), CHILD_NAME);
+
+        expect(manager.modalStandIn(CHILD_NAME)).toBeNull();
+      });
+
+      it('options_holdTheModalWithinTheWindowItSitsOver_asItsOpenerWould', () => {
+        // Sized against the hidden main window, it opens no larger than 90% of the welcome screen's
+        // content, so the opener's refit against the welcome screen changes nothing.
+        const welcome: FakeWindow = new FakeWindow();
+        welcome.visible = true;
+        welcome.contentSize = [600, 400];
+        manager.adoptModalWindow(real(welcome), WELCOME_NAME);
+
+        const options: Electron.BrowserWindowConstructorOptions = manager.modalWindowOptions(
+          'width=900,height=700',
+          real(new FakeWindow()),
+          CHILD_NAME,
+        );
+
+        expect(options).toMatchObject({ width: 540, height: 360 });
+      });
+
+      it('options_holdNothing_forAModalOverTheWindowThatRaisedIt', () => {
+        const opener: FakeWindow = new FakeWindow();
+        opener.visible = true;
+        opener.contentSize = [600, 400];
+
+        const options: Electron.BrowserWindowConstructorOptions = manager.modalWindowOptions(
+          'width=900,height=700',
+          real(opener),
+          CHILD_NAME,
+        );
+
+        expect(options).toMatchObject({ width: 900, height: 700 });
+      });
+
+      it.each([undefined, 42, '', 'welcome'])('namesNothing_forTheName %s', (name: unknown) => {
+        questionOverTheWelcomeScreen();
+
+        expect(manager.modalStandIn(name)).toBeNull();
+      });
     });
 
     it('aModalRaisedFromAVisibleWindow_keepsThePlaceItAskedFor', () => {
@@ -724,6 +861,110 @@ describe('WindowManager', () => {
       );
 
       expect(options).toMatchObject({ x: 10, y: 20 });
+    });
+
+    it('options_holdAModalPartlyOffTheDisplay_whollyOnIt', () => {
+      // Its title strip is still on screen, which is all a restored window is held to.
+      const options: Electron.BrowserWindowConstructorOptions = manager.modalWindowOptions(
+        'width=400,height=300,left=1700,top=900',
+        null,
+      );
+
+      expect(options).toMatchObject({ x: 1520, y: 780 });
+    });
+
+    /**
+     * Holds the events a parented modal follows its parent on.
+     */
+    const PARENT_EVENTS: readonly string[] = [
+      'move',
+      'resize',
+      'enter-full-screen',
+      'leave-full-screen',
+      'restore',
+    ];
+
+    /**
+     * Opens a 400×300 modal over a visible parent.
+     * @returns Returns the parent and the modal.
+     */
+    function parentedModal(): { parent: FakeWindow; modal: FakeWindow } {
+      const parent: FakeWindow = new FakeWindow();
+      parent.visible = true;
+      const modal: FakeWindow = new FakeWindow();
+      modal.bounds = { x: 0, y: 0, width: 400, height: 300 };
+      manager.modalWindowOptions('width=400,height=300', real(parent));
+      manager.adoptModalWindow(real(modal), CHILD_NAME);
+      return { parent, modal };
+    }
+
+    it.each(PARENT_EVENTS)(
+      'adopt_recentresOverTheParent_whenTheParentFires %s',
+      (event: string) => {
+        const { parent, modal } = parentedModal();
+
+        parent.bounds = { x: 300, y: 100, width: 1200, height: 800 };
+        parent.emit(event);
+
+        expect(modal.bounds).toMatchObject({ x: 700, y: 350 });
+      },
+    );
+
+    it('adopt_recentresOverTheParent_heldOnItsDisplay', () => {
+      const { parent, modal } = parentedModal();
+
+      // Dragged mostly off the right of the display: the modal stays wholly on it.
+      parent.bounds = { x: 1800, y: 100, width: 1000, height: 800 };
+      parent.emit('move');
+
+      expect(modal.bounds).toMatchObject({ x: 1520, y: 350 });
+    });
+
+    it('adopt_leavesTheModalWhereItIs_whenAlreadyCentred', () => {
+      const { parent, modal } = parentedModal();
+      parent.bounds = { x: 300, y: 100, width: 1200, height: 800 };
+      parent.emit('move');
+      const moves: number = modal.calls.filter((call: string): boolean =>
+        call.startsWith('setPosition'),
+      ).length;
+
+      // macOS has already carried the child along with its parent.
+      parent.emit('move');
+
+      expect(
+        modal.calls.filter((call: string): boolean => call.startsWith('setPosition')),
+      ).toHaveLength(moves);
+    });
+
+    it('adopt_leavesTheModalAlone_whileTheParentIsMinimized', () => {
+      const { parent, modal } = parentedModal();
+
+      // Windows parks a minimized window far off screen.
+      parent.minimized = true;
+      parent.bounds = { x: -32000, y: -32000, width: 160, height: 28 };
+      parent.emit('move');
+
+      expect(modal.bounds).toMatchObject({ x: 0, y: 0 });
+    });
+
+    it('adopt_stopsFollowingTheParent_onceTheModalCloses', () => {
+      const { parent, modal } = parentedModal();
+
+      modal.emit('closed');
+
+      for (const event of PARENT_EVENTS) {
+        expect(parent.listenerCount(event)).toBe(0);
+      }
+    });
+
+    it('adopt_ignoresTheParent_onceTheParentIsDestroyed', () => {
+      const { parent, modal } = parentedModal();
+      parent.destroyed = true;
+
+      parent.emit('move');
+
+      expect(modal.bounds).toMatchObject({ x: 0, y: 0 });
+      expect((): void => modal.emit('closed')).not.toThrow();
     });
 
     it('adopt_hardensTheWindow', () => {
@@ -765,7 +1006,7 @@ describe('WindowManager', () => {
       expect(WindowStateStore.read('main')).toBeNull();
     });
 
-    it('closeAllSecondaryWindows_leavesTheMainWindow', () => {
+    it('closeAllSecondaryWindows_destroysThem_withoutAskingTheirPages_andLeavesTheMainWindow', () => {
       const main: FakeWindow = createMain();
       const popout: FakeWindow = new FakeWindow();
       const modal: FakeWindow = new FakeWindow();
@@ -778,9 +1019,12 @@ describe('WindowManager', () => {
       manager.closeAllSecondaryWindows();
 
       expect(main.calls).not.toContain('close');
-      expect(popout.calls).toContain('close');
-      expect(modal.calls).toContain('close');
-      expect(gone.calls).not.toContain('close');
+      expect(main.calls).not.toContain('destroy');
+      // Destroyed, not closed: a Studio window asks about its tabs as it closes (#1587), and the page
+      // that would answer is the one reloading.
+      expect(popout.calls).toContain('destroy');
+      expect(modal.calls).toContain('destroy');
+      expect(gone.calls).not.toContain('destroy');
     });
   });
 
@@ -974,7 +1218,7 @@ describe('WindowManager', () => {
 
       expect(modal.minimumSize).toEqual([450, 300]);
       expect(modal.maximumSize).toEqual([900, 750]);
-      expect(modal.bounds).toEqual({ x: 400, y: 150, width: 600, height: 450 });
+      expect(modal.bounds).toEqual({ x: 400, y: 125, width: 600, height: 450 });
       expect(modal.webContents.zoom).toBe(1.5);
     });
 

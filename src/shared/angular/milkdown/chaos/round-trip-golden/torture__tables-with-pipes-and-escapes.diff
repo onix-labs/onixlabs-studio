@@ -1,0 +1,13 @@
+Index: torture/tables-with-pipes-and-escapes
+===================================================================
+--- torture/tables-with-pipes-and-escapes	as written
++++ torture/tables-with-pipes-and-escapes	as saved
+@@ -1,4 +1,4 @@
+-| Left | Centre | Right |
+-| :--- | :----: | ----: |
+-| a \| b | `c \| d` | **e** |
+-| [link](x) | *f* | g\\h |
++| Left      |  Centre  | Right |
++| :-------- | :------: | ----: |
++| a \| b    | `c \| d` | **e** |
++| [link](x) |    *f*   |   g\h |

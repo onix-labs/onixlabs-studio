@@ -11,8 +11,10 @@
   color: var(--agent-card-title-color);
 
   // One weight for the whole title: the name inside it is not heavier than the words around it.
+  // A long name breaks anywhere, so a host padded with labels cannot push the real domain out of view.
   strong {
     font-weight: inherit;
+    overflow-wrap: anywhere;
   }
 }
 

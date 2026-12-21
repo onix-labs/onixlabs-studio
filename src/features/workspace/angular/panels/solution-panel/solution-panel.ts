@@ -19,7 +19,11 @@ import {
 } from '@shared/api/project-system';
 import { DockPanel } from '@shared/angular/services/dock-layout/dock-panel';
 import { FileOpener } from '@shared/angular/services/file-opener/file-opener';
-import { SolutionModel, SolutionRow } from '@features/workspace/angular/project/solution-model';
+import {
+  SearchCoverage,
+  SolutionModel,
+  SolutionRow,
+} from '@features/workspace/angular/project/solution-model';
 import {
   ExplorerScmState,
   isChangedState,
@@ -39,6 +43,7 @@ import { ExplorerFilterKind } from '@shared/angular/services/explorer-filter/exp
 import { WorkspaceProblems } from '@features/workspace/angular/workspace-problems/workspace-problems';
 import { DiagnosticSeverity } from '@shared/angular/services/diagnostics/diagnostics';
 import { Icon } from '@shared/angular/icons/icon';
+import { FileIcons } from '@shared/angular/services/file-icons/file-icons';
 import {
   ExplorerFilterState,
   ExplorerToolbar,
@@ -74,6 +79,11 @@ import {
   TreeRow,
   TreeView,
 } from '@shared/angular/components/tree-view/tree-view';
+import {
+  DELETE_CHORD,
+  OPEN_CHORD,
+  RENAME_CHORD,
+} from '@shared/angular/services/keybindings/row-chords';
 
 /**
  * Identifies the context-menu and toolbar actions the panel offers.
@@ -93,6 +103,7 @@ const ACTION_NEST_FILES: string = 'nest-files';
 const ACTION_RELOAD: string = 'reload';
 const ACTION_OPEN_ROOT: string = 'open-root';
 const ACTION_RENAME_FOLDER: string = 'rename-folder';
+const ACTION_RETRY: string = 'retry-load';
 
 /**
  * Identifies the Rename action on a file or a folder on disk.
@@ -103,6 +114,18 @@ const ACTION_RENAME: string = 'rename';
  * Identifies the Delete action on a file or a folder on disk, or on several.
  */
 const ACTION_DELETE: string = 'delete';
+
+/**
+ * Identifies the New File and New Folder actions on a project, a folder on disk, or a file.
+ */
+const ACTION_NEW_FILE: string = 'new-file';
+const ACTION_NEW_FOLDER: string = 'new-folder';
+
+/**
+ * Identifies the placeholder row a create shows while its entry is being named. It cannot collide with
+ * a real row's key, which never contains a NUL.
+ */
+const PLACEHOLDER_KEY: string = '\u0000new-entry';
 
 /**
  * Identifies the Exclude and Include actions on what a row stands for on disk (#1252), and the Show
@@ -158,6 +181,26 @@ interface PendingProjectAction {
    * Gets the project the action runs against.
    */
   readonly project: ProjectEntry;
+}
+
+/**
+ * A file or folder being created: a placeholder row, named in place, beneath the row that holds it.
+ */
+interface PendingCreate {
+  /**
+   * Gets whether a file or a folder is being created.
+   */
+  readonly kind: 'new-file' | 'new-folder';
+
+  /**
+   * Gets the absolute path of the directory it is created in.
+   */
+  readonly directory: string;
+
+  /**
+   * Gets the row the placeholder shows beneath: the project, the folder, or the root row.
+   */
+  readonly parent: SolutionRow;
 }
 
 /**
@@ -242,6 +285,11 @@ export class SolutionPanel {
    * Holds the structured logger for solution explorer actions.
    */
   private readonly log: Log = inject(Log);
+
+  /**
+   * Holds the icon service the rows that are files and folders on disk are drawn from.
+   */
+  private readonly fileIcons: FileIcons = inject(FileIcons);
 
   /**
    * Holds the shell service used to reveal a path in the operating system's file manager.
@@ -353,6 +401,43 @@ export class SolutionPanel {
   );
 
   /**
+   * Holds the file or folder being created and named in place, or null when none is.
+   */
+  public readonly creating: WritableSignal<PendingCreate | null> = signal<PendingCreate | null>(
+    null,
+  );
+
+  /**
+   * Abandons a create whose holding row has left the tree — deleted, filtered out, or gone with a
+   * reload — since its placeholder, and the field in it, went with the row. Left standing it would
+   * keep Rename from opening, and bring the placeholder back if the row returned.
+   */
+  private readonly abandonOrphanedCreate: unknown = effect((): void => {
+    const create: PendingCreate | null = this.creating();
+    if (
+      create !== null &&
+      !this.shownRows().some((row: SolutionRow): boolean => row.key === create.parent.key)
+    ) {
+      untracked((): void => this.creating.set(null));
+    }
+  });
+
+  /**
+   * Gets the key of the row being named in place — a create's placeholder, or the row being renamed —
+   * or null when none is.
+   */
+  protected readonly editingKey: Signal<string | null> = computed((): string | null =>
+    this.creating() !== null ? PLACEHOLDER_KEY : (this.renameTarget()?.key ?? null),
+  );
+
+  /**
+   * Gets the name the field starts from: empty for a create, the row's name for a rename.
+   */
+  protected readonly editValue: Signal<string> = computed((): string =>
+    this.creating() !== null ? '' : (this.renameTarget()?.label ?? ''),
+  );
+
+  /**
    * Holds the notification sink a refused rename is reported through.
    */
   private readonly notifications: Notifications = inject(Notifications);
@@ -431,8 +516,16 @@ export class SolutionPanel {
     const path: string | null = this.pathFor(row);
     const items: MenuItem[] = [];
 
+    // First on a project whose contents could not be loaded: it is what the row is waiting on.
+    if (row.kind === 'project' && row.error !== null) {
+      items.push({
+        id: ACTION_RETRY,
+        label: $localize`:Solution Explorer context menu, on a project whose contents could not be loaded:Try Loading Again`,
+        icon: Icon.REFRESH,
+      });
+    }
     if (row.kind === 'file') {
-      items.push({ id: ACTION_OPEN, label: 'Open', icon: Icon.FILE });
+      items.push({ id: ACTION_OPEN, label: 'Open', icon: Icon.FILE, chord: OPEN_CHORD });
       if (path?.toLowerCase().endsWith('.svg') === true) {
         items.push({ id: ACTION_OPEN_AS_CODE, label: 'Open as Code', icon: Icon.CODE });
       }
@@ -444,6 +537,15 @@ export class SolutionPanel {
         });
       }
     }
+    // Wherever the row stands for a directory to create in: inside a project or a folder, alongside a
+    // file — as the File Explorer offers them.
+    const creates: boolean = this.createTargetOf(row) !== null;
+    if (creates) {
+      items.push(
+        { id: ACTION_NEW_FILE, label: 'New File', icon: Icon.FILE },
+        { id: ACTION_NEW_FOLDER, label: 'New Folder', icon: Icon.DIRECTORY },
+      );
+    }
     if (row.kind === 'project') {
       items.push({ id: ACTION_EDIT_PROJECT, label: 'Edit Project File', icon: Icon.PROJECT });
       items.push(...this.projectActionItems(row));
@@ -452,9 +554,17 @@ export class SolutionPanel {
     // solution file names it, and providers that can rewrite that name say so through their
     // capabilities. One that cannot leaves the row menu-less, exactly as before.
     if (row.kind === 'folder' && this.model()?.capabilities.renamesSolutionFolders === true) {
-      items.push({ id: ACTION_RENAME_FOLDER, label: 'Rename', icon: Icon.PENCIL });
+      items.push({
+        id: ACTION_RENAME_FOLDER,
+        label: 'Rename',
+        icon: Icon.PENCIL,
+        chord: RENAME_CHORD,
+      });
     }
     if (path !== null) {
+      if (creates) {
+        items.push({ id: 'solution-menu.sep-paths', label: '', separator: true });
+      }
       items.push(
         { id: ACTION_COPY_PATH, label: 'Copy Path', icon: Icon.COPY },
         { id: ACTION_COPY_RELATIVE, label: 'Copy Relative Path', icon: Icon.COPY },
@@ -471,8 +581,8 @@ export class SolutionPanel {
       if (onDisk(row)) {
         items.push(
           { id: 'solution-menu.sep-edit', label: '', separator: true },
-          { id: ACTION_RENAME, label: 'Rename', icon: Icon.PENCIL },
-          { id: ACTION_DELETE, label: 'Delete', icon: Icon.TRASH },
+          { id: ACTION_RENAME, label: 'Rename', icon: Icon.PENCIL, chord: RENAME_CHORD },
+          { id: ACTION_DELETE, label: 'Delete', icon: Icon.TRASH, chord: DELETE_CHORD },
         );
       }
     }
@@ -486,6 +596,7 @@ export class SolutionPanel {
    */
   private beginRename(row: SolutionRow): void {
     this.log.info('workspace.solution', 'Rename', row.kind, row.key);
+    this.creating.set(null);
     this.renameTarget.set(row);
   }
 
@@ -494,7 +605,7 @@ export class SolutionPanel {
    * common edit keeps the extension; a folder's whole name.
    */
   protected readonly renameSelection: Signal<RowEditSelection> = computed((): RowEditSelection =>
-    this.renameTarget()?.kind === 'file' ? 'stem' : 'all',
+    this.creating() === null && this.renameTarget()?.kind === 'file' ? 'stem' : 'all',
   );
 
   /**
@@ -502,6 +613,102 @@ export class SolutionPanel {
    */
   public cancelRename(): void {
     this.renameTarget.set(null);
+    this.creating.set(null);
+  }
+
+  /**
+   * Begins a create from a row: opens the row that will hold the new entry when it is closed, so the
+   * entry has somewhere to appear, then shows a placeholder beneath it to be named. From a file, the
+   * entry goes alongside it, beneath whichever project or folder holds the file.
+   * @param kind Whether a file or a folder is being created.
+   * @param row The row the create was chosen on.
+   */
+  private beginCreate(kind: 'new-file' | 'new-folder', row: SolutionRow): void {
+    const target: Omit<PendingCreate, 'kind'> | null = this.createTargetOf(row);
+    if (target === null) {
+      return;
+    }
+    this.log.info(
+      'workspace.solution',
+      kind === 'new-file' ? 'New file' : 'New folder',
+      target.directory,
+    );
+    this.solution.expand(target.parent);
+    this.renameTarget.set(null);
+    this.creating.set({ kind, ...target });
+  }
+
+  /**
+   * Works out where a create chosen on a row goes, and which row holds the new entry.
+   *
+   * From a file, the entry goes alongside it — but only when the row holding the file stands for the
+   * directory the file is in. A linked file shows beneath a folder that is only logical, or in a
+   * directory other than the one its row sits in: a new entry made beside it would land somewhere the
+   * tree does not show, so none is offered there.
+   * @param row The row.
+   * @returns Returns the directory and the holding row, or null when the row offers no create.
+   */
+  private createTargetOf(row: SolutionRow): Omit<PendingCreate, 'kind'> | null {
+    const directory: string | null = this.solution.creationDirectory(row);
+    if (directory === null) {
+      return null;
+    }
+    if (row.kind !== 'file') {
+      return { directory, parent: row };
+    }
+    const parent: SolutionRow | null = this.holderOf(row);
+    return parent !== null && this.solution.creationDirectory(parent) === directory
+      ? { directory, parent }
+      : null;
+  }
+
+  /**
+   * Finds the row that holds a file's row: the nearest project, folder or root row above it. A file
+   * nested beneath another by File Nesting is held by whatever holds that one.
+   * @param row The file's row.
+   * @returns Returns the row, or null when the file's row is not showing.
+   */
+  private holderOf(row: SolutionRow): SolutionRow | null {
+    const rows: readonly SolutionRow[] = this.shownRows();
+    const index: number = rows.findIndex(
+      (candidate: SolutionRow): boolean => candidate.key === row.key,
+    );
+    for (let above: number = index - 1; above >= 0; above--) {
+      if (rows[above].depth < row.depth && rows[above].kind !== 'file') {
+        return rows[above];
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Creates the file or folder being named, then ends the edit. A failure is reported as a
+   * notification, as a refused rename is. A new file opens, since it is what the user is about to type
+   * into; a new folder shows in the tree though its project lists nothing in it yet.
+   * @param create The create being named.
+   * @param name The trimmed name it was given.
+   * @returns Returns a promise that resolves once the create has been attempted.
+   */
+  private async commitCreate(create: PendingCreate, name: string): Promise<void> {
+    const result: FileOperationResult =
+      create.kind === 'new-folder'
+        ? await this.workspace.createFolder(create.directory, name)
+        : await this.workspace.createFile(create.directory, name);
+    if (!result.success) {
+      const title: string =
+        create.kind === 'new-folder' ? 'Could not create folder' : 'Could not create file';
+      this.log.warn('workspace.solution', title, result.error);
+      this.notifications.notify({ severity: 'error', title, detail: result.error });
+      return;
+    }
+    if (result.path === undefined) {
+      return;
+    }
+    if (create.kind === 'new-folder') {
+      this.solution.noteCreatedFolder(result.path);
+      return;
+    }
+    void this.fileOpener.openPath(result.path);
   }
 
   /**
@@ -516,6 +723,14 @@ export class SolutionPanel {
    * @returns Returns a promise that resolves once the rename has been attempted.
    */
   public async commitRename(commit: TreeEdit): Promise<void> {
+    const create: PendingCreate | null = this.creating();
+    if (create !== null) {
+      if (commit.row.id === PLACEHOLDER_KEY) {
+        this.creating.set(null);
+        await this.commitCreate(create, commit.value);
+      }
+      return;
+    }
     const row: SolutionRow | null = this.renameTarget();
     if (commit.row.id !== row?.key) {
       return;
@@ -546,6 +761,9 @@ export class SolutionPanel {
           : await this.entryRename.rename(path, commit.value);
       if (!renamed.success) {
         this.reportRenameFailure(renamed.error);
+      } else if (row.kind === 'item-folder') {
+        // A created folder that is still empty shows only because the model was told of it.
+        this.solution.renameCreatedFolder(path, renamed.path);
       }
       return;
     }
@@ -598,7 +816,12 @@ export class SolutionPanel {
       );
       if (!result.success) {
         failed.push({ entry, error: result.error });
-      } else if (result.trashed === false && !this.deletesPermanently()) {
+        // A created folder already gone from disk fails to delete; stop showing it, all the same.
+        void this.solution.pruneCreatedFolders(new Set<string>([entry.path]));
+        continue;
+      }
+      this.solution.forgetCreatedFolder(entry.path);
+      if (result.trashed === false && !this.deletesPermanently()) {
         permanent.push(entry);
       }
     }
@@ -717,6 +940,12 @@ export class SolutionPanel {
   public readonly model: Signal<ProjectModel | null> = this.solution.model;
 
   /**
+   * Gets how much of the solution a search covers while projects are still loading, or null when it
+   * covers everything (#1602).
+   */
+  protected readonly searchCoverage: Signal<SearchCoverage | null> = this.solution.searchCoverage;
+
+  /**
    * Gets the active search query, bound to the toolbar's search box.
    */
   protected readonly query: Signal<string> = this.solution.query;
@@ -749,7 +978,7 @@ export class SolutionPanel {
    * Gets the solution's visible rows mapped to tree rows for the shared {@link TreeView}.
    */
   protected readonly rows: Signal<readonly TreeRow[]> = computed((): readonly TreeRow[] =>
-    this.shownRows().map((row: SolutionRow): TreeRow => ({
+    this.withPlaceholder(this.shownRows()).map((row: SolutionRow): TreeRow => ({
       id: row.key,
       depth: row.depth,
       expandable: row.expandable,
@@ -764,6 +993,8 @@ export class SolutionPanel {
       ...(this.solution.showsGitStatus() ? scmRowFields(this.scmStateFor(row)) : {}),
       // An excluded entry shows only while hidden things do, greyed so it can be included again.
       ...(this.isExcludedRow(row) ? EXCLUDED_ROW_FIELDS : {}),
+      // A project whose contents could not be loaded says why (#1602).
+      ...(row.error !== null ? { hint: row.error } : {}),
       // An error in what the row stands for, or anywhere beneath it, squiggles its name.
       ...(this.settings.value('workspaces.showErrorSquiggles')() && this.hasProblems(row, 'error')
         ? { squiggle: true }
@@ -1087,6 +1318,41 @@ export class SolutionPanel {
   }
 
   /**
+   * Adds a create's placeholder row: first beneath the row that holds the new entry. First rather than
+   * in name order, because a row that re-sorted as its name was typed would move under the cursor.
+   * @param rows The rows the tree shows.
+   * @returns Returns the rows with the placeholder in place, or unchanged when nothing is being
+   * created or the row that holds it is not showing.
+   */
+  private withPlaceholder(rows: readonly SolutionRow[]): readonly SolutionRow[] {
+    const create: PendingCreate | null = this.creating();
+    if (create === null) {
+      return rows;
+    }
+    const parent: number = rows.findIndex(
+      (row: SolutionRow): boolean => row.key === create.parent.key,
+    );
+    if (parent < 0) {
+      return rows;
+    }
+    const placeholder: SolutionRow = {
+      key: PLACEHOLDER_KEY,
+      depth: rows[parent].depth + 1,
+      label: '',
+      kind: create.kind === 'new-folder' ? 'item-folder' : 'file',
+      expandable: false,
+      expanded: false,
+      loading: false,
+      pending: false,
+      path: null,
+      scmPaths: [],
+      nestedPaths: [],
+      error: null,
+    };
+    return [...rows.slice(0, parent + 1), placeholder, ...rows.slice(parent + 1)];
+  }
+
+  /**
    * Unwraps a tree row's solution-row payload.
    * @param row The tree row.
    * @returns Returns the solution row.
@@ -1179,6 +1445,14 @@ export class SolutionPanel {
       this.requestDelete([row]);
       return;
     }
+    if (selection.itemId === ACTION_RETRY) {
+      this.solution.retry(row);
+      return;
+    }
+    if (selection.itemId === ACTION_NEW_FILE || selection.itemId === ACTION_NEW_FOLDER) {
+      this.beginCreate(selection.itemId === ACTION_NEW_FILE ? 'new-file' : 'new-folder', row);
+      return;
+    }
     if (this.runExclusion(selection.itemId, [row])) {
       return;
     }
@@ -1260,6 +1534,7 @@ export class SolutionPanel {
     }
     const items: MenuItem[] = [];
     if (targets.every((row: SolutionRow): boolean => row.kind === 'file')) {
+      // No Enter hint: Enter opens the row it is pressed on, where this opens them all.
       items.push({ id: ACTION_OPEN, label: 'Open', icon: Icon.FILE });
     }
     items.push(
@@ -1274,7 +1549,7 @@ export class SolutionPanel {
     if (targets.every((row: SolutionRow): boolean => onDisk(row))) {
       items.push(
         { id: 'solution-menu.sep-edit', label: '', separator: true },
-        { id: ACTION_DELETE, label: 'Delete', icon: Icon.TRASH },
+        { id: ACTION_DELETE, label: 'Delete', icon: Icon.TRASH, chord: DELETE_CHORD },
       );
     }
     return items;
@@ -1441,7 +1716,9 @@ export class SolutionPanel {
   }
 
   /**
-   * Resolves a row's icon by its kind and expansion.
+   * Resolves a row's icon by its kind and expansion. A file or a folder on disk is drawn from the
+   * shared icon service, as the File Explorer draws it; a solution, a project and a solution folder
+   * are not on disk, and keep Studio's own icons.
    * @param row The row to resolve an icon for.
    * @returns Returns the row's icon.
    */
@@ -1452,14 +1729,15 @@ export class SolutionPanel {
       case 'project':
         return Icon.PROJECT;
       case 'folder':
-      case 'item-folder':
         // Always a real folder, open or closed. A folder waiting on its projects used to read as a
         // DASHED folder, which said the wrong thing — it is not a different kind of folder, it is the
         // same folder that has not arrived — and it made the tree change shape twice per project as
         // each one loaded in turn. Not-ready is carried by the row's disabled state instead.
         return row.expanded ? Icon.FOLDER_OPEN : Icon.DIRECTORY;
+      case 'item-folder':
+        return this.fileIcons.folderIcon(row.label, { expanded: row.expanded, root: false });
       default:
-        return this.fileIconFor(row.label);
+        return this.fileIcons.fileIcon(row.label);
     }
   }
 
@@ -1481,12 +1759,17 @@ export class SolutionPanel {
     if (row.loading) {
       return;
     }
-    const opensOnClick: boolean = this.settings.get('workspaces.openFilesWith') === 'single';
-    // A file with others nested beneath it toggles as a folder does — unless a click opens files,
-    // when it opens, and its chevron is what toggles it (see onRowToggle).
-    if (row.expandable && !(row.kind === 'file' && opensOnClick)) {
+    const previews: boolean = this.settings.get('workspaces.showFilePreview');
+    const opensOnClick: boolean =
+      !previews && this.settings.get('workspaces.openFilesWith') === 'single';
+    // A file with others nested beneath it toggles as a folder does — unless a click previews or
+    // opens files, when it does that, and its chevron is what toggles it (see onRowToggle).
+    if (row.expandable && !(row.kind === 'file' && (previews || opensOnClick))) {
       this.log.debug('workspace.solution', `Toggle ${row.kind} row`, row.key);
       this.solution.toggle(row);
+    } else if (previews && row.kind === 'file' && row.path !== null) {
+      this.log.debug('workspace.solution', 'Preview file', row.path);
+      void this.fileOpener.openPath(row.path, { preview: true });
     } else if (opensOnClick) {
       this.onRowOpen(treeRow);
     }
@@ -1545,34 +1828,6 @@ export class SolutionPanel {
     }
     this.log.info('workspace.solution', 'Open file from solution', row.path);
     void this.fileOpener.openPath(row.path);
-  }
-
-  /**
-   * Resolves a file's icon from its extension.
-   * @param name The file name.
-   * @returns Returns the file's icon.
-   */
-  private fileIconFor(name: string): Icon {
-    const dot: number = name.lastIndexOf('.');
-    switch (dot <= 0 ? '' : name.slice(dot + 1).toLowerCase()) {
-      case 'ts':
-        return Icon.FILE_TYPESCRIPT;
-      case 'js':
-      case 'mjs':
-      case 'cjs':
-        return Icon.FILE_JAVASCRIPT;
-      case 'json':
-        return Icon.FILE_JSON;
-      case 'md':
-        return Icon.FILE_MARKDOWN;
-      case 'xml':
-      case 'csproj':
-      case 'props':
-      case 'targets':
-        return Icon.FILE_JSON;
-      default:
-        return Icon.FILE;
-    }
   }
 }
 

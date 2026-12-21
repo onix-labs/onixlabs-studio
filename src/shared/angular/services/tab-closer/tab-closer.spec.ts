@@ -21,6 +21,7 @@ import { TabCloser } from './tab-closer';
 function fakeHost(tabId: string, isRunning: boolean, stop: () => void): Omit<AgentHost, 'id'> {
   return {
     tabId,
+    windowId: 'main',
     label: signal('Workspace'),
     surface: 'editor',
     agent: { isRunning: (): boolean => isRunning, stop } as unknown as Agent,

@@ -68,24 +68,32 @@
           [icon]="Icon.BOLD"
           label="Bold"
           [iconOnly]="true"
+          [toggle]="true"
+          [pressed]="format().bold"
           (action)="onBold()"
         />
         <app-ribbon-strip-button-small
           [icon]="Icon.ITALIC"
           label="Italic"
           [iconOnly]="true"
+          [toggle]="true"
+          [pressed]="format().italic"
           (action)="onItalic()"
         />
         <app-ribbon-strip-button-small
           [icon]="Icon.STRIKETHROUGH"
           label="Strike"
           [iconOnly]="true"
+          [toggle]="true"
+          [pressed]="format().strikethrough"
           (action)="onStrikethrough()"
         />
         <app-ribbon-strip-button-small
           [icon]="Icon.CODE_INLINE"
           label="Code"
           [iconOnly]="true"
+          [toggle]="true"
+          [pressed]="format().inlineCode"
           (action)="onInlineCode()"
         />
       </app-ribbon-strip-row>
@@ -97,16 +105,22 @@
       <app-ribbon-strip-button-small
         [icon]="Icon.BULLET_LIST"
         label="Bullets"
+        [toggle]="true"
+        [pressed]="format().bulletList"
         (action)="onBulletList()"
       />
       <app-ribbon-strip-button-small
         [icon]="Icon.NUMBERED_LIST"
         label="Numbers"
+        [toggle]="true"
+        [pressed]="format().orderedList"
         (action)="onOrderedList()"
       />
       <app-ribbon-strip-button-small
         [icon]="Icon.TASK_LIST"
         label="Tasks"
+        [toggle]="true"
+        [pressed]="format().taskList"
         (action)="onTaskList()"
       />
     </app-ribbon-strip-column>

@@ -10,7 +10,7 @@ import {
   utimesSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { availableParallelism, tmpdir } from 'node:os';
 import * as path from 'node:path';
 import type { DebugResolveResult } from '@shared/api/debug-channels';
 import type { ProjectItems, ProjectModel } from '@shared/api/project-system';
@@ -49,6 +49,28 @@ describe('resolveProjectPath (#882)', () => {
     const elsewhere: string = path.resolve('/elsewhere/App.csproj');
 
     expect(resolveProjectPath(elsewhere, root, projects)).toBe(elsewhere);
+  });
+});
+
+describe('DotnetProjectSystem.capabilities (#1600)', () => {
+  it('loadsAFewProjectsAtOnce_sizedToTheMachine_andNeverMoreThanFour', () => {
+    const width: number | undefined = new DotnetProjectSystem().capabilities.itemLoadConcurrency;
+
+    expect(width).toBe(Math.min(4, Math.max(1, Math.floor(availableParallelism() / 2))));
+    expect(width).toBeGreaterThanOrEqual(1);
+    expect(width).toBeLessThanOrEqual(4);
+  });
+
+  it('namesTheFilesBesidesAProjectsOwnThatChangeItsItems (#1602)', () => {
+    const system: DotnetProjectSystem = new DotnetProjectSystem();
+
+    expect(system.capabilities.evaluationInputs).toEqual([
+      'Directory.Build.props',
+      'Directory.Build.targets',
+      'Directory.Packages.props',
+      'global.json',
+    ]);
+    expect(system.capabilities.importedInputs).toEqual(['*.props', '*.targets', '*.projitems']);
   });
 });
 
@@ -264,6 +286,17 @@ describe.skipIf(process.platform === 'win32')('DotnetProjectSystem with a toolch
       expect(items?.tree.map((node: { name: string }): string => node.name)).toContain(
         'Program.cs',
       );
+    });
+
+    it('runsMsbuild_withUsageReportingAndBackgroundProcessesOff (#1599)', async () => {
+      dotnet(
+        `echo "$DOTNET_CLI_TELEMETRY_OPTOUT $DOTNET_NOLOGO $MSBUILDDISABLENODEREUSE $DOTNET_CLI_USE_MSBUILD_SERVER" >> "${'${0}'}.env"
+echo '{"Properties":{"TargetFramework":"net10.0"},"Items":{"Compile":[{"Identity":"Program.cs"}]}}'`,
+      );
+
+      await provider.loadProjectItems(PROJECT(), TRUSTED_LOAD);
+
+      expect(readFileSync(path.join(bin, 'dotnet.env'), 'utf8').trim()).toBe('1 1 1 0');
     });
 
     it('asksAgainForOneFramework_whenAProjectTargetsSeveral', async () => {

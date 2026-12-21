@@ -5,163 +5,59 @@ import {
   inject,
   signal,
   Signal,
+  WritableSignal,
 } from '@angular/core';
-import type { WritableSignal } from '@angular/core';
-import { Button } from '@shared/angular/components/forms/button/button';
-import { ButtonRow } from '@shared/angular/components/forms/button-row/button-row';
+import { CategoryItem, CategoryList } from '@shared/angular/components/category-list/category-list';
 import { Modal } from '@shared/angular/components/modal/modal';
 import { ModalContent } from '@shared/angular/components/modal/modal-content';
-import { AboutFacts, Help } from '@shared/angular/services/help/help';
+import { Icon } from '@shared/angular/icons/icon';
+import { Help } from '@shared/angular/services/help/help';
+import { Licences } from '@shared/angular/services/licences/licences';
+import { AboutArtwork } from './about-artwork/about-artwork';
+import { AboutComponents } from './about-components/about-components';
+import { AboutLicence } from './about-licence/about-licence';
+import { AboutOverview } from './about-overview/about-overview';
+import { AboutPlugins } from './about-plugins/about-plugins';
+import { AboutSection, isAboutSection } from './about-section';
+import { AboutThirdParty } from './about-third-party/about-third-party';
 
 /**
- * What the running build is: Studio's own version, the contracts it implements, and the runtimes
- * underneath it — with a Copy button, because the first place these facts are needed is a bug report.
+ * The sections that show the third-party list, which is read the first time one of them is shown.
+ */
+const READS_LICENCES: ReadonlySet<AboutSection> = new Set<AboutSection>([
+  AboutSection.ThirdParty,
+  AboutSection.Artwork,
+]);
+
+/**
+ * What the running build is and what it is made of (#1614): Studio's version and build, its licence,
+ * the runtimes beneath it, the third-party software, fonts and artwork it ships, and the plugins
+ * installed, each under its own terms. The first section has a Copy button, because the first place
+ * these facts are needed is a bug report.
+ *
+ * Laid out as the setup wizard is, a list of sections beside a pane, but the list is the Plugin
+ * Manager's {@link CategoryList}: every section can be visited in any order, which a wizard's rail does
+ * not allow.
  *
  * Mounted once at the application root and driven by {@link Help}, since the entry that opens it lives
  * in the native menu and can only call back into the renderer.
  */
 @Component({
   selector: 'app-about-modal',
-  imports: [Modal, ModalContent, Button, ButtonRow],
-  changeDetection: ChangeDetectionStrategy.OnPush,
-  template: `
-    <app-modal
-      [open]="help.aboutOpen()"
-      [width]="32"
-      [frameless]="true"
-      ariaLabel="About ONIXLabs Studio"
-      (dismiss)="close()"
-    >
-      <ng-template appModalContent>
-        <div class="about">
-          <header class="about__header">
-            <img class="about__logo" src="icon.svg" alt="" draggable="false" />
-            <h2 class="about__title">ONIXLabs Studio</h2>
-          </header>
-          <p class="about__blurb">
-            An Agentic Development Environment — a workbench where humans and AI agents develop
-            together.
-          </p>
-          <dl class="about__facts">
-            <div class="about__fact">
-              <dt>Studio</dt>
-              <dd>{{ facts().studio }}</dd>
-            </div>
-            <div class="about__fact">
-              <dt>Plugin API</dt>
-              <dd>{{ facts().pluginApi }}</dd>
-            </div>
-            <div class="about__fact">
-              <dt>Catalogue Revision</dt>
-              <dd>{{ revision() }}</dd>
-            </div>
-            <div class="about__fact">
-              <dt>Electron</dt>
-              <dd>{{ facts().electron }}</dd>
-            </div>
-            <div class="about__fact">
-              <dt>Chromium</dt>
-              <dd>{{ facts().chromium }}</dd>
-            </div>
-            <div class="about__fact">
-              <dt>Node</dt>
-              <dd>{{ facts().node }}</dd>
-            </div>
-            <div class="about__fact">
-              <dt>Platform</dt>
-              <dd>{{ facts().platform }}</dd>
-            </div>
-          </dl>
-          <p class="about__licence">MIT licensed · Copyright © 2026 ONIXLabs</p>
-          <app-button-row>
-            <app-button variant="solid" label="Close" (click)="close()" />
-            <app-button
-              variant="ghost"
-              [label]="copied() ? 'Copied' : 'Copy'"
-              tooltip="Copy these versions, ready to paste into an issue"
-              (click)="copy()"
-            />
-          </app-button-row>
-        </div>
-      </ng-template>
-    </app-modal>
-  `,
-  styles: [
-    `
-      .about {
-        display: flex;
-        flex-direction: column;
-        gap: 1rem;
-      }
-
-      // The identity block is the welcome screen's, scaled to a dialog: the same logo beside the same
-      // weight and letter-spacing, so the two surfaces that introduce the application agree.
-      .about__header {
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        gap: 0.9rem;
-        user-select: none;
-      }
-
-      .about__logo {
-        flex: none;
-        inline-size: 3.5rem;
-        block-size: 3.5rem;
-        user-select: none;
-      }
-
-      .about__title {
-        margin: 0;
-        font-size: 1.45rem;
-        font-weight: 500;
-        letter-spacing: -0.01em;
-      }
-
-      .about__blurb {
-        margin: 0;
-        text-align: center;
-        font-size: 1rem;
-        line-height: 1.5;
-        color: var(--body-foreground-color);
-      }
-
-      // A table in everything but element: no borders, no separators — the label reads from the left
-      // and the version lands on the right, so the numbers line up as a column the eye can scan.
-      .about__facts {
-        display: flex;
-        flex-direction: column;
-        gap: 0.3rem;
-        margin: 0;
-        font-size: 1rem;
-      }
-
-      .about__fact {
-        display: flex;
-        align-items: baseline;
-        justify-content: space-between;
-        gap: 1.5rem;
-      }
-
-      .about__fact dt {
-        color: var(--muted-foreground-color, var(--body-foreground-color));
-      }
-
-      .about__fact dd {
-        margin: 0;
-        font-family: var(--font-mono);
-        text-align: end;
-        overflow-wrap: anywhere;
-      }
-
-      .about__licence {
-        margin: 0;
-        text-align: center;
-        font-size: 1rem;
-        color: var(--form-muted-foreground-color);
-      }
-    `,
+  imports: [
+    Modal,
+    ModalContent,
+    CategoryList,
+    AboutOverview,
+    AboutLicence,
+    AboutComponents,
+    AboutThirdParty,
+    AboutArtwork,
+    AboutPlugins,
   ],
+  templateUrl: './about-modal.html',
+  styleUrl: './about-modal.scss',
+  changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class AboutModal {
   /**
@@ -170,44 +66,91 @@ export class AboutModal {
   protected readonly help: Help = inject(Help);
 
   /**
-   * Holds whether the last copy succeeded, so the button can say so.
+   * Holds the third-party list, read when a section that shows it is first opened.
    */
-  private readonly copiedRecently: WritableSignal<boolean> = signal<boolean>(false);
+  private readonly licences: Licences = inject(Licences);
 
   /**
-   * Gets the facts to show, re-read whenever the dialog opens so a revision that arrived late is not
-   * missed.
+   * Gets the section names, exposed for the template.
    */
-  protected readonly facts: Signal<AboutFacts> = computed((): AboutFacts => {
-    this.help.aboutOpen();
-    return this.help.facts();
-  });
+  protected readonly AboutSection: typeof AboutSection = AboutSection;
 
   /**
-   * Gets whether the version summary was just copied.
+   * Holds the section shown.
    */
-  protected readonly copied: Signal<boolean> = this.copiedRecently.asReadonly();
+  private readonly current: WritableSignal<AboutSection> = signal<AboutSection>(
+    AboutSection.Overview,
+  );
 
   /**
-   * Gets the catalogue revision for display, standing in a dash when it is unknown.
+   * Gets the section shown.
    */
-  protected readonly revision: Signal<string> = computed((): string => {
-    const revision: number | null = this.facts().catalogueRevision;
-    return revision === null ? '—' : `${revision}`;
-  });
+  protected readonly section: Signal<AboutSection> = this.current.asReadonly();
 
   /**
-   * Copies the version summary to the clipboard, reporting the outcome on the button.
+   * Gets the list of sections.
    */
-  protected async copy(): Promise<void> {
-    this.copiedRecently.set(await this.help.copySummary());
+  protected readonly sections: readonly CategoryItem[] = [
+    {
+      id: AboutSection.Overview,
+      label: $localize`:About dialog section:About`,
+      icon: Icon.ABOUT_OVERVIEW,
+    },
+    {
+      id: AboutSection.Licence,
+      label: $localize`:About dialog section:Licence`,
+      icon: Icon.ABOUT_LICENCE,
+    },
+    {
+      id: AboutSection.Components,
+      label: $localize`:About dialog section:Components`,
+      icon: Icon.ABOUT_COMPONENTS,
+    },
+    {
+      id: AboutSection.ThirdParty,
+      label: $localize`:About dialog section:Third-Party Software`,
+      icon: Icon.ABOUT_THIRD_PARTY,
+    },
+    {
+      id: AboutSection.Artwork,
+      label: $localize`:About dialog section:Fonts & Artwork`,
+      icon: Icon.ABOUT_ARTWORK,
+    },
+    {
+      id: AboutSection.Plugins,
+      label: $localize`:About dialog section:Plugins`,
+      icon: Icon.ABOUT_PLUGINS,
+    },
+  ];
+
+  /**
+   * Gets the heading of the section shown, which is its name in the list.
+   */
+  protected readonly heading: Signal<string> = computed(
+    (): string =>
+      this.sections.find((item: CategoryItem): boolean => item.id === `${this.current()}`)?.label ??
+      '',
+  );
+
+  /**
+   * Shows a section, reading the third-party list first if it is the first to need it.
+   * @param id The section's identifier, as the list reports it.
+   */
+  protected select(id: string): void {
+    if (!isAboutSection(id)) {
+      return;
+    }
+    this.current.set(id);
+    if (READS_LICENCES.has(id)) {
+      void this.licences.load();
+    }
   }
 
   /**
-   * Closes the dialog, clearing the copied state so it opens neutral next time.
+   * Closes the dialog, so it opens on its first section next time.
    */
   protected close(): void {
-    this.copiedRecently.set(false);
+    this.current.set(AboutSection.Overview);
     this.help.hideAbout();
   }
 }

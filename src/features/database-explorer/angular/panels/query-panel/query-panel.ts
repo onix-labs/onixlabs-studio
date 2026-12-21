@@ -14,14 +14,17 @@ import {
   viewChild,
   WritableSignal,
 } from '@angular/core';
-import { CdkMenuTrigger } from '@angular/cdk/menu';
+import { CdkContextMenuTrigger, CdkMenuTrigger } from '@angular/cdk/menu';
 import type * as MonacoApi from 'monaco-editor';
-import { Menu, MenuItem } from '@shared/angular/components/menu/menu';
+import { Menu, MenuChoice, MenuItem } from '@shared/angular/components/menu/menu';
+import { MenuSubject } from '@shared/angular/components/menu/menu-subject';
 import { FileSystem } from '@shared/angular/services/file-system/file-system';
 import { Notifications } from '@shared/angular/services/notifications/notifications';
 import { FileWriteResult } from '@shared/api/file-channels';
 import {
   CsvOptions,
+  ExportFormat,
+  toCellText,
   toCsv,
   toJson,
   toMarkdown,
@@ -83,7 +86,7 @@ import {
   DatabaseCompletions,
   QueryCompletion,
 } from '../../database-completions/database-completions';
-import { CellFormat, CellText, cellText, holdsGraph, plainValue } from '../../database-values';
+import { CellFormat, CellText, cellText, holdsGraph } from '../../database-values';
 import { DatabasePrompts } from '../../database-prompts/database-prompts';
 import { DatabaseQueryOpener } from '../../database-query-opener/database-query-opener';
 import {
@@ -98,6 +101,9 @@ import {
   PlanOutcome,
 } from '../../database-workspace/database-workspace';
 import { GraphPick, GraphView } from '../../graph-view/graph-view';
+import { ResultEditDialogs } from '../../database-edits/result-edit-dialogs/result-edit-dialogs';
+import { ResultEditor } from '../../database-edits/result-editor';
+import { PendingCell } from '../../database-edits/result-edits';
 import { PlanPick, PlanView, PlanViewMode } from '../../plan-view/plan-view';
 
 /**
@@ -197,6 +203,33 @@ const KEY_LABELS: Readonly<Record<ResultColumnKeyKind, string>> = {
 type ResultsTab = 'results' | 'messages' | 'plan';
 
 /**
+ * The results' export and copy text, marked for translation once and shared by the tool strip's menu
+ * and the grid's right-click menu.
+ */
+interface ResultText {
+  readonly exportCsv: string;
+  readonly exportXlsx: string;
+  readonly exportJson: string;
+  readonly exportMarkdown: string;
+  readonly export: string;
+  readonly copyCell: string;
+  readonly copyRows: string;
+  readonly copyRowsHeaders: string;
+  readonly editCell: string;
+  readonly revertCell: string;
+  readonly revertAll: string;
+  readonly review: string;
+}
+
+/**
+ * A grid cell a right-click menu opened on: its row's id and its column's index.
+ */
+interface GridCell {
+  readonly row: string;
+  readonly column: number;
+}
+
+/**
  * The Plan tab's own text, marked for translation once and bound by the template.
  */
 interface PlanText {
@@ -227,6 +260,11 @@ function hasActuals(node: PlanNode): boolean {
 interface GridRow {
   readonly index: number;
   readonly cells: readonly CellText[];
+
+  /**
+   * Gets the indexes of the cells showing a pending edit rather than the value the query read.
+   */
+  readonly edited?: ReadonlySet<number>;
 }
 
 /**
@@ -247,16 +285,20 @@ interface GridRow {
     SplitPanel,
     TabList,
     Button,
+    CdkContextMenuTrigger,
     CdkMenuTrigger,
     Menu,
+    MenuSubject,
     Dropdown,
     GraphView,
     PanelToolbar,
     PlanView,
+    ResultEditDialogs,
     Table,
     TableRowDef,
     TextEditor,
   ],
+  providers: [ResultEditor],
   templateUrl: './query-panel.html',
   styleUrl: './query-panel.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -277,6 +319,11 @@ export class QueryPanel {
   private readonly settings: Settings = inject(Settings);
   private readonly keybindings: Keybindings = inject(Keybindings);
   private readonly prompts: DatabasePrompts = inject(DatabasePrompts);
+
+  /**
+   * Gets the panel's cell editor (#1100): the pending changes, and the dialogs that set and apply them.
+   */
+  protected readonly edits: ResultEditor = inject(ResultEditor);
 
   /**
    * Gets the font the results grid is drawn in: Code's.
@@ -445,6 +492,42 @@ export class QueryPanel {
     noActuals: $localize`:Shown on the Plan tab when an analyzed plan holds only estimates:The database reports no actual figures for this plan, only its estimates.`,
     failed: $localize`:Introduces why a statement could not be explained, on the Plan tab:The plan could not be made:`,
   };
+
+  /**
+   * Gets the export and copy items' text.
+   */
+  private readonly resultText: ResultText = {
+    exportCsv: $localize`:A menu item exporting a result set to a CSV file:Export to CSV`,
+    exportXlsx: $localize`:A menu item exporting a result set to an Excel workbook:Export to XLSX`,
+    exportJson: $localize`:A menu item exporting a result set to a JSON file:Export to JSON`,
+    exportMarkdown: $localize`:A menu item exporting a result set to a Markdown table:Export to Markdown`,
+    export: $localize`:The results grid's right-click submenu of the formats a result set is exported to:Export`,
+    copyCell: $localize`:A results grid right-click item copying the one value clicked:Copy Value`,
+    copyRows: $localize`:A menu item copying the selected result rows as tab-separated text:Copy Selected Rows`,
+    copyRowsHeaders: $localize`:A menu item copying the selected result rows with a row of the column names first:Copy Selected Rows with Headers`,
+    editCell: $localize`:A results grid right-click item opening the editor for the value clicked:Edit Value…`,
+    revertCell: $localize`:A results grid right-click item undoing the unsaved change to the value clicked:Revert Value`,
+    revertAll: $localize`:Undoes every unsaved change to the results grid's values:Revert All`,
+    review: $localize`:Opens the review of the statements that save the grid's changed values:Review and Apply…`,
+  };
+
+  /**
+   * Gets the pending-changes bar's button labels: the grid menu's own.
+   */
+  protected readonly editText: { readonly review: string; readonly revertAll: string } = {
+    review: this.resultText.review,
+    revertAll: this.resultText.revertAll,
+  };
+
+  /**
+   * Gets the pending-changes bar's count of the cells changed and not yet saved.
+   */
+  protected readonly pendingText: Signal<string> = computed((): string => {
+    const count: number = this.edits.count();
+    return count === 1
+      ? $localize`:The results grid's count of values changed but not yet saved, for one:1 unsaved change`
+      : $localize`:The results grid's count of values changed but not yet saved, for several:${count}:count: unsaved changes`;
+  });
 
   /**
    * Holds which result set is showing, by index.
@@ -625,20 +708,52 @@ export class QueryPanel {
           { id: 'explain-separator', label: '', separator: true },
         ]
       : [];
+    return [...explain, ...this.exportItems(none), ...this.copyRowItems(none)];
+  });
+
+  /**
+   * Gets whether the result set showing can be exported: there is one, and the query is not running.
+   */
+  private readonly canExport: Signal<boolean> = computed(
+    (): boolean => this.resultSet() !== undefined && !this.running(),
+  );
+
+  /**
+   * Gets whether there are selected rows to copy.
+   */
+  private readonly canCopy: Signal<boolean> = computed(
+    (): boolean => this.canExport() && this.selectedRows().size > 0,
+  );
+
+  /**
+   * Builds the grid's right-click menu for the cell it opened on: Copy Value for that cell, the copies
+   * of the selected rows (which the right-click has made include the cell's row), then Export.
+   *
+   * Bound as a value rather than called from the template, because it is handed to the menu as its
+   * `itemsFor`, which the menu calls with the subject each time it opens.
+   * @param data The cell, as the trigger's subject.
+   * @returns Returns the menu's items.
+   */
+  protected readonly gridMenuFor: (data: unknown) => readonly MenuItem[] = (
+    data: unknown,
+  ): readonly MenuItem[] => {
+    const none: boolean = !this.canExport();
     return [
-      ...explain,
-      { id: EXPORT_CSV, label: 'Export to CSV', icon: Icon.EXPORT, disabled: none },
-      { id: EXPORT_XLSX, label: 'Export to XLSX', icon: Icon.EXPORT, disabled: none },
-      { id: EXPORT_JSON, label: 'Export to JSON', icon: Icon.EXPORT, disabled: none },
-      { id: EXPORT_MARKDOWN, label: 'Export to Markdown', icon: Icon.EXPORT, disabled: none },
+      ...(isGridCell(data)
+        ? [{ id: COPY_CELL, label: this.resultText.copyCell, icon: Icon.COPY, disabled: none }]
+        : []),
+      ...this.copyRowItems(none),
+      ...this.editItems(data),
+      { id: 'export-separator', label: '', separator: true },
       {
-        id: COPY_ROWS,
-        label: 'Copy Selected Rows',
-        icon: Icon.COPY,
-        disabled: none || this.selectedRows().size === 0,
+        id: 'export',
+        label: this.resultText.export,
+        icon: Icon.EXPORT,
+        disabled: none,
+        children: this.exportItems(none),
       },
     ];
-  });
+  };
 
   /**
    * Gets the result set showing.
@@ -716,7 +831,8 @@ export class QueryPanel {
    */
   private readonly dataChars: Signal<readonly number[]> = computed((): readonly number[] => {
     const columns: readonly ResultColumn[] = this.resultSet()?.columns ?? [];
-    const rows: readonly GridRow[] = this.gridRows()
+    // The rows as read, so a pending edit does not resize its column under the pointer.
+    const rows: readonly GridRow[] = this.readRows()
       .slice(0, FIT_SAMPLE_ROWS)
       .map((row: TableRow): GridRow => row.data as GridRow);
     return columns.map((column: ResultColumn, index: number): number => {
@@ -815,9 +931,10 @@ export class QueryPanel {
   );
 
   /**
-   * Gets the grid's rows, formatted once per result rather than once per change detection.
+   * Gets the grid's rows as the query read them, formatted once per result rather than once per change
+   * detection.
    */
-  protected readonly gridRows: Signal<readonly TableRow[]> = computed((): readonly TableRow[] => {
+  private readonly readRows: Signal<readonly TableRow[]> = computed((): readonly TableRow[] => {
     const format: CellFormat = this.cellFormat();
     return (this.resultSet()?.rows ?? []).map(
       (row: readonly DatabaseValue[], index: number): TableRow => ({
@@ -831,6 +948,50 @@ export class QueryPanel {
   });
 
   /**
+   * Gets the grid's rows: as the query read them, with each pending edit shown in its cell and marked.
+   * Only the rows with edits are formatted again.
+   */
+  protected readonly gridRows: Signal<readonly TableRow[]> = computed((): readonly TableRow[] => {
+    const rows: readonly TableRow[] = this.readRows();
+    const pending: ReadonlyMap<string, PendingCell> = this.edits.pending();
+    if (pending.size === 0) {
+      return rows;
+    }
+    const format: CellFormat = this.cellFormat();
+    const changed: Map<number, PendingCell[]> = new Map<number, PendingCell[]>();
+    for (const cell of pending.values()) {
+      changed.set(cell.row, [...(changed.get(cell.row) ?? []), cell]);
+    }
+    return rows.map((row: TableRow, index: number): TableRow => {
+      const cells: readonly PendingCell[] | undefined = changed.get(index);
+      if (cells === undefined) {
+        return row;
+      }
+      const data: GridRow = row.data as GridRow;
+      const shown: CellText[] = [...data.cells];
+      for (const cell of cells) {
+        shown[cell.column] = cellText(cell.value, format);
+      }
+      return {
+        ...row,
+        data: {
+          ...data,
+          cells: shown,
+          edited: new Set<number>(cells.map((cell: PendingCell): number => cell.column)),
+        } satisfies GridRow,
+      };
+    });
+  });
+
+  /**
+   * Gets whether the connection's engine can edit a result's cells (protocol 1.6). An engine plugin
+   * older than that never says so, and its results stay read-only.
+   */
+  private readonly canEditResults: Signal<boolean> = computed(
+    (): boolean => this.engine()?.capabilities.includes('edit') === true,
+  );
+
+  /**
    * Gets the result as JSON, for the Raw view.
    */
   protected readonly rawJson: Signal<string> = computed((): string => {
@@ -838,19 +999,8 @@ export class QueryPanel {
     if (set === undefined) {
       return '';
     }
-    const names: readonly string[] = set.columns.map((column): string => column.name);
-    return JSON.stringify(
-      set.rows.map((row: readonly DatabaseValue[]) =>
-        Object.fromEntries(
-          row.map((value: DatabaseValue, index: number): [string, unknown] => [
-            names[index] ?? `${index}`,
-            plainValue(value),
-          ]),
-        ),
-      ),
-      null,
-      2,
-    );
+    // The JSON export's own text, so what Raw shows is what Export to JSON writes.
+    return toJson(set.columns, set.rows).trimEnd();
   });
 
   /**
@@ -883,18 +1033,23 @@ export class QueryPanel {
    */
   public constructor() {
     const destroyRef: DestroyRef = inject(DestroyRef);
+    this.edits.attach({
+      queryId: computed((): string => this.panel().id),
+      resultSet: this.resultSet,
+      canEdit: this.canEditResults,
+    });
     // The well's status strip (#882), while this query is the active document: how its last run went,
     // what the result showing holds, where the caret is, and the language.
     effect((): void => {
       const id: string = this.panel().id;
       if (!this.isActive() || this.query() === undefined) {
-        untracked((): void => this.documentStatus.clear(id));
+        untracked((): void => this.documentStatus.clear(id, this));
         return;
       }
       const info: DocumentStatusInfo = this.statusInfo();
-      untracked((): void => this.documentStatus.set(id, info));
+      untracked((): void => this.documentStatus.set(id, info, this));
     });
-    destroyRef.onDestroy((): void => this.documentStatus.clear(this.panel().id));
+    destroyRef.onDestroy((): void => this.documentStatus.clear(this.panel().id, this));
     destroyRef.onDestroy((): void => {
       for (const provider of this.completionProviders) {
         provider.dispose();
@@ -916,6 +1071,17 @@ export class QueryPanel {
         this.opener.attachExplain(this.panel().id, (analyze: boolean): void =>
           this.explain(analyze),
         ),
+      );
+    });
+    // The ribbon's Export and Copy act on this panel exactly as its own menus do.
+    effect((onCleanup: (cleanup: () => void) => void): void => {
+      onCleanup(
+        this.opener.attachResults(this.panel().id, {
+          canExport: this.canExport,
+          canCopy: this.canCopy,
+          exportResult: (format: ExportFormat): void => void this.exportResult(format),
+          copyRows: (header: boolean): void => void this.copySelectedRows(header),
+        }),
       );
     });
     // A new plan opens the Plan tab. A panel opened again over a plan it already had opens on it only
@@ -955,6 +1121,8 @@ export class QueryPanel {
         const outcome: ExecuteOutcome | null = this.outcome();
         this.resultIndex.set(0);
         this.selectedRows.set(new Set<string>());
+        // A new run's rows are not the ones the pending edits were made to.
+        this.edits.reset();
         if (outcome !== null) {
           this.tab.set(outcome.resultSets.length === 0 ? 'messages' : 'results');
         }
@@ -1000,6 +1168,17 @@ export class QueryPanel {
           text: `${set.columns.length} ${set.columns.length === 1 ? 'column' : 'columns'}`,
           title: 'Columns in the result set',
         });
+        if (this.edits.target() !== undefined) {
+          details.push({
+            text: $localize`:A status-strip note that the result's values can be changed:Editable`,
+            title: $localize`:Hover text of the status-strip Editable note:Double-click a value to change it. Nothing is saved until you review the changes and apply them.`,
+          });
+        } else if (this.canEditResults()) {
+          details.push({
+            text: $localize`:A status-strip note that this result's values cannot be changed, though others' can:Read-only`,
+            title: $localize`:Hover text of the status-strip Read-only note, saying which results can be edited:Only a result read from one table, once, with its whole primary key can be edited. A join, a calculated result, a temporary or attached table, and a result read inside an open transaction stay read-only.`,
+          });
+        }
       }
       details.push({ text: formatElapsed(outcome.elapsedMs), title: 'How long the query took' });
     }
@@ -1125,18 +1304,166 @@ export class QueryPanel {
     const format: ExportFormat | undefined = EXPORT_FORMATS[id];
     if (format !== undefined) {
       void this.exportResult(format);
-    } else if (id === COPY_ROWS) {
-      void this.copySelectedRows();
+    } else if (id === COPY_ROWS || id === COPY_ROWS_HEADERS) {
+      void this.copySelectedRows(id === COPY_ROWS_HEADERS);
     } else if (id === EXPLAIN || id === EXPLAIN_ANALYZE) {
       this.explain(id === EXPLAIN_ANALYZE);
     }
   }
 
   /**
-   * Copies the selected rows to the clipboard as tab-separated text with a header row, as a
-   * spreadsheet pastes it, in the order they appear in the grid.
+   * Runs an item from the grid's right-click menu.
+   * @param choice The item, with the cell the menu opened on.
    */
-  private async copySelectedRows(): Promise<void> {
+  protected onGridMenu(choice: MenuChoice): void {
+    const cell: GridCell | undefined = isGridCell(choice.data) ? choice.data : undefined;
+    switch (choice.id) {
+      case COPY_CELL:
+        if (cell !== undefined) {
+          void this.copyCell(cell);
+        }
+        return;
+      case EDIT_CELL:
+        if (cell !== undefined) {
+          this.edits.open(Number(cell.row), cell.column);
+        }
+        return;
+      case REVERT_CELL:
+        if (cell !== undefined) {
+          this.edits.revert(Number(cell.row), cell.column);
+        }
+        return;
+      case REVERT_ALL:
+        this.edits.revertAll();
+        return;
+      case REVIEW_EDITS:
+        void this.edits.startReview();
+        return;
+      default:
+        this.onMoreAction(choice.id);
+    }
+  }
+
+  /**
+   * Opens the cell editor on a double-clicked cell, when the cell can be edited and the query is not
+   * running.
+   * @param row The cell's row.
+   * @param column The cell's column index.
+   */
+  protected onCellDoubleClick(row: TableRow, column: number): void {
+    if (!this.running()) {
+      this.edits.open(Number(row.id), column);
+    }
+  }
+
+  /**
+   * Gets the grid menu's editing items, when the result can be edited: Edit Value and Revert Value for
+   * the cell it opened on, then Review and Apply and Revert All for every pending change.
+   * @param data The menu's subject: a cell, or a row number.
+   * @returns Returns the items, or none for a read-only result.
+   */
+  private editItems(data: unknown): readonly MenuItem[] {
+    if (this.edits.target() === undefined || this.running()) {
+      return [];
+    }
+    const cell: GridCell | undefined = isGridCell(data) ? data : undefined;
+    const pending: boolean = this.edits.count() > 0;
+    const cellItems: readonly MenuItem[] =
+      cell === undefined
+        ? []
+        : [
+            {
+              id: EDIT_CELL,
+              label: this.resultText.editCell,
+              icon: Icon.PENCIL,
+              disabled: !this.edits.canEdit(Number(cell.row), cell.column),
+            },
+            {
+              id: REVERT_CELL,
+              label: this.resultText.revertCell,
+              icon: Icon.UNDO,
+              disabled: this.edits.pendingAt(Number(cell.row), cell.column) === undefined,
+            },
+          ];
+    return [
+      { id: 'edit-separator', label: '', separator: true },
+      ...cellItems,
+      { id: REVIEW_EDITS, label: this.resultText.review, icon: Icon.CHECK, disabled: !pending },
+      { id: REVERT_ALL, label: this.resultText.revertAll, icon: Icon.UNDO, disabled: !pending },
+    ];
+  }
+
+  /**
+   * Readies the grid for a right-click on a cell: a row outside the selection becomes the selection,
+   * as a file explorer's does, so the menu's row copies act on the row clicked; a row already in it
+   * leaves the selection as it is.
+   * @param row The row clicked.
+   */
+  protected onCellContextMenu(row: TableRow): void {
+    if (!this.selectedRows().has(row.id)) {
+      this.selectionAnchor = Number(row.id);
+      this.onRowClick(row);
+    }
+  }
+
+  /**
+   * Copies one cell's value to the clipboard, as the grid holds it before any local formatting.
+   * @param cell The cell.
+   */
+  private async copyCell(cell: GridCell): Promise<void> {
+    const value: DatabaseValue | undefined =
+      this.resultSet()?.rows[Number(cell.row)]?.[cell.column];
+    if (value === undefined) {
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(toCellText(value, this.csvOptions().nullText));
+    } catch {
+      this.notifications.notify({
+        severity: 'error',
+        title: $localize`:Notification when a result value could not be put on the clipboard:The value could not be copied`,
+      });
+    }
+  }
+
+  /**
+   * Gets the export items, one per format.
+   * @param disabled Whether they are inert.
+   * @returns Returns the items.
+   */
+  private exportItems(disabled: boolean): readonly MenuItem[] {
+    return [
+      { id: EXPORT_CSV, label: this.resultText.exportCsv, icon: Icon.EXPORT, disabled },
+      { id: EXPORT_XLSX, label: this.resultText.exportXlsx, icon: Icon.EXPORT, disabled },
+      { id: EXPORT_JSON, label: this.resultText.exportJson, icon: Icon.EXPORT, disabled },
+      { id: EXPORT_MARKDOWN, label: this.resultText.exportMarkdown, icon: Icon.EXPORT, disabled },
+    ];
+  }
+
+  /**
+   * Gets the items copying the selected rows, without and with a header row; inert with no selection.
+   * @param disabled Whether they are inert regardless.
+   * @returns Returns the items.
+   */
+  private copyRowItems(disabled: boolean): readonly MenuItem[] {
+    const inert: boolean = disabled || this.selectedRows().size === 0;
+    return [
+      { id: COPY_ROWS, label: this.resultText.copyRows, icon: Icon.COPY, disabled: inert },
+      {
+        id: COPY_ROWS_HEADERS,
+        label: this.resultText.copyRowsHeaders,
+        icon: Icon.COPY,
+        disabled: inert,
+      },
+    ];
+  }
+
+  /**
+   * Copies the selected rows to the clipboard as tab-separated text, as a spreadsheet pastes it, in
+   * the order they appear in the grid.
+   * @param header Whether a header row of the column names comes first.
+   */
+  private async copySelectedRows(header: boolean): Promise<void> {
     const set: ResultSet | undefined = this.resultSet();
     if (set === undefined) {
       return;
@@ -1153,7 +1480,9 @@ export class QueryPanel {
       return;
     }
     try {
-      await navigator.clipboard.writeText(toTsv(set.columns, rows, this.csvOptions().nullText));
+      await navigator.clipboard.writeText(
+        toTsv(set.columns, rows, this.csvOptions().nullText, header),
+      );
     } catch {
       this.notifications.notify({ severity: 'error', title: 'The rows could not be copied' });
     }
@@ -1227,6 +1556,7 @@ export class QueryPanel {
         this.settings.get('databaseExplorer.csvNull') === 'text'
           ? this.settings.get('databaseExplorer.nullText')
           : '',
+      guardFormulas: this.settings.get('databaseExplorer.csvFormulaGuard'),
     };
   }
 
@@ -1566,17 +1896,27 @@ const EXPORT_XLSX: string = 'export-xlsx';
 const EXPORT_JSON: string = 'export-json';
 const EXPORT_MARKDOWN: string = 'export-markdown';
 const COPY_ROWS: string = 'copy-rows';
+const COPY_ROWS_HEADERS: string = 'copy-rows-headers';
+
+/**
+ * The grid's right-click item copying the one cell clicked.
+ */
+const COPY_CELL: string = 'copy-cell';
+
+/**
+ * The grid's right-click editing items: edit or revert the cell clicked, and review or revert every
+ * pending change.
+ */
+const EDIT_CELL: string = 'edit-cell';
+const REVERT_CELL: string = 'revert-cell';
+const REVERT_ALL: string = 'revert-all';
+const REVIEW_EDITS: string = 'review-edits';
 
 /**
  * The tool strip menu's Explain items.
  */
 const EXPLAIN: string = 'explain';
 const EXPLAIN_ANALYZE: string = 'explain-analyze';
-
-/**
- * Names a file format a result set is exported to, by its extension.
- */
-type ExportFormat = 'csv' | 'xlsx' | 'json' | 'md';
 
 /**
  * What each export format is called in a notification.
@@ -1597,3 +1937,17 @@ const EXPORT_FORMATS: Readonly<Record<string, ExportFormat>> = {
   [EXPORT_JSON]: 'json',
   [EXPORT_MARKDOWN]: 'md',
 };
+
+/**
+ * Determines whether a right-click menu's subject is a grid cell.
+ * @param data The subject.
+ * @returns Returns true for a {@link GridCell}.
+ */
+function isGridCell(data: unknown): data is GridCell {
+  return (
+    typeof data === 'object' &&
+    data !== null &&
+    typeof (data as Partial<GridCell>).row === 'string' &&
+    typeof (data as Partial<GridCell>).column === 'number'
+  );
+}

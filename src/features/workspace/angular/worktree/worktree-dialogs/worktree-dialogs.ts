@@ -16,20 +16,26 @@ import { TextField } from '@shared/angular/components/forms/text-field/text-fiel
 import { Modal } from '@shared/angular/components/modal/modal';
 import { ModalContent } from '@shared/angular/components/modal/modal-content';
 import { Log } from '@shared/angular/services/log/log';
-import { Notifications } from '@shared/angular/services/notifications/notifications';
-import type { WorktreeCheckoutInfo, WorktreeOutcome } from '@shared/api/worktree';
-import { WorktreeRepository } from '../worktree-repository';
-import { WorktreeSession } from '../worktree-session';
+import { Repository } from '@shared/angular/services/repository/repository';
+import type { GitBranch } from '@shared/angular/services/repository/repository-data';
+import type { VcsWorktree } from '@shared/api/version-control-protocol';
+import { STUDIO_WORKTREES_FOLDER, WorktreeRepository } from '../worktree-repository';
 
 /**
- * The picker value meaning "create a new branch" (a free-text name follows).
+ * The names a worktree's folder may have: letters, digits, dots, dashes and underscores, but never `.`
+ * or `..`, which would name {@link STUDIO_WORKTREES_FOLDER} itself or the folder above it.
  */
-const NEW_BRANCH: string = '__new__';
+const WORKTREE_FOLDER_NAME: RegExp = /^(?!\.{1,2}$)[A-Za-z0-9._-]+$/;
+/**
+ * Names whether a new worktree gets a branch of its own, or one that exists.
+ */
+export type WorktreeBranchChoice = 'new' | 'existing';
 
 /**
- * The worktree dialogs the Repository panel asks for through {@link WorktreeRepository}: New
- * Worktree, the removal confirmation, and the Convert to Worktrees confirmation. The panel is shared
- * and knows nothing of worktrees' dialogs; it asks, and this — rendered by the directory view — answers.
+ * The workspace's git worktree dialogs (#1677): New Worktree — a branch made for it from a base, or one
+ * that exists and no worktree has checked out, in a folder of {@link STUDIO_WORKTREES_FOLDER} — and the
+ * removal questions, the second asked only when git will not remove one holding changes. Their requests
+ * are held by the view's {@link WorktreeRepository}.
  */
 @Component({
   selector: 'app-worktree-dialogs',
@@ -40,24 +46,19 @@ const NEW_BRANCH: string = '__new__';
 })
 export class WorktreeDialogs {
   /**
-   * Gets the picker value meaning "create a new branch", exposed for the template.
+   * Gets the folder new worktrees go in, exposed for the template.
    */
-  protected readonly NEW_BRANCH: string = NEW_BRANCH;
+  protected readonly folderRoot: string = STUDIO_WORKTREES_FOLDER;
 
   /**
-   * Holds the view's worktrees and the requests the panel has made.
+   * Holds the view's worktrees, whose requests open these dialogs.
    */
   protected readonly worktrees: WorktreeRepository = inject(WorktreeRepository);
 
   /**
-   * Holds the tab's worktree session, which creates and removes the checkouts.
+   * Holds the view's repository, whose branches the dialog offers.
    */
-  private readonly session: WorktreeSession = inject(WorktreeSession);
-
-  /**
-   * Holds the notifications a failed creation or removal is reported through.
-   */
-  private readonly notifications: Notifications = inject(Notifications);
+  private readonly repository: Repository = inject(Repository);
 
   /**
    * Holds the structured logger.
@@ -65,119 +66,153 @@ export class WorktreeDialogs {
   private readonly log: Log = inject(Log);
 
   /**
-   * Holds the new branch's name, when a new branch is picked.
+   * Holds whether the new worktree gets a branch of its own, or one that exists.
    */
-  protected readonly addBranch: WritableSignal<string> = signal<string>('');
+  protected readonly choice: WritableSignal<WorktreeBranchChoice> =
+    signal<WorktreeBranchChoice>('new');
 
   /**
-   * Holds the optional alias.
+   * Holds the new branch's name.
    */
-  protected readonly addAlias: WritableSignal<string> = signal<string>('');
+  protected readonly newBranch: WritableSignal<string> = signal<string>('');
 
   /**
-   * Holds the branch picker's options: the repository's known branches minus the ones other
-   * worktrees hold, then the new-branch entry.
+   * Holds the branch a new one is made from.
    */
-  protected readonly branchOptions: WritableSignal<readonly DropdownOption[]> = signal<
-    readonly DropdownOption[]
-  >([]);
+  protected readonly base: WritableSignal<string> = signal<string>('');
 
   /**
-   * Holds whether the branch list has been read, so the picker (or its absence) is not drawn on a
-   * guess while it loads.
+   * Holds the existing branch chosen.
    */
-  protected readonly branchesLoaded: WritableSignal<boolean> = signal<boolean>(false);
+  protected readonly existing: WritableSignal<string> = signal<string>('');
 
   /**
-   * Gets whether any existing branch is free to take: the picker is only worth showing when it
-   * offers a choice beyond a new branch.
+   * Holds the folder name, or null while it follows the branch.
    */
-  protected readonly hasFreeBranches: Signal<boolean> = computed(
-    (): boolean => this.branchOptions().length > 1,
+  private readonly folderEdit: WritableSignal<string | null> = signal<string | null>(null);
+
+  /**
+   * Holds why the last attempt failed, in git's words, or null.
+   */
+  protected readonly failure: WritableSignal<string | null> = signal<string | null>(null);
+
+  /**
+   * Gets the choice between a new branch and an existing one.
+   */
+  protected readonly choiceOptions: readonly DropdownOption[] = [
+    { value: 'new', label: 'New branch' },
+    { value: 'existing', label: 'Existing branch' },
+  ];
+
+  /**
+   * Gets every local branch, which a new one may be made from.
+   */
+  protected readonly baseOptions: Signal<readonly DropdownOption[]> = computed(
+    (): readonly DropdownOption[] =>
+      this.repository
+        .branches()
+        .map((branch: GitBranch): DropdownOption => ({ value: branch.name, label: branch.name })),
   );
 
   /**
-   * Holds the branch picker's selection: a branch name, or {@link NEW_BRANCH}.
+   * Gets the local branches no worktree has checked out, which git lets a new worktree check out.
    */
-  protected readonly branchPick: WritableSignal<string> = signal<string>(NEW_BRANCH);
-
-  /**
-   * Gets whether Create is allowed: an existing branch is picked, or the new branch has a name.
-   */
-  protected readonly canCreate: Signal<boolean> = computed(
-    (): boolean => this.branchPick() !== NEW_BRANCH || this.addBranch().trim().length > 0,
+  protected readonly freeOptions: Signal<readonly DropdownOption[]> = computed(
+    (): readonly DropdownOption[] =>
+      this.repository
+        .branches()
+        .filter(
+          (branch: GitBranch): boolean => !branch.current && branch.otherWorktree === undefined,
+        )
+        .map((branch: GitBranch): DropdownOption => ({ value: branch.name, label: branch.name })),
   );
 
   /**
-   * Gets the removal target's label, for the confirmation's title.
+   * Gets the branch the new worktree checks out.
    */
-  protected readonly removeLabel: Signal<string> = computed((): string => {
-    const id: string | null = this.worktrees.removeTarget();
-    return id === null ? '' : this.session.labelFor(id);
+  protected readonly branch: Signal<string> = computed((): string =>
+    this.choice() === 'new' ? this.newBranch().trim() : this.existing(),
+  );
+
+  /**
+   * Gets the new worktree's folder name: the one typed, else one made from the branch.
+   */
+  protected readonly folder: Signal<string> = computed(
+    (): string => this.folderEdit() ?? folderFor(this.branch()),
+  );
+
+  /**
+   * Gets why the dialog cannot be confirmed yet, or null when it can.
+   */
+  protected readonly problem: Signal<string | null> = computed((): string | null => {
+    const branch: string = this.branch();
+    if (branch.length === 0) {
+      return this.choice() === 'new' ? null : 'No branch is free to check out.';
+    }
+    if (
+      this.choice() === 'new' &&
+      this.repository.branches().some((existing: GitBranch): boolean => existing.name === branch)
+    ) {
+      return 'A branch with this name already exists.';
+    }
+    const folder: string = this.folder();
+    if (!WORKTREE_FOLDER_NAME.test(folder)) {
+      return 'The folder name may use letters, digits, dots, dashes and underscores.';
+    }
+    if (
+      this.repository
+        .worktrees()
+        .some(
+          (worktree: VcsWorktree): boolean =>
+            worktree.path.replace(/\\/g, '/').replace(/\/+$/, '').split('/').slice(-3).join('/') ===
+            `${STUDIO_WORKTREES_FOLDER}/${folder}`,
+        )
+    ) {
+      return 'A worktree already uses this folder.';
+    }
+    return null;
   });
 
   /**
-   * Initializes a new instance of the {@link WorktreeDialogs} class, resetting the New Worktree
-   * dialog and loading its branches each time it is asked for.
+   * Gets whether the dialog can be confirmed.
    */
+  protected readonly canCreate: Signal<boolean> = computed(
+    (): boolean => this.branch().length > 0 && this.problem() === null && !this.worktrees.busy(),
+  );
+
   public constructor() {
     effect((): void => {
       if (this.worktrees.addOpen()) {
-        untracked((): void => this.prepareAdd());
+        untracked((): void => this.prepare());
       }
     });
   }
 
   /**
-   * Resets the New Worktree dialog and loads its branch picker.
+   * Records the folder name as it is typed; emptied, it follows the branch again.
+   * @param value The name.
    */
-  private prepareAdd(): void {
-    this.log.debug('workspace.worktrees', 'Open add-checkout prompt');
-    this.addBranch.set('');
-    this.addAlias.set('');
-    this.branchOptions.set([{ value: NEW_BRANCH, label: 'New branch…' }]);
-    this.branchPick.set(NEW_BRANCH);
-    this.branchesLoaded.set(false);
-    void this.session.loadBranches().then((branches: readonly string[]): void => {
-      this.branchesLoaded.set(true);
-      const taken: ReadonlySet<string> = this.session.takenBranches();
-      const available: readonly DropdownOption[] = branches
-        .filter((branch: string): boolean => !taken.has(branch))
-        .map((branch: string): DropdownOption => ({ value: branch, label: branch }));
-      this.branchOptions.set([...available, { value: NEW_BRANCH, label: 'New branch…' }]);
-      if (available.length > 0) {
-        this.branchPick.set(available[0].value);
-      }
-    });
+  protected onFolder(value: string): void {
+    this.folderEdit.set(value.trim().length === 0 ? null : value.trim());
   }
 
   /**
-   * Creates the worktree — a new full clone on the chosen branch — and switches to it.
-   * @returns Returns a promise that resolves once the clone settles.
+   * Adds the worktree, keeping the dialog open with git's reason when it fails.
    */
   protected async confirmAdd(): Promise<void> {
     if (!this.canCreate()) {
       return;
     }
-    const pick: string = this.branchPick();
-    const branch: string = pick === NEW_BRANCH ? this.addBranch().trim() : pick;
-    const alias: string = this.addAlias().trim();
-    this.worktrees.addOpen.set(false);
-    this.log.info('workspace.worktrees', `Add checkout on branch ${branch || '(default)'}`, alias);
-    const outcome: WorktreeOutcome<WorktreeCheckoutInfo> = await this.session.add({
-      branch: branch.length > 0 ? branch : undefined,
-      alias: alias.length > 0 ? alias : undefined,
+    const create: boolean = this.choice() === 'new';
+    this.failure.set(null);
+    this.log.info('workspace.worktrees', `Add worktree on ${this.branch()}`, this.folder());
+    const failure: string | null = await this.worktrees.add({
+      branch: this.branch(),
+      create,
+      ...(create && this.base().length > 0 ? { base: this.base() } : {}),
+      folder: this.folder(),
     });
-    if (outcome.ok) {
-      this.session.activate(outcome.value.id);
-      return;
-    }
-    this.log.error('workspace.worktrees', 'Add checkout failed', outcome.error);
-    this.notifications.notify({
-      severity: 'error',
-      title: 'Could not create the worktree',
-      detail: outcome.error,
-    });
+    this.failure.set(failure);
   }
 
   /**
@@ -188,39 +223,36 @@ export class WorktreeDialogs {
   }
 
   /**
-   * Removes the worktree, once confirmed: its directory goes to the Trash.
-   * @returns Returns a promise that resolves once the removal settles.
-   */
-  protected async confirmRemove(): Promise<void> {
-    const id: string | null = this.worktrees.removeTarget();
-    this.worktrees.removeTarget.set(null);
-    if (id === null) {
-      return;
-    }
-    const label: string = this.session.labelFor(id);
-    this.log.info('workspace.worktrees', 'Remove checkout', label);
-    const outcome: WorktreeOutcome<null> = await this.session.remove(id);
-    if (!outcome.ok) {
-      this.log.error('workspace.worktrees', 'Remove checkout failed', outcome.error);
-      this.notifications.notify({
-        severity: 'error',
-        title: `Could not remove “${label}”`,
-        detail: outcome.error,
-      });
-    }
-  }
-
-  /**
-   * Closes the removal confirmation.
+   * Closes the removal question.
    */
   protected cancelRemove(): void {
     this.worktrees.removeTarget.set(null);
+    this.worktrees.forceTarget.set(null);
   }
 
   /**
-   * Closes the Convert to Worktrees confirmation.
+   * Sets the dialog up afresh: a new branch, made from the one checked out.
    */
-  protected cancelConvert(): void {
-    this.worktrees.convertOpen.set(false);
+  private prepare(): void {
+    this.log.debug('workspace.worktrees', 'Open New Worktree');
+    const current: string = this.repository.currentBranch()?.name ?? '';
+    this.choice.set('new');
+    this.newBranch.set('');
+    this.base.set(current);
+    this.existing.set(this.freeOptions()[0]?.value ?? '');
+    this.folderEdit.set(null);
+    this.failure.set(null);
   }
+}
+
+/**
+ * Makes a folder name from a branch: its last part, in the characters a folder name keeps.
+ * @param branch The branch.
+ * @returns Returns the folder name, empty for no branch.
+ */
+export function folderFor(branch: string): string {
+  return branch
+    .trim()
+    .replace(/[^A-Za-z0-9._-]+/g, '-')
+    .replace(/^[-.]+|[-.]+$/g, '');
 }

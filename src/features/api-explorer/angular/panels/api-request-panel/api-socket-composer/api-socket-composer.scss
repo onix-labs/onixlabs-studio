@@ -1,0 +1,50 @@
+// A WebSocket request's Messages section: the message being written, then the saved ones.
+:host {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  min-block-size: 0;
+}
+
+.composer__bar,
+.composer__row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.composer__format {
+  flex: 0 0 10rem;
+}
+
+.composer__problem {
+  font-size: 0.75rem;
+  color: var(--error-color);
+}
+
+.composer__heading {
+  margin: 0.5rem 0 0;
+  font-size: 0.75rem;
+  font-weight: 700;
+}
+
+.composer__saved {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.composer__name {
+  flex: 0 1 16rem;
+  min-inline-size: 8rem;
+}
+
+.composer__kind,
+.composer__hint {
+  margin: 0;
+  font-size: 0.75rem;
+  color: var(--form-muted-foreground-color);
+}

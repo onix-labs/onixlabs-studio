@@ -4,7 +4,15 @@ import { DocumentWellPlacement, Settings } from '@shared/angular/services/settin
 import { SettingsStore } from '@shared/angular/services/settings-store/settings-store';
 import { DOCK_BLUEPRINT, DockBlueprint } from './dock-blueprint';
 import { OpenOptions } from '@shared/angular/services/tabs/tab';
-import { DockNode, DockSide, isStackNode, mkStack, StackNode, StackRole } from './dock-node';
+import {
+  DockLane,
+  DockNode,
+  DockSide,
+  isStackNode,
+  mkStack,
+  StackNode,
+  StackRole,
+} from './dock-node';
 import { DockPanel } from './dock-panel';
 import { DockPanelAvailability } from './dock-panel-availability';
 import { DockPanelRegistry } from './dock-panel-registry';
@@ -30,6 +38,7 @@ import {
   seatDocuments,
   setActive,
   setCollapsed,
+  setLanes,
   setNodeSize,
   setSizes,
   splitPanelOut,
@@ -179,6 +188,17 @@ export class DockState {
   }
 
   /**
+   * Determines whether a panel stays where it is: the main group's, or a locked group's (#1689), which
+   * never closes or moves.
+   * @param panelId The identifier of the panel.
+   * @returns Returns true when it does.
+   */
+  public isFixed(panelId: string): boolean {
+    const stack: StackNode | null = findStackOfPanel(this.tree(), panelId);
+    return stack?.role === 'main' || stack?.locked === true;
+  }
+
+  /**
    * Adds a panel as a tab in the given stack and makes it active — or, opened in the background,
    * leaves the stack's active tab in front, so what the user was looking at stays put. A stack with no
    * active tab shows the new one either way: there was nothing in front to keep.
@@ -202,6 +222,9 @@ export class DockState {
    * @param side The side of its group the new group docks against.
    */
   public splitPanelOut(panelId: string, side: DockSide): void {
+    if (this.isFixed(panelId)) {
+      return;
+    }
     const next: DockNode = splitPanelOut(this.tree(), panelId, side);
     if (next !== this.tree()) {
       this.log.info('DockState', `Split panel '${panelId}' out to the ${side}`);
@@ -220,7 +243,7 @@ export class DockState {
     const stack: StackNode | null = findStackOfPanel(this.tree(), panelId);
     if (
       stack === null ||
-      this.isMain(panelId) ||
+      this.isFixed(panelId) ||
       (stack.id === stackId && stack.panels.length === 1)
     ) {
       return;
@@ -302,7 +325,7 @@ export class DockState {
    * cancelled the close, or the panel is the main group's.
    */
   public async requestClose(panelId: string): Promise<boolean> {
-    if (this.isMain(panelId)) {
+    if (this.isFixed(panelId)) {
       return false;
     }
     const panel: DockPanel | undefined = this.panels.get(panelId);
@@ -323,7 +346,7 @@ export class DockState {
    * @param panelId The identifier of the panel to close.
    */
   public release(panelId: string): void {
-    if (this.isMain(panelId)) {
+    if (this.isFixed(panelId)) {
       return;
     }
     if (this.keepsPlaceOf(panelId)) {
@@ -449,7 +472,7 @@ export class DockState {
    */
   public removeStack(stackId: string): void {
     const stack: DockNode | null = findNode(this.tree(), stackId);
-    if (stack !== null && isStackNode(stack) && stack.role === 'main') {
+    if (stack !== null && isStackNode(stack) && (stack.role === 'main' || stack.locked === true)) {
       return;
     }
     const next: DockNode | null = removeNode(this.tree(), stackId);
@@ -496,6 +519,10 @@ export class DockState {
    * edge when the tree is rearranged around it; omitted when the edge is unknown.
    */
   public setCollapsed(stackId: string, collapsed: boolean, side?: DockSide): void {
+    const stack: DockNode | null = findNode(this.tree(), stackId);
+    if (stack !== null && isStackNode(stack) && stack.locked === true) {
+      return;
+    }
     this.commit(setCollapsed(this.tree(), stackId, collapsed, side));
   }
 
@@ -516,6 +543,15 @@ export class DockState {
    * @param targetIndex The index the panel should occupy in the target stack.
    */
   public movePanel(panelId: string, targetStackId: string, targetIndex: number): void {
+    const source: StackNode | null = findStackOfPanel(this.tree(), panelId);
+    const target: DockNode | null = findNode(this.tree(), targetStackId);
+    if (
+      source?.id !== targetStackId &&
+      (source?.locked === true ||
+        (target !== null && isStackNode(target) && target.locked === true))
+    ) {
+      return;
+    }
     this.commit(movePanel(this.tree(), panelId, targetStackId, targetIndex));
   }
 
@@ -583,6 +619,19 @@ export class DockState {
    */
   public setNodeSize(nodeId: string, size: number): void {
     this.commit(setNodeSize(this.tree(), nodeId, size));
+  }
+
+  /**
+   * Fills the layout's row of lanes with exactly the lanes given (#1689), as its view's content comes and
+   * goes. Like choosing a tab, it is no rearrangement: it records no undo step, and is not remembered.
+   * @param lanes The lanes, in order.
+   */
+  public setLanes(lanes: readonly DockLane[]): void {
+    const next: DockNode = setLanes(this.tree(), lanes);
+    if (next !== this.tree()) {
+      this.log.debug('DockState', `Set ${lanes.length} lane(s)`);
+      this.tree.set(next);
+    }
   }
 
   /**

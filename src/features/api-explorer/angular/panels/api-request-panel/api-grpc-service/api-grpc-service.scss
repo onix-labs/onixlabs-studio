@@ -1,0 +1,78 @@
+// A gRPC request's Service and Message sections, and a SOAP request's WSDL section.
+:host {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  min-block-size: 0;
+}
+
+.grpc__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.grpc__label {
+  flex: 0 0 8rem;
+  font-size: 0.75rem;
+}
+
+.grpc__source {
+  flex: 0 0 12rem;
+}
+
+.grpc__method,
+.grpc__grow {
+  flex: 1 1 16rem;
+  min-inline-size: 10rem;
+}
+
+.grpc__heading {
+  margin: 0.25rem 0 0;
+  font-size: 0.75rem;
+  font-weight: 700;
+}
+
+.grpc__files {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.grpc__file {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 0.75rem;
+}
+
+.grpc__path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.grpc__hint {
+  margin: 0;
+  font-size: 0.75rem;
+  color: var(--form-muted-foreground-color);
+}
+
+.grpc__problem {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  margin: 0;
+  font-size: 0.75rem;
+  color: var(--error-color);
+}
+
+.grpc__editor {
+  flex: 1 1 auto;
+  min-block-size: 0;
+}

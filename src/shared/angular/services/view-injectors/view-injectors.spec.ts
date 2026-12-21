@@ -54,8 +54,8 @@ describe('ViewInjectors', () => {
   });
 
   it('drop_whenASuccessorHasAlreadyRegistered_leavesTheSuccessorInPlace', () => {
-    // A container tab's sub-views share a tab id: the outgoing checkout's cleanup runs after the
-    // incoming one has registered, and must not take the tab's status strip down with it.
+    // A view made again for the same tab (after a move, say) registers before the outgoing one's
+    // cleanup runs, which must not take the tab's status strip down with it.
     const drop: () => void = service.register('tab-1', Injector.create({ providers: [] }));
     const successor: Injector = Injector.create({ providers: [] });
     service.register('tab-1', successor);

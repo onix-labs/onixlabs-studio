@@ -17,7 +17,13 @@ import { Settings } from '@shared/angular/services/settings/settings';
 import { DockAutoHide } from '../../../services/dock-layout/dock-auto-hide';
 import { DOCK_BLUEPRINT, DockBlueprint } from '../../../services/dock-layout/dock-blueprint';
 import { DockFloating } from '../../../services/dock-layout/dock-floating';
-import { DockNode, mkSplit, mkStack, StackNode } from '../../../services/dock-layout/dock-node';
+import {
+  DockNode,
+  mkLanes,
+  mkSplit,
+  mkStack,
+  StackNode,
+} from '../../../services/dock-layout/dock-node';
 import { DockPanel } from '../../../services/dock-layout/dock-panel';
 import { DockState } from '../../../services/dock-layout/dock-state';
 import { findStackOfPanel } from '../../../services/dock-layout/dock-tree';
@@ -88,7 +94,7 @@ describe("a dock's appearance and buttons (#1569)", () => {
 
     expect(host.getAttribute('data-appearance')).toBe('full');
     expect(host.querySelector<HTMLElement>('.dock-container')?.style.padding).toBe('0.5rem');
-    expect(buttons()).toEqual(['Auto Hide', 'Float', 'Open in New Window', 'Close']);
+    expect(buttons()).toEqual(['Undock', 'Auto Hide', 'Close']);
   });
 
   it('simple_hasNoPaddingOrTexture_andTheSameStructure', () => {
@@ -120,6 +126,25 @@ describe("a dock's appearance and buttons (#1569)", () => {
     fixture.detectChanges();
     expect(host.querySelector('.dock-tab-group__title-text')?.textContent).toBe('Find');
     expect(host.querySelector('.dock-tab-group__tabstrip')).toBeNull();
+  });
+
+  it('simple_showsALockedGroupsTab_evenAlone_soLanesLineUp (#1689)', () => {
+    draw({
+      createLayout: (): DockNode => mkSplit('row', [mkStack('tool', ['find']), mkLanes('row')]),
+      panels: [
+        { id: 'agent', title: 'Agent', icon: Icon.AGENT, role: 'tool', component: TestPanel },
+        { id: 'find', title: 'Find', icon: Icon.SEARCH, role: 'tool', component: TestPanel },
+      ],
+      appearance: 'simple',
+    });
+    TestBed.inject(DockState).setLanes([{ panels: ['agent'] }]);
+    fixture.detectChanges();
+
+    const lane: Element | undefined = [...host.querySelectorAll('app-dock-tab-group')].find(
+      (group: Element): boolean => group.textContent?.includes('Agent') === true,
+    );
+    expect(lane?.querySelectorAll('.dock-tab')).toHaveLength(1);
+    expect(host.querySelectorAll('.dock-tab')).toHaveLength(1);
   });
 
   it('full_showsTheTabOfASinglePanelToo', () => {
@@ -161,7 +186,10 @@ describe("a dock's appearance and buttons (#1569)", () => {
       environmentInjector: TestBed.inject(EnvironmentInjector),
       elementInjector: Injector.create({
         providers: [
-          { provide: POPOUT_DOCK_CONFIG, useValue: { document, panelId: 'agent' } },
+          {
+            provide: POPOUT_DOCK_CONFIG,
+            useValue: { document, panelIds: ['agent'], active: null },
+          },
           { provide: DOCK_BLUEPRINT, useValue: TestBed.inject(DOCK_BLUEPRINT) },
         ],
         parent: TestBed.inject(Injector),

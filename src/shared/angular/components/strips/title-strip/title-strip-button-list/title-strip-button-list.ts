@@ -1,6 +1,6 @@
 import { ChangeDetectionStrategy, Component, inject, Signal } from '@angular/core';
 import { WelcomeModal } from '@shared/angular/services/welcome-modal/welcome-modal';
-import { Tabs } from '@shared/angular/services/tabs/tabs';
+import { SHELL_WINDOW, Tabs } from '@shared/angular/services/tabs/tabs';
 import { Icon } from '@shared/angular/icons/icon';
 import { TitleStripButton } from '../title-strip-button/title-strip-button';
 import { TitleStripMenu } from '../title-strip-menu/title-strip-menu';
@@ -35,6 +35,11 @@ export class TitleStripButtonList {
   private readonly welcomeModal: WelcomeModal = inject(WelcomeModal);
 
   /**
+   * Holds the window this title strip belongs to, whose own Mission Control its button opens (#1587).
+   */
+  private readonly windowId: string = inject(SHELL_WINDOW);
+
+  /**
    * Gets a value indicating whether the settings tab is currently open.
    */
   protected readonly isSettingsOpen: Signal<boolean> = this.tabsService.isSettingsOpen;
@@ -47,11 +52,11 @@ export class TitleStripButtonList {
   }
 
   /**
-   * Opens, or re-activates, the singleton Mission Control tab that manages every open tab's agent from
-   * one view.
+   * Opens, or re-activates, this window's Mission Control tab, which manages the agents of the window's
+   * tabs from one view.
    */
   protected openMissionControl(): void {
-    this.tabsService.open('mission-control');
+    this.tabsService.open('mission-control', undefined, { windowId: this.windowId });
   }
 
   /**

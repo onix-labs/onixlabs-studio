@@ -1,0 +1,86 @@
+<div class="header__identity">
+  <!-- Sized to the full height of the title-over-branch stack beside it (see `.header__icon`), so it
+       reads as one glyph against both lines rather than as a bullet on the first. -->
+  @if (tabIcon(); as icon) {
+    <app-icon class="header__icon" [icon]="icon" [size]="2.175" />
+  }
+  <div class="header__identity-text">
+    @if (hasTab()) {
+      <button
+        type="button"
+        class="header__name header__name--link"
+        [title]="'Go to ' + host.label()"
+        (mousedown)="$event.stopPropagation()"
+        (click)="onOpenTab()"
+      >
+        {{ host.label() }}
+      </button>
+    } @else {
+      <span class="header__name" [title]="host.label()">{{ host.label() }}</span>
+    }
+    <!-- The branch the agent works on, on its own line beneath the name so a long branch never competes
+         with the name the group is known by. An agent with no repository behind it says so. -->
+    <span
+      class="header__branch"
+      [class.header__branch--none]="branch() === null"
+      [title]="branch() === null ? 'No repository' : 'On branch ' + branchLabel()"
+    >
+      {{ branchLabel() }}
+    </span>
+  </div>
+</div>
+<div class="header__status" [class.header__status--busy]="isRunning()">
+  <app-pulse-dot [tone]="isRunning() ? 'accent' : 'neutral'" [pulse]="isRunning()" [size]="0.5" />
+  <span>{{ statusLabel() }}</span>
+</div>
+<div class="header__actions" (mousedown)="$event.stopPropagation()">
+  <!-- Run the workspace's default configuration in its own workspace, shown only for a workspace-backed
+       agent that designates a default. The one button carries three states: while launching, a red
+       spinner that reveals Stop on hover and stops on click; a plain red Stop once running; and Play
+       otherwise. -->
+  @if (defaultRun(); as configuration) {
+    @if (runStarting()) {
+      <app-button
+        variant="none"
+        tone="danger"
+        [icon]="Icon.STOP"
+        [loading]="true"
+        [loadingInteractive]="true"
+        ariaLabel="Stop"
+        [tooltip]="'Stop ' + configuration.name"
+        (click)="onStop()"
+      />
+    } @else if (runRunning()) {
+      <app-button
+        variant="none"
+        tone="danger"
+        [icon]="Icon.STOP"
+        ariaLabel="Stop"
+        [tooltip]="'Stop ' + configuration.name"
+        (click)="onStop()"
+      />
+    } @else {
+      <app-button
+        variant="none"
+        [icon]="Icon.PLAY"
+        ariaLabel="Run"
+        [tooltip]="'Run ' + configuration.name"
+        (click)="onRun()"
+      />
+    }
+  }
+  <app-button
+    variant="none"
+    [icon]="Icon.AGENT_VISIBLE"
+    ariaLabel="Hide agent column"
+    tooltip="Hide agent column"
+    (click)="onHide()"
+  />
+  <app-button
+    variant="none"
+    [icon]="Icon.FRAME_CORNERS"
+    ariaLabel="Focus"
+    tooltip="Focus"
+    (click)="onFocus()"
+  />
+</div>

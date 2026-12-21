@@ -138,9 +138,6 @@ describe('ProjectDraft', () => {
     expect(draft.detailsProblem()).toBeNull();
 
     draft.setRepository('private');
-    expect(draft.detailsProblem()).toContain('laid out');
-
-    draft.layout.set('flat');
     expect(draft.detailsProblem()).toBeNull();
     expect(draft.account()).toBe('github.com/matthew');
   });
@@ -168,14 +165,13 @@ describe('ProjectDraft', () => {
     draft.chooseTemplate(template('new-game'));
     draft.name.set('todo-app');
     draft.setRepository('local');
-    draft.layout.set('worktree');
 
     expect(await draft.send()).toBe(true);
 
     expect(machine.created).toEqual([
       {
         name: 'todo-app',
-        repository: { kind: 'local', layout: 'worktree' },
+        repository: { kind: 'local' },
         initialFiles: { readme: false, commit: true },
       },
     ]);
@@ -187,13 +183,13 @@ describe('ProjectDraft', () => {
   });
 
   it('send_withUnfinishedDetails_saysWhat_andShowsTheDetails', async () => {
-    draft.name.set('todo-app');
+    draft.name.set('todo app');
     draft.setRepository('local');
     draft.goTo('summary');
 
     expect(await draft.send()).toBe(false);
 
-    expect(draft.error()).toContain('laid out');
+    expect(draft.error()).toContain('letters, digits');
     expect(draft.step()).toBe('details');
     expect(machine.created).toEqual([]);
   });
@@ -239,7 +235,6 @@ describe('ProjectDraft', () => {
   it('send_carriesTheNewRepositorysFiles', async () => {
     draft.name.set('todo-app');
     draft.setRepository('local');
-    draft.layout.set('flat');
     draft.gitignore.set('node');
     draft.licence.set('mit');
     draft.readme.set(true);

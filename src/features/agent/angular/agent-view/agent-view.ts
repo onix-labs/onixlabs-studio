@@ -1,14 +1,18 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  computed,
   effect,
   inject,
   input,
   InputSignal,
   OnDestroy,
   OnInit,
+  Provider,
+  Signal,
   untracked,
 } from '@angular/core';
+import { Tabs } from '@shared/angular/services/tabs/tabs';
 import { DockContainer } from '@shared/angular/components/dock-layout/dock-container/dock-container';
 import { DockTemplatePanel } from '@shared/angular/components/dock-layout/dock-template-panel/dock-template-panel';
 import { dockProviders } from '@shared/angular/services/dock-layout/dock-providers';
@@ -38,6 +42,23 @@ import { WorkspaceAgentStart, Workspaces } from '@shared/angular/services/worksp
 import { Icon } from '@shared/angular/icons/icon';
 import { DockSides } from '@shared/angular/services/dock-layout/dock-sides';
 import { WorkspaceProposals } from '@shared/angular/services/workspace-proposals/workspace-proposals';
+import {
+  provideTabScoped,
+  TabScopedProviders,
+} from '@shared/angular/services/tab-scopes/tab-scopes';
+
+/**
+ * An agent tab's conversation and the workspace its agent offers, which a move to another window keeps. (#1587)
+ */
+export const AGENT_TAB_SCOPE: TabScopedProviders = {
+  tokens: [Agent, AgentConversation, WorkspaceProposals, AGENT_CONVERSATION_KIND],
+  providers: (): Provider[] => [
+    Agent,
+    AgentConversation,
+    WorkspaceProposals,
+    { provide: AGENT_CONVERSATION_KIND, useValue: 'agent' },
+  ],
+};
 
 /**
  * Hosts the agent conversation as a top-level tab: the {@link AgentChat} shell in the main group
@@ -49,14 +70,7 @@ import { WorkspaceProposals } from '@shared/angular/services/workspace-proposals
 @Component({
   selector: 'app-agent-view',
   imports: [AgentChat, AgentConversationList, DockContainer, DockTemplatePanel],
-  providers: [
-    Agent,
-    AgentConversation,
-    // The workspace this tab's agent offers is made from this tab's conversation (#876).
-    WorkspaceProposals,
-    { provide: AGENT_CONVERSATION_KIND, useValue: 'agent' },
-    ...dockProviders(AGENT_DOCK_BLUEPRINT),
-  ],
+  providers: [...provideTabScoped(AGENT_TAB_SCOPE), ...dockProviders(AGENT_DOCK_BLUEPRINT)],
   templateUrl: './agent-view.html',
   styleUrl: './agent-view.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -135,6 +149,22 @@ export class AgentView implements OnInit, OnDestroy {
   public readonly isActive: InputSignal<boolean> = input<boolean>(false);
 
   /**
+   * Holds whether this view's tab is the one the user is working in.
+   */
+  private readonly currentTab: Signal<boolean> = inject(Tabs).isCurrent((): string | undefined =>
+    this.tabId(),
+  );
+
+  /**
+   * Gets whether this is showing in the tab the user is working in — the active tab of the window in
+   * front — which is when it may claim what the app has one of: the ribbon's commands, the shortcuts,
+   * the active document (#1587). Showing alone ({@link isActive}) is enough for what only draws.
+   */
+  protected readonly isCurrent: Signal<boolean> = computed(
+    (): boolean => this.isActive() && this.currentTab(),
+  );
+
+  /**
    * Publishes this view's injector while it is active, so the status strip mounts the tab's status
    * (#882) inside it and reads this tab's own {@link Agent}. Finalised in {@link ngOnInit} once the tab
    * id is readable.
@@ -163,7 +193,7 @@ export class AgentView implements OnInit, OnDestroy {
     );
 
     effect((): void => {
-      const active: boolean = this.isActive();
+      const active: boolean = this.isCurrent();
       untracked((): void => {
         if (active) {
           this.sessions.setActive(this.conversation);
@@ -178,7 +208,7 @@ export class AgentView implements OnInit, OnDestroy {
       if (id === undefined) {
         return;
       }
-      if (this.isActive()) {
+      if (this.isCurrent()) {
         if (!this.registered) {
           this.registerKeybindings(id);
           this.registered = true;

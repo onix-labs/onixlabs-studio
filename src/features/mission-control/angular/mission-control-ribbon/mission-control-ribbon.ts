@@ -7,8 +7,9 @@ import {
   Signal,
   WritableSignal,
 } from '@angular/core';
-import type { AiPermissionPosture } from '@shared/api/ai-types';
-import { AgentHosts } from '@shared/angular/services/agent-hosts/agent-hosts';
+import type { AgentPosture } from '@shared/api/ai-types';
+import { AgentHosts, WindowAgentHosts } from '@shared/angular/services/agent-hosts/agent-hosts';
+import { SHELL_WINDOW } from '@shared/angular/services/tabs/tabs';
 import { Icon } from '@shared/angular/icons/icon';
 import { RibbonHost } from '@shared/angular/components/ribbon-strip/ribbon-host/ribbon-host';
 import { RibbonStripButton } from '@shared/angular/components/ribbon-strip/ribbon-strip-button/ribbon-strip-button';
@@ -19,7 +20,10 @@ import { Settings } from '@shared/angular/services/settings/settings';
 import { contributeFeatureMenu } from '@shared/angular/services/app-menu/contribute-feature-menu';
 import { MENU_SEPARATOR, MenuContribution } from '@shared/angular/services/app-menu/app-menu-model';
 import { Log } from '@shared/angular/services/log/log';
-import { MissionControl } from '@features/mission-control/angular/mission-control/mission-control';
+import {
+  MissionControl,
+  MissionControlState,
+} from '@features/mission-control/angular/mission-control/mission-control';
 
 /**
  * One of the Permissions group's three buttons: a permission posture, the glyph that stands for it and
@@ -29,7 +33,7 @@ interface PostureChoice {
   /**
    * Gets the posture the button selects.
    */
-  readonly value: AiPermissionPosture;
+  readonly value: AgentPosture;
 
   /**
    * Gets the button's label.
@@ -43,11 +47,12 @@ interface PostureChoice {
 }
 
 /**
- * The permission postures in ribbon order, from the most careful to the most permissive.
+ * The permission postures in ribbon order, from the most careful to the most permissive. Custom, in the
+ * middle, uses each permission's own level, set in Settings (D1, #1168).
  */
 const POSTURES: readonly PostureChoice[] = [
   { value: 'prompt', label: 'Prompt All', icon: Icon.PERMISSION_PROMPT },
-  { value: 'auto-edits', label: 'Allow Edits', icon: Icon.PERMISSION_EDITS },
+  { value: 'custom', label: 'Custom', icon: Icon.PERMISSION_CUSTOM },
   { value: 'auto-all', label: 'Allow All', icon: Icon.PERMISSION_ALL },
 ];
 
@@ -77,14 +82,17 @@ export class MissionControlRibbon {
   protected readonly Icon: typeof Icon = Icon;
 
   /**
-   * Holds the shared Mission Control state (tile widths, idle toggle).
+   * Holds this window's Mission Control state (tile widths, idle toggle).
    */
-  private readonly missionControl: MissionControl = inject(MissionControl);
+  private readonly missionControl: MissionControlState = inject(MissionControl).inWindow(
+    inject(SHELL_WINDOW),
+  );
 
   /**
-   * Holds the app-wide live-hosts registry, the source of the running count and of every bulk action.
+   * Holds this window's live hosts, the source of the running count and of every bulk action: Mission
+   * Control acts on the agents of the window it is in (#1587).
    */
-  private readonly agentHosts: AgentHosts = inject(AgentHosts);
+  private readonly agentHosts: WindowAgentHosts = inject(AgentHosts).inWindow(inject(SHELL_WINDOW));
 
   /**
    * Holds the settings service backing the permission posture.
@@ -128,8 +136,7 @@ export class MissionControlRibbon {
   /**
    * Gets the global permission posture, which decides which of the three buttons reads as pressed.
    */
-  protected readonly permissionPosture: Signal<AiPermissionPosture> =
-    this.settings.aiPermissionPosture;
+  protected readonly permissionPosture: Signal<AgentPosture> = this.settings.aiPermissionPosture;
 
   /**
    * Gets whether empty agent columns (no conversation) are hidden.
@@ -282,7 +289,7 @@ export class MissionControlRibbon {
    * is a no-op: these behave as radio buttons, so there is no "off" state to fall back to.
    * @param posture The posture the pressed button selects.
    */
-  protected onPosture(posture: AiPermissionPosture): void {
+  protected onPosture(posture: AgentPosture): void {
     if (this.settings.aiPermissionPosture() === posture) {
       return;
     }

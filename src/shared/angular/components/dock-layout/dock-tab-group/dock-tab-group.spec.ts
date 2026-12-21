@@ -1,10 +1,11 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { MockInstance, vi } from 'vitest';
+import { Component, Signal, signal, TemplateRef, viewChild, WritableSignal } from '@angular/core';
+import { Mock, MockInstance, vi } from 'vitest';
 import { DOCK_BLUEPRINT } from '../../../services/dock-layout/dock-blueprint';
 import { TEST_DOCK_BLUEPRINT } from '../../../services/dock-layout/dock-test-blueprint';
 import { DockDrag } from '../../../services/dock-layout/dock-drag';
 import { DockFloating } from '../../../services/dock-layout/dock-floating';
-import { mkStack, StackNode } from '../../../services/dock-layout/dock-node';
+import { mkLane, mkStack, StackNode } from '../../../services/dock-layout/dock-node';
 import { DockPanelAvailability } from '../../../services/dock-layout/dock-panel-availability';
 import { DockPanelRegistry } from '../../../services/dock-layout/dock-panel-registry';
 import { DockState } from '../../../services/dock-layout/dock-state';
@@ -12,7 +13,19 @@ import { DockGeometry } from '../../../services/dock-layout/dock-geometry';
 import { Icon } from '@shared/angular/icons/icon';
 import { DockPanelPlaceholder } from '../dock-panel-placeholder/dock-panel-placeholder';
 import { findStackOfPanel } from '../../../services/dock-layout/dock-tree';
+import { PopoutPanels } from '../../../services/dock-layout/popout-panels';
 import { DockTabGroup } from './dock-tab-group';
+
+/**
+ * Holds a header a panel brings for its group's title bar.
+ */
+@Component({
+  template: '<ng-template #header><span class="probe-header">Agent header</span></ng-template>',
+})
+class HeaderHost {
+  public readonly header: Signal<TemplateRef<void>> =
+    viewChild.required<TemplateRef<void>>('header');
+}
 
 describe('DockTabGroup', () => {
   let component: DockTabGroup;
@@ -30,7 +43,30 @@ describe('DockTabGroup', () => {
     fixture.detectChanges();
   }
 
+  /**
+   * Opens the title bar's Undock menu and lists its entries.
+   */
+  function openUndock(): HTMLButtonElement[] {
+    const element: HTMLElement = fixture.nativeElement as HTMLElement;
+    element.querySelector<HTMLButtonElement>('button[aria-label="Undock"]')?.click();
+    fixture.detectChanges();
+    const panels: HTMLElement[] = [...document.querySelectorAll<HTMLElement>('.app-menu-panel')];
+    return [...(panels.at(-1)?.querySelectorAll<HTMLButtonElement>('.app-menu-panel__item') ?? [])];
+  }
+
+  /**
+   * Chooses an entry of the title bar's Undock menu by its label.
+   */
+  function chooseUndock(label: string): void {
+    openUndock()
+      .find((item: HTMLButtonElement): boolean => item.textContent?.trim() === label)
+      ?.click();
+    fixture.detectChanges();
+  }
+
   beforeEach(async () => {
+    // The test dock keeps its layout under a key; each test starts from the dock's own layout.
+    localStorage.clear();
     await TestBed.configureTestingModule({
       imports: [DockTabGroup],
       providers: [{ provide: DOCK_BLUEPRINT, useValue: TEST_DOCK_BLUEPRINT }],
@@ -319,16 +355,59 @@ describe('DockTabGroup', () => {
     expect(element.querySelector('.dock-tab-group__body')).toBeNull();
   });
 
-  it('requestFloat_whenFloatButtonClicked_floatsTheActivePanel', () => {
+  it('undockMenu_float_floatsTheActivePanel', () => {
+    render(mkStack('tool', ['output', 'errors']));
+
+    chooseUndock('Float');
+
+    expect(floating.floats().some((window): boolean => window.panelId === 'output')).toBe(true);
+  });
+
+  it('titleBar_showsTheUndockMenu_thenAutoHide_thenClose (#1816)', () => {
     render(mkStack('tool', ['output', 'errors']));
 
     const element: HTMLElement = fixture.nativeElement as HTMLElement;
-    const floatButton: HTMLButtonElement | null = element.querySelector<HTMLButtonElement>(
-      'button[aria-label="Float"]',
-    );
-    floatButton?.click();
+    const labels: (string | null)[] = [
+      ...element.querySelectorAll<HTMLButtonElement>('.dock-tab-group__title-buttons button'),
+    ].map((button: HTMLButtonElement): string | null => button.getAttribute('aria-label'));
+    expect(labels).toEqual(['Undock', 'Auto Hide', 'Close']);
+  });
 
-    expect(floating.floats().some((window): boolean => window.panelId === 'output')).toBe(true);
+  it('undockMenu_listsFloat_andBothWindowActions (#1816)', () => {
+    render(mkStack('tool', ['output', 'errors']));
+
+    const labels: string[] = openUndock().map(
+      (item: HTMLButtonElement): string => item.textContent?.trim() ?? '',
+    );
+
+    expect(labels).toEqual(['Float', 'Open Panel in New Window', 'Open Group in New Window']);
+  });
+
+  it('undockMenu_windowActions_areDisabled_whereTheViewCannotOpenWindows (#1816)', () => {
+    render(mkStack('tool', ['output', 'errors']));
+
+    const disabled: boolean[] = openUndock().map(
+      (item: HTMLButtonElement): boolean =>
+        item.getAttribute('aria-disabled') === 'true' || item.disabled,
+    );
+
+    expect(disabled).toEqual([false, true, true]);
+  });
+
+  it('undockMenu_windowActions_reachThePopOutSeam (#1816)', () => {
+    const popouts: PopoutPanels = TestBed.inject(PopoutPanels);
+    const panel: Mock = vi.fn();
+    const group: Mock = vi.fn();
+    popouts.register(panel);
+    popouts.registerGroup(group);
+    const stack: StackNode = mkStack('tool', ['output', 'errors']);
+    render(stack);
+
+    chooseUndock('Open Panel in New Window');
+    chooseUndock('Open Group in New Window');
+
+    expect(panel).toHaveBeenCalledWith('output');
+    expect(group).toHaveBeenCalledWith(stack.id);
   });
 
   it('startDrag_whenTitleBarPressedAndDragged_startsACompassDragForTheActivePanel', () => {
@@ -355,7 +434,7 @@ describe('DockTabGroup', () => {
     expect(drag.panel()?.id).toBe('errors');
     document.dispatchEvent(new MouseEvent('mouseup'));
 
-    element.querySelector<HTMLButtonElement>('button[aria-label="Float"]')?.click();
+    chooseUndock('Float');
     expect(floating.floats().some((window): boolean => window.panelId === 'output')).toBe(false);
   });
 
@@ -477,6 +556,42 @@ describe('DockTabGroup', () => {
     document.querySelector<HTMLButtonElement>('button[aria-label="Close doc-b"]')?.click();
 
     expect(close).toHaveBeenCalledWith('doc-b');
+  });
+
+  it('aPreviewedDocumentsTab_isMarked_untilItIsKept_andADoubleClickKeepsIt', () => {
+    const previewed: WritableSignal<boolean> = signal<boolean>(true);
+    const registry: DockPanelRegistry = TestBed.inject(DockPanelRegistry);
+    registry.register({
+      id: 'doc-preview',
+      title: 'preview.ts',
+      icon: Icon.CODE,
+      role: 'document',
+      component: DockPanelPlaceholder,
+      preview: previewed,
+      keep: (): void => previewed.set(false),
+    });
+    registry.register({
+      id: 'doc-kept',
+      title: 'kept.ts',
+      icon: Icon.CODE,
+      role: 'document',
+      component: DockPanelPlaceholder,
+    });
+    render(mkStack('document', ['doc-preview', 'doc-kept']));
+    const tabs: HTMLElement[] = Array.from(
+      (fixture.nativeElement as HTMLElement).querySelectorAll<HTMLElement>('.dock-tab'),
+    );
+    expect(
+      tabs.map((tab: HTMLElement): boolean => tab.classList.contains('dock-tab--preview')),
+    ).toEqual([true, false]);
+
+    // A document that is never a preview takes a double click as nothing at all.
+    tabs[1].dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    tabs[0].dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    fixture.detectChanges();
+
+    expect(previewed()).toBe(false);
+    expect(tabs[0].classList.contains('dock-tab--preview')).toBe(false);
   });
 
   describe('a document tab’s context menu', () => {
@@ -607,5 +722,44 @@ describe('DockTabGroup', () => {
     expect(tabs.length).toBe(2);
     expect(tabs[0].classList.contains('dock-tab--active')).toBe(true);
     expect(tabs[0].getAttribute('aria-selected')).toBe('true');
+  });
+  describe('a locked group (#1689)', () => {
+    it('render_showsNoneOfTheDocksButtons', () => {
+      render(mkLane({ panels: ['output', 'errors'] }));
+
+      const element: HTMLElement = fixture.nativeElement as HTMLElement;
+      for (const label of ['Undock', 'Auto Hide', 'Close']) {
+        expect(element.querySelector(`button[aria-label="${label}"]`)).toBeNull();
+      }
+      expect(element.querySelectorAll('.dock-tab').length).toBe(2);
+    });
+
+    it('startDrag_whenTitleBarPressedAndDragged_startsNoDrag', () => {
+      render(mkLane({ panels: ['output'] }));
+
+      const element: HTMLElement = fixture.nativeElement as HTMLElement;
+      element
+        .querySelector<HTMLElement>('.dock-tab-group__title')
+        ?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: 10, clientY: 10 }));
+      document.dispatchEvent(new MouseEvent('mousemove', { clientX: 60, clientY: 60 }));
+
+      expect(drag.panel()).toBeNull();
+      document.dispatchEvent(new MouseEvent('mouseup'));
+    });
+  });
+
+  it('render_whenThePanelBringsAHeader_showsItInPlaceOfTheTitle', () => {
+    render(mkStack('tool', ['output']));
+    const host: ComponentFixture<HeaderHost> = TestBed.createComponent(HeaderHost);
+    host.detectChanges();
+    const registry: DockPanelRegistry = TestBed.inject(DockPanelRegistry);
+    registry.register({ ...registry.get('output')!, header: host.componentInstance.header() });
+    fixture.detectChanges();
+
+    const element: HTMLElement = fixture.nativeElement as HTMLElement;
+    expect(element.querySelector('.dock-tab-group__title .probe-header')?.textContent).toBe(
+      'Agent header',
+    );
+    expect(element.querySelector('.dock-tab-group__title-text')).toBeNull();
   });
 });

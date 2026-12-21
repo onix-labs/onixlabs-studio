@@ -1,6 +1,11 @@
 import { TestBed } from '@angular/core/testing';
 
-import { MarkdownCommandHandler, MarkdownCommands } from './markdown-commands';
+import {
+  MarkdownCommandHandler,
+  MarkdownCommands,
+  MarkdownFormatState,
+  PLAIN_FORMAT_STATE,
+} from './markdown-commands';
 
 /**
  * Builds a command handler whose every method records that it was invoked.
@@ -226,14 +231,24 @@ describe('MarkdownCommands', () => {
     expect(commands.activeHeadingIndex()).toBe(0);
   });
 
-  it('setActiveBlockType_whenCalled_updatesActiveBlockType', () => {
-    commands.setActiveBlockType('heading-2');
+  it('setActiveFormat_whenCalled_updatesTheFormatAndItsBlockType', () => {
+    commands.setActiveFormat({ ...PLAIN_FORMAT_STATE, blockType: 'heading-2', bold: true });
     expect(commands.activeBlockType()).toBe('heading-2');
+    expect(commands.activeFormat().bold).toBe(true);
   });
 
-  it('register_whenHandlerRegistered_resetsActiveBlockTypeToParagraph', () => {
-    commands.setActiveBlockType('heading-2');
+  it('setActiveFormat_withAnEqualState_keepsTheSameValue', () => {
+    commands.setActiveFormat({ ...PLAIN_FORMAT_STATE, orderedList: true });
+    const before: MarkdownFormatState = commands.activeFormat();
+
+    commands.setActiveFormat({ ...PLAIN_FORMAT_STATE, orderedList: true });
+
+    expect(commands.activeFormat()).toBe(before);
+  });
+
+  it('register_whenHandlerRegistered_resetsTheFormatToAPlainParagraph', () => {
+    commands.setActiveFormat({ ...PLAIN_FORMAT_STATE, blockType: 'heading-2', italic: true });
     commands.register('doc-1', recordingHandler(new Set<string>()));
-    expect(commands.activeBlockType()).toBe('paragraph');
+    expect(commands.activeFormat()).toEqual(PLAIN_FORMAT_STATE);
   });
 });

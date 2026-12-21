@@ -1,0 +1,55 @@
+{
+  "swagger": "2.0",
+  "info": { "title": "Library", "version": "2.0.0" },
+  "host": "library.example.com",
+  "basePath": "/api",
+  "schemes": ["https"],
+  "consumes": ["application/json"],
+  "securityDefinitions": {
+    "basicAuth": { "type": "basic" }
+  },
+  "security": [{ "basicAuth": [] }],
+  "paths": {
+    "/books": {
+      "post": {
+        "tags": ["books"],
+        "summary": "Add a book",
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": { "$ref": "#/definitions/Book" }
+          }
+        ]
+      },
+      "get": {
+        "tags": ["books"],
+        "operationId": "findBooks",
+        "parameters": [{ "name": "author", "in": "query", "type": "string", "x-example": "Austen" }]
+      }
+    },
+    "/books/{isbn}/cover": {
+      "post": {
+        "tags": ["books"],
+        "summary": "Upload a cover",
+        "consumes": ["multipart/form-data"],
+        "parameters": [
+          { "name": "isbn", "in": "path", "required": true, "type": "string" },
+          { "name": "credit", "in": "formData", "type": "string", "default": "Studio" },
+          { "name": "image", "in": "formData", "type": "file" }
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "Book": {
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "example": "Emma" },
+        "pages": { "type": "integer", "minimum": 1 },
+        "available": { "type": "boolean" }
+      }
+    }
+  }
+}

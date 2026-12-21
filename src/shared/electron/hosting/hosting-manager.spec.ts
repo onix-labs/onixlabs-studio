@@ -2,7 +2,11 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { ForgeHostAccount, ForgeRepositoryCapabilities } from '@shared/api/forge-types';
+import {
+  AddHostResult,
+  ForgeHostAccount,
+  ForgeRepositoryCapabilities,
+} from '@shared/api/forge-types';
 import {
   HostedRepository,
   HostingDescription,
@@ -382,29 +386,101 @@ describe('HostingManager', () => {
   });
 
   describe('addHost (#1233)', () => {
+    /**
+     * Gets the host names listed.
+     * @returns Returns them.
+     */
+    async function listed(): Promise<readonly string[]> {
+      return (await manager.hosts()).map((account: ForgeHostAccount): string => account.host);
+    }
+
+    /**
+     * Adds a host, answering why it was refused.
+     * @param typed The address typed.
+     * @returns Returns the refusal, or null when it was added.
+     */
+    async function refusal(typed: string): Promise<string | null> {
+      const result: AddHostResult = await manager.addHost('onixlabs.github', typed);
+      return result.ok ? null : result.reason;
+    }
+
     it('refusesAHost_forAPluginThatDoesNotAcceptThem', async () => {
-      expect(await manager.addHost('onixlabs.github', 'github.example.com')).toBeNull();
+      expect(await refusal('github.example.com')).toBe('not-accepted');
     });
 
     it('addsAnEnterpriseHost_listsIt_andRemovesIt', async () => {
       build({}, '1.0', true);
 
-      const added: ForgeHostAccount | null = await manager.addHost(
+      const added: AddHostResult = await manager.addHost(
         'onixlabs.github',
         'https://GitHub.example.com/',
       );
 
-      expect(added?.host).toBe('github.example.com');
-      expect(added?.custom).toBe(true);
-      expect(
-        (await manager.hosts()).map((account: ForgeHostAccount): string => account.host),
-      ).toEqual(['github.com', 'github.example.com']);
-      expect(await manager.addHost('onixlabs.github', 'not a host')).toBeNull();
+      expect(added.ok && added.account.host).toBe('github.example.com');
+      expect(added.ok && added.account.custom).toBe(true);
+      expect(await listed()).toEqual(['github.com', 'github.example.com']);
 
       expect(manager.removeHost('onixlabs.github', 'github.example.com')).toBe(true);
-      expect(
-        (await manager.hosts()).map((account: ForgeHostAccount): string => account.host),
-      ).toEqual(['github.com']);
+      expect(await listed()).toEqual(['github.com']);
+    });
+
+    it('refusesAnAddress_sayingWhatIsWrongWithIt', async () => {
+      // Refused rather than quietly changed into something else (#1320).
+      build({}, '1.0', true);
+
+      expect(await refusal('http://github.example.com')).toBe('insecure');
+      expect(await refusal('gît.example.com')).toBe('unicode');
+      expect(await refusal('git.example.com:0')).toBe('port');
+      expect(await refusal('git.example.com:65536')).toBe('port');
+      expect(await refusal('not a host')).toBe('not-a-host');
+      expect(await refusal('github.com')).toBe('already-listed');
+      expect(await listed()).toEqual(['github.com']);
+    });
+
+    it('refusesAHost_anotherInstalledPluginServes', async () => {
+      build({}, '1.0', true);
+      const github: HostingDescriptor = (
+        manager as unknown as { host: HostingHost }
+      ).host.preferredOrder()[0];
+      const other: HostingDescriptor = {
+        ...github,
+        id: 'example.forgejo',
+        displayName: 'Forgejo',
+        priority: 50,
+        hosts: ['git.example.com'],
+      };
+      const host: HostingHost = new HostingHost({
+        descriptors: () => [github, other],
+        authFor: (pluginId: string) => settings.authFor(pluginId),
+        credential: () => Promise.resolve(null),
+        createClient: () => endpoint,
+      });
+      const both: HostingManager = new HostingManager(
+        host,
+        new HostingCredentialStore({ load: () => null, save: () => undefined }),
+        settings,
+        new CustomHosts(path.join(directory, 'other-hosts.json')),
+      );
+
+      expect(await both.addHost('onixlabs.github', 'git.example.com')).toEqual({
+        ok: false,
+        reason: 'served-elsewhere',
+        servedBy: 'Forgejo',
+      });
+    });
+
+    it('remove_forgetsTheSavedTokenAndSignInChoice_soAddingAgainStartsAfresh', async () => {
+      build({}, '1.0', true);
+      await manager.addHost('onixlabs.github', 'github.example.com');
+      await manager.setToken('onixlabs.github', 'github.example.com', 'ghp_secret');
+      await manager.setAuthMode('onixlabs.github', 'github.example.com', 'studio');
+
+      manager.removeHost('onixlabs.github', 'github.example.com');
+      const again: AddHostResult = await manager.addHost('onixlabs.github', 'github.example.com');
+
+      expect(blob ?? '').not.toContain('ghp_secret');
+      expect(again.ok && again.account.status.hasStoredToken).toBe(false);
+      expect(again.ok && again.account.authMode).toBeNull();
     });
   });
 

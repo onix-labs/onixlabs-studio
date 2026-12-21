@@ -212,8 +212,7 @@ export class TerminalFindAdapter implements FindAdapter {
     const last: FindQuery | null = this.lastQuery;
     return (
       this.unbind !== null &&
-      last !== null &&
-      last.text === query.text &&
+      last?.text === query.text &&
       last.caseSensitive === query.caseSensitive &&
       last.wholeWord === query.wholeWord &&
       last.regexp === query.regexp

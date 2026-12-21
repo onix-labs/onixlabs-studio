@@ -43,6 +43,10 @@
   flex: 0 0 7rem;
 }
 
+.request__kind {
+  flex: 0 0 8.5rem;
+}
+
 .request__url {
   flex: 1 1 auto;
   min-inline-size: 0;
@@ -55,6 +59,50 @@
   font-size: 0.6875rem;
   color: var(--form-muted-foreground-color);
   overflow-wrap: anywhere;
+}
+
+// A reference in the preview, shown as its value: underlined so it reads as something to hover for
+// where the value came from.
+.request__variable {
+  color: var(--body-foreground-color);
+  text-decoration: underline dotted;
+  cursor: help;
+}
+
+// A reference with no value, and the warning that lists them: the colour of a warning, so a missing
+// variable is seen before the send rather than after it fails.
+.request__variable--missing,
+.request__undefined,
+.request__use--missing {
+  color: var(--warning-color);
+}
+
+.request__undefined {
+  display: flex;
+  gap: 0.3rem;
+  align-items: center;
+  margin: 0;
+  font-size: 0.75rem;
+}
+
+.request__heading {
+  margin: 0.25rem 0 0;
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+// The references a request makes, one to a line, each saying its value and where it came from.
+.request__uses {
+  margin: 0;
+  padding: 0;
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 0.75rem;
+  list-style: none;
+
+  > li {
+    padding: 0.1rem 0;
+    overflow-wrap: anywhere;
+  }
 }
 
 // The active section's content: fills the request half and scrolls when a grid outgrows it.
@@ -109,6 +157,7 @@
 
 .request__summary {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.75rem;
   font-family: 'JetBrains Mono', ui-monospace, monospace;
@@ -136,16 +185,12 @@
   color: var(--form-muted-foreground-color);
 }
 
-.request__toggle {
-  margin-inline-start: auto;
-  padding: 0.15rem 0.5rem;
-  font: inherit;
-  font-size: 0.6875rem;
-  color: var(--accent-color);
-  background: transparent;
-  border: 0.0625rem solid var(--accent-surface-border-color);
-  border-radius: calc(0.35rem * var(--border-radius-multiplier));
-  cursor: pointer;
+// Not checking a server's certificate is a choice worth seeing every time it was made.
+.request__unverified {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  color: var(--warning-color, var(--error-color));
 }
 
 .request__failure {
@@ -157,30 +202,41 @@
   color: var(--error-color);
 }
 
-.request__headers {
-  display: grid;
-  flex: 1 1 auto;
-  grid-template-columns: auto 1fr;
-  align-content: start;
-  gap: 0.15rem 0.75rem;
-  margin: 0;
-  min-block-size: 0;
-  overflow: auto;
-  font-family: 'JetBrains Mono', ui-monospace, monospace;
-  font-size: 0.6875rem;
+// The Scripts tab: both editors at the full width of the pane, their words at the form's.
+.request__scripts {
+  max-inline-size: none;
 
-  dt {
-    color: var(--form-muted-foreground-color);
-  }
-
-  dd {
-    margin: 0;
-    overflow-wrap: anywhere;
+  > :not(app-code-field) {
+    max-inline-size: 40rem;
   }
 }
 
-// The response body fills what the summary leaves of the pane.
-.request__payload {
+// The results button sits at the end of the summary.
+.request__tests-toggle {
+  margin-inline-start: auto;
+}
+
+// A SOAP request's version and action, above its envelope (#1673).
+.request__soap {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.request__soap-version {
+  flex: 0 0 9rem;
+}
+
+.request__soap-action {
   flex: 1 1 auto;
-  min-block-size: 0;
+  min-inline-size: 0;
+}
+
+// A request's docs (#1675): read at the width prose reads well at, the button to write them after.
+.request__docs-view {
+  display: block;
+  user-select: text;
+}
+
+.request__docs-toggle {
+  align-self: flex-start;
 }

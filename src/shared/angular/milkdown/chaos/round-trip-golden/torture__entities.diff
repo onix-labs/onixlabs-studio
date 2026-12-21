@@ -1,0 +1,7 @@
+Index: torture/entities
+===================================================================
+--- torture/entities	as written
++++ torture/entities	as saved
+@@ -1,1 +1,1 @@
+-Copyright &copy; 2026 &amp; &lt;tags&gt; &nbsp;spaced &#x1F600; &#169; &quot;quoted&quot;.
++Copyright © 2026 & \<tags>  spaced 😀 © "quoted".

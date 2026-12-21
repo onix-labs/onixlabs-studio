@@ -1,5 +1,8 @@
 import {
+  DEVELOPMENT_HOSTS,
   expandNetworkLocations,
+  isAlwaysDeniedHost,
+  readRequestedHost,
   isNetworkLocationAllowed,
   isValidNetworkLocation,
   matchesNetworkLocation,
@@ -172,6 +175,111 @@ describe('network-locations', () => {
     it('allowed_whenTheUrlCannotBeParsed_refuses', () => {
       // An engine that cannot tell where a request is going cannot claim it is allowed.
       expect(isNetworkLocationAllowed('not a url', [], [])).toBe(false);
+    });
+  });
+
+  describe('the development hosts (#1161)', () => {
+    it('developmentHosts_areValidLocations_andNoneIsDenied', () => {
+      expect(sanitizeNetworkLocations(DEVELOPMENT_HOSTS)).toEqual(DEVELOPMENT_HOSTS);
+    });
+
+    it('aUserListNamingADevelopmentHost_staysRestrictive', () => {
+      // The development hosts are a list of their own, so a host the user typed is never taken for one.
+      expect(isNetworkLocationAllowed('https://api.example.com/x', ['github.com'], [])).toBe(false);
+    });
+  });
+
+  describe('isAlwaysDeniedHost', () => {
+    it('isAlwaysDeniedHost_deniesCloudMetadata_andTheLinkLocalRange', () => {
+      for (const host of [
+        '169.254.169.254',
+        '169.254.170.2',
+        '100.100.100.200',
+        'metadata.google.internal',
+        'METADATA.google.internal.',
+        'metadata.goog',
+      ]) {
+        expect(isAlwaysDeniedHost(host)).toBe(true);
+      }
+    });
+
+    it.each([
+      ['2852039166'],
+      ['0xa9fea9fe'],
+      ['0251.0376.0251.0376'],
+      ['169.254.0251.0376'],
+      ['0x0a.0.0.1'],
+      ['010.0.0.1'],
+      ['169.254.169'],
+      ['::ffff:169.254.169.254'],
+      ['::ffff:a9fe:a9fe'],
+      ['[::ffff:a9fe:a9fe]'],
+      ['::169.254.169.254'],
+      ['fd00:ec2::254'],
+      ['fd00:ec2:0:0:0:0:0:254'],
+      ['64:ff9b::a9fe:a9fe'],
+      ['64:ff9b::169.254.169.254'],
+      ['64:ff9b:1::a9fe:a9fe'],
+      ['fe80::1'],
+      ['2002:a9fe:a9fe::1'],
+      ['2001:db8:64::a9fe:a9fe'],
+      ['1:2:3'],
+      [':::'],
+    ])('isAlwaysDeniedHost_anotherSpellingOrAnUnreadableAddress_isDenied %s', (host: string) => {
+      expect(isAlwaysDeniedHost(host)).toBe(true);
+    });
+
+    it.each([['github.com'], ['10.0.0.1'], ['127.0.0.1'], ['::1'], ['2001:db8::1'], ['localhost']])(
+      'isAlwaysDeniedHost_anOrdinaryHost_isNot %s',
+      (host: string) => {
+        expect(isAlwaysDeniedHost(host)).toBe(false);
+      },
+    );
+
+    it.each([['*.254.169.254'], ['16*.254.169.254'], ['*.169.254'], ['*.100.100.200'], ['*.0x10']])(
+      'isValidNetworkLocation_aWildcardFixingAnAddress_isRefused %s',
+      (pattern: string) => {
+        expect(isValidNetworkLocation(pattern)).toBe(false);
+      },
+    );
+
+    it('sanitize_dropsAnAlwaysDeniedHost_andAWildcardCoveringOne', () => {
+      expect(
+        sanitizeNetworkLocations([
+          '169.254.169.254',
+          '2852039166',
+          '*.google.internal',
+          '*etadata.goog',
+          'github.com',
+          '*.github.com',
+        ]),
+      ).toEqual(['github.com', '*.github.com']);
+    });
+
+    it('isAlwaysDeniedHost_longAdversarialInput_isQuick', () => {
+      const started: number = performance.now();
+
+      isAlwaysDeniedHost(`${'0'.repeat(5000)}x`);
+      isAlwaysDeniedHost(`${'1:'.repeat(2000)}::`);
+
+      expect(performance.now() - started).toBeLessThan(50);
+    });
+  });
+
+  describe('readRequestedHost', () => {
+    it('readRequestedHost_refusesAnythingButExactlyAHost', () => {
+      expect(readRequestedHost('Example.org')).toBe('example.org');
+      for (const smuggled of ['https://a.org', 'a.org/x', 'a.org:80', 'u@a.org', '*.a.org', '*']) {
+        expect(readRequestedHost(smuggled)).toBeNull();
+      }
+    });
+
+    it('readRequestedHost_longAdversarialInput_isQuick', () => {
+      const started: number = performance.now();
+
+      readRequestedHost(`${'a-'.repeat(120)}!`);
+
+      expect(performance.now() - started).toBeLessThan(50);
     });
   });
 });

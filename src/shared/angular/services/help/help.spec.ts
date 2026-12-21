@@ -3,6 +3,8 @@ import { DEFAULT_STARTUP_SETTINGS } from '@shared/api/startup-settings';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { HostEnv } from '@shared/api/host';
 import { PLUGIN_API_VERSION } from '@shared/api/plugin-manifest';
+import { BuildAssets } from '@shared/angular/services/build-assets/build-assets';
+import { FakeBuildAssets } from '@shared/angular/services/build-assets/fake-build-assets';
 import { Plugins } from '@shared/angular/services/plugins/plugins';
 import { Shell } from '@shared/angular/services/shell/shell';
 import { AboutFacts, Help } from './help';
@@ -43,7 +45,13 @@ function withHost(platform: string, arch: string): void {
   const host: HostEnv = {
     platform,
     arch,
-    versions: { studio: '2026.1.0', electron: '42.4.0', chromium: '140.0.0', node: '24.16.0' },
+    versions: {
+      studio: '2026.1.0',
+      electron: '42.4.0',
+      chromium: '140.0.0',
+      node: '24.16.0',
+      v8: '14.0.0',
+    },
     homeDir: '/home/test',
     skipSetup: false,
     display: {
@@ -61,22 +69,29 @@ function withHost(platform: string, arch: string): void {
 /**
  * Builds a Help service over the fakes.
  * @param revision The catalogue revision the plugin service reports.
+ * @param files The build's own files; none, as a development server serves, by default.
  * @returns Returns the service and its fakes.
  */
-function build(revision: number | null = 4): {
+function build(
+  revision: number | null = 4,
+  files: Readonly<Record<string, unknown>> = {},
+): {
   help: Help;
   shell: FakeShell;
   plugins: FakePlugins;
+  assets: FakeBuildAssets;
 } {
   const shell: FakeShell = new FakeShell();
   const plugins: FakePlugins = new FakePlugins(revision);
+  const assets: FakeBuildAssets = new FakeBuildAssets(files);
   TestBed.configureTestingModule({
     providers: [
       { provide: Shell, useValue: shell },
       { provide: Plugins, useValue: plugins },
+      { provide: BuildAssets, useValue: assets },
     ],
   });
-  return { help: TestBed.inject(Help), shell, plugins };
+  return { help: TestBed.inject(Help), shell, plugins, assets };
 }
 
 describe('Help', () => {
@@ -103,6 +118,7 @@ describe('Help', () => {
     expect(facts.studio).toBe('2026.1.0');
     expect(facts.pluginApi).toBe(PLUGIN_API_VERSION);
     expect(facts.electron).toBe('42.4.0');
+    expect(facts.v8).toBe('14.0.0');
     expect(facts.platform).toBe('darwin arm64');
   });
 
@@ -138,6 +154,46 @@ describe('Help', () => {
     expect(summary).toContain('ONIXLabs Studio 2026.1.0');
     expect(summary).toContain('Catalogue revision 4');
     expect(summary).toContain('darwin arm64');
+  });
+
+  it('showAbout_readsTheBuildsDateAndCommitOnce', async () => {
+    const { help, assets } = build(4, {
+      'build-info.json': {
+        commit: 'c213fe43c5a900d7c39a3ab540980298459d1868',
+        date: '2026-11-30T22:41:35.000Z',
+      },
+    });
+
+    await help.showAbout();
+    await help.showAbout();
+
+    expect(help.facts().commit).toBe('c213fe43c5a900d7c39a3ab540980298459d1868');
+    expect(help.facts().buildDate).toBe('2026-11-30T22:41:35.000Z');
+    expect(assets.reads.get('build-info.json')).toBe(1);
+  });
+
+  it('summary_namesTheBuildAndV8', async () => {
+    const { help } = build(4, {
+      'build-info.json': {
+        commit: 'c213fe43c5a900d7c39a3ab540980298459d1868',
+        date: '2026-11-30T22:41:35.000Z',
+      },
+    });
+    await help.showAbout();
+
+    const summary: string = help.summary();
+
+    expect(summary).toContain(
+      'Built 2026-11-30T22:41:35.000Z from c213fe43c5a900d7c39a3ab540980298459d1868',
+    );
+    expect(summary).toContain('V8 14.0.0');
+  });
+
+  it('summary_ofADevelopmentBuild_saysSo', async () => {
+    const { help } = build(4);
+    await help.showAbout();
+
+    expect(help.summary()).toContain('Development build');
   });
 
   it('summary_whenTheRevisionIsUnknown_standsInADash', () => {

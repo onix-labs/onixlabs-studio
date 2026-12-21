@@ -256,8 +256,10 @@ export function serveAsRunner(): void {
   process.on('disconnect', (): never => process.exit(0));
   let database: DatabaseSync | null = null;
   let opening: string | null = null;
+  let writable: boolean = false;
   process.on('message', (command: RunnerCommand): void => {
     if (command.kind === 'open') {
+      writable = !command.readOnly;
       try {
         database = new DatabaseSync(command.file, { readOnly: command.readOnly });
         database.exec('pragma busy_timeout = 3000');
@@ -278,7 +280,7 @@ export function serveAsRunner(): void {
     const reply: RunnerReply = {
       kind: 'done',
       id: command.id,
-      execution: runScript(database, command.text, command.firstLine, command.options),
+      execution: runScript(database, command.text, command.firstLine, command.options, writable),
     };
     send(reply);
   });

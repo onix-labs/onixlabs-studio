@@ -1,4 +1,6 @@
 import type { ToolSet } from 'ai';
+import type { ZodType } from 'zod';
+import { API_ASSERTION_OPERATORS } from '@shared/api/api-scripts';
 import {
   ASK_USER,
   CREATE_DATABASE_QUERY,
@@ -59,6 +61,10 @@ import {
   SEND_API_REQUEST,
   SET_API_VARIABLE,
   UPDATE_API_REQUEST,
+  IMPORT_API_CURL,
+  SCRIPT_API_REQUEST,
+  RUN_API_COLLECTION,
+  READ_API_RUN_RESULTS,
   OPEN_DOCUMENT,
   READ_DOCUMENT,
   EDIT_DOCUMENT,
@@ -67,6 +73,8 @@ import {
   LIST_OPEN_DOCUMENTS,
   OPEN_DIFF,
   READ_SOURCE_CONTROL_STATUS,
+  PROPOSE_MERGE_RESOLUTION,
+  MAX_MERGE_PROPOSAL_LENGTH,
   LIST_TERMINALS,
   CREATE_FILE,
   CREATE_FOLDER,
@@ -99,6 +107,11 @@ import {
   BINARY_PROMPT_APPENDIX,
   CLARIFYING_QUESTION_APPENDIX,
   createApiRequest,
+  importApiCurl,
+  scriptApiRequest,
+  describeApiRun,
+  runApiCollection,
+  readApiRunResults,
   deleteRunConfigurations,
   listApiRequests,
   listRunConfigurations,
@@ -126,6 +139,8 @@ import {
   deletePath,
   revealInExplorer,
   readSourceControlStatus,
+  proposeMergeResolution,
+  describeMergeProposal,
   openTerminal,
   saveDocument,
   askUser,
@@ -149,6 +164,7 @@ import {
 } from './studio-tools';
 import { personaAppendix, skillsAppendix, withSystemPromptExtra } from './prompt-layers';
 import { createPersonaTools } from './persona-tools';
+import { boardPromptAppendix, createBoardTools } from './board-tools';
 import { createHostingTools, hostingPromptAppendix } from './hosting-tools';
 import { createSkillTools } from './skill-tools';
 import {
@@ -409,7 +425,8 @@ export async function createReadActiveDocumentTool(context: AgentRunContext): Pr
  * tool lets the model see what the user is looking at; the listing, the diff and the source-control
  * status let it see the workspace as the user does; none of the edit tools, which would act on
  * whatever happened to be focused. All read-only in effect — opening a diff shows something, it
- * changes nothing — so none is gated.
+ * changes nothing — so none is gated. The one that is, the merge proposal (#1531), comes from
+ * {@link createMergeProposalTool}.
  * @param context The run context the tools act through.
  * @returns Returns the tool set.
  */
@@ -441,8 +458,48 @@ export async function createWorkspaceTools(context: AgentRunContext): Promise<To
       inputSchema: z.object({}),
       execute: (): Promise<string> => readSourceControlStatus(context),
     }),
+    ...(await createMergeProposalTool(context)),
     ...(await createWorkspaceTerminalTools(context)),
     ...(await createWorkspaceTreeTools(context)),
+  };
+}
+
+/**
+ * Builds the workspace surface's merge proposal tool (#1531): the way an agent hands back its
+ * resolution of a conflicted file, into the file's merge tool for the user to review. Gated, because it
+ * replaces the text of a document the user has open, and withheld from a chat turn, which changes
+ * nothing — the hand-off that asks for a resolution says so to a conversation in chat mode instead.
+ * @param context The run context the tool acts through.
+ * @returns Returns the tool set: the proposal tool, or nothing in chat mode.
+ */
+export async function createMergeProposalTool(context: AgentRunContext): Promise<ToolSet> {
+  if (context.mode === 'chat') {
+    return {};
+  }
+  const { tool } = await import('ai');
+  const { z } = await import('zod');
+  return {
+    [PROPOSE_MERGE_RESOLUTION]: tool({
+      description:
+        'Put your resolution of a conflicted file into its merge tool for the user to review. Give the whole file as you would have it, with every conflict settled and no conflict markers left. Nothing is saved, staged or marked resolved: the user reviews your proposal and accepts it with Mark Resolved. Only a file the repository reports as conflicted can be proposed for. Use this instead of editing a conflicted file on disk.',
+      inputSchema: z.object({
+        path: z
+          .string()
+          .min(1)
+          .describe('The conflicted file, as an absolute path or relative to the workspace root.'),
+        content: z
+          .string()
+          .max(MAX_MERGE_PROPOSAL_LENGTH)
+          .describe('The whole resolved file, exactly as it should read once resolved.'),
+      }),
+      execute: gated(
+        context,
+        PROPOSE_MERGE_RESOLUTION,
+        (args: { path: string; content: string }): Promise<string> =>
+          proposeMergeResolution(context, args.path, args.content),
+        describeMergeProposal,
+      ),
+    }),
   };
 }
 
@@ -959,6 +1016,49 @@ export async function createRunConfigurationTools(context: AgentRunContext): Pro
 }
 
 /**
+ * Builds the fields a request's tests and scripts take in the create and update tools (#1669). A
+ * script the agent writes never runs until the user allows it, which the descriptions say, so the
+ * model doesn't promise a result it can't have.
+ * @param z The schema builder.
+ * @returns Returns the fields.
+ */
+function apiTestsSchema(z: typeof import('zod').z): Readonly<Record<string, ZodType>> {
+  return {
+    assertions: z
+      .array(
+        z.object({
+          subject: z
+            .string()
+            .describe(
+              'What is checked: res.status, res.responseTime, res.body, res.body.<path> (such as res.body.items[0].id) or res.headers.<name>.',
+            ),
+          operator: z.enum([...API_ASSERTION_OPERATORS] as [string, ...string[]]),
+          value: z
+            .string()
+            .optional()
+            .describe(
+              'What it is compared with; may hold {{variables}}. Not needed by isDefined, isUndefined, isJson or isEmpty; a regular expression for matches.',
+            ),
+        }),
+      )
+      .optional()
+      .describe('Replacement assertions, checked against the response after each send.'),
+    pre_request_script: z
+      .string()
+      .optional()
+      .describe(
+        'JavaScript run before the send. It can call req.setHeader, req.setQuery, req.setBody, req.setUrl and req.setMethod, variables.get/set/replaceIn, and crypto.sha256/hmac/randomUUID/base64Encode. It runs only once the user allows it.',
+      ),
+    post_response_script: z
+      .string()
+      .optional()
+      .describe(
+        "JavaScript run after the response: test('name', () => expect(res.status).to.equal(200)) with a chai-style expect, res.json(), and variables.set(name, value) to hand a value (a token) to the next request as {{name}}. It runs only once the user allows it.",
+      ),
+  };
+}
+
+/**
  * Builds the API Explorer tools for an API-surface run: reading the collections, creating and
  * changing saved requests, sending one, and setting an environment variable. The handlers are the
  * same provider-agnostic ones the Claude path uses — only the tool-definition dialect differs — so
@@ -971,9 +1071,32 @@ export async function createApiTools(context: AgentRunContext): Promise<ToolSet>
   const { z } = await import('zod');
   const readTools: ToolSet = {
     [LIST_API_REQUESTS]: tool({
-      description: "List the API Explorer's collections, saved requests and environments.",
+      description:
+        "List the API Explorer's collections, the folders inside them, saved requests and environments, with variable names (never values).",
       inputSchema: z.object({}),
       execute: (): Promise<string> => listApiRequests(context),
+    }),
+    [SCRIPT_API_REQUEST]: tool({
+      description:
+        'Write a saved request as code in a language, without sending it. Variables stay written as {{name}}, so no value from an environment reaches the conversation.',
+      inputSchema: z.object({
+        id: z.string().min(1).describe('The id of the request.'),
+        language: z
+          .enum(['curl', 'fetch', 'node', 'python', 'go', 'csharp', 'java', 'powershell'])
+          .describe(
+            'The language: cURL, JavaScript fetch, Node.js https, Python requests, Go net/http, C# HttpClient, Java java.net.http, or PowerShell Invoke-RestMethod.',
+          ),
+      }),
+      // No choice of substituting values: what this returns goes to the model's provider, and an
+      // environment's values are often tokens and passwords.
+      execute: (args: { id: string; language: string }): Promise<string> =>
+        scriptApiRequest(context, args.id, args.language),
+    }),
+    [READ_API_RUN_RESULTS]: tool({
+      description:
+        'Read the results of the last collection run in this API Explorer tab: how many requests and checks passed, and what failed and why.',
+      inputSchema: z.object({}),
+      execute: (): Promise<string> => readApiRunResults(context),
     }),
   };
   // Chat mode is read-only: the agent may look at the collections but not add to them or send.
@@ -987,9 +1110,24 @@ export async function createApiTools(context: AgentRunContext): Promise<ToolSet>
         'Save a new request in the API Explorer and open it in the API well. Reference environment values as {{name}} rather than hard-coding hosts or tokens.',
       inputSchema: z.object({
         name: z.string().min(1).describe('The display name of the request.'),
+        kind: z
+          .enum(['http', 'graphql', 'sse', 'websocket'])
+          .optional()
+          .describe(
+            'What kind of request: http (the default), graphql (sent as a POST of the query), sse (a server-sent event stream) or websocket (a ws:// or wss:// address). The user opens sse and websocket requests; you cannot send them.',
+          ),
+        query: z.string().optional().describe("A graphql request's query document."),
+        graphql_variables: z
+          .string()
+          .optional()
+          .describe("A graphql request's variables, as JSON text."),
+        operation_name: z
+          .string()
+          .optional()
+          .describe("Which operation of a graphql request's document to run."),
         method: z
           .enum(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'])
-          .describe('The HTTP method.'),
+          .describe('The HTTP method (a graphql request is always sent as POST).'),
         url: z.string().min(1).describe('The request URL; may contain {{variables}}.'),
         description: z
           .string()
@@ -1006,6 +1144,7 @@ export async function createApiTools(context: AgentRunContext): Promise<ToolSet>
           .enum(['none', 'json', 'text', 'xml'])
           .optional()
           .describe('How the body is carried.'),
+        ...apiTestsSchema(z),
       }),
       execute: (args: Record<string, unknown>): Promise<string> => createApiRequest(context, args),
     }),
@@ -1014,6 +1153,21 @@ export async function createApiTools(context: AgentRunContext): Promise<ToolSet>
       inputSchema: z.object({
         id: z.string().min(1).describe('The id of the request to change.'),
         name: z.string().optional().describe('A new display name.'),
+        kind: z
+          .enum(['http', 'graphql', 'sse', 'websocket'])
+          .optional()
+          .describe(
+            'What kind of request: http (the default), graphql (sent as a POST of the query), sse (a server-sent event stream) or websocket (a ws:// or wss:// address). The user opens sse and websocket requests; you cannot send them.',
+          ),
+        query: z.string().optional().describe("A graphql request's query document."),
+        graphql_variables: z
+          .string()
+          .optional()
+          .describe("A graphql request's variables, as JSON text."),
+        operation_name: z
+          .string()
+          .optional()
+          .describe("Which operation of a graphql request's document to run."),
         method: z
           .enum(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'])
           .optional()
@@ -1027,6 +1181,7 @@ export async function createApiTools(context: AgentRunContext): Promise<ToolSet>
           .enum(['none', 'json', 'text', 'xml'])
           .optional()
           .describe('How the body is carried.'),
+        ...apiTestsSchema(z),
       }),
       execute: (args: { id: string } & Record<string, unknown>): Promise<string> =>
         updateApiRequest(context, args.id, args),
@@ -1041,15 +1196,70 @@ export async function createApiTools(context: AgentRunContext): Promise<ToolSet>
         sendApiRequest(context, args.id),
       ),
     }),
+    [RUN_API_COLLECTION]: tool({
+      description:
+        'Run a collection or folder: send its http and graphql requests in order and check their assertions and tests. Returns how many passed and what failed. Every request is a real call to a real service.',
+      inputSchema: z.object({
+        folder: z.string().min(1).describe('The id of the collection or folder to run.'),
+        iterations: z
+          .number()
+          .int()
+          .min(1)
+          .max(1000)
+          .optional()
+          .describe('How many times to send the requests; once by default.'),
+        delay_ms: z
+          .number()
+          .int()
+          .min(0)
+          .max(60000)
+          .optional()
+          .describe('How long to wait between requests, in milliseconds.'),
+        stop_on_failure: z.boolean().optional().describe('Stop at the first request that fails.'),
+        tags: z
+          .array(z.string())
+          .optional()
+          .describe('Run only the requests that have one of these tags.'),
+      }),
+      // Gated as a send is (#965): a run is many real calls to a real service.
+      execute: gated(
+        context,
+        RUN_API_COLLECTION,
+        (args: Record<string, unknown>): Promise<string> => runApiCollection(context, args),
+        describeApiRun,
+      ),
+    }),
+    [IMPORT_API_CURL]: tool({
+      description:
+        'Save a cURL command as a request in the API Explorer and open it in the API well. Says which options of the command were left out.',
+      inputSchema: z.object({
+        command: z.string().min(1).describe('The cURL command, as it would be typed in a shell.'),
+        collection: z
+          .string()
+          .optional()
+          .describe('The collection to add it to; created when it does not exist.'),
+      }),
+      execute: (args: { command: string; collection?: string }): Promise<string> =>
+        importApiCurl(context, args.command, args.collection),
+    }),
     [SET_API_VARIABLE]: tool({
       description:
-        "Set a variable in the API Explorer's active environment, so requests can reference it as {{name}}.",
+        "Set a variable in the API Explorer's active environment, or for this session only, so requests can reference it as {{name}}.",
       inputSchema: z.object({
         name: z.string().min(1).describe('The variable name.'),
         value: z.string().describe('The variable value.'),
+        scope: z
+          .enum(['environment', 'runtime'])
+          .optional()
+          .describe(
+            'Where it is set: the active environment (saved with the document; the default) or runtime (this session only, never saved; for a token you obtained).',
+          ),
       }),
-      execute: (args: { name: string; value: string }): Promise<string> =>
-        setApiVariable(context, args.name, args.value),
+      execute: (args: {
+        name: string;
+        value: string;
+        scope?: 'environment' | 'runtime';
+      }): Promise<string> => setApiVariable(context, args.name, args.value, args.scope),
     }),
   };
 }
@@ -1902,7 +2112,11 @@ export function promptForSurface(
   // The hosting tools' guidance rides with the rest of Studio's, and only where they are offered —
   // both are derived from `offeredHostingTools`, so they cannot disagree (#852).
   const hosting: string = hostingPromptAppendix(context);
-  const withHosting: string = hosting.length === 0 ? studio : `${studio}\n\n${hosting}`;
+  // The board's guidance follows the hosting tools', and only where its writes are offered (#1679).
+  const board: string = boardPromptAppendix(context);
+  const withHosting: string = [studio, hosting, board]
+    .filter((part: string): boolean => part.length > 0)
+    .join('\n\n');
   // The user's layers come last, and in this order: the skills listing and the persona's guidance
   // describe tools the model holds, so they belong with Studio's tool guidance; the standing text (the
   // persona's core) is the user's own voice and reads as such only once everything Studio has to say
@@ -1984,6 +2198,9 @@ export async function toolsForSurface(context: AgentRunContext): Promise<ToolSet
   // The hosting tools ride wherever the run works in a hosted repository, and decide for themselves
   // which operations the repository allows (#852).
   const hostingTools: ToolSet = await createHostingTools(context);
+  // The agent work board's tools ride wherever the hosting tools do: a run in a hosted repository can
+  // report its work on that repository's board (#1683).
+  const boardTools: ToolSet = await createBoardTools(context);
   const surfaceTools: ToolSet = await ((): Promise<ToolSet> => {
     switch (context.surface) {
       case 'terminal':
@@ -2016,6 +2233,7 @@ export async function toolsForSurface(context: AgentRunContext): Promise<ToolSet
     ...skillTools,
     ...personaTools,
     ...hostingTools,
+    ...boardTools,
     ...surfaceTools,
   };
 }

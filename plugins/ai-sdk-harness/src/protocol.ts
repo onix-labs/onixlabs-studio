@@ -56,6 +56,7 @@ export interface TurnRequest {
     readonly path: string;
     readonly kind: 'file' | 'folder' | 'selection';
     readonly content?: string;
+    readonly origin?: 'repository';
   }[];
   readonly remoteControl: 'off' | 'mirror' | 'control';
   readonly agentShell: string | null;

@@ -55,6 +55,11 @@ function sourcesUnder(directory: string): readonly string[] {
  * the feature sources and fails if any of them so much as mentions one of these accelerators. A
  * feature wanting a clipboard command puts it on a ribbon button (an explicit instruction to act on
  * that view) and leaves the chord alone.
+ *
+ * Since #1036 a menu entry names a catalogued `binding` instead of a fixed accelerator, so this scan
+ * alone would miss a catalogue default of `Mod+C`. `src/shared/app/keybinding-catalogue.contract.spec.ts`
+ * resolves every catalogue Studio ships on every platform and fails on any editing chord; it lives in
+ * the composition root because only there may a spec name every feature.
  */
 describe('feature menu editing chords', () => {
   it('noFeatureBindsAnEditingAccelerator_soTheCoreNativeRolesAreNeverReplaced', () => {

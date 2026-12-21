@@ -4,7 +4,7 @@ import { DockPanelAvailability } from './dock-panel-availability';
 import { DockPanelRegistry } from './dock-panel-registry';
 import { SplitDirection } from '@shared/angular/components/split-panel/split-direction';
 import { DockNode, isStackNode, SplitNode } from './dock-node';
-import { countStacks } from './dock-tree';
+import { countStacks, findLanes } from './dock-tree';
 
 /**
  * A size in pixels a child of a split keeps, and the most it may be dragged to.
@@ -31,6 +31,8 @@ export interface DockGroupSize {
  * a divider was dragged to. The side holding the main group takes the room that is left, so there is
  * always one that does.
  *
+ * A row of lanes (#1689) stands in for a main group, and each lane in it keeps the size a divider gave it.
+ *
  * Everything else takes a share: every part of a layout with no main group, and groups stacked in the same
  * column beside one, which share its height.
  *
@@ -56,7 +58,10 @@ export class DockGroupSizes {
    * @returns Returns the size and its limit, or null when the child takes a share.
    */
   public sizeOf(child: DockNode, split: SplitNode): DockGroupSize | null {
-    if (countStacks(split, 'main') === 0 || countStacks(child, 'main') > 0) {
+    if (split.lanes === true) {
+      return child.size === undefined ? null : { size: child.size, max: Number.POSITIVE_INFINITY };
+    }
+    if (!holdsCentre(split) || holdsCentre(child)) {
       return null;
     }
     const preferred: DockGroupSize | null = this.preferenceOf(child, split.dir);
@@ -88,6 +93,16 @@ export class DockGroupSizes {
           max: Math.max(...preferences.map((size: DockGroupSize): number => size.max)),
         };
   }
+}
+
+/**
+ * Determines whether a node holds what a view is built around, which takes the room the groups beside it
+ * leave: a main group, or a row of lanes (#1689).
+ * @param node The node.
+ * @returns Returns true when it does.
+ */
+function holdsCentre(node: DockNode): boolean {
+  return countStacks(node, 'main') > 0 || findLanes(node) !== null;
 }
 
 /**

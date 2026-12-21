@@ -1,5 +1,5 @@
 import { type Node as ProseMirrorNode } from '@milkdown/kit/prose/model';
-import type { Selection } from '@milkdown/kit/prose/state';
+import { NodeSelection, type Selection } from '@milkdown/kit/prose/state';
 import {
   createCodeBlockCommand,
   turnIntoTextCommand,
@@ -48,27 +48,56 @@ export const BLOCK_TYPE_LABELS: ReadonlyMap<MarkdownBlockType, string> = new Map
 const ROOT_DEPTH: number = 0;
 
 /**
- * Finds the block type of what a selection is in, walking up from it to the nearest block that has
- * one: a heading, a code block, a blockquote or an alert — or else a paragraph.
+ * Finds the depth of the innermost block holding the whole selection: the caret's own block when the
+ * selection is collapsed, or the block both of its ends share.
+ * @param selection The editor's selection.
+ * @returns Returns the depth, along the selection's start, of that block.
+ */
+export function sharedDepthOf(selection: Selection): number {
+  return selection.$from.sharedDepth(selection.to);
+}
+
+/**
+ * Finds the block type a node has, if it has one of its own.
+ * @param node The node.
+ * @returns Returns the node's block type, or undefined for a node without one (a paragraph, a list).
+ */
+function blockTypeOf(node: ProseMirrorNode): MarkdownBlockType | undefined {
+  const name: string = node.type.name;
+  if (name === 'heading') {
+    return `heading-${node.attrs['level'] as number}` as MarkdownBlockType;
+  }
+  if (name === 'code_block') {
+    return 'code-block';
+  }
+  if (name === 'blockquote') {
+    return 'blockquote';
+  }
+  if (name === 'alert_block') {
+    return `alert-${node.attrs['alertType'] as string}` as MarkdownBlockType;
+  }
+  return undefined;
+}
+
+/**
+ * Finds the block type of what a selection is in, walking up from the innermost block holding the
+ * whole selection to the nearest that has one: a heading, a code block, a blockquote or an alert — or
+ * else a paragraph. A range across two blocks so reports the block they share, not the first; a
+ * selected block (a fence chosen whole) reports itself.
  * @param selection The editor's selection.
  * @returns Returns the block type at the selection.
  */
 export function blockTypeAt(selection: Selection): MarkdownBlockType {
+  const selected: MarkdownBlockType | undefined =
+    selection instanceof NodeSelection ? blockTypeOf(selection.node) : undefined;
+  if (selected !== undefined) {
+    return selected;
+  }
   const from: Selection['$from'] = selection.$from;
-  for (let depth: number = from.depth; depth >= ROOT_DEPTH; depth--) {
-    const node: ProseMirrorNode = from.node(depth);
-    const name: string = node.type.name;
-    if (name === 'heading') {
-      return `heading-${node.attrs['level'] as number}` as MarkdownBlockType;
-    }
-    if (name === 'code_block') {
-      return 'code-block';
-    }
-    if (name === 'blockquote') {
-      return 'blockquote';
-    }
-    if (name === 'alert_block') {
-      return `alert-${node.attrs['alertType'] as string}` as MarkdownBlockType;
+  for (let depth: number = sharedDepthOf(selection); depth >= ROOT_DEPTH; depth--) {
+    const blockType: MarkdownBlockType | undefined = blockTypeOf(from.node(depth));
+    if (blockType !== undefined) {
+      return blockType;
     }
   }
   return 'paragraph';

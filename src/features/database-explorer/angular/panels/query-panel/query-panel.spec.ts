@@ -22,6 +22,10 @@ import { DatabaseEnginePrompt } from '@shared/angular/services/plugins/database-
 import {
   ConnectOutcome,
   DatabaseEngineInfo,
+  EditOutcome,
+  EditRequest,
+  EditStatement,
+  RowUpdate,
   ExecuteOutcome,
   ExecuteRequest,
   ExpandOutcome,
@@ -39,7 +43,10 @@ import {
   DatabaseCompletions,
   QueryCompletion,
 } from '../../database-completions/database-completions';
-import { DatabaseQueryOpener } from '../../database-query-opener/database-query-opener';
+import {
+  DatabaseQueryOpener,
+  QueryResultActions,
+} from '../../database-query-opener/database-query-opener';
 import { DatabaseWorkspace } from '../../database-workspace/database-workspace';
 import { QueryPanel } from './query-panel';
 import { DockState } from '@shared/angular/services/dock-layout/dock-state';
@@ -50,6 +57,7 @@ import {
 } from '@shared/angular/services/document-status/document-status';
 import { Keybindings } from '@shared/angular/services/keybindings/keybindings';
 import { GraphPick } from '../../graph-view/graph-view';
+import { ResultEditor } from '../../database-edits/result-editor';
 
 /**
  * A PostgreSQL-shaped engine: it reaches several databases and can cancel.
@@ -85,6 +93,37 @@ const EXPLAINER: DatabaseEngineInfo = {
   queryExtension: 'sql',
   capabilities: ['explain'],
   connectionFields: [{ id: 'host', label: 'Host', kind: 'text' }],
+};
+
+/**
+ * An engine that can edit a result's cells (protocol 1.6).
+ */
+const EDITOR: DatabaseEngineInfo = {
+  id: 'editor',
+  displayName: 'Editor',
+  language: 'sql',
+  queryExtension: 'sql',
+  capabilities: ['edit'],
+  connectionFields: [{ id: 'file', label: 'File', kind: 'file' }],
+};
+
+/**
+ * A result an engine says can be edited: `main.users`, keyed by `id`.
+ */
+const EDITABLE_SET: ResultSet = {
+  id: 'rs-edit',
+  columns: [{ name: 'id', type: 'int4' }, { name: 'name' }, { name: 'shout' }],
+  rows: [
+    [1, 'Ada', 'ADA'],
+    [2, null, null],
+  ],
+  totalRows: 2,
+  line: 1,
+  editable: {
+    table: { schema: 'main', name: 'users' },
+    columns: ['id', 'name', null],
+    key: [0],
+  },
 };
 
 /**
@@ -152,7 +191,7 @@ class FakeClient {
    * @returns Returns the engines.
    */
   public engines(): Promise<readonly DatabaseEngineInfo[]> {
-    return Promise.resolve([POSTGRES, SQLITE, EXPLAINER]);
+    return Promise.resolve([POSTGRES, SQLITE, EXPLAINER, EDITOR]);
   }
 
   /**
@@ -242,6 +281,38 @@ class FakeClient {
   public fetch(request: FetchRequest): Promise<readonly (readonly DatabaseValue[])[]> {
     void request;
     return Promise.resolve([]);
+  }
+
+  /**
+   * Holds every edit.
+   */
+  public readonly edits: EditRequest[] = [];
+
+  /**
+   * Holds what an applied edit resolves with, or null for the engine's success.
+   */
+  public editFailure: EditOutcome | null = null;
+
+  /**
+   * Records an edit, answering one UPDATE per row update as an engine would write it.
+   * @param request The request.
+   * @returns Returns the statements, applied unless {@link editFailure} says otherwise.
+   */
+  public edit(request: EditRequest): Promise<EditOutcome> {
+    this.edits.push(request);
+    const statements: readonly EditStatement[] = request.updates.map(
+      (update: RowUpdate): EditStatement => ({
+        text: `UPDATE "${request.table.name}" SET "${update.values[0]?.column}" = $1 WHERE "id" = $2`,
+        parameters: [
+          { name: '$1', value: update.values[0]?.value ?? null },
+          { name: '$2', value: update.key[0]?.value ?? null },
+        ],
+      }),
+    );
+    if (request.apply && this.editFailure !== null) {
+      return Promise.resolve({ ...this.editFailure, statements });
+    }
+    return Promise.resolve({ statements, applied: request.apply, failed: false });
   }
 }
 
@@ -429,6 +500,7 @@ describe('QueryPanel', () => {
   let client: FakeClient;
   let attached: string[];
   let explainers: Map<string, (analyze: boolean) => void>;
+  let resultActions: Map<string, QueryResultActions>;
   let completions: FakeCompletions;
   let monacoApi: FakeMonacoApi;
   let files: FakeFileSystem;
@@ -454,6 +526,9 @@ describe('QueryPanel', () => {
     readonly tab: () => 'results' | 'messages';
     readonly moreItems: () => readonly MenuItem[];
     onMoreAction(id: string): void;
+    readonly gridMenuFor: (data: unknown) => readonly MenuItem[];
+    onGridMenu(choice: { id: string; data: unknown }): void;
+    onCellContextMenu(row: TableRow): void;
     onText(text: string): void;
     setConnection(id: string): void;
     setDatabase(name: string): void;
@@ -504,6 +579,7 @@ describe('QueryPanel', () => {
     client = new FakeClient();
     attached = [];
     explainers = new Map<string, (analyze: boolean) => void>();
+    resultActions = new Map<string, QueryResultActions>();
     completions = new FakeCompletions();
     monacoApi = new FakeMonacoApi();
     files = new FakeFileSystem();
@@ -531,6 +607,10 @@ describe('QueryPanel', () => {
             attachExplain: (id: string, explain: (analyze: boolean) => void): (() => void) => {
               explainers.set(id, explain);
               return (): void => void explainers.delete(id);
+            },
+            attachResults: (id: string, actions: QueryResultActions): (() => void) => {
+              resultActions.set(id, actions);
+              return (): void => void resultActions.delete(id);
             },
           },
         },
@@ -885,6 +965,7 @@ describe('QueryPanel', () => {
       ['Export to JSON', true],
       ['Export to Markdown', true],
       ['Copy Selected Rows', true],
+      ['Copy Selected Rows with Headers', true],
     ]);
   });
 
@@ -955,7 +1036,178 @@ describe('QueryPanel', () => {
       expect(writeText).toHaveBeenCalled();
     });
 
-    expect(writeText).toHaveBeenCalledWith('id\tname\n1\tAda\n2\t\n');
+    expect(writeText).toHaveBeenCalledWith('1\tAda\n2\t\n');
+  });
+
+  it('copySelectedRowsWithHeaders_startsWithTheColumnNames', async () => {
+    await ranQuery();
+    const writeText: ReturnType<typeof vi.fn> = vi.fn((): Promise<void> => Promise.resolve());
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } });
+    panel().onRowSelect({ row: { id: '1', data: {} }, toggle: false, range: false });
+
+    panel().onMoreAction('copy-rows-headers');
+    await vi.waitFor((): void => {
+      expect(writeText).toHaveBeenCalled();
+    });
+
+    expect(writeText).toHaveBeenCalledWith('id\tname\n2\t\n');
+  });
+
+  it('gridMenu_onACell_offersCopyValueTheRowCopiesAndAnExportSubmenu', async () => {
+    await ranQuery();
+    panel().onCellContextMenu({ id: '0', data: {} });
+
+    const items: readonly MenuItem[] = panel().gridMenuFor({ row: '0', column: 1 });
+
+    expect(
+      items
+        .filter((item: MenuItem): boolean => item.separator !== true)
+        .map((item: MenuItem): readonly [string, boolean | undefined] => [
+          item.label,
+          item.disabled,
+        ]),
+    ).toEqual([
+      ['Copy Value', false],
+      ['Copy Selected Rows', false],
+      ['Copy Selected Rows with Headers', false],
+      ['Export', false],
+    ]);
+    expect(items.at(-1)?.children?.map((item: MenuItem): string => item.id)).toEqual([
+      'export-csv',
+      'export-xlsx',
+      'export-json',
+      'export-markdown',
+    ]);
+  });
+
+  it('gridMenu_onARowNumber_offersNoCopyValue', async () => {
+    await ranQuery();
+
+    const labels: readonly string[] = panel()
+      .gridMenuFor('0')
+      .map((item: MenuItem): string => item.label);
+
+    expect(labels).not.toContain('Copy Value');
+    expect(labels).toContain('Export');
+  });
+
+  it('cellContextMenu_outsideTheSelection_selectsThatRowAlone', async () => {
+    await ranQuery();
+    panel().onRowSelect({ row: { id: '0', data: {} }, toggle: false, range: false });
+
+    panel().onCellContextMenu({ id: '1', data: {} });
+
+    expect([...panel().selectedRows()]).toEqual(['1']);
+  });
+
+  it('cellContextMenu_insideTheSelection_keepsIt', async () => {
+    await ranQuery();
+    panel().onRowSelect({ row: { id: '0', data: {} }, toggle: false, range: false });
+    panel().onRowSelect({ row: { id: '1', data: {} }, toggle: true, range: false });
+
+    panel().onCellContextMenu({ id: '1', data: {} });
+
+    expect([...panel().selectedRows()].sort()).toEqual(['0', '1']);
+  });
+
+  it('copyValue_putsTheOneCellOnTheClipboard_aNullAsTheCsvNullText', async () => {
+    await ranQuery();
+    const writeText: ReturnType<typeof vi.fn> = vi.fn((): Promise<void> => Promise.resolve());
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } });
+
+    panel().onGridMenu({ id: 'copy-cell', data: { row: '0', column: 1 } });
+    await vi.waitFor((): void => {
+      expect(writeText).toHaveBeenCalledTimes(1);
+    });
+    TestBed.inject(Settings).set('databaseExplorer.csvNull', 'text');
+    TestBed.inject(Settings).set('databaseExplorer.nullText', 'NULL');
+    panel().onGridMenu({ id: 'copy-cell', data: { row: '1', column: 1 } });
+    await vi.waitFor((): void => {
+      expect(writeText).toHaveBeenCalledTimes(2);
+    });
+
+    expect(writeText.mock.calls).toEqual([['Ada'], ['NULL']]);
+  });
+
+  it('copyValue_whenTheClipboardRefuses_saysSo', async () => {
+    await ranQuery();
+    const writeText: ReturnType<typeof vi.fn> = vi.fn((): Promise<void> =>
+      Promise.reject(new Error('denied')),
+    );
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } });
+
+    panel().onGridMenu({ id: 'copy-cell', data: { row: '0', column: 0 } });
+    await vi.waitFor((): void => {
+      expect(notes).toHaveLength(1);
+    });
+
+    expect(notes[0]).toMatchObject({ severity: 'error', title: 'The value could not be copied' });
+  });
+
+  it('gridMenu_anExportItem_exportsAsTheToolStripsDoes', async () => {
+    await ranQuery();
+
+    panel().onGridMenu({ id: 'export-json', data: { row: '0', column: 0 } });
+    await vi.waitFor((): void => {
+      expect(notes).toHaveLength(1);
+    });
+
+    expect(files.dialogs).toEqual(['Users.json']);
+    expect(JSON.parse(files.writes[0]?.content ?? '')).toEqual([
+      { id: 1, name: 'Ada' },
+      { id: 2, name: null },
+    ]);
+  });
+
+  it('theRibbon_exportsAndCopiesThisQuerysResults_onceThereAreAny', async () => {
+    const query: DatabaseQuery = await ranQuery();
+    const actions: QueryResultActions | undefined = resultActions.get(query.id);
+    const writeText: ReturnType<typeof vi.fn> = vi.fn((): Promise<void> => Promise.resolve());
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } });
+
+    expect(actions?.canExport()).toBe(true);
+    expect(actions?.canCopy()).toBe(false);
+
+    panel().onRowSelect({ row: { id: '0', data: {} }, toggle: false, range: false });
+    expect(actions?.canCopy()).toBe(true);
+
+    actions?.copyRows(true);
+    actions?.exportResult('md');
+    await vi.waitFor((): void => {
+      expect(notes).toHaveLength(1);
+    });
+
+    expect(writeText).toHaveBeenCalledWith('id\tname\n1\tAda\n');
+    expect(files.dialogs).toEqual(['Users.md']);
+  });
+
+  it('exportToCsv_defusesAFormula_unlessTheGuardIsTurnedOff', async () => {
+    client.outcome = {
+      ...client.outcome,
+      resultSets: [
+        {
+          ...client.outcome.resultSets[0],
+          rows: [[-1, '=HYPERLINK("x")']],
+          totalRows: 1,
+        },
+      ],
+    };
+    await ranQuery();
+
+    panel().onMoreAction('export-csv');
+    await vi.waitFor((): void => {
+      expect(notes).toHaveLength(1);
+    });
+    TestBed.inject(Settings).set('databaseExplorer.csvFormulaGuard', false);
+    panel().onMoreAction('export-csv');
+    await vi.waitFor((): void => {
+      expect(notes).toHaveLength(2);
+    });
+
+    expect(files.writes.map((write: { content: string }): string => write.content)).toEqual([
+      'id,name\r\n-1,"\'=HYPERLINK(""x"")"\r\n',
+      'id,name\r\n-1,"=HYPERLINK(""x"")"\r\n',
+    ]);
   });
 
   it('exportToCsv_writesEveryRowWithAByteOrderMarkAndSaysSo', async () => {
@@ -1898,6 +2150,234 @@ describe('QueryPanel', () => {
         title: 'Seq Scan',
         properties: [{ name: 'Operator', value: 'Seq Scan' }],
       });
+    });
+  });
+
+  // #1100: editing a result's cells.
+  describe('cell editing', () => {
+    /**
+     * Reads the panel's editor and the grid's cell handlers.
+     */
+    interface EditingInternals {
+      readonly edits: ResultEditor;
+      readonly pendingText: () => string;
+      onCellDoubleClick(row: TableRow, column: number): void;
+    }
+
+    /**
+     * Gets the panel's editing internals.
+     * @returns Returns them.
+     */
+    function editing(): EditingInternals {
+      return component as unknown as EditingInternals;
+    }
+
+    /**
+     * Runs a query over an engine, answering the editable result.
+     * @param engine The engine's id.
+     */
+    async function runEditable(engine: string = EDITOR.id): Promise<void> {
+      client.outcome = { ...client.outcome, resultSets: [EDITABLE_SET] };
+      const connection: DatabaseConnection = workspace.addConnection('Local', engine, {});
+      build(workspace.addQuery(connection.id, undefined, 'select id, name from users'));
+      component.execute();
+      await settle();
+      fixture.detectChanges();
+    }
+
+    /**
+     * Gets the text a grid cell shows.
+     * @param row The row's index.
+     * @param column The column's index.
+     * @returns Returns the text.
+     */
+    function shown(row: number, column: number): string | undefined {
+      return (panel().gridRows()[row]?.data as { cells: { text: string }[] }).cells[column]?.text;
+    }
+
+    /**
+     * Gets the grid menu's item ids for a cell.
+     * @param row The row's index.
+     * @param column The column's index.
+     * @returns Returns the ids.
+     */
+    function menuIds(row: number, column: number): readonly string[] {
+      return panel()
+        .gridMenuFor({ row: `${row}`, column })
+        .map((item: MenuItem): string => item.id);
+    }
+
+    /**
+     * Changes a cell through the grid, as a double-click and Done would.
+     * @param row The row's index.
+     * @param column The column's index.
+     * @param text What is typed.
+     */
+    function change(row: number, column: number, text: string): void {
+      editing().onCellDoubleClick(panel().gridRows()[row], column);
+      editing().edits.setText(text);
+      editing().edits.confirm();
+    }
+
+    it('aChangedCell_showsItsNewValue_markedAndCounted_untilReverted', async () => {
+      await runEditable();
+
+      change(0, 1, 'Ada L.');
+
+      expect(shown(0, 1)).toBe('Ada L.');
+      expect((panel().gridRows()[0]?.data as { edited: ReadonlySet<number> }).edited).toEqual(
+        new Set<number>([1]),
+      );
+      expect(editing().pendingText()).toBe('1 unsaved change');
+      editing().edits.revert(0, 1);
+      expect(shown(0, 1)).toBe('Ada');
+      expect(editing().edits.count()).toBe(0);
+    });
+
+    it('settingTheValueItAlreadyHas_isNoChange', async () => {
+      await runEditable();
+
+      change(0, 1, 'Ada');
+
+      expect(editing().edits.count()).toBe(0);
+    });
+
+    it('aComputedColumn_cannotBeEdited', async () => {
+      await runEditable();
+
+      editing().onCellDoubleClick(panel().gridRows()[0], 2);
+
+      expect(editing().edits.editing()).toBeNull();
+      expect(menuIds(0, 2)).toContain('edit-cell');
+      expect(
+        panel()
+          .gridMenuFor({ row: '0', column: 2 })
+          .find((item: MenuItem): boolean => item.id === 'edit-cell')?.disabled,
+      ).toBe(true);
+    });
+
+    it('aKeyColumn_cannotBeSetToNull', async () => {
+      await runEditable();
+
+      editing().onCellDoubleClick(panel().gridRows()[0], 0);
+      editing().edits.setText('7');
+      editing().edits.setNull(true);
+      editing().edits.confirm();
+
+      expect([...editing().edits.pending().values()]).toEqual([{ row: 0, column: 0, value: 7 }]);
+    });
+
+    it('aNullableCell_canBeSetToNull', async () => {
+      await runEditable();
+
+      editing().onCellDoubleClick(panel().gridRows()[0], 1);
+      editing().edits.setNull(true);
+      editing().edits.confirm();
+
+      expect(shown(0, 1)).toBe('NULL');
+    });
+
+    it('nothingIsWritten_untilTheReviewIsApplied', async () => {
+      await runEditable();
+      change(0, 1, 'Ada L.');
+      change(1, 1, 'Grace');
+
+      await editing().edits.startReview();
+
+      expect(client.edits).toEqual([
+        {
+          session: 's1',
+          table: { schema: 'main', name: 'users' },
+          updates: [
+            { key: [{ column: 'id', value: 1 }], values: [{ column: 'name', value: 'Ada L.' }] },
+            { key: [{ column: 'id', value: 2 }], values: [{ column: 'name', value: 'Grace' }] },
+          ],
+          apply: false,
+        },
+      ]);
+      expect(editing().edits.review()?.state).toBe('ready');
+      expect(editing().edits.review()?.statements).toHaveLength(2);
+    });
+
+    it('apply_runsTheReviewedEdit_thenShowsTheSavedValues_andClearsThePendingChanges', async () => {
+      await runEditable();
+      change(0, 1, 'Ada L.');
+      await editing().edits.startReview();
+
+      await editing().edits.apply();
+
+      expect(client.edits.map((request: EditRequest): boolean => request.apply)).toEqual([
+        false,
+        true,
+      ]);
+      expect(editing().edits.review()).toBeNull();
+      expect(editing().edits.count()).toBe(0);
+      expect(shown(0, 1)).toBe('Ada L.');
+      expect(workspace.outcome(component.panel().id)?.resultSets[0].rows[0]).toEqual([
+        1,
+        'Ada L.',
+        'ADA',
+      ]);
+      expect(notes.at(-1)).toMatchObject({ severity: 'success' });
+    });
+
+    it('apply_whenARowIsGone_saysWhichRow_andKeepsThePendingChanges', async () => {
+      await runEditable();
+      change(1, 1, 'Grace');
+      client.editFailure = {
+        statements: [],
+        applied: false,
+        failed: true,
+        message: 'No row has this key any more.',
+        failedUpdate: 0,
+        affectedRows: 0,
+      };
+      await editing().edits.startReview();
+
+      await editing().edits.apply();
+
+      expect(editing().edits.review()?.state).toBe('failed');
+      expect(editing().edits.review()?.message).toBe(
+        'Row 2 could not be saved. No row has this key any more. Nothing was saved.',
+      );
+      expect(editing().edits.count()).toBe(1);
+      expect(workspace.outcome(component.panel().id)?.resultSets[0].rows[1]).toEqual([
+        2,
+        null,
+        null,
+      ]);
+    });
+
+    it('revertAll_dropsEveryPendingChange', async () => {
+      await runEditable();
+      change(0, 1, 'A');
+      change(1, 1, 'B');
+
+      panel().onGridMenu({ id: 'revert-all', data: { row: '0', column: 1 } });
+
+      expect(editing().edits.count()).toBe(0);
+    });
+
+    it('runningTheQueryAgain_dropsThePendingChanges', async () => {
+      await runEditable();
+      change(0, 1, 'A');
+
+      component.execute();
+      await settle();
+      fixture.detectChanges();
+
+      expect(editing().edits.count()).toBe(0);
+    });
+
+    it('anEngineThatCannotEdit_leavesTheResultReadOnly', async () => {
+      // A plugin older than protocol 1.6 never declares `edit`, whatever its result carries.
+      await runEditable(SQLITE.id);
+
+      editing().onCellDoubleClick(panel().gridRows()[0], 1);
+
+      expect(editing().edits.editing()).toBeNull();
+      expect(menuIds(0, 1)).not.toContain('edit-cell');
+      expect(menuIds(0, 1)).not.toContain('review-edits');
     });
   });
 });

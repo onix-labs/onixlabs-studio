@@ -119,15 +119,19 @@ export class ImageWellPanel {
       const view: ImageView | undefined = this.view();
       const document: ImageDocument | undefined = view?.document();
       if (!this.isActive() || view === undefined || document === undefined) {
-        this.documentStatus.clear(id);
+        this.documentStatus.clear(id, this);
         return;
       }
-      this.documentStatus.set(id, {
-        details: this.details(document, view),
-        language: document.format,
-      });
+      this.documentStatus.set(
+        id,
+        {
+          details: this.details(document, view),
+          language: document.format,
+        },
+        this,
+      );
     });
-    inject(DestroyRef).onDestroy((): void => this.documentStatus.clear(this.panel().id));
+    inject(DestroyRef).onDestroy((): void => this.documentStatus.clear(this.panel().id, this));
   }
 
   /**

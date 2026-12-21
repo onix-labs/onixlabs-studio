@@ -15,6 +15,8 @@ import {
   DatabaseEngineInfo,
   DatabaseNode,
   DatabaseValue,
+  EditOutcome,
+  EditTable,
   ExecuteOptions,
   ExecuteOutcome,
   ExpandOutcome,
@@ -23,6 +25,7 @@ import {
   QueryPlan,
   ResultColumn,
   ResultSet,
+  RowUpdate,
   TransactionAction,
   TransactionOutcome,
   TreeOptions,
@@ -1609,6 +1612,93 @@ export class DatabaseWorkspace {
       rows,
       complete: rows.length >= resultSet.totalRows,
     };
+  }
+
+  /**
+   * Previews or applies cell edits to the table a query's result was read from, on the database the
+   * query runs against, connecting first if need be (#1100). Refused while the query runs, and while a
+   * transaction is open where it runs: an edit commits in a transaction of its own, which would wait
+   * on that one's locks or see past its uncommitted rows.
+   * @param id The query's id.
+   * @param table The table.
+   * @param updates The rows' changes.
+   * @param apply Whether to run them rather than only say what they would be.
+   * @returns Returns a promise resolving what the edit came to.
+   */
+  public async editRows(
+    id: string,
+    table: EditTable,
+    updates: readonly RowUpdate[],
+    apply: boolean,
+  ): Promise<EditOutcome> {
+    const query: DatabaseQuery | undefined = this.query(id);
+    const refused: (message: string) => EditOutcome = (message: string): EditOutcome => ({
+      statements: [],
+      applied: false,
+      failed: true,
+      message,
+    });
+    if (query === undefined || query.connectionId === null) {
+      return refused(COULD_NOT_CONNECT);
+    }
+    if (this.runningSignal().has(id)) {
+      return refused(
+        $localize`:Why cell edits cannot be saved while the query runs:Wait for the query to finish first.`,
+      );
+    }
+    if (this.transactionOpen(id)) {
+      return refused(
+        $localize`:Why cell edits cannot be saved while the user's own transaction is open:Commit or roll back the open transaction first. Edits are saved in a transaction of their own.`,
+      );
+    }
+    if (!(await this.connect(query.connectionId))) {
+      return refused(this.connectionErrorsSignal().get(query.connectionId) ?? COULD_NOT_CONNECT);
+    }
+    const open: OpenSession | undefined = this.sessionsSignal().get(query.connectionId);
+    if (open === undefined) {
+      return refused(COULD_NOT_CONNECT);
+    }
+    this.lastUsed.set(query.connectionId, Date.now());
+    return this.client.edit({
+      session: open.session,
+      ...(query.database === undefined ? {} : { database: query.database }),
+      table,
+      updates,
+      apply,
+    });
+  }
+
+  /**
+   * Replaces some rows of a query's result set in place, once edits to them have been saved, so the
+   * grid shows what the table now holds without running the query again. Rows keep their places, so
+   * the pages the engine still holds are fetched at the same offsets.
+   * @param id The query's id.
+   * @param resultSetId The result set.
+   * @param rows The new rows, by index.
+   */
+  public replaceRows(
+    id: string,
+    resultSetId: string,
+    rows: ReadonlyMap<number, readonly DatabaseValue[]>,
+  ): void {
+    const outcome: ExecuteOutcome | null = this.outcome(id);
+    if (outcome === null) {
+      return;
+    }
+    this.setOutcome(id, {
+      ...outcome,
+      resultSets: outcome.resultSets.map((set: ResultSet): ResultSet =>
+        set.id === resultSetId
+          ? {
+              ...set,
+              rows: set.rows.map(
+                (row: readonly DatabaseValue[], index: number): readonly DatabaseValue[] =>
+                  rows.get(index) ?? row,
+              ),
+            }
+          : set,
+      ),
+    });
   }
 
   /**

@@ -1,0 +1,35 @@
+.body-files {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.35rem;
+}
+
+.body-files__file,
+.body-files__part {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.body-files__field {
+  inline-size: 12rem;
+}
+
+.body-files__name {
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+.body-files__heading {
+  margin: 0.5rem 0 0;
+  font-size: 0.6875rem;
+  font-weight: 600;
+}
+
+.body-files__hint {
+  margin: 0;
+  font-size: 0.6875rem;
+  color: var(--form-muted-foreground-color);
+}

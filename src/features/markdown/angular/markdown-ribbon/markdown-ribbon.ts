@@ -9,6 +9,7 @@ import {
 } from '@angular/core';
 import {
   MarkdownBlockType,
+  MarkdownFormatState,
   MarkdownCommands,
 } from '@shared/angular/services/markdown-commands/markdown-commands';
 import { Documents } from '@shared/angular/services/documents/documents';
@@ -17,7 +18,7 @@ import { MENU_SEPARATOR, MenuContribution } from '@shared/angular/services/app-m
 import { Log } from '@shared/angular/services/log/log';
 import { Printing } from '@shared/angular/services/printing/printing';
 import { Settings } from '@shared/angular/services/settings/settings';
-import { Tabs } from '@shared/angular/services/tabs/tabs';
+import { SHELL_WINDOW, Tabs } from '@shared/angular/services/tabs/tabs';
 import {
   MarkdownPanels,
   OpenableMarkdownPanel,
@@ -140,6 +141,13 @@ export class MarkdownRibbon {
   private readonly tabs: Tabs = inject(Tabs);
 
   /**
+   * Gets the active tab of the window this ribbon belongs to, which its commands act on (#1587).
+   */
+  private readonly windowTabId: Signal<string | undefined> = this.tabs.activeTabIdIn(
+    inject(SHELL_WINDOW),
+  );
+
+  /**
    * Holds the printing service backing the Print and Export-to-PDF actions.
    */
   private readonly printing: Printing = inject(Printing);
@@ -225,10 +233,13 @@ export class MarkdownRibbon {
         id: 'file',
         label: 'File',
         items: [
+          // Save, Bold, Italic and Link are the pane's own keys too, so the window never runs them
+          // (servedInEditor): a press in a composer docked beside the pane stays there (#1036).
           {
             id: 'markdown.save',
             label: 'Save',
-            accelerator: 'CmdOrCtrl+S',
+            binding: 'markdown.save',
+            servedInEditor: true,
             run: (): void => this.onSave(),
           },
           MENU_SEPARATOR,
@@ -270,13 +281,15 @@ export class MarkdownRibbon {
           {
             id: 'markdown.bold',
             label: 'Bold',
-            accelerator: 'CmdOrCtrl+B',
+            binding: 'markdown.bold',
+            servedInEditor: true,
             run: (): void => this.onBold(),
           },
           {
             id: 'markdown.italic',
             label: 'Italic',
-            accelerator: 'CmdOrCtrl+I',
+            binding: 'markdown.italic',
+            servedInEditor: true,
             run: (): void => this.onItalic(),
           },
           {
@@ -306,7 +319,8 @@ export class MarkdownRibbon {
           {
             id: 'markdown.link',
             label: 'Link',
-            accelerator: 'CmdOrCtrl+K',
+            binding: 'markdown.link',
+            servedInEditor: true,
             run: (): void => this.onLink(),
           },
           { id: 'markdown.image', label: 'Image', run: (): void => this.onImage() },
@@ -360,7 +374,7 @@ export class MarkdownRibbon {
    * (not the focus-scoped command state) so it stays correct while the editor is not focused.
    */
   protected readonly isDocumentEmpty: Signal<boolean> = computed((): boolean => {
-    const id: string | undefined = this.tabs.activeTabId();
+    const id: string | undefined = this.windowTabId();
     const content: string =
       (id === undefined ? undefined : this.documents.get(id)?.content()) ?? '';
     return content.trim().length === 0;
@@ -545,7 +559,7 @@ export class MarkdownRibbon {
    * @returns Returns the active document's name, or an empty string when none is active.
    */
   private activeDocumentName(): string {
-    const id: string | undefined = this.tabs.activeTabId();
+    const id: string | undefined = this.windowTabId();
     return (id === undefined ? undefined : this.documents.get(id)?.fileName()) ?? '';
   }
 
@@ -561,6 +575,11 @@ export class MarkdownRibbon {
    * Gets the labels offered by the block style field, in display order.
    */
   protected readonly blockOptions: readonly string[] = Array.from(BLOCK_TYPE_LABELS.values());
+
+  /**
+   * Gets what applies at the editor's current selection, which presses the mark and list buttons.
+   */
+  protected readonly format: Signal<MarkdownFormatState> = this.commands.activeFormat;
 
   /**
    * Gets the label of the block type at the editor's current selection.

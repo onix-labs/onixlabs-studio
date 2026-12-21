@@ -36,18 +36,6 @@
             (keydown.enter)="clone()"
           />
         </div>
-        <!-- The layout is chosen BEFORE cloning: a worktree is laid out as a container from the start,
-           so nothing has to be moved later. -->
-        <app-dropdown
-          class="source__layout-choice"
-          [options]="layoutOptions"
-          [value]="layout() ?? ''"
-          [fullWidth]="true"
-          ariaLabel="Clone as"
-          placeholder="Clone As…"
-          (valueChange)="setLayout($event)"
-        />
-
         @if (canClone()) {
           <button type="button" class="source__clone" [disabled]="!cloneReady()" (click)="clone()">
             <app-icon
@@ -347,18 +335,8 @@
               }
             </div>
             <footer class="source__detail-foot">
-              <!-- The same choice as under Clone a Repository, and the same clone: the layout first, then
-                   where it goes. -->
+              <!-- The same clone as under Clone a Repository. -->
               @if (canClone()) {
-                <app-dropdown
-                  class="source__layout-choice"
-                  [options]="layoutOptions"
-                  [value]="layout() ?? ''"
-                  [fullWidth]="true"
-                  ariaLabel="Clone details as"
-                  placeholder="Clone As…"
-                  (valueChange)="setLayout($event)"
-                />
                 <button
                   type="button"
                   class="source__clone"

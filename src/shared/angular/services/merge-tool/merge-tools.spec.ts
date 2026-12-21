@@ -1,4 +1,4 @@
-import { MergeToolReveal, MergeTools } from './merge-tools';
+import { MergeProposal, MergeToolReveal, MergeTools } from './merge-tools';
 
 describe('MergeTools', () => {
   it('namesAMergeToolByItsFile_andRemembersWhichFileItShows', () => {
@@ -22,5 +22,36 @@ describe('MergeTools', () => {
 
     expect(first).toEqual({ panelId: 'merge-tool:/repo/a.ts', index: 2, sequence: 1 });
     expect(second?.sequence).toBe(2);
+  });
+
+  it('holdsTheLatestProposal_withTheUsersTextFromBeforeTheFirst', () => {
+    const tools: MergeTools = new MergeTools();
+    const second: MergeProposal = {
+      documentId: 'doc-1',
+      previous: 'conflicted',
+      proposed: 'second',
+      saved: 'conflicted',
+    };
+
+    tools.recordProposal('/repo/a.ts', { ...second, proposed: 'first' });
+    tools.recordProposal('/repo/a.ts', second);
+
+    expect(tools.proposalFor('/repo/a.ts')).toEqual(second);
+    expect(tools.proposalFor('/repo/b.ts')).toBeNull();
+  });
+
+  it('forgetsAProposal_onceCleared', () => {
+    const tools: MergeTools = new MergeTools();
+    tools.recordProposal('/repo/a.ts', {
+      documentId: 'doc-1',
+      previous: 'conflicted',
+      proposed: 'merged',
+      saved: 'conflicted',
+    });
+
+    tools.clearProposal('/repo/a.ts');
+
+    expect(tools.proposalFor('/repo/a.ts')).toBeNull();
+    expect(tools.allProposals().size).toBe(0);
   });
 });

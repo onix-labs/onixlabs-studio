@@ -1,5 +1,6 @@
 import { Dirent } from 'node:fs';
 import * as fs from 'node:fs/promises';
+import { availableParallelism } from 'node:os';
 import * as path from 'node:path';
 import { promisify } from 'node:util';
 import {
@@ -45,6 +46,21 @@ const DOTNET_CAPABILITIES: ProjectCapabilities = {
   // The baseline says no: whether folders can be renamed is decided by the root's solution format, and
   // load() narrows it there. A root with no solution at all has no folders to rename.
   renamesSolutionFolders: false,
+  // Opening a solution spent its time starting one `dotnet` after another (#1600). A few at once, half
+  // the machine's cores and no more than four, leaves room for the language server loading the same
+  // solution, which a wider sweep once starved (#381). Each is still the read-only evaluation.
+  itemLoadConcurrency: Math.min(4, Math.max(1, Math.floor(availableParallelism() / 2))),
+  // What MSBuild imports on its own, from the project's folder or any above it, and the SDK pin
+  // (#1602). Saving a source file changes none of a project's items, so it no longer re-evaluates it.
+  evaluationInputs: [
+    'Directory.Build.props',
+    'Directory.Build.targets',
+    'Directory.Packages.props',
+    'global.json',
+  ],
+  // What a project imports by hand, from wherever it likes, and a shared project's items: which
+  // projects import one is not known, so an edit to one re-evaluates them all.
+  importedInputs: ['*.props', '*.targets', '*.projitems'],
 };
 
 /**
@@ -105,9 +121,19 @@ const PROBE_TIMEOUT_MS: number = 10_000;
  * server are disabled, so an invocation leaves no background processes behind — reused worker nodes
  * live ~15 minutes by design and survive the application, which is how a force-killed session kept
  * stalling the machine afterwards.
+ *
+ * The CLI's usage reporting and first-run banner are off too, as they are for the C# language server.
+ * Studio runs `dotnet` on the user's behalf, once or twice per project every time a solution opens,
+ * and each run spent time reporting itself (#1599).
  */
 function dotnetEnv(): NodeJS.ProcessEnv {
-  return { ...process.env, MSBUILDDISABLENODEREUSE: '1', DOTNET_CLI_USE_MSBUILD_SERVER: '0' };
+  return {
+    ...process.env,
+    MSBUILDDISABLENODEREUSE: '1',
+    DOTNET_CLI_USE_MSBUILD_SERVER: '0',
+    DOTNET_CLI_TELEMETRY_OPTOUT: '1',
+    DOTNET_NOLOGO: '1',
+  };
 }
 
 /**

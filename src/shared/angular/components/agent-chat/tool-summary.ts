@@ -2,6 +2,7 @@ import {
   EDIT_ACTIVE_DOCUMENT,
   EDIT_DOCUMENT,
   INSERT_ACTIVE_DOCUMENT,
+  PROPOSE_MERGE_RESOLUTION,
   READ_ACTIVE_DOCUMENT,
   READ_DOCUMENT,
   READ_TERMINAL_OUTPUT,
@@ -43,6 +44,7 @@ const TOOL_LABELS: Readonly<Record<string, string>> = {
   [READ_DOCUMENT]: 'Reading its document',
   [EDIT_DOCUMENT]: 'Revising its document',
   [REPLACE_DOCUMENT]: 'Rewriting its document',
+  [PROPOSE_MERGE_RESOLUTION]: 'Proposing a merge resolution',
 };
 
 /**
@@ -63,6 +65,7 @@ const TOOL_ICONS: Readonly<Record<string, Icon>> = {
   [READ_DOCUMENT]: Icon.TOOL_READ,
   [EDIT_DOCUMENT]: Icon.TOOL_WRITE,
   [REPLACE_DOCUMENT]: Icon.TOOL_WRITE,
+  [PROPOSE_MERGE_RESOLUTION]: Icon.TOOL_WRITE,
 };
 
 /**

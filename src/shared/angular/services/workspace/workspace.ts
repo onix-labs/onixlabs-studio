@@ -620,9 +620,7 @@ export class Workspace {
 
   /**
    * Releases the open folder's local state — the watcher, tree, and selection — WITHOUT closing the
-   * root in the main process. Used when the root's lifecycle belongs to someone else: a worktree
-   * container's host keeps the root open across the sub-view teardown that this workspace instance
-   * dies in.
+   * root in the main process. Closing the folder ends with it.
    */
   public releaseFolder(): void {
     this.watchDisposer?.();

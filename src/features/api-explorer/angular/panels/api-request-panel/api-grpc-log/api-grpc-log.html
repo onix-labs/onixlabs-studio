@@ -1,0 +1,49 @@
+@if (state(); as state) {
+  <div class="log__summary">
+    <span class="log__status" data-testid="grpc-status" [attr.data-tone]="tone()">
+      @if (state.status === 'starting') {
+        <app-icon [icon]="Icon.SPINNER" />
+      }
+      {{ status() }}
+    </span>
+    @if (unverified()) {
+      <span class="log__count" [title]="text.unverifiedTitle">
+        <app-icon [icon]="Icon.WARNING" />
+        {{ text.unverified }}
+      </span>
+    }
+    <span class="log__count">{{ countText() }}</span>
+    <app-button
+      class="log__clear"
+      size="small"
+      [icon]="Icon.CLEAR"
+      [label]="text.clear"
+      (click)="clear()"
+    />
+  </div>
+
+  <ol class="log__entries" [attr.aria-label]="text.log" data-testid="grpc-log">
+    @for (entry of state.log; track entry.index) {
+      <li class="log__entry" [attr.data-direction]="entry.direction">
+        <span class="log__time">{{ entry.at | date: 'HH:mm:ss.SSS' }}</span>
+        @if (entry.direction === 'note') {
+          <pre class="log__data">{{ entry.text }}</pre>
+        } @else {
+          <span class="log__event">
+            <app-icon [icon]="entry.direction === 'sent' ? Icon.ARROW_UP : Icon.ARROW_DOWN" />
+            {{ directionText(entry) }}
+          </span>
+          @if (entry.bytes > 0) {
+            <span class="log__id">{{ entry.bytes }} B</span>
+          }
+          @if (entry.truncated) {
+            <span class="log__id">{{ text.cut }}</span>
+          }
+          <pre class="log__data">{{ entry.text }}</pre>
+        }
+      </li>
+    } @empty {
+      <li class="log__hint">{{ text.empty }}</li>
+    }
+  </ol>
+}

@@ -8,7 +8,13 @@ import {
   ReviewIssue,
   ReviewSession,
 } from '@features/markdown/angular/markdown-review/review-types';
-import { REVEAL_CENTRE_DIVISOR, supportsHighlight, WORD_STEP } from './highlight-support';
+import {
+  clearHighlight,
+  REVEAL_CENTRE_DIVISOR,
+  setHighlight,
+  supportsHighlight,
+  WORD_STEP,
+} from './highlight-support';
 
 /**
  * Sentinel returned by {@link String.indexOf} when no match is found.
@@ -278,7 +284,7 @@ export class ReviewReveal {
    */
   private highlightReviewRange(range: Range): void {
     if (supportsHighlight()) {
-      CSS.highlights.set(REVIEW_HIGHLIGHT_NAME, new Highlight(range));
+      setHighlight(REVIEW_HIGHLIGHT_NAME, range);
     }
   }
 
@@ -287,7 +293,7 @@ export class ReviewReveal {
    */
   private clearReviewHighlight(): void {
     if (supportsHighlight()) {
-      CSS.highlights.delete(REVIEW_HIGHLIGHT_NAME);
+      clearHighlight(REVIEW_HIGHLIGHT_NAME);
     }
   }
 }

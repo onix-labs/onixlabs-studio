@@ -37,7 +37,10 @@
 // `sshHost` (the server SSH named) and `output` (the tool's own words), so Studio can say in the user's
 // language what to do about the two SSH failures a non-interactive run cannot get past. Additions: a
 // 1.6 host ignores them and shows `error`, which still explains both in English.
-export const VERSION_CONTROL_PROTOCOL_VERSION: string = '1.7';
+// 1.8 (#1677) adds the version-control system's own worktrees, behind `worktrees`: `listWorktrees`,
+// `addWorktree`, `removeWorktree` and `pruneWorktrees`, and the failure code `branch-in-use` for a branch
+// another worktree has checked out. Additions: a 1.7 plugin offers none of them.
+export const VERSION_CONTROL_PROTOCOL_VERSION: string = '1.8';
 
 /**
  * Names one optional capability a version-control plugin can advertise.
@@ -91,8 +94,8 @@ export type VersionControlCapability =
   | 'init'
 
   /**
-   * Making extra, independent checkouts of one repository side by side, for parallel work — what a
-   * worktree container (#351) and an agent team's workers (#808) are built on.
+   * Making extra, independent checkouts of one repository side by side, for parallel work — what an
+   * agent team's workers (#808) are built on.
    */
   | 'parallelCheckouts'
 
@@ -132,7 +135,14 @@ export type VersionControlCapability =
    * Deleting a branch on a remote, so a merged branch can be cleaned up there as well as locally
    * (1.6, #887).
    */
-  | 'deleteRemoteBranches';
+  | 'deleteRemoteBranches'
+
+  /**
+   * The version-control system's own worktrees: more working trees of one repository, each on a branch
+   * of its own and sharing its history (1.8, #1677) — git's `worktree`, which is also how agents work on
+   * several tasks at once.
+   */
+  | 'worktrees';
 
 /**
  * Lists every optional capability. Closed on purpose, like a decoder's formats: a capability is the join
@@ -156,6 +166,7 @@ export const VERSION_CONTROL_CAPABILITIES: readonly VersionControlCapability[] =
   'pathHistory',
   'resolveConflicts',
   'deleteRemoteBranches',
+  'worktrees',
 ];
 
 /**
@@ -174,6 +185,7 @@ export const VCS_HANDSHAKE_CAPABILITIES: readonly VersionControlCapability[] = [
   'pathHistory',
   'resolveConflicts',
   'deleteRemoteBranches',
+  'worktrees',
 ];
 
 /**
@@ -556,6 +568,48 @@ export interface VcsRefs {
 }
 
 /**
+ * Describes one of a repository's worktrees (1.8, #1677).
+ */
+export interface VcsWorktree {
+  /**
+   * Gets the worktree's directory, absolute.
+   */
+  readonly path: string;
+
+  /**
+   * Gets the branch it has checked out, or null when its head is detached.
+   */
+  readonly branch: string | null;
+
+  /**
+   * Gets the commit its head is at, or null for a repository with no commits yet.
+   */
+  readonly head: string | null;
+
+  /**
+   * Gets whether it is the repository's main worktree, which cannot be removed.
+   */
+  readonly main: boolean;
+
+  /**
+   * Gets whether it is locked against being pruned or removed.
+   */
+  readonly locked: boolean;
+
+  /**
+   * Gets whether its directory is gone, so pruning would forget it.
+   */
+  readonly prunable: boolean;
+
+  /**
+   * Gets the directory a linked worktree keeps its own head, index and state in, absolute — outside
+   * its working tree, so a watch on the working tree alone misses a commit made there. Absent for the
+   * main worktree, and where it cannot be read.
+   */
+  readonly gitDir?: string;
+}
+
+/**
  * Describes a shelved set of changes.
  */
 export interface VcsStash {
@@ -698,6 +752,8 @@ export interface VcsPushTarget {
  *   which a run with no terminal cannot unlock; it has to be loaded into ssh-agent first (#1255).
  * - `ssh-host-unknown`: SSH does not know the server's host key yet, and a run with no terminal cannot
  *   ask the user to accept it (#1255). Never sent for a host key that has changed.
+ * - `branch-in-use`: the branch is checked out in another worktree, which git allows in only one at a
+ *   time (1.8, #1677).
  */
 export type VcsErrorCode =
   | 'conflicted'
@@ -708,7 +764,8 @@ export type VcsErrorCode =
   | 'unsupported'
   | 'refused'
   | 'ssh-key-rejected'
-  | 'ssh-host-unknown';
+  | 'ssh-host-unknown'
+  | 'branch-in-use';
 
 /**
  * Names an SSH server, as a failure reports it so the remedy can name it too (#1255).
@@ -800,6 +857,41 @@ export interface VersionControlOperations {
   };
   readonly refs: { readonly params: Empty; readonly result: VcsRefs };
   readonly stashes: { readonly params: Empty; readonly result: readonly VcsStash[] };
+
+  /**
+   * Lists the repository's worktrees, the main one first (1.8, #1677).
+   */
+  readonly listWorktrees: { readonly params: Empty; readonly result: readonly VcsWorktree[] };
+
+  /**
+   * Adds a worktree at a new directory, checking out a branch: one made from `base` (the current head
+   * when absent) when `create` is set, else one that exists. `exclude` names a folder, relative to the
+   * repository root with forward slashes, that the version-control system is first told to ignore in
+   * this clone only — never in a committed ignore file — for worktrees kept inside the repository.
+   */
+  readonly addWorktree: {
+    readonly params: {
+      readonly path: string;
+      readonly branch: string;
+      readonly create?: boolean;
+      readonly base?: string;
+      readonly exclude?: string;
+    };
+    readonly result: Done;
+  };
+
+  /**
+   * Removes a worktree and its directory: refused while it has changes, unless `force` is set.
+   */
+  readonly removeWorktree: {
+    readonly params: { readonly path: string; readonly force?: boolean };
+    readonly result: Done;
+  };
+
+  /**
+   * Forgets the worktrees whose directories are gone.
+   */
+  readonly pruneWorktrees: { readonly params: Empty; readonly result: Done };
   readonly commitFiles: {
     readonly params: { readonly hash: string };
     readonly result: readonly VcsFileChange[];
@@ -1050,6 +1142,10 @@ export const VCS_REPOSITORY_OPS: readonly VersionControlOp[] = [
   'stashApply',
   'stashPop',
   'stashDrop',
+  'listWorktrees',
+  'addWorktree',
+  'removeWorktree',
+  'pruneWorktrees',
   'checkout',
   'createBranch',
   'deleteBranch',
@@ -1100,6 +1196,7 @@ export const VCS_READ_OPS: readonly VersionControlOp[] = [
   'log',
   'refs',
   'stashes',
+  'listWorktrees',
   'commitFiles',
   'readFile',
   'getIdentity',
@@ -1159,6 +1256,10 @@ export const VCS_OP_CAPABILITY: Readonly<
   init: 'init',
   getIdentity: 'identity',
   setIdentity: 'identity',
+  listWorktrees: 'worktrees',
+  addWorktree: 'worktrees',
+  removeWorktree: 'worktrees',
+  pruneWorktrees: 'worktrees',
 };
 
 /**

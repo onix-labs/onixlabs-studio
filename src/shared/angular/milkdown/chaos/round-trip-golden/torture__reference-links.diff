@@ -1,0 +1,11 @@
+Index: torture/reference-links
+===================================================================
+--- torture/reference-links	as written
++++ torture/reference-links	as saved
+@@ -1,5 +1,1 @@
+-See [the docs][docs] and [Example] and ![logo][img].
+-
+-[docs]: https://example.com/docs "Docs"
+-[example]: https://example.com
+-[img]: ./logo.png
++See [the docs](https://example.com/docs "Docs") and [Example](https://example.com) and ![logo](./logo.png).

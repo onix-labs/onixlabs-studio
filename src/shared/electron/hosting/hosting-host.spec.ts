@@ -512,6 +512,49 @@ describe('HostingHost', () => {
       expect(sent('onixlabs.github')).toEqual([]);
     });
 
+    it('openingAnIssueWithAType_needsIssueTypes_soAnOlderPluginNeverDropsIt', async () => {
+      // #1634: a plugin from before types would open the issue and drop the type without a word.
+      confirmed = [...confirmed, 'createIssue'];
+      repositoryAllows = [...repositoryAllows, 'createIssue'];
+      const host: HostingHost = build();
+
+      const typed: HostingResponse = await host.request(
+        'createIssue',
+        { repository: REPO, title: 'Windows', type: 'Epic' },
+        USER,
+      );
+      const untyped: HostingResponse = await host.request(
+        'createIssue',
+        { repository: REPO, title: 'Windows' },
+        USER,
+      );
+
+      expect(typed).toMatchObject({ ok: false, code: 'unsupported' });
+      expect(typed.ok ? '' : typed.error).toContain('issueTypes');
+      expect(untyped.ok).toBe(true);
+      expect(sent('onixlabs.github')).toEqual(['createIssue']);
+    });
+
+    it('openingAnIssueWithAType_whereTheRepositoryHasNone_isRefused', async () => {
+      descriptors = [
+        descriptor('onixlabs.github', ['github.com'], 100, ['issues', 'createIssue', 'issueTypes']),
+      ];
+      confirmed = ['issues', 'createIssue', 'issueTypes'];
+      repositoryAllows = ['issues', 'createIssue'];
+
+      const response: HostingResponse = await build().request(
+        'createIssue',
+        { repository: REPO, title: 'Windows', type: 'Epic' },
+        USER,
+      );
+
+      expect(response).toMatchObject({ ok: false, code: 'unsupported' });
+      expect(response.ok ? '' : response.error).toBe(
+        'onix-labs/studio does not allow this (issueTypes).',
+      );
+      expect(sent('onixlabs.github')).toEqual([]);
+    });
+
     it('anAgentsRead_isNeverGated', async () => {
       const { caller, confirm } = agent('prompt');
 

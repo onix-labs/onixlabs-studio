@@ -191,6 +191,19 @@
                 </span>
               }
             </span>
+            @if (resolvesWithAgent(entry.file)) {
+              <app-button
+                class="tree-row-action"
+                variant="none"
+                size="small"
+                [icon]="Icon.SPARKLE"
+                ariaLabel="Resolve with Agent"
+                i18n-ariaLabel="A conflicted file's row button handing it to the agent"
+                data-testid="commit-resolve-with-agent"
+                [tooltip]="resolveWithAgentTooltip"
+                (click)="$event.stopPropagation(); resolveWithAgent(entry.file)"
+              />
+            }
             <app-button
               class="tree-row-action"
               variant="none"

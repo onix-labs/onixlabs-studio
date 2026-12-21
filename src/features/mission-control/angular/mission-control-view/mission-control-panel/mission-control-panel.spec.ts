@@ -1,7 +1,11 @@
 import { Signal, signal, WritableSignal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 
-import { AgentHost, AgentHosts } from '@shared/angular/services/agent-hosts/agent-hosts';
+import {
+  AgentHost,
+  AgentHosts,
+  WindowAgentHosts,
+} from '@shared/angular/services/agent-hosts/agent-hosts';
 import {
   AgentRequestEntry,
   AgentRequests,
@@ -93,7 +97,9 @@ describe('MissionControlPanel', () => {
     entries = signal<readonly AgentRequestEntry[]>([]);
     revealed = [];
 
-    const agentHostsStub: Partial<AgentHosts> = { hosts };
+    const agentHostsStub: Partial<AgentHosts> = {
+      inWindow: (): WindowAgentHosts => ({ hosts }) as unknown as WindowAgentHosts,
+    };
     const agentRequestsStub: Partial<AgentRequests> = { entries };
     const tabsStub: Partial<Tabs> = { get: () => undefined };
     const tilesStub: Partial<MissionControlTiles> = {

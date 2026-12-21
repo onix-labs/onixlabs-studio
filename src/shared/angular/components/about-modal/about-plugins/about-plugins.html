@@ -1,0 +1,65 @@
+<div class="plugins">
+  <p
+    class="plugins__terms"
+    data-testid="about-plugins-terms"
+    i18n="The About dialog's statement that plugins are not part of Studio's licence"
+  >
+    Plugins are installed separately, under their own terms. Each is listed with the licence its
+    catalogue entry states; a plugin that installs someone else's tool states the tool's.
+  </p>
+  @if (installed().length > 0) {
+    <ul class="plugins__list">
+      @for (plugin of installed(); track plugin.id) {
+        <li class="plugins__entry" data-testid="about-plugin">
+          <span class="plugins__name">{{ plugin.name }}</span>
+          @if (plugin.installedVersion) {
+            <span class="plugins__version">{{ plugin.installedVersion }}</span>
+          }
+          <span class="plugins__licence">
+            @if (plugin.licence) {
+              {{ plugin.licence }}
+            } @else {
+              <span
+                i18n="
+                  Shown in the About dialog for a plugin whose catalogue entry states no licence
+                "
+              >
+                Licence not stated
+              </span>
+            }
+          </span>
+          <span class="plugins__links">
+            @if (plugin.repository; as repository) {
+              <button
+                type="button"
+                class="plugins__link"
+                [attr.aria-label]="sourceLabel"
+                [appTooltip]="sourceLabel"
+                (click)="open(repository)"
+              >
+                <app-icon [icon]="Icon.ABOUT_SOURCE" />
+              </button>
+            }
+            @if (plugin.homepage; as homepage) {
+              @if (homepage !== plugin.repository) {
+                <button
+                  type="button"
+                  class="plugins__link"
+                  [attr.aria-label]="homepageLabel"
+                  [appTooltip]="homepageLabel"
+                  (click)="open(homepage)"
+                >
+                  <app-icon [icon]="Icon.ABOUT_HOMEPAGE" />
+                </button>
+              }
+            }
+          </span>
+        </li>
+      }
+    </ul>
+  } @else {
+    <p class="plugins__terms" i18n="Shown in the About dialog when no plugin is installed">
+      No plugins are installed.
+    </p>
+  }
+</div>

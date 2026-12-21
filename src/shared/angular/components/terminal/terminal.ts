@@ -27,10 +27,12 @@ import { Menu, MenuChoice, MenuItem } from '@shared/angular/components/menu/menu
 import { TooltipTrigger } from '@shared/angular/components/tooltip/tooltip-trigger';
 import { Display } from '@shared/angular/services/display/display';
 import { EditorZoom } from '@shared/angular/services/editor-zoom/editor-zoom';
+import { Keybindings } from '@shared/angular/services/keybindings/keybindings';
 import { Log } from '@shared/angular/services/log/log';
 import { Settings } from '@shared/angular/services/settings/settings';
 import { TerminalConfirmation } from '@shared/angular/services/terminal-confirmation/terminal-confirmation';
 import { Shell } from '@shared/angular/services/shell/shell';
+import { Browsers } from '@shared/angular/services/browsers/browsers';
 import { TerminalBridge } from '@shared/angular/services/terminal-bridge/terminal-bridge';
 import {
   TERMINAL_PATH_LINKS,
@@ -178,6 +180,11 @@ export class Terminal implements AfterViewInit, OnDestroy {
   private readonly shellService: Shell = inject(Shell);
 
   /**
+   * Holds the browsers a link can open in just this once (Browse With).
+   */
+  private readonly browsers: Browsers = inject(Browsers);
+
+  /**
    * Holds what links the file paths this terminal prints, or null outside a view that has somewhere
    * to open a file — such a terminal links web addresses only.
    */
@@ -189,6 +196,11 @@ export class Terminal implements AfterViewInit, OnDestroy {
    * Holds the settings the terminal's look and behaviour are read from.
    */
   private readonly settings: Settings = inject(Settings);
+
+  /**
+   * Holds the keybinding registry, which the right-click menu's Find reads its shortcut from.
+   */
+  private readonly keybindings: Keybindings = inject(Keybindings);
 
   /**
    * Holds the editor zoom, which the terminal's font size follows.
@@ -261,6 +273,15 @@ export class Terminal implements AfterViewInit, OnDestroy {
   public readonly quietStart: InputSignal<boolean> = input<boolean>(false);
 
   /**
+   * Gets the catalogued command whose chord opens the owning view's find panel, so the right-click
+   * menu's Find shows the shortcut the user has set (#1036); undefined for a host whose Find has no
+   * shortcut. The owning view registers the command itself, and xterm passes the chord on to it.
+   */
+  public readonly findCommand: InputSignal<string | undefined> = input<string | undefined>(
+    undefined,
+  );
+
+  /**
    * Emits once the PTY session is created and its I/O is wired up.
    */
   public readonly ready: OutputEmitterRef<void> = output<void>();
@@ -282,9 +303,8 @@ export class Terminal implements AfterViewInit, OnDestroy {
   public readonly shellChange: OutputEmitterRef<string> = output<string>();
 
   /**
-   * Emits when the user presses the find chord (Cmd+F on macOS, Ctrl+Shift+F elsewhere) inside the
-   * terminal, so the owning view can open its find panel. The chord is swallowed rather than forwarded
-   * to the shell, so it never collides with the shell's own key bindings.
+   * Emits when the user chooses Find from the terminal's right-click menu, so the owning view can open
+   * its find panel. The find chord is the owning view's own keybinding (see {@link findCommand}).
    */
   public readonly findRequested: OutputEmitterRef<void> = output<void>();
 
@@ -340,8 +360,9 @@ export class Terminal implements AfterViewInit, OnDestroy {
   private cwdCache: { readonly at: number; readonly cwd: Promise<string | null> } | null = null;
 
   /**
-   * Resolves the rows of the right-click menu: for a link, open it and copy what it points at
-   * (choosing a browser for a link waits on #1060); for the terminal, Copy, Paste, Clear and Find.
+   * Resolves the rows of the right-click menu: for a link, open it (in the browser Settings chooses,
+   * or another just this once with Browse With) and copy what it points at; for the terminal, Copy,
+   * Paste, Clear and Find.
    * @param data The trigger's data: what was right-clicked.
    * @returns Returns the rows.
    */
@@ -353,16 +374,33 @@ export class Terminal implements AfterViewInit, OnDestroy {
       return [];
     }
     if (target === TERMINAL_MENU) {
+      // Hints for the chords that reach the terminal as they are. On a Mac, ⌘C and ⌘V are the core
+      // menu's own; elsewhere Ctrl+C and Ctrl+V are the shell's, so Copy and Paste show none. Find
+      // shows the owning view's find chord, as the user has set it.
+      const mac: boolean = window.host?.platform === 'darwin';
+      const command: string | undefined = this.findCommand();
+      const find: string = command === undefined ? '' : (this.keybindings.chordFor(command) ?? '');
       return [
-        { id: 'copy', label: 'Copy', disabled: this.xterm?.hasSelection() !== true },
-        { id: 'paste', label: 'Paste', disabled: this.kind() === 'task' },
+        {
+          id: 'copy',
+          label: 'Copy',
+          disabled: this.xterm?.hasSelection() !== true,
+          ...(mac ? { chord: 'Mod+C' } : {}),
+        },
+        {
+          id: 'paste',
+          label: 'Paste',
+          disabled: this.kind() === 'task',
+          ...(mac ? { chord: 'Mod+V' } : {}),
+        },
         { id: 'clear', label: 'Clear' },
-        { id: 'find', label: 'Find' },
+        { id: 'find', label: 'Find', ...(find === '' ? {} : { chord: find }) },
       ];
     }
     return target.kind === 'url'
       ? [
           { id: 'open', label: 'Open Link' },
+          this.browsers.browseWithItem(),
           { id: 'copy', label: 'Copy Link Address' },
         ]
       : [
@@ -1044,23 +1082,6 @@ export class Terminal implements AfterViewInit, OnDestroy {
     this.searchAddon = searchAddon;
     this.useRenderer(xterm, look.gpu);
 
-    // Intercept the find chord before xterm forwards it to the PTY so it opens the find panel instead
-    // of reaching the shell. Cmd+F on macOS; Ctrl+Shift+F elsewhere (bare Ctrl+F is a shell binding).
-    xterm.attachCustomKeyEventHandler((event: KeyboardEvent): boolean => {
-      if (event.type !== 'keydown' || event.key.toLowerCase() !== 'f') {
-        return true;
-      }
-      const mac: boolean = window.host?.platform === 'darwin';
-      const chord: boolean = mac
-        ? event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey
-        : event.ctrlKey && event.shiftKey && !event.metaKey && !event.altKey;
-      if (!chord) {
-        return true;
-      }
-      this.findRequested.emit();
-      return false;
-    });
-
     // Initial fit, skipped for hosts without a real layout yet (a hidden pane, an auxiliary window
     // still styling itself): xterm keeps its default grid and the resize observer below fits it —
     // and only then the PTY — once the host has a usable size.
@@ -1393,6 +1414,11 @@ export class Terminal implements AfterViewInit, OnDestroy {
     queueMicrotask((): void => {
       if (choice.id === 'open') {
         this.openLink(target);
+        return;
+      }
+      const browser: string | undefined = this.browsers.browserOfMenuChoice(choice.id);
+      if (browser !== undefined && target.kind === 'url') {
+        void this.shellService.openExternal(target.url, 'content', browser);
         return;
       }
       void this.writeClipboard(target.kind === 'url' ? target.url : target.path);

@@ -2,6 +2,8 @@ import {
   DockNode,
   isSplitNode,
   isStackNode,
+  mkLane,
+  mkLanes,
   mkSplit,
   mkStack,
   SplitNode,
@@ -16,11 +18,13 @@ import {
   dockNodeEdge,
   dockStackEdge,
   findDocumentWell,
+  findLanes,
   findNode,
   findPrimaryStack,
   findStackOfPanel,
   firstStackOfRole,
   movePanel,
+  neighbourOf,
   occupyWell,
   occupyWellWithStack,
   pruneStack,
@@ -32,6 +36,7 @@ import {
   seatDocuments,
   setActive,
   setCollapsed,
+  setLanes,
   setNodeSize,
   setSizes,
   splitPanelOut,
@@ -1260,6 +1265,206 @@ describe('dock-tree', () => {
       const next: DockNode = splitStackBeside(tree, agent.id, main.id, 'bottom');
 
       expect(findStackOfPanel(next, 'agent')?.size).toBeUndefined();
+    });
+  });
+  describe('lanes (#1689)', () => {
+    /**
+     * Builds a list beside a row of lanes, the way Mission Control lays itself out.
+     * @returns Returns the layout.
+     */
+    function withLanes(): DockNode {
+      return mkSplit('row', [mkStack('tool', ['agents']), mkLanes('row')]);
+    }
+
+    /**
+     * Gets the lanes a layout's row holds, by their panels.
+     * @param tree The layout.
+     * @returns Returns each lane's panels, in order.
+     */
+    function lanesOf(tree: DockNode): readonly (readonly string[])[] {
+      return (findLanes(tree)?.children ?? []).map((child: DockNode): readonly string[] =>
+        isStackNode(child) ? child.panels : [],
+      );
+    }
+
+    it('setLanes_fillsTheRowWithLockedGroupsInOrder', () => {
+      const next: DockNode = setLanes(withLanes(), [{ panels: ['a'] }, { panels: ['b'] }]);
+
+      expect(lanesOf(next)).toEqual([['a'], ['b']]);
+      expect(
+        findLanes(next)?.children.every(
+          (child: DockNode): boolean => isStackNode(child) && child.locked === true,
+        ),
+      ).toBe(true);
+    });
+
+    it('setLanes_whenALaneStays_keepsItsGroupAndActiveTab', () => {
+      const start: DockNode = setLanes(withLanes(), [
+        { panels: ['a', 'a-board'] },
+        { panels: ['b'] },
+      ]);
+      const a: StackNode = findStackOfPanel(start, 'a')!;
+      const active: DockNode = setActive(start, a.id, 'a-board');
+
+      const next: DockNode = setLanes(active, [{ panels: ['c'] }, { panels: ['a', 'a-board'] }]);
+
+      const kept: StackNode = findStackOfPanel(next, 'a')!;
+      expect(kept.id).toBe(a.id);
+      expect(kept.active).toBe('a-board');
+      expect(lanesOf(next)).toEqual([['c'], ['a', 'a-board']]);
+    });
+
+    it('setLanes_givesEachLaneTheSizeGiven_andTakesAwayOneNotGiven', () => {
+      const start: DockNode = setLanes(withLanes(), [
+        { panels: ['a'], size: 480 },
+        { panels: ['b'] },
+      ]);
+      expect(findStackOfPanel(start, 'a')?.size).toBe(480);
+
+      const next: DockNode = setLanes(start, [{ panels: ['a'] }, { panels: ['b'], size: 520 }]);
+
+      expect(findStackOfPanel(next, 'a')?.size).toBeUndefined();
+      expect(findStackOfPanel(next, 'b')?.size).toBe(520);
+    });
+
+    it('setLanes_whenNothingChanges_returnsTheSameTree', () => {
+      const start: DockNode = setLanes(withLanes(), [{ panels: ['a'] }]);
+
+      expect(setLanes(start, [{ panels: ['a'] }])).toBe(start);
+    });
+
+    it('setLanes_toNone_leavesAnEmptyRow', () => {
+      const start: DockNode = setLanes(withLanes(), [{ panels: ['a'] }]);
+
+      const next: DockNode = setLanes(start, []);
+
+      expect(findLanes(next)).not.toBeNull();
+      expect(lanesOf(next)).toEqual([]);
+    });
+
+    it('setLanes_withoutARow_changesNothing', () => {
+      const tree: DockNode = mkSplit('row', [mkStack('tool', ['a']), mkStack('main', ['m'])]);
+
+      expect(setLanes(tree, [{ panels: ['x'] }])).toBe(tree);
+    });
+
+    it('removeNode_leavingOneLane_keepsTheRow', () => {
+      const lane: StackNode = mkLane({ panels: ['a'] });
+      const tree: DockNode = mkSplit('row', [
+        mkStack('tool', ['agents']),
+        { ...mkLanes('row'), children: [lane, mkLane({ panels: ['b'] })], sizes: [1, 1] },
+      ]);
+
+      const next: DockNode = removeNode(tree, findStackOfPanel(tree, 'b')!.id)!;
+
+      expect(findLanes(next)?.children).toEqual([lane]);
+    });
+
+    it('dockStackEdge_whenTheRowIsLeftAsTheRoot_docksBesideItNotIntoIt', () => {
+      const agents: StackNode = mkStack('tool', ['agents']);
+      const tree: DockNode = setLanes(mkSplit('row', [agents, mkLanes('row')]), [
+        { panels: ['a'] },
+        { panels: ['b'] },
+      ]);
+
+      const next: DockNode = dockStackEdge(tree, agents.id, 'right');
+
+      expect(lanesOf(next)).toEqual([['a'], ['b']]);
+      expect(isSplitNode(next) && next.lanes !== true).toBe(true);
+      expect(
+        isSplitNode(next) ? next.children.map((child: DockNode): string => child.kind) : [],
+      ).toEqual(['split', 'stack']);
+    });
+  });
+
+  describe('neighbourOf (#1815)', () => {
+    it('aGroupAfterAnother_isOnItsRight', () => {
+      const left: StackNode = mkStack('tool', ['a']);
+      const right: StackNode = mkStack('tool', ['b']);
+      const tree: DockNode = mkSplit('row', [left, right]);
+
+      expect(neighbourOf(tree, right.id)).toEqual({ id: left.id, side: 'right' });
+    });
+
+    it('theFirstGroup_isOnTheLeftOfTheNext', () => {
+      const left: StackNode = mkStack('tool', ['a']);
+      const right: StackNode = mkStack('tool', ['b']);
+      const tree: DockNode = mkSplit('row', [left, right]);
+
+      expect(neighbourOf(tree, left.id)).toEqual({ id: right.id, side: 'left' });
+    });
+
+    it('inAColumn_isAboveOrBelow', () => {
+      const top: StackNode = mkStack('tool', ['a']);
+      const bottom: StackNode = mkStack('tool', ['b']);
+      const tree: DockNode = mkSplit('col', [top, bottom]);
+
+      expect(neighbourOf(tree, bottom.id)).toEqual({ id: top.id, side: 'bottom' });
+      expect(neighbourOf(tree, top.id)).toEqual({ id: bottom.id, side: 'top' });
+    });
+
+    it('aNestedGroup_findsItsNeighbourInItsOwnSplit_whichMayBeASplit', () => {
+      const inner: DockNode = mkSplit('col', [mkStack('tool', ['a']), mkStack('tool', ['b'])]);
+      const group: StackNode = mkStack('tool', ['c']);
+      const tree: DockNode = mkSplit('row', [
+        mkStack('tool', ['x']),
+        mkSplit('row', [inner, group]),
+      ]);
+
+      expect(neighbourOf(tree, group.id)).toEqual({ id: inner.id, side: 'right' });
+    });
+
+    it('theRoot_orAMissingNode_hasNone', () => {
+      const only: StackNode = mkStack('tool', ['a']);
+
+      expect(neighbourOf(only, only.id)).toBeNull();
+      expect(neighbourOf(mkSplit('row', [only, mkStack('tool', ['b'])]), 'nope')).toBeNull();
+    });
+
+    it('aLane_hasNone', () => {
+      const lane: DockNode = mkLane({ panels: ['a'] });
+      const tree: DockNode = {
+        ...mkLanes('row'),
+        children: [lane, mkLane({ panels: ['b'] })],
+        sizes: [1, 1],
+      };
+
+      expect(neighbourOf(tree, lane.id)).toBeNull();
+    });
+  });
+
+  describe('a layout of tool groups alone, as a pop-out window has', () => {
+    it('tabStackInto_mergingTheTwoGroups_leavesOneGroupFillingTheLayout', () => {
+      const agent: StackNode = mkStack('tool', ['agent']);
+      const board: StackNode = mkStack('tool', ['board']);
+      const tree: DockNode = mkSplit('row', [agent, board]);
+
+      const next: DockNode = tabStackInto(tree, agent.id, board.id);
+
+      expect(isStackNode(next)).toBe(true);
+      expect(collectPanelIds(next)).toEqual(['board', 'agent']);
+      expect(countStacks(next, 'document')).toBe(0);
+    });
+
+    it('removeFromLayout_theOnlyPanelOfAGroup_prunesIt_ratherThanLeavingAnEmptyWell', () => {
+      const agent: StackNode = mkStack('tool', ['agent']);
+      const board: StackNode = mkStack('tool', ['board']);
+
+      const next: DockNode = removeFromLayout(mkSplit('row', [agent, board]), 'agent');
+
+      expect(next).toEqual(board);
+    });
+
+    it('aToolOccupyingTheCentre_stillRevertsToAnEmptyWell_whenItLeaves', () => {
+      const centre: StackNode = mkStack('tool', ['agent'], true);
+      const files: StackNode = mkStack('tool', ['files']);
+
+      const next: DockNode = removeFromLayout(mkSplit('row', [files, centre]), 'agent');
+
+      expect(countStacks(next, 'document')).toBe(1);
+      expect(findNode(next, centre.id)).toEqual(
+        expect.objectContaining({ role: 'document', panels: [] }),
+      );
     });
   });
 });

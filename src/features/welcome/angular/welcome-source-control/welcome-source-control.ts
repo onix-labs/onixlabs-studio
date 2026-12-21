@@ -10,7 +10,7 @@ import {
   Signal,
   WritableSignal,
 } from '@angular/core';
-import type { CloneLayout, CloneOutcome } from '@shared/api/clone-channels';
+import type { CloneOutcome } from '@shared/api/clone-channels';
 import type { ForgeHostAccount, ForgeResult } from '@shared/api/forge-types';
 import type {
   HostedAccount as ProtocolAccount,
@@ -31,8 +31,6 @@ import { Button } from '@shared/angular/components/forms/button/button';
 import { Dropdown, DropdownOption } from '@shared/angular/components/forms/dropdown/dropdown';
 import { Chip } from '@shared/angular/components/chip/chip';
 import { ProgressBar } from '@shared/angular/components/progress-bar/progress-bar';
-
-export type { CloneLayout } from '@shared/api/clone-channels';
 
 /**
  * A collapsible section of the sidebar.
@@ -236,9 +234,8 @@ const FOLDER_NAME: RegExp = /^(?!\.{1,2}$)[\w.-]+$/;
 
 /**
  * The welcome screen's Version Control section: "I want to find or bring existing code into Studio"
- * (#805). Clone a repository by its URL or from the list — choosing first whether it lands as a flat
- * working copy or as a worktree container — or browse the repositories of every account the installed
- * hosting plugins are signed in to.
+ * (#805). Clone a repository by its URL or from the list, or browse the repositories of every account
+ * the installed hosting plugins are signed in to.
  *
  * Core is UI only: the repositories come from the hosting plugins, the clone is made by the
  * version-control plugin, and where it goes is a folder the user chose in the main process's own
@@ -381,23 +378,6 @@ export class WelcomeSourceControl implements OnInit {
   protected readonly cloneUrl: WritableSignal<string> = signal<string>('');
 
   /**
-   * Holds how the repository will be laid out once cloned, or null until the user picks. The field
-   * starts on Default Clone Layout; when that is Ask it starts on "Clone As…" and Clone waits for an
-   * answer.
-   */
-  protected readonly layout: WritableSignal<CloneLayout | null> = signal<CloneLayout | null>(
-    this.defaultLayout(),
-  );
-
-  /**
-   * Gets the layout choices.
-   */
-  protected readonly layoutOptions: readonly DropdownOption[] = [
-    { value: 'flat', label: 'Flat Repository' },
-    { value: 'worktree', label: 'Worktree Repository' },
-  ];
-
-  /**
    * Holds whether a clone is running.
    */
   protected readonly cloning: WritableSignal<boolean> = signal<boolean>(false);
@@ -443,11 +423,11 @@ export class WelcomeSourceControl implements OnInit {
   );
 
   /**
-   * Gets whether the details' Clone can run: a version-control plugin, a layout, and no clone running.
+   * Gets whether the details' Clone can run: a version-control plugin, and no clone running.
    * The repository brings its own URL.
    */
   protected readonly detailCloneReady: Signal<boolean> = computed(
-    (): boolean => this.canClone() && this.layout() !== null && !this.cloning(),
+    (): boolean => this.canClone() && !this.cloning(),
   );
 
   /**
@@ -455,11 +435,7 @@ export class WelcomeSourceControl implements OnInit {
    */
   protected readonly cloneReady: Signal<boolean> = computed(
     (): boolean =>
-      this.canClone() &&
-      this.layout() !== null &&
-      this.urlValid() &&
-      FOLDER_NAME.test(this.targetName()) &&
-      !this.cloning(),
+      this.canClone() && this.urlValid() && FOLDER_NAME.test(this.targetName()) && !this.cloning(),
   );
 
   /**
@@ -711,14 +687,6 @@ export class WelcomeSourceControl implements OnInit {
   }
 
   /**
-   * Records the layout picked.
-   * @param value The picked value.
-   */
-  protected setLayout(value: string): void {
-    this.layout.set(value === 'worktree' || value === 'flat' ? value : null);
-  }
-
-  /**
    * Updates the repository search from the input event.
    * @param event The input event carrying the current value.
    */
@@ -750,15 +718,6 @@ export class WelcomeSourceControl implements OnInit {
   }
 
   /**
-   * Reads the layout a clone starts on from Default Clone Layout.
-   * @returns Returns the layout, or null when the user is asked each time.
-   */
-  private defaultLayout(): CloneLayout | null {
-    const layout: 'ask' | CloneLayout = this.settings.get('versionControl.cloneLayout');
-    return layout === 'ask' ? null : layout;
-  }
-
-  /**
    * Asks where the clone goes — the folder dialog opens on the folder used last — then clones the URL
    * in the field into it, opens the result and steps aside. Cancelling the dialog clones nothing.
    * @returns Resolves once the clone has settled, however it settled.
@@ -770,8 +729,8 @@ export class WelcomeSourceControl implements OnInit {
   }
 
   /**
-   * Clones the repository shown in the details, the same way as the URL in the field: in the layout
-   * chosen, into a folder asked for now, opening the result.
+   * Clones the repository shown in the details, the same way as the URL in the field: into a
+   * folder asked for now, opening the result.
    * @param repository The repository.
    * @returns Resolves once the clone has settled, however it settled.
    */
@@ -786,14 +745,13 @@ export class WelcomeSourceControl implements OnInit {
 
   /**
    * Asks where the clone goes — unless Ask Where to Clone Each Time is off and a folder is already
-   * chosen — clones a URL into it in the chosen layout, opens the result and steps aside. Cancelling
+   * chosen — clones a URL into it, opens the result and steps aside. Cancelling
    * the dialog clones nothing.
    * @param url The URL to clone.
    * @returns Resolves once the clone has settled, however it settled.
    */
   private async cloneInto(url: string): Promise<void> {
-    const layout: CloneLayout | null = this.layout();
-    if (layout === null || (await this.destination()) === null) {
+    if ((await this.destination()) === null) {
       return;
     }
     this.cloning.set(true);
@@ -802,7 +760,6 @@ export class WelcomeSourceControl implements OnInit {
       const outcome: CloneOutcome = await this.cloner.clone({
         url,
         name: nameFromUrl(url),
-        layout,
         submodules: this.settings.get('versionControl.cloneSubmodules'),
         shallow: this.settings.get('versionControl.shallowClone') === 'latest',
       });

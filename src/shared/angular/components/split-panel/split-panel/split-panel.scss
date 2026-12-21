@@ -15,4 +15,16 @@
   &.split-panel--col {
     flex-direction: column;
   }
+
+  // A split that scrolls keeps every pane at least its minimum, and scrolls along its axis to show the
+  // ones that no longer fit.
+  &.split-panel--scrolls.split-panel--row {
+    overflow-x: auto;
+    overflow-y: hidden;
+  }
+
+  &.split-panel--scrolls.split-panel--col {
+    overflow-x: hidden;
+    overflow-y: auto;
+  }
 }

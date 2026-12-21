@@ -1,5 +1,6 @@
 import { computed, Service, Signal, signal, WritableSignal } from '@angular/core';
 import { Icon } from '@shared/angular/icons/icon';
+import { ExportFormat } from '../database-export/result-export';
 
 /**
  * The connection the ribbon's Connection buttons act on (#1102): the one selected in the Object
@@ -100,9 +101,31 @@ export interface DatabaseExplorerCommandHandler {
   readonly transactionOpen: Signal<boolean>;
 
   /**
+   * Gets whether the open query has a result set to export.
+   */
+  readonly canExport: Signal<boolean>;
+
+  /**
+   * Gets whether the open query's grid has selected rows to copy.
+   */
+  readonly canCopy: Signal<boolean>;
+
+  /**
    * Runs the open query (its selection, or all of it), or cancels it when it is running.
    */
   execute(): void;
+
+  /**
+   * Exports the open query's result set showing to a file the user chooses.
+   * @param format The file format.
+   */
+  exportResult(format: ExportFormat): void;
+
+  /**
+   * Copies the open query's selected rows to the clipboard as tab-separated text.
+   * @param header Whether a header row of the column names comes first.
+   */
+  copyRows(header: boolean): void;
 
   /**
    * Runs the statement the open query's caret is in.
@@ -259,6 +282,20 @@ export class DatabaseExplorerCommands {
   );
 
   /**
+   * Gets whether the active view's open query has a result set to export.
+   */
+  public readonly canExport: Signal<boolean> = computed(
+    (): boolean => this.handler()?.canExport() ?? false,
+  );
+
+  /**
+   * Gets whether the active view's open query has selected rows to copy.
+   */
+  public readonly canCopy: Signal<boolean> = computed(
+    (): boolean => this.handler()?.canCopy() ?? false,
+  );
+
+  /**
    * Registers the active view's handler.
    * @param handler The handler.
    */
@@ -281,6 +318,22 @@ export class DatabaseExplorerCommands {
    */
   public execute(): void {
     this.handler()?.execute();
+  }
+
+  /**
+   * Exports the open query's result set showing.
+   * @param format The file format.
+   */
+  public exportResult(format: ExportFormat): void {
+    this.handler()?.exportResult(format);
+  }
+
+  /**
+   * Copies the open query's selected rows.
+   * @param header Whether a header row of the column names comes first.
+   */
+  public copyRows(header: boolean): void {
+    this.handler()?.copyRows(header);
   }
 
   /**

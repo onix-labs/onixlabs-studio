@@ -1,0 +1,11 @@
+{
+  "name": "@onixlabs/acp-harness",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Agent Client Protocol harness plugin for ONIXLabs Studio.",
+  "type": "commonjs",
+  "main": "main.js",
+  "scripts": {
+    "build": "node build.mjs"
+  }
+}

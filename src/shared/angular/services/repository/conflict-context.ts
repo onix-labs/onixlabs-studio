@@ -33,6 +33,14 @@ export interface ConflictContext {
   isConflicted(path: string): boolean;
 
   /**
+   * Gets whether the repository's status is known at all. False while it is being bound or refreshed,
+   * when {@link isConflicted} answers false for every file without meaning it; a caller that acts on a
+   * file ceasing to be conflicted waits for this. Optional: a context that is always known omits it.
+   * @returns Returns true when {@link isConflicted} can be believed.
+   */
+  conflictsKnown?(): boolean;
+
+  /**
    * Marks files resolved by staging them. Refuses one that still holds conflict markers unless told
    * the markers are meant.
    * @param paths The files' absolute paths.

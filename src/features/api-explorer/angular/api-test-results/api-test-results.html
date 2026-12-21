@@ -1,0 +1,44 @@
+<div class="results" data-testid="test-results">
+  @if (report().notAllowed) {
+    <p class="results__note">
+      <app-icon [icon]="Icon.WARNING" />
+      {{ text.notAllowed }}
+    </p>
+  }
+  @if (report().unread) {
+    <p class="results__note" data-testid="scripts-unread">
+      <app-icon [icon]="Icon.WARNING" />
+      {{ text.unread }}
+    </p>
+  }
+  @for (error of errors(); track error.label) {
+    <p class="results__error" data-testid="script-error">
+      <app-icon [icon]="Icon.WARNING" />
+      {{ error.label }} {{ error.reason }}
+    </p>
+  }
+  @if (lines().length === 0 && errors().length === 0 && !report().notAllowed && !report().unread) {
+    <p class="results__note">{{ text.none }}</p>
+  }
+  @if (lines().length > 0) {
+    <ul class="results__list">
+      @for (line of lines(); track $index) {
+        <li class="results__line" data-testid="test-result" [attr.data-passed]="line.passed">
+          <app-icon [icon]="line.passed ? Icon.TEST_PASSED : Icon.TEST_FAILED" />
+          <span class="results__label">{{ line.label }}</span>
+          @if (line.detail) {
+            <span class="results__detail">{{ line.detail }}</span>
+          }
+        </li>
+      }
+    </ul>
+  }
+  @if (report().console; as console) {
+    <h3 class="results__heading">{{ text.console }}</h3>
+    <div class="results__console" data-testid="script-console">
+      @for (line of console; track $index) {
+        <div class="results__console-line" [attr.data-level]="line.level">{{ line.text }}</div>
+      }
+    </div>
+  }
+</div>

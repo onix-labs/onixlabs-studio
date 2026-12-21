@@ -1,7 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 
 import { Bridge } from '@shared/api/bridge';
-import { FileChannel, FileInfo } from '@shared/api/file-channels';
+import { FileChannel, FileInfo, FileTooLarge } from '@shared/api/file-channels';
 import { FileSystem } from '../file-system/file-system';
 import { FileWatch } from './file-watch';
 
@@ -63,6 +63,7 @@ describe('FileWatch', () => {
           provide: FileSystem,
           useValue: {
             read: (): Promise<FileInfo> => Promise.resolve(REREAD),
+            readWithinLimit: (): Promise<FileInfo> => Promise.resolve(REREAD),
           } as unknown as FileSystem,
         },
       ],
@@ -119,7 +120,7 @@ describe('FileWatch', () => {
   it('watchPath_whenFileChanges_notifiesWithoutReadingTheFile', async () => {
     let notified: boolean = false;
     let contentRead: boolean = false;
-    TestBed.inject(FileSystem).read = (): Promise<FileInfo> => {
+    TestBed.inject(FileSystem).readWithinLimit = (): Promise<FileInfo> => {
       contentRead = true;
       return Promise.resolve(REREAD);
     };
@@ -154,6 +155,60 @@ describe('FileWatch', () => {
     await flush();
 
     expect(told).toBe(2);
+  });
+
+  it('watch_withARemovalCallback_tellsOfTheFileGoing_untilDisposed (#1598)', () => {
+    let gone: number = 0;
+    const dispose: () => void = fileWatch.watch(
+      '/ws/main.ts',
+      (): void => undefined,
+      (): void => void (gone += 1),
+    );
+
+    fireRemoval('/ws/main.ts');
+    dispose();
+    fireRemoval('/ws/main.ts');
+
+    expect(gone).toBe(1);
+    expect(unwatched).toEqual(['/ws/main.ts']);
+  });
+
+  it('watchPath_withARemovalCallback_tellsOfTheFileGoing (#1598)', () => {
+    let changed: number = 0;
+    let gone: number = 0;
+    fileWatch.watchPath(
+      '/ws/app.bin',
+      (): void => void (changed += 1),
+      (): void => void (gone += 1),
+    );
+
+    fireRemoval('/ws/app.bin');
+
+    expect(gone).toBe(1);
+    expect(changed).toBe(0);
+  });
+
+  it('watch_ofAFileGrownPastTheLargeFileLimit_saysSo_withoutHandingOverItsText (#1598)', async () => {
+    TestBed.inject(FileSystem).readWithinLimit = (): Promise<FileTooLarge> =>
+      Promise.resolve({
+        path: '/ws/huge.log',
+        tooLarge: true,
+        stamp: { size: 60_000_000, modified: 1 },
+      });
+    let received: number = 0;
+    let tooLarge: number = 0;
+    fileWatch.watch(
+      '/ws/huge.log',
+      (): void => void (received += 1),
+      undefined,
+      (): void => void (tooLarge += 1),
+    );
+
+    fireChange('/ws/huge.log');
+    await flush();
+
+    expect(received).toBe(0);
+    expect(tooLarge).toBe(1);
   });
 
   it('watchPresence_stopsWatchingWhenDisposed', () => {

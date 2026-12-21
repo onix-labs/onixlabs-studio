@@ -40,9 +40,26 @@
     font-size: 0.8rem;
   }
 
+  // A panel's own header, in place of the title: it takes the room the buttons leave, and its own
+  // weight.
+  &-header {
+    display: flex;
+    flex: 1;
+    min-inline-size: 0;
+    font-weight: normal;
+  }
+
+  // A locked group never moves, so its title bar is no handle.
+  &--locked {
+    cursor: default;
+  }
+
   // Layout only: `app-button` owns how each control is drawn, exactly as it does in a tool panel's
-  // header. The title bar's own weight would otherwise be inherited by the glyphs.
+  // header. The title bar's own weight would otherwise be inherited by the glyphs. The glyphs are
+  // drawn at the document well's controls' size, so the two sets of dock chrome match.
   &-buttons {
+    --btn-icon-size: 0.875rem;
+
     display: flex;
     gap: 0.125rem;
     font-weight: 400;
@@ -271,6 +288,23 @@
   // Only the label gives way as a tab is squeezed; the icon and close button keep their size.
   .dock-tab__label {
     min-inline-size: 0;
+  }
+
+  // A previewed document's name is in italics until the document is kept: the tab is on loan, and
+  // the next file previewed takes it.
+  .dock-tab--preview .dock-tab__label {
+    font-style: italic;
+  }
+
+  // A document whose file is gone from disk reads struck through, with its mark kept whole beside it.
+  .dock-tab__label--deleted {
+    text-decoration: line-through;
+  }
+
+  .dock-tab__deleted {
+    flex: none;
+    opacity: 0.7;
+    white-space: nowrap;
   }
 
   .dock-tab__icon,

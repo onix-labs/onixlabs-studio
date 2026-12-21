@@ -7,6 +7,8 @@
  * input degrades to defaults rather than throwing.
  */
 
+import { parseWorkspacePermissions, WorkspacePermissionSettings } from './ai/workspace-permissions';
+import { isBrowserId, webAddress } from './browsers';
 import { sanitizeExcludedCommands } from './excluded-commands';
 import { sanitizeExcludedFiles } from './excluded-files';
 
@@ -56,6 +58,12 @@ export type RunBeforeRun = 'last-build' | 'build' | 'rebuild';
  * Where a debuggee's console is, for a debugger that offers both.
  */
 export type RunDebugConsole = 'integrated-terminal' | 'debug-console';
+
+/**
+ * The {@link RunConfiguration.openBrowser} value that opens the first address on this computer the
+ * program prints, which is how most dev servers say they are listening ("Local: http://localhost:5173/").
+ */
+export const OPEN_PRINTED_ADDRESS: string = 'printed';
 
 /**
  * The provider kind stamped on a compound configuration, which is launched by Studio itself (by starting
@@ -169,6 +177,20 @@ export interface RunConfiguration {
    * default, and a workspace with no default simply offers nothing to single-press.
    */
   readonly default?: boolean;
+
+  /**
+   * Gets what opens in a browser when the configuration runs (#1060): {@link OPEN_PRINTED_ADDRESS} for
+   * the first address on this computer the program prints, an `http:` or `https:` address to open once
+   * the program is up, or undefined to open nothing (the default).
+   */
+  readonly openBrowser?: string;
+
+  /**
+   * Gets the browser {@link openBrowser} opens in, instead of Settings › Browser: `system` or a
+   * browser's identifier (`chrome`, `firefox`, `edge`…, the same on every platform), or undefined to
+   * follow Settings.
+   */
+  readonly browser?: string;
 }
 
 /**
@@ -203,6 +225,13 @@ export interface StudioWorkspace {
    * workspace-relative paths, or undefined for none.
    */
   readonly excludedFiles?: readonly string[];
+
+  /**
+   * Gets the agent permissions the workspace sets for itself (#1167), or undefined for none. Committed,
+   * so it arrives with a clone: what narrows the global permissions applies at once, and what widens
+   * them only once this computer's user has accepted it for the folder.
+   */
+  readonly permissions?: WorkspacePermissionSettings;
 }
 
 /**
@@ -374,6 +403,11 @@ export function parseRunConfiguration(value: unknown): RunConfiguration | null {
         ? record['debugConsole']
         : undefined,
     cmakeBuildFolder: safeBuildFolder(optionalString(record, 'cmakeBuildFolder')),
+    openBrowser:
+      record['openBrowser'] === OPEN_PRINTED_ADDRESS
+        ? OPEN_PRINTED_ADDRESS
+        : webAddress(record['openBrowser']),
+    browser: isBrowserId(record['browser']) ? record['browser'] : undefined,
   };
 }
 
@@ -485,6 +519,9 @@ export function parseWorkspace(raw: unknown): StudioWorkspace {
     : [];
   const excludedCommands: readonly string[] = sanitizeExcludedCommands(record['excludedCommands']);
   const excludedFiles: readonly string[] = sanitizeExcludedFiles(record['excludedFiles']);
+  const permissions: WorkspacePermissionSettings | undefined = parseWorkspacePermissions(
+    record['permissions'],
+  );
   return {
     version,
     runConfigurations,
@@ -492,6 +529,7 @@ export function parseWorkspace(raw: unknown): StudioWorkspace {
     // Kept only when there are some, so a workspace without them writes the file it always did.
     ...(excludedCommands.length === 0 ? {} : { excludedCommands }),
     ...(excludedFiles.length === 0 ? {} : { excludedFiles }),
+    ...(permissions === undefined ? {} : { permissions }),
   };
 }
 

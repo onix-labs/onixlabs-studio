@@ -451,6 +451,30 @@ export class LspManager {
   }
 
   /**
+   * Tells a session's workspace diagnostics pull which paths changed on disk, so it drops what it
+   * holds for files that have gone (#1760). Every path the watcher saw goes, not only those matching
+   * the server's own watch patterns: which files' errors Studio shows is Studio's bookkeeping, and a
+   * server that watches only its project files still reported on the files it compiled.
+   * @param sessionId The session.
+   * @param child The server process whose watcher saw the change: a late flush from a server since
+   * restarted under the same id is not the new server's business.
+   * @param relativePaths The changed paths, relative to the session's root.
+   */
+  private forgetVanished(
+    sessionId: string,
+    child: ChildProcessWithoutNullStreams,
+    relativePaths: readonly string[],
+  ): void {
+    const session: LspSession | undefined = this.sessions.get(sessionId);
+    if (session?.child !== child) {
+      return;
+    }
+    session.workspaceDiagnostics?.pathsChanged(
+      relativePaths.map((relative: string): string => path.join(session.rootPath, relative)),
+    );
+  }
+
+  /**
    * Starts the check that has a server report every file of the projects its open documents are in
    * (#1207), for a server whose descriptor asks for it.
    * @param sessionId The session.
@@ -755,6 +779,7 @@ export class LspManager {
         }
       },
       (relativePaths: readonly string[]): void => {
+        this.forgetVanished(parsed.sessionId, child, relativePaths);
         const reopen: readonly LspPostInitialize[] = solution.reopenFor(
           parsed.rootPath,
           relativePaths,

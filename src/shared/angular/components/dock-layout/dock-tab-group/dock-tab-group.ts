@@ -1,5 +1,6 @@
 import { CdkDrag, CdkDragDrop, CdkDropList } from '@angular/cdk/drag-drop';
 import { CdkContextMenuTrigger, CdkMenuTrigger } from '@angular/cdk/menu';
+import { NgTemplateOutlet } from '@angular/common';
 import {
   afterNextRender,
   afterRenderEffect,
@@ -21,6 +22,7 @@ import {
 } from '@angular/core';
 import { Log } from '@shared/angular/services/log/log';
 import { ALL_DOCK_BUTTONS, DockButton } from '../../../services/dock-layout/dock-appearance';
+import { DockTitleMenuAction, dockTitleMenuItems } from '../dock-title-menu';
 import { DOCK_BLUEPRINT, DockBlueprint } from '../../../services/dock-layout/dock-blueprint';
 import { DockAutoHide } from '../../../services/dock-layout/dock-auto-hide';
 import { DockDrag } from '../../../services/dock-layout/dock-drag';
@@ -35,6 +37,7 @@ import { DockSide, StackNode } from '../../../services/dock-layout/dock-node';
 import { layoutAfterDrop } from '../../../services/dock-layout/dock-drop';
 import { DockRoom } from '../../../services/dock-layout/dock-room';
 import { DockState } from '../../../services/dock-layout/dock-state';
+import { findStackOfPanel } from '../../../services/dock-layout/dock-tree';
 import { DockMinimums } from '../../../services/dock-layout/dock-minimums';
 import { PopoutPanels } from '../../../services/dock-layout/popout-panels';
 import { Icon } from '@shared/angular/icons/icon';
@@ -89,6 +92,7 @@ const FILL_THRESHOLD_PX: number = 16;
 @Component({
   selector: 'app-dock-tab-group',
   imports: [
+    NgTemplateOutlet,
     DockPanelOutlet,
     DockStatusStrip,
     CdkDropList,
@@ -340,11 +344,15 @@ export class DockTabGroup {
 
   /**
    * Gets a value indicating whether the group shows its tabs. In the simple look a tool group showing a
-   * single panel doesn't: its title bar already names it.
+   * single panel doesn't: its title bar already names it. A locked group always does (#1689), so lanes
+   * side by side line up whether or not each has company.
    */
   protected readonly showsTabs: Signal<boolean> = computed(
     (): boolean =>
-      this.isDocuments() || this.blueprint?.appearance !== 'simple' || this.panels().length > 1,
+      this.isDocuments() ||
+      this.blueprint?.appearance !== 'simple' ||
+      this.stack().locked === true ||
+      this.panels().length > 1,
   );
 
   /**
@@ -451,9 +459,12 @@ export class DockTabGroup {
 
     afterNextRender((): void => this.measureTabsFill());
 
+    // Only this group's own registration goes: the dock can outlive the view (#1587), and the same
+    // stack drawn again in another window may already have registered and measured itself.
     destroyRef.onDestroy((): void => {
-      this.geometry.unregisterGroup(this.stack().id);
-      this.minimums.forget(this.stack().id);
+      if (this.geometry.unregisterGroup(this.stack().id, this.hostElement.nativeElement)) {
+        this.minimums.forget(this.stack().id);
+      }
     });
 
     // Re-measure after the tab set changes (open/close/reorder/rename), once the DOM has settled.
@@ -651,7 +662,7 @@ export class DockTabGroup {
    * @returns Returns true when it does.
    */
   protected shows(button: DockButton): boolean {
-    return this.buttons.includes(button);
+    return this.stack().locked !== true && this.buttons.includes(button);
   }
 
   /**
@@ -667,7 +678,7 @@ export class DockTabGroup {
    * is literal tab-strip membership, distinct from the compass's occupy rule: a tool taking over an
    * empty centre well replaces the well (a compass drop through {@link DockDrag}), it never becomes a
    * tab in a documents-only strip, so that case must not enter here. Nor does a tab the group has no room
-   * for, or that may not be on the group's side.
+   * for, or that may not be on the group's side, and no tab enters or leaves a locked group (#1689).
    * @param drag The tab being dragged, whose data is the panel identifier.
    * @returns Returns true when the tab may drop here; otherwise, false.
    */
@@ -675,6 +686,13 @@ export class DockTabGroup {
     drag: CdkDrag<string>,
   ): boolean => {
     const panel: DockPanel | undefined = this.registry.get(drag.data);
+    const source: StackNode | null = findStackOfPanel(this.dockState.layout(), drag.data);
+    if (
+      source?.id !== this.stack().id &&
+      (source?.locked === true || this.stack().locked === true)
+    ) {
+      return false;
+    }
     return (
       panel?.role === this.stack().role &&
       this.room.admits(
@@ -761,12 +779,34 @@ export class DockTabGroup {
   );
 
   /**
-   * Gets the pop-out button's tooltip, explaining the disabled state when the view has no pop-out
-   * support.
+   * Gets the entries of the title bar's Undock menu (#1816): Float and the window actions this dock
+   * shows, the window actions disabled where the view cannot open windows.
    */
-  protected readonly popOutTitle: Signal<string> = computed((): string =>
-    this.canPopOutActive() ? 'Open in New Window' : 'Open in New Window (not available here)',
+  protected readonly undockItems: Signal<readonly MenuItem[]> = computed((): readonly MenuItem[] =>
+    dockTitleMenuItems({
+      shows: (button: DockButton): boolean => this.shows(button),
+      canPopOut: this.canPopOutActive(),
+      canPopOutGroup: this.canPopOutGroup(),
+    }),
   );
+
+  /**
+   * Carries out an entry chosen from the Undock menu.
+   * @param action The identifier of the chosen entry.
+   */
+  protected onUndock(action: string): void {
+    switch (action as DockTitleMenuAction) {
+      case 'float':
+        this.requestFloat();
+        return;
+      case 'pop-out':
+        this.popOutActive();
+        return;
+      case 'pop-out-group':
+        this.popOutGroup();
+        return;
+    }
+  }
 
   /**
    * Pops the active panel out into its own OS window through its registered handler.
@@ -776,6 +816,22 @@ export class DockTabGroup {
     if (active !== undefined) {
       this.popouts.popOut(active);
     }
+  }
+
+  /**
+   * Gets a value indicating whether the whole group can pop out into its own OS window (the view
+   * provides a group pop-out handler, and the group shows a panel to move).
+   */
+  protected readonly canPopOutGroup: Signal<boolean> = computed(
+    (): boolean => this.panels().length > 0 && this.popouts.canPopOutGroup(),
+  );
+
+  /**
+   * Pops the whole group out into its own OS window through its registered handler, every panel it
+   * shows moving together (#1815).
+   */
+  protected popOutGroup(): void {
+    this.popouts.popOutGroup(this.stack().id);
   }
 
   /**
@@ -792,7 +848,7 @@ export class DockTabGroup {
    */
   protected startDrag(event: MouseEvent): void {
     const active: string | undefined = this.activePanel()?.id;
-    if (active !== undefined) {
+    if (active !== undefined && this.stack().locked !== true) {
       this.dockDrag.begin(active, event);
     }
   }

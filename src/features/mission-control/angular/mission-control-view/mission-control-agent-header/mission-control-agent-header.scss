@@ -1,0 +1,108 @@
+// An agent's header in its group's title bar: the identity block taking the room, then the run-state
+// pill and the actions.
+:host {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 0.5rem;
+  min-inline-size: 0;
+  padding-block: 0.25rem;
+}
+
+// The icon, then the name over the branch beside it.
+.header__identity {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 0.5rem;
+  min-inline-size: 0;
+}
+
+.header__identity-text {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.05rem;
+  min-inline-size: 0;
+}
+
+// The origin tab's icon, spanning both lines of the stack beside it. That holds only while the two are
+// the same height, so both lines carry an explicit line-height and the template asks for the glyph at
+// their sum: 0.95 × 1.25 + 0.05 gap + 0.75 × 1.25 = 2.175rem. Change a font-size or line-height and the
+// `[size]` has to follow.
+.header__icon {
+  flex: none;
+  align-self: center;
+}
+
+.header__name {
+  max-inline-size: 100%;
+  min-inline-size: 0;
+  font-size: 0.95rem;
+  line-height: 1.25;
+  font-weight: 600;
+  color: var(--dock-title-foreground-color--focused);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+// The name is a button when the agent has an origin tab: clicking it goes to that tab.
+.header__name--link {
+  display: block;
+  padding: 0;
+  background: transparent;
+  border: none;
+  text-align: start;
+  cursor: pointer;
+  transition: color 150ms ease-in-out;
+
+  &:hover {
+    color: var(--accent-color);
+  }
+
+  &:focus-visible {
+    outline: var(--focus-ring-width) solid var(--focus-ring-color);
+    outline-offset: 0.125rem;
+    border-radius: calc(0.25rem * var(--border-radius-multiplier));
+    corner-shape: var(--app-corner-shape, squircle);
+  }
+}
+
+.header__branch {
+  max-inline-size: 100%;
+  font-size: 0.75rem;
+  line-height: 1.25;
+  color: var(--gray-500);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+
+  // An agent with no repository: fainter still, so it reads as the absence of a branch.
+  &--none {
+    opacity: 0.7;
+    font-style: italic;
+  }
+}
+
+.header__status {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.75rem;
+  color: var(--gray-500);
+
+  &--busy {
+    color: var(--accent-color);
+  }
+}
+
+// Standard-size buttons, matching the agent's tool strip beneath them.
+.header__actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 0.3rem;
+}

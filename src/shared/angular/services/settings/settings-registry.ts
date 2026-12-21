@@ -2,16 +2,18 @@ import type { OllamaStart, OllamaStopOnQuit } from '@shared/api/startup-settings
 import type { PersonaReviewMode, LearningSchedule } from '@shared/api/persona-learning-protocol';
 import type { Severity } from '@shared/api/log-channels';
 import type { VcsPullMode, VcsSignCommits } from '@shared/api/version-control-protocol';
-import type { CloneLayout } from '@shared/api/clone-channels';
 import { encodingLabel, TEXT_ENCODINGS, type TextEncoding } from '@shared/api/text-encodings';
 import type { RunPresentation } from '@shared/api/studio';
 import { DEFAULT_POLLING_INTERVAL } from '@shared/api/polling-folders';
+import { SYSTEM_BROWSER } from '@shared/api/browsers';
+import { DEVELOPMENT_HOSTS } from '@shared/api/network-locations';
+import type { ApiClientCertificate, ApiFileUse } from '@shared/api/api-client-types';
 import type {
+  AgentPosture,
   AiConnection,
-  AiPermissionPosture,
   AiRemoteControlPosture,
-  AiToolPolicy,
   ClaudeExecutableMode,
+  StoredPermissionLevels,
   CodexExecutableMode,
 } from '@shared/api/ai-types';
 import { DEFAULT_CONNECTION_ID, SEED_CONNECTIONS } from '@shared/api/ai-types';
@@ -77,6 +79,12 @@ import {
   type FileNestingRule,
 } from '@shared/angular/services/workspace/file-nesting';
 import type { FileAssociation } from '@shared/angular/services/monaco/file-associations';
+import {
+  DEFAULT_DARK_SYNTAX_THEME,
+  DEFAULT_LIGHT_SYNTAX_THEME,
+  syntaxThemeOptions,
+} from '@shared/angular/services/monaco/syntax-themes';
+import type { SyntaxColourOverrides } from '@shared/angular/services/monaco/syntax-colour-overrides';
 import { isSettingsOwned } from './settings-schema';
 import type { ChoiceOption, SectionDef, SettingDef, SettingsOwnedDef } from './settings-schema';
 import {
@@ -105,6 +113,12 @@ export type TileScrollMode = 'into-view' | 'absolute-left';
  * debugging), or never. Unsaved documents ask to be saved whatever this says.
  */
 export type ConfirmBeforeQuitting = 'always' | 'when-working' | 'never';
+
+/**
+ * What closing a Studio window of its own does with its tabs (#1587): close them, asking about unsaved
+ * work first, or move them to the first window.
+ */
+export type WhenAWindowCloses = 'close-tabs' | 'move-tabs';
 
 /**
  * Whether the setup wizard opens after an update that brings something new to it, or never does
@@ -558,6 +572,8 @@ export interface SettingsValues {
   readonly 'application.language': InterfaceLanguage;
   readonly 'application.windowSizeOnLaunch': WindowSizeOnLaunch;
   readonly 'application.restoreFullScreen': boolean;
+  readonly 'application.tabWindows': boolean;
+  readonly 'application.whenAWindowCloses': WhenAWindowCloses;
   readonly 'application.quitWhenLastWindowCloses': QuitWhenLastWindowCloses;
   readonly 'application.confirmBeforeQuitting': ConfirmBeforeQuitting;
   readonly 'application.runSetupAfterUpdates': RunSetupAfterUpdates;
@@ -580,6 +596,8 @@ export interface SettingsValues {
   readonly 'notifications.colour': NotificationColour;
   readonly 'notifications.whenMuted': MutedNotifications;
   readonly 'privacy.confirmExternalLinks': ConfirmExternalLinks;
+  readonly 'browser.browser': string;
+  readonly 'browser.customPath': string;
   readonly 'notifications.maxToasts': number;
   readonly 'notifications.rememberMute': boolean;
   readonly 'notifications.errorsStay': boolean;
@@ -603,6 +621,7 @@ export interface SettingsValues {
   readonly 'workspaces.ignoredFiles': ExplorerIgnoredFiles;
   readonly 'workspaces.sortOrder': ExplorerSortOrder;
   readonly 'workspaces.collapsedFolderSeparator': CollapsedFolderSeparator;
+  readonly 'workspaces.showFilePreview': boolean;
   readonly 'workspaces.openFilesWith': ExplorerOpenFilesWith;
   readonly 'workspaces.fileNesting': readonly FileNestingRule[];
   readonly 'workspaces.confirmBeforeDeleting': boolean;
@@ -634,6 +653,9 @@ export interface SettingsValues {
   readonly 'textEditor.global.currentLineHighlight': CurrentLineHighlightStyle;
   readonly 'textEditor.global.colorBrackets': boolean;
   readonly 'textEditor.global.accentSelection': boolean;
+  readonly 'textEditor.syntaxColours.light': string;
+  readonly 'textEditor.syntaxColours.dark': string;
+  readonly 'textEditor.syntaxColours.languages': SyntaxColourOverrides;
   readonly 'textEditor.global.wordWrap': boolean;
   readonly 'textEditor.global.stickyScroll': boolean;
   readonly 'textEditor.global.formatOnType': boolean;
@@ -807,17 +829,23 @@ export interface SettingsValues {
 
   readonly 'apiExplorer.requestTimeoutSeconds': number;
   readonly 'apiExplorer.followRedirects': boolean;
+  readonly 'apiExplorer.maxRedirects': number;
+  readonly 'apiExplorer.allowHttp2': boolean;
   readonly 'apiExplorer.maxResponseMib': number;
   readonly 'apiExplorer.acceptSelfSigned': ApiAcceptSelfSigned;
   readonly 'apiExplorer.proxyMode': ApiProxyMode;
   readonly 'apiExplorer.proxyAddress': string;
   readonly 'apiExplorer.proxyBypass': string;
+  readonly 'apiExplorer.proxyUsername': string;
   readonly 'apiExplorer.historySize': number;
   readonly 'apiExplorer.keepHistory': boolean;
   readonly 'apiExplorer.prettyPrintJson': boolean;
   readonly 'apiExplorer.wrapResponseBody': boolean;
   readonly 'apiExplorer.confirmDelete': boolean;
   readonly 'apiExplorer.sampleContent': boolean;
+  readonly 'apiExplorer.clientCertificates': readonly ApiClientCertificate[];
+  readonly 'apiExplorer.caCertificates': readonly string[];
+  readonly 'apiExplorer.approvedCertificateFiles': readonly ApiFileUse[];
 
   readonly 'plugins.notifyUpdates': boolean;
   readonly 'plugins.showUnsupported': boolean;
@@ -850,15 +878,17 @@ export interface SettingsValues {
   readonly 'ai.autoScroll': boolean;
   readonly 'ai.conversationTextSize': ConversationTextSize;
   readonly 'ai.reportBackgroundTasks': boolean;
-  readonly 'ai.permissionPosture': AiPermissionPosture;
+  readonly 'ai.permissionPosture': AgentPosture;
   readonly 'ai.remoteControlPosture': AiRemoteControlPosture;
-  readonly 'ai.toolPolicies': Readonly<Record<string, AiToolPolicy>>;
+  readonly 'ai.permissionLevels': StoredPermissionLevels;
+  readonly 'ai.deniedTools': readonly string[];
   readonly 'ai.blockHostCommandLine': boolean;
   readonly 'ai.requireOsSandbox': boolean;
   readonly 'ai.autoAllowSandboxedShell': boolean;
   readonly 'ai.allowedWritePaths': readonly string[];
   readonly 'ai.deniedWritePaths': readonly string[];
   readonly 'ai.allowedNetworkLocations': readonly string[];
+  readonly 'ai.developmentHosts': readonly string[];
   readonly 'ai.deniedNetworkLocations': readonly string[];
   readonly 'ai.excludedCommands': readonly string[];
   readonly 'ai.tokenCap': number;
@@ -889,7 +919,6 @@ export interface SettingsValues {
   readonly 'versionControl.ciRunsScope': 'branch' | 'all';
   readonly 'versionControl.pullRequestAndIssueStates': 'open' | 'all';
   readonly 'versionControl.askWhereToClone': boolean;
-  readonly 'versionControl.cloneLayout': 'ask' | CloneLayout;
   readonly 'versionControl.cloneProtocol': 'https' | 'ssh';
   readonly 'versionControl.cloneSubmodules': boolean;
   readonly 'versionControl.shallowClone': 'full' | 'latest';
@@ -974,6 +1003,7 @@ export interface SettingsValues {
   readonly 'databaseExplorer.csvDelimiter': DatabaseCsvDelimiter;
   readonly 'databaseExplorer.csvHeaderRow': boolean;
   readonly 'databaseExplorer.csvByteOrderMark': boolean;
+  readonly 'databaseExplorer.csvFormulaGuard': boolean;
   readonly 'databaseExplorer.csvNull': DatabaseCsvNull;
   readonly 'databaseExplorer.lastEngine': string;
   readonly 'databaseExplorer.resultViews': Readonly<Record<string, DatabaseResultView>>;
@@ -1020,7 +1050,12 @@ const LANGUAGE_OPTIONS: readonly ChoiceOption[] = [
   { value: 'es', label: 'Español' },
   { value: 'de', label: 'Deutsch' },
   { value: 'zh-Hans', label: '简体中文' },
+  { value: 'zh-Hant', label: '繁體中文' },
   { value: 'ar', label: 'العربية' },
+  { value: 'ja', label: '日本語' },
+  { value: 'he', label: 'עברית' },
+  { value: 'pt-BR', label: 'Português do Brasil' },
+  { value: 'ko', label: '한국어' },
   ...(typeof window !== 'undefined' && window.host?.packaged === true
     ? []
     : [{ value: 'pseudo', label: 'Pseudo (testing)' }]),
@@ -1186,6 +1221,32 @@ export const SETTINGS_REGISTRY: readonly SectionDef[] = [
         description: 'Open in full screen when Studio was last closed in full screen.',
         control: { kind: 'toggle' },
         default: true,
+      },
+      {
+        key: 'application.tabWindows',
+        title: 'Open Tabs in New Windows (Experimental)',
+        description:
+          'Offer Open Tab in New Window and Move Tab to Window on a tab\u2019s menu: whole Studio ' +
+          'windows of their own, each with its own tabs. Closing the first window while others are ' +
+          'open closes its tabs, and Studio carries on in the others. Still being finished (#1587).',
+        control: { kind: 'toggle' },
+        default: false,
+      },
+      {
+        key: 'application.whenAWindowCloses',
+        title: 'When a Window Closes',
+        description:
+          'What closing a Studio window of its own does with its tabs: close them, asking about ' +
+          'unsaved work first, or move them to the first window. Closing the first window always ' +
+          'closes its tabs.',
+        control: {
+          kind: 'select',
+          options: [
+            { value: 'close-tabs', label: 'Close Its Tabs' },
+            { value: 'move-tabs', label: 'Move Its Tabs to the First Window' },
+          ],
+        },
+        default: 'close-tabs',
       },
       {
         key: 'application.quitWhenLastWindowCloses',
@@ -1514,6 +1575,29 @@ export const SETTINGS_REGISTRY: readonly SectionDef[] = [
     ],
   },
   {
+    // The browser every web address Studio opens goes to (#1060): links in terminals, agent output and
+    // Markdown, the Live Server, pull requests and issues, help. Both rows are drawn by one component,
+    // since the browsers offered are the ones found on the machine.
+    id: 'browser',
+    label: $localize`:Settings page title, under Application:Browser`,
+    settings: [
+      {
+        key: 'browser.browser',
+        title: $localize`:Setting title, the browser web addresses open in:Browser`,
+        description: $localize`:Setting description:The browser web addresses open in: links in terminals, agent replies and Markdown, the Live Server, pull requests and issues. Browse With, on a link's menu, opens one in another browser just that once.`,
+        control: { kind: 'custom', component: 'browser-choice' },
+        default: SYSTEM_BROWSER,
+      },
+      {
+        key: 'browser.customPath',
+        title: $localize`:Setting title, the program used when the browser is set to Other:Browser Program`,
+        description: $localize`:Setting description:The browser program used when Browser is Other: an application, or an executable that takes a web address as its argument.`,
+        control: { kind: 'custom', component: 'browser-choice' },
+        default: '',
+      },
+    ],
+  },
+  {
     // How code and Markdown documents print and export to PDF; each keeps its own Print Margins.
     id: 'printing',
     label: 'Printing',
@@ -1662,9 +1746,20 @@ export const SETTINGS_REGISTRY: readonly SectionDef[] = [
         default: '/',
       },
       {
+        key: 'workspaces.showFilePreview',
+        title: 'Show File Preview',
+        description:
+          'Show a file in a preview tab when it is clicked in an explorer. The next file clicked ' +
+          'takes the same tab. Double-click a file, or edit it, to keep it open.',
+        control: { kind: 'toggle' },
+        default: true,
+      },
+      {
         key: 'workspaces.openFilesWith',
         title: 'Open Files With',
         description: 'How a file opens from an explorer.',
+        // With the preview on, a single click previews and a double click opens.
+        visibleWhen: { key: 'workspaces.showFilePreview', equals: [false] },
         control: {
           kind: 'select',
           options: [
@@ -2065,7 +2160,7 @@ export const SETTINGS_REGISTRY: readonly SectionDef[] = [
         visibleWhen: { key: 'display.graphicsAcceleration', equals: ['full'] },
         title: 'Workspace Texture',
         description:
-          'A pattern tiled behind the workspace panes, painted in the accent colour. Patterns from Hero Patterns.',
+          'A pattern tiled behind the workspace panes, painted in the accent colour. Patterns from Hero Patterns by Steve Schoger (CC BY 4.0).',
         control: {
           kind: 'select',
           options: [
@@ -2123,7 +2218,9 @@ export const SETTINGS_REGISTRY: readonly SectionDef[] = [
             { value: 'ignore', label: 'Ignore' },
           ],
         },
-        default: 'ask',
+        // Silent, so a file an agent is changing can be watched as it changes (#1588). Ask was the
+        // default from #1286 until then; a choice made explicitly is kept.
+        default: 'silent',
       },
       {
         key: 'textEditor.largeFileSizeMb',
@@ -2471,6 +2568,31 @@ export const SETTINGS_REGISTRY: readonly SectionDef[] = [
           ],
         },
         default: 0,
+      },
+      {
+        // The syntax colour themes (#1003). Each mode has its own, as a theme is designed for one
+        // background. Theme names are shown as they are in every language.
+        key: 'textEditor.syntaxColours.light',
+        title: $localize`:Setting title, the colours code is drawn in while Studio is light:Syntax Colours (Light Mode)`,
+        description: $localize`:Setting description:The colours code is drawn in while Studio is in light mode. The editor's background, selection and current line keep Studio's own colours.`,
+        control: { kind: 'select', options: syntaxThemeOptions('light') },
+        default: DEFAULT_LIGHT_SYNTAX_THEME,
+      },
+      {
+        key: 'textEditor.syntaxColours.dark',
+        title: $localize`:Setting title, the colours code is drawn in while Studio is dark:Syntax Colours (Dark Mode)`,
+        description: $localize`:Setting description:The colours code is drawn in while Studio is in dark mode. The editor's background, selection and current line keep Studio's own colours.`,
+        control: { kind: 'select', options: syntaxThemeOptions('dark') },
+        default: DEFAULT_DARK_SYNTAX_THEME,
+      },
+      {
+        // Drawn by its own list editor below the section (#1003): a language's own colours, for each
+        // kind of code, over the theme in force in either mode.
+        key: 'textEditor.syntaxColours.languages',
+        title: $localize`:Setting title, colours the user chose for one programming language's code:Syntax Colours by Language`,
+        description: $localize`:Setting description for Syntax Colours by Language:Your own colours for one language's code, in light and dark mode. Anything you leave alone uses the colours above.`,
+        control: { kind: 'custom', component: 'syntax-colour-overrides' },
+        default: {},
       },
       {
         key: 'textEditor.global.currentLineHighlight',
@@ -4535,6 +4657,9 @@ export const SETTINGS_REGISTRY: readonly SectionDef[] = [
   {
     id: 'vc-hosting',
     label: 'Hosting',
+    // Where a user looks when an agent used gh behind the hosting plugin's back (#1634); the switch
+    // itself lives with the agents' other permissions.
+    footer: $localize`:Hint beneath the Hosting settings, pointing to the AI setting that blocks the host's CLI:To stop agents running a code host's own command-line tool, such as gh for GitHub, turn on Keep Agents off the Code Host's Command-Line Tool in Artificial Intelligence › Security & Permissions.`,
     settings: [
       {
         key: 'versionControl.hostingRefreshSeconds',
@@ -4612,20 +4737,6 @@ export const SETTINGS_REGISTRY: readonly SectionDef[] = [
           'Folder.',
         control: { kind: 'toggle' },
         default: true,
-      },
-      {
-        key: 'versionControl.cloneLayout',
-        title: 'Default Clone Layout',
-        description: 'How a clone is laid out on disk, or Ask to choose for each clone.',
-        control: {
-          kind: 'select',
-          options: [
-            { value: 'ask', label: 'Ask' },
-            { value: 'flat', label: 'Flat Repository' },
-            { value: 'worktree', label: 'Worktree Repository' },
-          ],
-        },
-        default: 'ask',
       },
       {
         key: 'versionControl.cloneProtocol',
@@ -5000,13 +5111,15 @@ export const SETTINGS_REGISTRY: readonly SectionDef[] = [
       {
         key: 'ai.permissionPosture',
         title: 'Permission Posture',
-        description: 'How much the agent may do without asking first.',
+        description:
+          'How much agents may do without asking first. Prompt All asks for everything not ' +
+          'Denied; Custom uses the level of each permission; Allow All allows everything not Denied.',
         control: {
           kind: 'select',
           options: [
-            { value: 'prompt', label: 'Ask every time' },
-            { value: 'auto-edits', label: 'Auto-allow file edits' },
-            { value: 'auto-all', label: 'Auto-allow everything' },
+            { value: 'prompt', label: 'Prompt All' },
+            { value: 'custom', label: 'Custom' },
+            { value: 'auto-all', label: 'Allow All' },
           ],
         },
         default: 'prompt',
@@ -5027,13 +5140,22 @@ export const SETTINGS_REGISTRY: readonly SectionDef[] = [
         default: 'control',
       },
       {
-        key: 'ai.toolPolicies',
-        title: 'Tool Permissions',
+        key: 'ai.permissionLevels',
+        title: 'Permissions',
         description:
-          'Default allow/ask/deny per tool. Deny blocks a tool even when the posture would ' +
-          'auto-allow it; Allow skips the prompt; Ask uses the posture above.',
-        control: { kind: 'custom', component: 'ai-tool-policies' },
+          'What agents may do, each Allowed, Ask or Denied. Custom uses these levels as set; ' +
+          'under Prompt All and Allow All, Denied still stands.',
+        control: { kind: 'custom', component: 'ai-permission-levels' },
         default: {},
+      },
+      {
+        key: 'ai.deniedTools',
+        title: 'Denied Tools',
+        description:
+          'Tools denied by an earlier version that no permission covers, kept so no Deny is lost. ' +
+          'Written by the settings migration, never by hand.',
+        control: { kind: 'custom', component: 'ai-permission-levels' },
+        default: [],
       },
       {
         key: 'ai.blockHostCommandLine',
@@ -5083,12 +5205,28 @@ export const SETTINGS_REGISTRY: readonly SectionDef[] = [
         key: 'ai.allowedNetworkLocations',
         title: 'Allowed Network Locations',
         description:
-          'Hosts the agent may reach (e.g. api.example.com, *.corp.example). Empty allows any ' +
-          'host, as before. Applies to the agent\u2019s shell and web access through the OS sandbox, ' +
-          'and to requests it sends with the API tools; cloud metadata addresses are always blocked. ' +
-          'Codex has no per-host control, so a non-empty list turns its network access off entirely.',
+          'Hosts the agent\u2019s shell commands reach without asking (e.g. api.example.com, ' +
+          '*.corp.example). Any other host asks first: Allow for this conversation, Allow always ' +
+          '(which adds it to Trusted Hosts, or to the workspace), or Deny. A non-empty list also ' +
+          'limits the ' +
+          'requests the agent sends with the API tools, which may otherwise reach any host. Cloud ' +
+          'metadata addresses are always blocked. Codex has no per-host control, so a non-empty ' +
+          'list turns its network access off entirely.',
         control: { kind: 'custom', component: 'ai-network-locations' },
         default: [],
+      },
+      {
+        key: 'ai.developmentHosts',
+        title: 'Trusted Hosts',
+        description:
+          'Hosts the agent\u2019s shell commands reach without asking that only widen: they never ' +
+          'limit the API tools or Codex. It starts with the code host and package registries, so ' +
+          'gh, git push and npm install run inside the sandbox, and a host you allow always, ' +
+          'everywhere, is added here. Remove any you do not want. Note that github.com ' +
+          'and api.github.com let a command use your gh or git credentials, for example to push ' +
+          'or to create a gist.',
+        control: { kind: 'custom', component: 'ai-network-locations' },
+        default: DEVELOPMENT_HOSTS,
       },
       {
         key: 'ai.deniedNetworkLocations',
@@ -5621,6 +5759,30 @@ export const SETTINGS_REGISTRY: readonly SectionDef[] = [
         default: true,
       },
       {
+        key: 'apiExplorer.maxRedirects',
+        title: $localize`:Setting title, the most redirects one API Explorer request follows:Maximum Redirects`,
+        description: $localize`:Setting description:The most redirects a request follows before it stops. A request's Settings tab can set its own.`,
+        control: {
+          kind: 'select',
+          valueType: 'number',
+          options: [
+            { value: '1', label: '1' },
+            { value: '5', label: '5' },
+            { value: '10', label: '10' },
+            { value: '20', label: '20' },
+            { value: '50', label: '50' },
+          ],
+        },
+        default: 20,
+      },
+      {
+        key: 'apiExplorer.allowHttp2',
+        title: $localize`:Setting title, whether API Explorer requests may use HTTP/2:Allow HTTP/2`,
+        description: $localize`:Setting description:Use HTTP/2 when an HTTPS server offers it. Turn it off to send everything as HTTP/1.1. A request's Settings tab can say otherwise.`,
+        control: { kind: 'toggle' },
+        default: true,
+      },
+      {
         key: 'apiExplorer.maxResponseMib',
         title: 'Maximum Response Size',
         description:
@@ -5650,38 +5812,6 @@ export const SETTINGS_REGISTRY: readonly SectionDef[] = [
           ],
         },
         default: 'localhost',
-      },
-      {
-        key: 'apiExplorer.proxyMode',
-        title: 'Proxy',
-        description:
-          "How requests reach their servers: directly, through the system's proxy, or through your own. This machine is always reached directly.",
-        control: {
-          kind: 'select',
-          options: [
-            { value: 'none', label: 'None' },
-            { value: 'system', label: 'System' },
-            { value: 'custom', label: 'Custom' },
-          ],
-        },
-        default: 'system',
-      },
-      {
-        key: 'apiExplorer.proxyAddress',
-        title: 'Proxy Address',
-        description: 'The proxy to use, as host and port.',
-        control: { kind: 'text', placeholder: 'proxy.example.com:8080' },
-        visibleWhen: { key: 'apiExplorer.proxyMode', equals: ['custom'] },
-        default: '',
-      },
-      {
-        key: 'apiExplorer.proxyBypass',
-        title: 'Proxy Bypass List',
-        description:
-          'The hosts to reach directly, separated by commas. *.example.com covers a domain.',
-        control: { kind: 'text', placeholder: 'internal.example.com, *.corp.example.com' },
-        visibleWhen: { key: 'apiExplorer.proxyMode', equals: ['custom'] },
-        default: '',
       },
       {
         key: 'apiExplorer.historySize',
@@ -5735,6 +5865,80 @@ export const SETTINGS_REGISTRY: readonly SectionDef[] = [
           'Start a new workspace with a collection, a request and an environment to try.',
         control: { kind: 'toggle' },
         default: false,
+      },
+    ],
+  },
+  {
+    id: 'api-explorer-proxy',
+    label: $localize`:Settings page title, under API Explorer:Proxy`,
+    settings: [
+      {
+        key: 'apiExplorer.proxyMode',
+        title: 'Proxy',
+        description:
+          "How requests reach their servers: directly, through the system's proxy, or through your own. This machine is always reached directly.",
+        control: {
+          kind: 'select',
+          options: [
+            { value: 'none', label: 'None' },
+            { value: 'system', label: 'System' },
+            { value: 'custom', label: 'Custom' },
+          ],
+        },
+        default: 'system',
+      },
+      {
+        key: 'apiExplorer.proxyAddress',
+        title: 'Proxy Address',
+        description: $localize`:Setting description:The proxy to use: host and port for an HTTP proxy, or with https://, socks5:// or socks5h:// in front for those kinds. socks5h:// has the proxy look names up.`,
+        control: { kind: 'text', placeholder: 'proxy.example.com:8080' },
+        visibleWhen: { key: 'apiExplorer.proxyMode', equals: ['custom'] },
+        default: '',
+      },
+      {
+        key: 'apiExplorer.proxyBypass',
+        title: 'Proxy Bypass List',
+        description:
+          'The hosts to reach directly, separated by commas. *.example.com covers a domain.',
+        control: { kind: 'text', placeholder: 'internal.example.com, *.corp.example.com' },
+        visibleWhen: { key: 'apiExplorer.proxyMode', equals: ['custom'] },
+        default: '',
+      },
+      {
+        key: 'apiExplorer.proxyUsername',
+        title: $localize`:Setting title, the username the API Explorer's proxy is signed in to with:Proxy Username`,
+        description: $localize`:Setting description:The username the proxy asks for, if it asks for one. Its password is kept in the system's secure storage, never in Settings.`,
+        control: { kind: 'text', placeholder: '' },
+        visibleWhen: { key: 'apiExplorer.proxyMode', equals: ['custom'] },
+        default: '',
+      },
+    ],
+  },
+  {
+    // Drawn by their own rows: lists of files, chosen in the file dialog.
+    id: 'api-explorer-certificates',
+    label: $localize`:Settings page title, under API Explorer:Certificates`,
+    settings: [
+      {
+        key: 'apiExplorer.clientCertificates',
+        title: $localize`:Setting title, client certificates the API Explorer presents to servers:Client Certificates`,
+        description: $localize`:Setting description:Certificates shown to the servers that ask for one (mutual TLS), by host. A collection's own come first. Passphrases are kept in the system's secure storage, never in Settings.`,
+        control: { kind: 'custom', component: 'api-client-certificates' },
+        default: [],
+      },
+      {
+        key: 'apiExplorer.caCertificates',
+        title: $localize`:Setting title, extra certificate authorities the API Explorer trusts:Certificate Authorities`,
+        description: $localize`:Setting description:PEM files of authorities to trust as well as the usual public ones, such as a company's own. A collection can add its own.`,
+        control: { kind: 'custom', component: 'api-certificate-files' },
+        default: [],
+      },
+      {
+        key: 'apiExplorer.approvedCertificateFiles',
+        title: $localize`:Setting title, certificate files collections have been allowed to use:Allowed Collection Files`,
+        description: $localize`:Setting description:Certificate files you've let a collection use on this computer, and the hosts each may be shown to. Remove one and Studio asks again before a collection uses it that way.`,
+        control: { kind: 'custom', component: 'api-certificate-files' },
+        default: [],
       },
     ],
   },
@@ -6430,6 +6634,17 @@ export const SETTINGS_REGISTRY: readonly SectionDef[] = [
         key: 'databaseExplorer.csvByteOrderMark',
         title: 'CSV Byte-Order Mark',
         description: 'Start a CSV export with a byte-order mark, so Excel reads it as UTF-8.',
+        control: { kind: 'toggle' },
+        default: true,
+      },
+      {
+        key: 'databaseExplorer.csvFormulaGuard',
+        title: 'CSV Formula Guard',
+        description:
+          'Start a text cell that begins with =, +, -, @, a tab or a carriage return with an ' +
+          'apostrophe, so a spreadsheet opening the export shows it as text and never runs it as a ' +
+          'formula. Numbers, amounts, dates and times are never changed. Rows copied to the ' +
+          'clipboard are not guarded.',
         control: { kind: 'toggle' },
         default: true,
       },

@@ -1,0 +1,124 @@
+// The search above, the table filling what is left, and the chosen row's licence beneath it. The
+// table and the text each scroll on their own, so the search never scrolls away.
+:host {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-block-size: 0;
+}
+
+.third-party {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 0.75rem;
+  min-block-size: 0;
+}
+
+.third-party__toolbar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.third-party__search {
+  flex: 1;
+}
+
+.third-party__count {
+  flex: none;
+  font-size: 0.75rem;
+  color: var(--settings-muted-foreground-color);
+  font-variant-numeric: tabular-nums;
+}
+
+.third-party__table {
+  display: block;
+  flex: 3 1 0;
+  min-block-size: 8rem;
+  overflow: hidden;
+  border: 0.0625rem solid var(--settings-border-color);
+  border-radius: calc(0.5rem * var(--border-radius-multiplier));
+}
+
+.third-party__name,
+.third-party__version,
+.third-party__licence {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.third-party__version,
+.third-party__licence {
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+}
+
+.third-party__links {
+  white-space: nowrap;
+}
+
+.third-party__link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 1.5rem;
+  block-size: 1.5rem;
+  padding: 0;
+  border: none;
+  border-radius: calc(4px * var(--border-radius-multiplier));
+  background: transparent;
+  color: var(--accent-color);
+  cursor: pointer;
+
+  &:hover {
+    background: var(--accent-surface-background-color);
+  }
+
+  &:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 0.0625rem var(--accent-color);
+  }
+}
+
+.third-party__text {
+  display: flex;
+  flex: 2 1 0;
+  flex-direction: column;
+  gap: 0.5rem;
+  min-block-size: 6rem;
+  overflow: hidden;
+}
+
+.third-party__caption,
+.third-party__hint {
+  flex: none;
+  margin: 0;
+  font-size: 0.85rem;
+  line-height: 1.5;
+}
+
+.third-party__hint {
+  color: var(--settings-muted-foreground-color);
+}
+
+// The licence as its authors wrote it: their line breaks and spacing, wrapped only where the pane is
+// narrower than a line.
+.third-party__body {
+  flex: 1;
+  min-block-size: 0;
+  margin: 0;
+  padding: 0.75rem 1rem;
+  overflow: auto;
+  border: 0.0625rem solid var(--settings-border-color);
+  border-radius: calc(0.5rem * var(--border-radius-multiplier));
+  background: var(--settings-nav-background-color);
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}

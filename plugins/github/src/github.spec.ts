@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { GitHubAuth } from './auth';
 import {
+  closingReferences,
   GitHubHosting,
   graphqlUrlFor,
   Http,
@@ -18,6 +19,7 @@ import {
   HostedCiRun,
   HostedIssue,
   HostedIssueComment,
+  HostedIssueType,
   HostedLabel,
   HostedPullRequest,
   HostedRepository,
@@ -672,7 +674,13 @@ describe('GitHubHosting', () => {
         return described.ok ? described.result.capabilities : [];
       };
 
-      expect(await read({ has_issues: true, permissions: { push: true } })).toEqual([
+      expect(
+        await read({
+          has_issues: true,
+          permissions: { push: true },
+          owner: { login: 'onix-labs', type: 'Organization' },
+        }),
+      ).toEqual([
         'pullRequests',
         'createPullRequest',
         'ciRuns',
@@ -686,7 +694,33 @@ describe('GitHubHosting', () => {
         'ciRerun',
         'ciCancel',
         'editPullRequest',
+        'projects',
+        'issueTypes',
       ]);
+      // Adding the repository's issues to a project takes push (#1681).
+      expect(
+        await read({
+          has_issues: true,
+          permissions: { triage: true },
+          owner: { login: 'onix-labs', type: 'Organization' },
+        }),
+      ).not.toContain('projects');
+      // Issue types belong to organisations (#1634): a person's repository has none.
+      expect(
+        await read({
+          has_issues: true,
+          permissions: { push: true },
+          owner: { login: 'matthew', type: 'User' },
+        }),
+      ).not.toContain('issueTypes');
+      // GitHub sets a type only for a user who can push.
+      expect(
+        await read({
+          has_issues: true,
+          permissions: { triage: true },
+          owner: { login: 'onix-labs', type: 'Organization' },
+        }),
+      ).not.toContain('issueTypes');
       // #819's acceptance: Issues turned off on the repository.
       expect(await read({ has_issues: false, permissions: { push: false } })).toEqual([
         'pullRequests',
@@ -802,6 +836,8 @@ describe('GitHubHosting', () => {
         branch: 'main',
       });
       expect(listOptions({ limit: -1, state: 'closed', branch: '' })).toEqual({});
+      expect(listOptions({ brief: true })).toEqual({ brief: true });
+      expect(listOptions({ brief: 'yes' })).toEqual({});
     });
   });
 
@@ -917,6 +953,131 @@ describe('GitHubHosting', () => {
         checks: 'none',
       });
       expect(http.urls[0]).toContain('/repos/a%20b/c%20d/pulls');
+    });
+
+    it('saysWhichIssuesItCloses_andWhetherItComesFromAFork (#1679)', async () => {
+      const { github } = setup([
+        {
+          match: '/pulls',
+          status: 200,
+          body: [
+            {
+              number: 7,
+              body: 'Closes #12.\n\nfixes: onix-labs/onixlabs-studio#13',
+              head: { ref: 'fix', repo: { id: 2, full_name: 'someone/onixlabs-studio' } },
+              base: { repo: { id: 1, full_name: 'onix-labs/onixlabs-studio' } },
+            },
+            {
+              number: 8,
+              body: 'Part of #12',
+              head: { ref: 'fix', repo: { id: 1 } },
+              base: { repo: { id: 1 } },
+            },
+            // A deleted fork leaves the head's repository null.
+            { number: 9, head: { ref: 'fix', repo: null }, base: { repo: { id: 1 } } },
+          ],
+        },
+      ]);
+
+      const listed: Outcome<readonly HostedPullRequest[]> =
+        await github.listPullRequests(REPOSITORY);
+
+      const [forked, own, deleted]: readonly HostedPullRequest[] = listed.ok ? listed.result : [];
+      expect(forked.closesIssues).toEqual([12, 13]);
+      expect(forked.fromFork).toBe(true);
+      expect(own.closesIssues).toBeUndefined();
+      expect(own.fromFork).toBe(false);
+      expect(deleted.fromFork).toBe(true);
+    });
+
+    it('readsChecksOnlyForOpenPullRequests_andNoneForABriefList (#1679)', async () => {
+      const page: readonly unknown[] = [
+        { number: 1, state: 'open', head: { ref: 'a', sha: 'sha1' } },
+        { number: 2, state: 'closed', merged_at: '2026-12-01T00:00:00Z', head: { sha: 'sha2' } },
+        { number: 3, state: 'closed', head: { ref: 'c', sha: 'sha3' } },
+      ];
+      const routes: readonly Route[] = [
+        { match: '/pulls', status: 200, body: page },
+        { match: '/check-runs', status: 200, body: { check_runs: [] } },
+        { match: '/status', status: 200, body: { state: 'success', statuses: [] } },
+      ];
+      const full: { github: GitHubHosting; http: FakeHttp } = setup(routes);
+      await full.github.listPullRequests(REPOSITORY, { state: 'all' });
+      const checked: readonly string[] = full.http.urls.filter((url: string): boolean =>
+        url.includes('/commits/'),
+      );
+      expect(checked.every((url: string): boolean => url.includes('sha1'))).toBe(true);
+      expect(checked.length).toBeGreaterThan(0);
+
+      const brief: { github: GitHubHosting; http: FakeHttp } = setup(routes);
+      await brief.github.listPullRequests(REPOSITORY, { state: 'all', brief: true });
+      expect(brief.http.urls.filter((url: string): boolean => url.includes('/commits/'))).toEqual(
+        [],
+      );
+    });
+
+    it('readsAWholePagesChecks_aFewAtATime (#1679)', async () => {
+      const { github } = setup([
+        {
+          match: '/pulls',
+          status: 200,
+          body: Array.from({ length: 20 }, (_: unknown, index: number) => ({
+            number: index + 1,
+            head: { ref: `b${index}`, sha: `sha${index}` },
+          })),
+        },
+        {
+          match: '/check-runs',
+          status: 200,
+          body: { check_runs: [{ status: 'completed', conclusion: 'failure' }] },
+        },
+        { match: '/status', status: 200, body: { state: 'success', statuses: [] } },
+      ]);
+
+      const listed: Outcome<readonly HostedPullRequest[]> =
+        await github.listPullRequests(REPOSITORY);
+
+      // Every one is still read, in order, however many are in flight at once.
+      expect(
+        listed.ok && listed.result.map((pull: HostedPullRequest): string => pull.checks),
+      ).toEqual(Array.from({ length: 20 }, (): string => 'failed'));
+    });
+  });
+
+  describe('closingReferences (#1679)', () => {
+    it.each<[string, readonly number[]]>([
+      ['Closes #12', [12]],
+      ['CLOSED #12', [12]],
+      ['close #12', [12]],
+      ['Fix #12, fixes #13 and Fixed #14', [12, 13, 14]],
+      ['Resolves: #12', [12]],
+      ['resolved #12\nResolve #12', [12]],
+      ['Closes https://github.com/onix-labs/onixlabs-studio/issues/12', [12]],
+      ['Closes ONIX-LABS/OnixLabs-Studio#12', [12]],
+      // Only the first issue after a keyword counts, as on GitHub.
+      ['Closes #12, #13', [12]],
+      ['Closes #12 and `Closes #13`', [12]],
+      ['Fixes #12\n```\nCloses #13\n```\nResolves #14', [12, 14]],
+    ])('reads %j as closing %j', (body: string, expected: readonly number[]) => {
+      expect(closingReferences(body, REPOSITORY)).toEqual(expected);
+    });
+
+    it.each<string>([
+      'Part of #12',
+      'Encloses #12',
+      'prefix #12',
+      'Closes #12abc',
+      'Closes someone/elsewhere#12',
+      'Closes https://github.com/someone/elsewhere/issues/12',
+      'Closes #0',
+      'Closes 12',
+      'Closes\n#12',
+      '> Closes #12',
+      '`Fixes #12`',
+      '```\nCloses #12\n```',
+      'Closes https://elsewhere.example.com/onix-labs/onixlabs-studio/issues/12',
+    ])('reads %j as closing nothing', (body: string) => {
+      expect(closingReferences(body, REPOSITORY)).toEqual([]);
     });
   });
 
@@ -1040,6 +1201,165 @@ describe('GitHubHosting', () => {
 
       expect(http.urls[0]).toContain('/repos/onix-labs/onixlabs-studio/issues/12/sub_issues');
       expect(listed.ok && listed.result.map((issue) => issue.number)).toEqual([14]);
+    });
+
+    it('listIssues_readsTheOpenIssuesBlockingEachOneThatHasAny (#1693)', async () => {
+      const { github, http } = setup([
+        {
+          match: '/issues/12/dependencies/blocked_by',
+          status: 200,
+          body: [
+            { number: 10, state: 'open' },
+            { number: 9, state: 'closed' },
+          ],
+        },
+        {
+          match: '/issues',
+          status: 200,
+          body: [
+            { number: 12, title: 'Waits', issue_dependencies_summary: { blocked_by: 1 } },
+            { number: 10, title: 'Free', issue_dependencies_summary: { blocked_by: 0 } },
+          ],
+        },
+      ]);
+
+      const listed: Outcome<readonly HostedIssue[]> = await github.listIssues(REPOSITORY);
+
+      expect(listed.ok && listed.result.map((issue) => issue.blockedBy)).toEqual([[10], undefined]);
+      expect(
+        http.urls.filter((url: string): boolean => url.includes('/dependencies/')),
+      ).toHaveLength(1);
+    });
+
+    it('listIssues_brief_readsNoBlockers_andLeavesOutPullRequests (#1679)', async () => {
+      const { github, http } = setup([
+        { match: '/dependencies/blocked_by', status: 200, body: [{ number: 10, state: 'open' }] },
+        {
+          match: '/issues',
+          status: 200,
+          body: [
+            { number: 12, title: 'Waits', issue_dependencies_summary: { blocked_by: 1 } },
+            { number: 13, title: 'A pull request', pull_request: {} },
+          ],
+        },
+      ]);
+
+      const listed: Outcome<readonly HostedIssue[]> = await github.listIssues(REPOSITORY, {
+        state: 'all',
+        brief: true,
+      });
+
+      expect(listed.ok && listed.result.map((issue) => issue.number)).toEqual([12]);
+      expect(http.urls.filter((url: string): boolean => url.includes('/dependencies/'))).toEqual(
+        [],
+      );
+    });
+
+    it('listIssues_whenTheBlockersCannotBeRead_listsTheIssueWithoutThem (#1693)', async () => {
+      const { github } = setup([
+        { match: '/issues/12/dependencies/blocked_by', status: 500, body: {} },
+        {
+          match: '/issues',
+          status: 200,
+          body: [{ number: 12, title: 'Waits', issue_dependencies_summary: { blocked_by: 2 } }],
+        },
+      ]);
+
+      const listed: Outcome<readonly HostedIssue[]> = await github.listIssues(REPOSITORY);
+
+      expect(listed.ok && listed.result[0]?.number).toBe(12);
+      expect(listed.ok && listed.result[0]?.blockedBy).toBeUndefined();
+    });
+
+    it('listIssues_asksOnlyAboutOpenIssues_aHundredBlockersAPage (#1693)', async () => {
+      const { github, http } = setup([
+        { match: '/dependencies/blocked_by', status: 200, body: [{ number: 10, state: 'open' }] },
+        {
+          match: '/issues',
+          status: 200,
+          body: [
+            { number: 12, title: 'Waits', issue_dependencies_summary: { blocked_by: 1 } },
+            {
+              number: 11,
+              title: 'Done',
+              state: 'closed',
+              issue_dependencies_summary: { blocked_by: 1 },
+            },
+          ],
+        },
+      ]);
+
+      const listed: Outcome<readonly HostedIssue[]> = await github.listIssues(REPOSITORY);
+      const asked: readonly string[] = http.urls.filter((url: string): boolean =>
+        url.includes('/dependencies/'),
+      );
+
+      expect(asked).toHaveLength(1);
+      expect(asked[0]).toContain('/issues/12/dependencies/blocked_by?per_page=100');
+      expect(listed.ok && listed.result.map((issue) => issue.blockedBy)).toEqual([[10], undefined]);
+    });
+
+    it('listIssues_readsAtMostSixIssuesBlockersAtOnce (#1693)', async () => {
+      let reading: number = 0;
+      let most: number = 0;
+      const issues: readonly unknown[] = Array.from(
+        { length: 20 },
+        (_: unknown, index: number) => ({
+          number: index + 1,
+          title: `Waits ${index + 1}`,
+          issue_dependencies_summary: { blocked_by: 1 },
+        }),
+      );
+      const fetch: Http = (url: string): Promise<HttpResponse> => {
+        const blockers: boolean = url.includes('/dependencies/');
+        if (blockers) {
+          reading += 1;
+          most = Math.max(most, reading);
+        }
+        return new Promise<HttpResponse>((resolve) => {
+          setTimeout((): void => {
+            if (blockers) {
+              reading -= 1;
+            }
+            resolve({
+              ok: true,
+              status: 200,
+              json: (): Promise<unknown> =>
+                Promise.resolve(blockers ? [{ number: 99, state: 'open' }] : issues),
+              header: (): string | null => null,
+            });
+          });
+        });
+      };
+      const github: GitHubHosting = new GitHubHosting(
+        fetch,
+        studioOnly(() => 'ghp_test'),
+        Date.now,
+      );
+
+      const listed: Outcome<readonly HostedIssue[]> = await github.listIssues(REPOSITORY);
+
+      expect(most).toBe(6);
+      expect(listed.ok && listed.result.every((issue) => issue.blockedBy?.[0] === 99)).toBe(true);
+    });
+
+    it('listSubIssues_readsTheirBlockersToo (#1693)', async () => {
+      const { github } = setup([
+        {
+          match: '/issues/14/dependencies/blocked_by',
+          status: 200,
+          body: [{ number: 13, state: 'open' }],
+        },
+        {
+          match: '/issues/12/sub_issues',
+          status: 200,
+          body: [{ number: 14, title: 'Part two', issue_dependencies_summary: { blocked_by: 1 } }],
+        },
+      ]);
+
+      const listed: Outcome<readonly HostedIssue[]> = await github.listSubIssues(REPOSITORY, 12);
+
+      expect(listed.ok && listed.result[0]?.blockedBy).toEqual([13]);
     });
 
     it('turnsAnIssueNumberThatIsNotOneIntoZero_ratherThanAPathSegment', async () => {
@@ -1475,6 +1795,197 @@ describe('editing (#1156)', () => {
     expect(edited.ok ? '' : edited.error).toContain('v1.0');
   });
 
+  describe('issue types (#1634)', () => {
+    const TYPES: readonly unknown[] = [
+      { name: 'Task', description: 'A specific piece of work', is_enabled: true },
+      { name: 'Epic', description: '', is_enabled: true },
+      { name: 'Retired', is_enabled: false },
+    ];
+    const TYPED: Record<string, unknown> = { ...ISSUE, type: { name: 'Epic' } };
+
+    it('listIssueTypes_readsTheOrganisations_enabledOnes', async () => {
+      const { github, http } = setup([{ match: '/issue-types', status: 200, body: TYPES }]);
+
+      const types: Outcome<readonly HostedIssueType[]> = await github.listIssueTypes(REPOSITORY);
+
+      expect(http.urls[0]).toBe('https://api.github.com/orgs/onix-labs/issue-types');
+      expect(types).toEqual({
+        ok: true,
+        result: [{ name: 'Task', description: 'A specific piece of work' }, { name: 'Epic' }],
+      });
+    });
+
+    it('listIssueTypes_forAPersonalAccount_saysItHasNone', async () => {
+      const { github } = setup([
+        { match: '/issue-types', status: 404, body: {} },
+        {
+          match: '/repos/onix-labs/onixlabs-studio',
+          status: 200,
+          body: { owner: { login: 'onix-labs', type: 'User' } },
+        },
+      ]);
+
+      const types: Outcome<readonly HostedIssueType[]> = await github.listIssueTypes(REPOSITORY);
+
+      expect(types).toEqual({
+        ok: false,
+        error:
+          'onix-labs is a personal account, which has no issue types: GitHub keeps them on organisations.',
+        code: 'unsupported',
+      });
+    });
+
+    it.each([403, 404])(
+      'listIssueTypes_refusedForAnOrganisation_(%i)_namesTheSignInsPermission',
+      async (status: number) => {
+        // A classic token without read:org cannot read an organisation's types, and GitHub says so
+        // with the same answers it gives an owner that has none.
+        const { github } = setup([
+          { match: '/issue-types', status, body: {} },
+          {
+            match: '/repos/onix-labs/onixlabs-studio',
+            status: 200,
+            body: { owner: { login: 'onix-labs', type: 'Organization' } },
+          },
+        ]);
+
+        const types: Outcome<readonly HostedIssueType[]> = await github.listIssueTypes(REPOSITORY);
+
+        expect(types).toMatchObject({ ok: false, code: 'forbidden' });
+        expect(types.ok ? '' : types.error).toContain(
+          'GitHub would not list the issue types of onix-labs',
+        );
+        expect(types.ok ? '' : types.error).toContain('read:org');
+        expect(types.ok ? '' : types.error).toContain('Issue Types permission');
+      },
+    );
+
+    it('listIssueTypes_whenTheOwnerCannotBeRead_givesEveryReason', async () => {
+      const { github } = setup([
+        { match: '/issue-types', status: 404, body: {} },
+        { match: '/repos/onix-labs/onixlabs-studio', status: 500, body: {} },
+      ]);
+
+      const types: Outcome<readonly HostedIssueType[]> = await github.listIssueTypes(REPOSITORY);
+
+      expect(types).toMatchObject({ ok: false, code: 'unsupported' });
+      expect(types.ok ? '' : types.error).toContain('Issue types belong to organisations');
+      expect(types.ok ? '' : types.error).toContain('read:org');
+    });
+
+    it('createIssue_withAType_sendsTheOrganisationsSpelling', async () => {
+      const { github, http } = setup([
+        { match: '/issue-types', status: 200, body: TYPES },
+        { match: '/issues', status: 201, body: TYPED },
+      ]);
+
+      const created: Outcome<HostedIssue> = await github.createIssue(
+        REPOSITORY,
+        'Windows',
+        undefined,
+        'epic',
+      );
+
+      expect(sentBody(http, 1)).toEqual({ title: 'Windows', type: 'Epic' });
+      expect(created).toMatchObject({ ok: true, result: { number: 12, type: 'Epic' } });
+    });
+
+    it('createIssue_withATypeTheOrganisationDoesNotHave_opensNothing', async () => {
+      const { github, http } = setup([{ match: '/issue-types', status: 200, body: TYPES }]);
+
+      const created: Outcome<HostedIssue> = await github.createIssue(
+        REPOSITORY,
+        'Windows',
+        undefined,
+        'Retired',
+      );
+
+      expect(http.requests.map((request) => request.method)).toEqual(['GET']);
+      expect(created).toMatchObject({ ok: false, code: 'refused' });
+      expect(created.ok ? '' : created.error).toBe(
+        'onix-labs has no issue type “Retired”. Its issue types are: Task, Epic.',
+      );
+    });
+
+    it('createIssue_whoseTypeGitHubDropped_saysSo_andThatTheIssueWasOpened', async () => {
+      // GitHub drops a type from a user who cannot push, without an error.
+      const { github } = setup([
+        { match: '/issue-types', status: 200, body: TYPES },
+        { match: '/issues', status: 201, body: ISSUE },
+      ]);
+
+      const created: Outcome<HostedIssue> = await github.createIssue(
+        REPOSITORY,
+        'Windows',
+        undefined,
+        'Epic',
+      );
+
+      expect(created).toMatchObject({ ok: false, code: 'forbidden' });
+      expect(created.ok ? '' : created.error).toBe(
+        'GitHub opened #12 (https://github.com/onix-labs/onixlabs-studio/issues/12), but did not set its type to Epic. Setting a type needs push access to the repository.',
+      );
+    });
+
+    it('updateIssue_setsATypeByName_andClearsOneWithNull', async () => {
+      const { github, http } = setup([
+        { match: '/issue-types', status: 200, body: TYPES },
+        { match: '/issues/12', status: 200, body: TYPED },
+      ]);
+
+      const set: Outcome<HostedIssue> = await github.updateIssue(REPOSITORY, 12, { type: 'EPIC' });
+      http.setRoute({ match: '/issues/12', status: 200, body: ISSUE });
+      const cleared: Outcome<HostedIssue> = await github.updateIssue(REPOSITORY, 12, {
+        type: null,
+      });
+
+      expect(sentBody(http, 1)).toEqual({ type: 'Epic' });
+      expect(set).toMatchObject({ ok: true, result: { type: 'Epic' } });
+      // Clearing needs no listing.
+      expect(http.requests.map((request) => request.method)).toEqual(['GET', 'PATCH', 'PATCH']);
+      expect(sentBody(http, 2)).toEqual({ type: null });
+      expect(cleared.ok && cleared.result.type).toBeUndefined();
+    });
+
+    it('updateIssue_whoseTypeGitHubDidNotChange_isAFailure_notASuccess', async () => {
+      const { github } = setup([{ match: '/issues/12', status: 200, body: TYPED }]);
+
+      const cleared: Outcome<HostedIssue> = await github.updateIssue(REPOSITORY, 12, {
+        type: null,
+      });
+
+      expect(cleared).toMatchObject({ ok: false, code: 'forbidden' });
+      expect(cleared.ok ? '' : cleared.error).toContain('did not clear its type');
+    });
+
+    it('updateIssue_whereTheOwnerHasNoTypes_changesNothing', async () => {
+      const { github, http } = setup([
+        { match: '/issue-types', status: 404, body: {} },
+        {
+          match: '/repos/onix-labs/onixlabs-studio',
+          status: 200,
+          body: { owner: { login: 'onix-labs', type: 'User' } },
+        },
+      ]);
+
+      const edited: Outcome<HostedIssue> = await github.updateIssue(REPOSITORY, 12, {
+        title: 'Windows',
+        type: 'Epic',
+      });
+
+      expect(http.requests.map((request) => request.method)).toEqual(['GET', 'GET']);
+      expect(edited).toMatchObject({ ok: false, code: 'unsupported' });
+    });
+
+    it('listIssues_showsEachIssuesType', async () => {
+      const { github } = setup([{ match: '/issues', status: 200, body: [TYPED, ISSUE] }]);
+
+      const listed: Outcome<readonly HostedIssue[]> = await github.listIssues(REPOSITORY);
+
+      expect(listed.ok && listed.result.map((issue) => issue.type)).toEqual(['Epic', undefined]);
+    });
+  });
+
   it.each([
     ['nothing', {}],
     ['an empty title', { title: '  ' }],
@@ -1593,6 +2104,62 @@ describe('editing (#1156)', () => {
     await github.updatePullRequest(REPOSITORY, 7, { draft: true });
 
     expect(http.urls.some((url) => url.includes('graphql'))).toBe(false);
+  });
+
+  it('aWriteRefusedForGoingTooFast_isRateLimited_untilTheTimeGitHubGives', async () => {
+    // GitHub's secondary limits answer a write with 403 or 429 and Retry-After, in seconds (#1681).
+    const { github } = setup(
+      [{ match: '/graphql', status: 403, body: {}, headers: { 'retry-after': '60' } }],
+      'ghp_test',
+      () => 1_000_000,
+    );
+
+    expect(
+      await github.projects.setFields('github.com', 'P', 'I', [{ field: 'F', text: 'x' }]),
+    ).toEqual({
+      ok: false,
+      error: 'GitHub’s rate limit is exhausted.',
+      code: 'rate-limited',
+      retryAt: new Date(1_060_000).toISOString(),
+    });
+  });
+
+  it('aGraphQLRateLimit_isRateLimited', async () => {
+    const { github } = setup([
+      {
+        match: '/graphql',
+        status: 200,
+        body: { errors: [{ type: 'RATE_LIMITED', message: 'API rate limit exceeded' }] },
+      },
+    ]);
+
+    expect(await github.projects.list(REPOSITORY)).toMatchObject({
+      ok: false,
+      code: 'rate-limited',
+    });
+  });
+
+  it('projects_aSignInWithoutTheProjectScope_isForbidden_andToldHowToGiveIt', async () => {
+    // GraphQL answers a token without a scope the request needs with a 200 and an errors list (#1681).
+    const { github } = setup([
+      {
+        match: '/graphql',
+        status: 200,
+        body: {
+          errors: [
+            {
+              type: 'INSUFFICIENT_SCOPES',
+              message: 'Your token has not been granted the required scopes to execute this query.',
+            },
+          ],
+        },
+      },
+    ]);
+
+    const listed: Outcome<unknown> = await github.projects.list(REPOSITORY);
+
+    expect(listed).toMatchObject({ ok: false, code: 'forbidden' });
+    expect(listed.ok ? '' : listed.error).toContain('`gh auth refresh -s project`');
   });
 
   it('updatePullRequest_whenGraphQLAnswersWithErrors_saysWhy', async () => {

@@ -266,6 +266,12 @@ export class DiffEditor implements AfterViewInit, OnDestroy {
   private readonly findDetachers: (() => void)[] = [];
 
   /**
+   * Holds the file the current model pair compares, so a pair rebuilt for the same file keeps the
+   * view and one for another file does not.
+   */
+  private modelsFilePath: string | null = null;
+
+  /**
    * Wires effects that rebuild the model pair when the compared content changes, flip the layout when
    * the inline toggle changes, and re-apply the theme when the mode or settings change.
    */
@@ -275,12 +281,13 @@ export class DiffEditor implements AfterViewInit, OnDestroy {
       const original: string = this.original();
       const modified: string = this.modified();
       const language: string = this.language();
+      const filePath: string | null = this.filePath();
       if (!this.ready) {
         return;
       }
       // Untracked: attaching the models notifies the diff's listeners synchronously, and what they
       // read (the reader's position among them) must not become a reason to rebuild the models.
-      untracked((): void => this.setModels(original, modified, language));
+      untracked((): void => this.setModels(original, modified, language, filePath));
     });
 
     // Flip between side-by-side and inline rendering.
@@ -638,13 +645,20 @@ export class DiffEditor implements AfterViewInit, OnDestroy {
   }
 
   /**
-   * Replaces the diff editor's model pair, disposing the previous models. Skips the work when the
-   * editor is not ready.
+   * Replaces the diff editor's model pair, disposing the previous models, and keeps where the user was
+   * (scroll position and caret) when it replaces a pair of the same file — a side changing on disk. A
+   * different file starts at its top. Skips the work when the editor is not ready.
    * @param original The original-side content.
    * @param modified The modified-side content.
    * @param language The Monaco language identifier for both sides.
+   * @param filePath The file compared, or null when the diff is of no file.
    */
-  private setModels(original: string, modified: string, language: string): void {
+  private setModels(
+    original: string,
+    modified: string,
+    language: string,
+    filePath: string | null = this.filePath(),
+  ): void {
     const monaco: typeof MonacoApi | undefined = this.monaco.getMonaco();
     if (this.editor === null || monaco === undefined) {
       return;
@@ -653,9 +667,17 @@ export class DiffEditor implements AfterViewInit, OnDestroy {
     const previousOriginal: MonacoApi.editor.ITextModel | null = this.originalModel;
     const previousModified: MonacoApi.editor.ITextModel | null = this.modifiedModel;
 
+    const sameFile: boolean = previousModified !== null && filePath === this.modelsFilePath;
+    const view: MonacoApi.editor.IDiffEditorViewState | null = sameFile
+      ? this.editor.saveViewState()
+      : null;
+    this.modelsFilePath = filePath;
     this.originalModel = monaco.editor.createModel(original, language);
     this.modifiedModel = monaco.editor.createModel(modified, language);
     this.editor.setModel({ original: this.originalModel, modified: this.modifiedModel });
+    if (view !== null) {
+      this.editor.restoreViewState(view);
+    }
 
     // Dispose the previous pair only after the new one is attached, so the editor never points at a
     // disposed model.

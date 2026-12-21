@@ -2,6 +2,7 @@ import { TerminalPanel } from '@shared/angular/components/panels/terminal-panel/
 import { Icon } from '@shared/angular/icons/icon';
 import { DockBlueprint } from '@shared/angular/services/dock-layout/dock-blueprint';
 import { DockNode, mkSplit, mkStack } from '@shared/angular/services/dock-layout/dock-node';
+import { API_ENVIRONMENT_PANEL_ID } from './api-environment-editor/api-environment-editor';
 import { API_FIND_PANEL_ID } from './api-find/api-find';
 import { ApiAgentPanel } from './panels/api-agent-panel/api-agent-panel';
 import { ApiEnvironmentPanel } from './panels/api-environment-panel/api-environment-panel';
@@ -39,7 +40,7 @@ export const API_EXPLORER_DOCK_BLUEPRINT: DockBlueprint = {
         mkStack('tool', ['apis']),
         mkSplit(
           'col',
-          [mkStack('document', [], true), mkStack('tool', ['history', 'environment'])],
+          [mkStack('document', [], true), mkStack('tool', ['history', API_ENVIRONMENT_PANEL_ID])],
           [3.4, 1.6],
         ),
         mkStack('tool', ['agent']),
@@ -63,7 +64,7 @@ export const API_EXPLORER_DOCK_BLUEPRINT: DockBlueprint = {
       component: ApiHistoryPanel,
     },
     {
-      id: 'environment',
+      id: API_ENVIRONMENT_PANEL_ID,
       title: 'Environment',
       icon: Icon.API_ENVIRONMENT,
       role: 'tool',

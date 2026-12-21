@@ -54,6 +54,17 @@ export interface BuildTask {
    * panel). Carried from the run configuration that compiled to this task.
    */
   readonly presentation?: RunPresentation;
+
+  /**
+   * Gets what opens in a browser once the task's program is up, or undefined for nothing. Carried from
+   * the run configuration that compiled to this task (see `RunConfiguration.openBrowser`).
+   */
+  readonly openBrowser?: string;
+
+  /**
+   * Gets the browser {@link openBrowser} opens in, or undefined to follow Settings › Browser.
+   */
+  readonly browser?: string;
 }
 
 /**

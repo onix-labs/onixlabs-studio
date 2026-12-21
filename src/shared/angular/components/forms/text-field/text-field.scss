@@ -174,3 +174,45 @@
 :host(.text-field--search.text-field--floating) .text-field__floating-label {
   inset-inline-start: calc(1.85rem + 0.0625rem);
 }
+
+// The suggestions a completer offers, beneath the field. Fixed to the viewport, at the place the field
+// measured when they opened, so nothing that clips the field clips them. Drawn as a dropdown's popup
+// is, since it is the same kind of list.
+.text-field__completions {
+  position: fixed;
+  z-index: 1000;
+  max-block-size: 14rem;
+  max-inline-size: 28rem;
+  margin: 0;
+  padding: 0.375rem;
+  overflow-y: auto;
+  font-size: 0.8rem;
+  list-style: none;
+  background: var(--dropdown-menu-background-color);
+  border: 0.0625rem solid var(--dropdown-menu-border-color);
+  border-radius: calc(0.5rem * var(--border-radius-multiplier));
+  corner-shape: var(--app-corner-shape, squircle);
+  box-shadow: 0 0.25rem 0.75rem rgba(0, 0, 0, 0.3);
+}
+
+.text-field__completion {
+  display: flex;
+  gap: 0.75rem;
+  justify-content: space-between;
+  padding: 0.25rem 0.5rem;
+  white-space: nowrap;
+  color: var(--dropdown-menu-foreground-color);
+  border-radius: calc(0.25rem * var(--border-radius-multiplier));
+  cursor: default;
+}
+
+.text-field__completion--active {
+  color: var(--dropdown-menu-item-foreground-color--hover);
+  background: var(--dropdown-menu-item-background-color--hover);
+}
+
+.text-field__completion-detail {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--form-muted-foreground-color);
+}

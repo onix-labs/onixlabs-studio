@@ -349,10 +349,15 @@ export class Notifications {
     if (
       announced &&
       (request.desktop === true ||
-        (notification.severity === 'error' && this.settings.get('notifications.desktopErrors'))) &&
-      !this.silenced(notification.severity)
+        (notification.severity === 'error' && this.settings.get('notifications.desktopErrors')))
     ) {
-      this.desktop.show(notification.title, notification.detail, request.reveal);
+      const source: string = notification.type ?? notification.severity;
+      if (this.silenced(notification.severity)) {
+        // #927: a desktop notification that never appears is traceable in the log, by kind only.
+        this.log.info('Notifications', 'Desktop notification skipped: muted', source);
+      } else {
+        this.desktop.show(notification.title, notification.detail, request.reveal, source);
+      }
     }
     if (route !== 'toast-only') {
       this.historySignal.update((current: readonly Notification[]): readonly Notification[] =>

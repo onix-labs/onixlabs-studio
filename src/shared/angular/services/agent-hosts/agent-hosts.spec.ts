@@ -4,7 +4,9 @@ import { TestBed } from '@angular/core/testing';
 import type { AgentSurface } from '@shared/api/ai-types';
 import type { Agent } from '@shared/angular/services/agent/agent';
 import type { AgentConversation } from '@shared/angular/services/agent-conversation/agent-conversation';
-import { AgentHost, AgentHosts } from './agent-hosts';
+import { Tab } from '@shared/angular/services/tabs/tab';
+import { Tabs } from '@shared/angular/services/tabs/tabs';
+import { AgentHost, AgentHosts, WindowAgentHosts } from './agent-hosts';
 
 /**
  * A fake agent whose run state the tests drive and whose stop command records itself.
@@ -63,11 +65,17 @@ function makeAgent(running: boolean = false, supportsRemote: boolean = true): Fa
  * Builds a host registration (without its assigned id) around the given agent.
  * @param agent The host's agent session.
  * @param label The host's label.
+ * @param windowId The Studio window the host is shown in.
  * @returns Returns the registration payload.
  */
-function makeHost(agent: Agent, label: string = 'Agent'): Omit<AgentHost, 'id'> {
+function makeHost(
+  agent: Agent,
+  label: string = 'Agent',
+  windowId: string = 'main',
+): Omit<AgentHost, 'id'> {
   return {
     tabId: null,
+    windowId,
     label: signal<string>(label),
     surface: 'agent' as AgentSurface,
     agent,
@@ -119,6 +127,45 @@ describe('AgentHosts', () => {
     // And the duplicate's unregister is a no-op that does not evict the winner.
     expect((): void => secondUnregister()).not.toThrow();
     expect(registry.hosts().length).toBe(1);
+  });
+
+  it('unregister_ofTheHolder_handsTheAgentToTheNextRegistrationOntoIt (#1587)', () => {
+    // A tab moving to another window: its new view may register before its old one lets go.
+    const shared: FakeAgent = makeAgent();
+    const oldWindow: () => void = registry.register(makeHost(shared.agent, 'Old window'));
+    registry.register(makeHost(shared.agent, 'New window'));
+
+    oldWindow();
+
+    expect(registry.hosts().map((host: AgentHost): string => host.label())).toEqual(['New window']);
+  });
+
+  it('unregister_ofTheHolder_keepsItsPlaceForTheOneThatTakesOver (#1587)', () => {
+    const shared: FakeAgent = makeAgent();
+    registry.register(makeHost(makeAgent().agent, 'First'));
+    const oldWindow: () => void = registry.register(makeHost(shared.agent, 'Old window'));
+    registry.register(makeHost(makeAgent().agent, 'Last'));
+    registry.register(makeHost(shared.agent, 'New window'));
+
+    oldWindow();
+
+    expect(registry.hosts().map((host: AgentHost): string => host.label())).toEqual([
+      'First',
+      'New window',
+      'Last',
+    ]);
+  });
+
+  it('unregister_ofAReserve_leavesTheHolder', () => {
+    const shared: FakeAgent = makeAgent();
+    const holder: () => void = registry.register(makeHost(shared.agent, 'Holder'));
+    const reserve: () => void = registry.register(makeHost(shared.agent, 'Reserve'));
+
+    reserve();
+    holder();
+
+    // The reserve had already gone, so nothing takes the holder's place.
+    expect(registry.hosts()).toEqual([]);
   });
 
   it('unregister_removesOnlyThatHost', () => {
@@ -266,5 +313,71 @@ describe('AgentHosts', () => {
     registry.setRemoteControlAll(false);
 
     expect(capable.remote()).toBe(false);
+  });
+  describe('inWindow (#1587)', () => {
+    it('listsOnlyTheHostsOfThatWindow_inTheRegistrysOrder', () => {
+      registry.register(makeHost(makeAgent().agent, 'Alpha', 'main'));
+      registry.register(makeHost(makeAgent().agent, 'Beta', 'w2'));
+      registry.register(makeHost(makeAgent().agent, 'Gamma', 'w2'));
+
+      const labels: (windowId: string) => string[] = (windowId: string): string[] =>
+        registry
+          .inWindow(windowId)
+          .hosts()
+          .map((host: AgentHost): string => host.label());
+      expect(labels('main')).toEqual(['Alpha']);
+      expect(labels('w2')).toEqual(['Beta', 'Gamma']);
+
+      registry.reorder(registry.hosts()[2].id, registry.hosts()[1].id);
+      expect(labels('w2')).toEqual(['Gamma', 'Beta']);
+    });
+
+    it('countsStopsAndExposesOnlyThatWindowsAgents', () => {
+      const here: FakeAgent = makeAgent(true);
+      const there: FakeAgent = makeAgent(true);
+      registry.register(makeHost(here.agent, 'Here', 'w2'));
+      registry.register(makeHost(there.agent, 'There', 'main'));
+
+      expect(registry.inWindow('w2').runningCount()).toBe(1);
+      registry.inWindow('w2').stopAll();
+      registry.inWindow('w2').setRemoteControlAll(true);
+
+      expect(here.stops()).toBe(1);
+      expect(there.stops()).toBe(0);
+      expect(here.remote()).toBe(true);
+      expect(there.remote()).toBe(false);
+      expect(registry.inWindow('w2').allRemoteControlled()).toBe(true);
+      expect(registry.inWindow('main').allRemoteControlled()).toBe(false);
+    });
+
+    it('leavesOutAHostWhoseTabIsHidden_fromTheListTheCountAndTheBulkActions', () => {
+      const tabs: Tabs = TestBed.inject(Tabs);
+      const hiddenTab: Tab = tabs.open('agent');
+      tabs.open('agent');
+      const hidden: FakeAgent = makeAgent(true);
+      const shown: FakeAgent = makeAgent(true);
+      registry.register({ ...makeHost(hidden.agent, 'Hidden'), tabId: hiddenTab.id });
+      registry.register(makeHost(shown.agent, 'Shown'));
+      tabs.setHidden(hiddenTab.id, true);
+      const view: WindowAgentHosts = registry.inWindow('main');
+
+      expect(view.hosts().map((host: AgentHost): string => host.label())).toEqual(['Shown']);
+      expect(view.runningCount()).toBe(1);
+      view.stopAll();
+      view.setRemoteControlAll(true);
+      expect(hidden.stops()).toBe(0);
+      expect(hidden.remote()).toBe(false);
+      expect(shown.stops()).toBe(1);
+
+      tabs.setHidden(hiddenTab.id, false);
+      expect(view.hosts().map((host: AgentHost): string => host.label())).toEqual([
+        'Hidden',
+        'Shown',
+      ]);
+    });
+
+    it('givesEachWindowOneView', () => {
+      expect(registry.inWindow('w2')).toBe(registry.inWindow('w2'));
+    });
   });
 });

@@ -7,7 +7,6 @@ import type { TrustChange } from '@shared/api/trust-channels';
 import { GitBranch } from '@shared/angular/services/repository/repository-data';
 import { Workspace } from '@shared/angular/services/workspace/workspace';
 import { DirectoryListing } from '@shared/api/workspace-channels';
-import { WorktreeSession } from '@features/workspace/angular/worktree/worktree-session';
 import { LiveServerSession } from '@features/workspace/angular/live-server/live-server-session';
 import type { LiveServerInfo } from '@shared/api/live-server-channels';
 
@@ -83,14 +82,6 @@ describe('DirectoryStatusStrip', () => {
           },
         },
         { provide: LiveServerSession, useValue: { server: liveServer } },
-        {
-          provide: WorktreeSession,
-          useValue: {
-            isContainer: signal<boolean>(false),
-            activeLabel: signal<string | null>(null),
-            root: signal<string | null>(null),
-          },
-        },
       ],
     });
     fixture = TestBed.createComponent(DirectoryStatusStrip);

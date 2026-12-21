@@ -265,8 +265,7 @@ export class LanguageServerSettings {
       // A server's own lens switches are answered from Code › Code Lenses (#1215), not set here.
       return (server?.settings ?? [])
         .filter(
-          (descriptor: LspServerSettingDescriptor): boolean =>
-            !isCodeLensServerSwitch(serverId, descriptor.section),
+          (descriptor: LspServerSettingDescriptor): boolean => !isCodeLensServerSwitch(descriptor),
         )
         .map((descriptor: LspServerSettingDescriptor): DeclaredSetting => {
           const value: LspServerSettingValue =

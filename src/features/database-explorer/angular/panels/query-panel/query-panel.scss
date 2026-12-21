@@ -143,6 +143,29 @@
   &[data-kind='graph'] {
     color: var(--accent-color);
   }
+
+  // A pending edit, not yet saved: tinted with the warning state colour and marked at its leading
+  // edge, so it reads as changed by its shape as well as its colour.
+  &--edited {
+    background: rgba(var(--warning-color-rgb), 0.15);
+    box-shadow: inset 0.1875rem 0 0 var(--warning-color);
+  }
+}
+
+// The bar over the grid while edits are pending: how many, and the way to review and apply them.
+.results__edits {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.35rem 0.75rem;
+  font-size: 0.75rem;
+  border-block-end: 0.0625rem solid var(--dock-border-color);
+  background: rgba(var(--warning-color-rgb), 0.08);
+}
+
+.results__edits-count {
+  margin-inline-end: auto;
 }
 
 .results__more {

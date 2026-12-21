@@ -110,6 +110,12 @@ export interface SandboxScope {
   readonly allowedNetworkLocations: readonly string[];
 
   /**
+   * Gets the hosts commands also reach without asking, which only widen the list above (#1161);
+   * absent means none.
+   */
+  readonly trustedNetworkLocations?: readonly string[];
+
+  /**
    * Gets the hosts commands may never reach.
    */
   readonly deniedNetworkLocations: readonly string[];
@@ -391,9 +397,15 @@ export function sandboxGuidance(
     ...(scope.allowedWritePaths.length > 0 ? [listed(scope.allowedWritePaths)] : []),
     'and $TMPDIR',
   ].join(', ');
+  const reached: readonly string[] = [
+    ...new Set<string>([
+      ...scope.allowedNetworkLocations,
+      ...(scope.trustedNetworkLocations ?? []),
+    ]),
+  ];
   const hosts: string =
-    scope.allowedNetworkLocations.length > 0
-      ? `They reach ${listed(scope.allowedNetworkLocations)} without asking. Any other host`
+    reached.length > 0
+      ? `They reach ${listed(reached)} without asking. Any other host`
       : 'Any host';
   return [
     'Your shell commands run inside an OS sandbox. For this session:',
@@ -461,7 +473,8 @@ export function withoutSandboxFlag(
 /**
  * Determines whether a run outside the sandbox goes ahead without asking. Prompt All always asks, even
  * for a permission set to Allowed (D4, #1158); Allow All always grants it, as it always has; between
- * the two the permission's own level decides. Allow Edits is an edit grant and does not reach it.
+ * the two (`auto-edits`, which Studio sends for Custom with File Edits Allowed) the permission's own
+ * level decides, so an Allowed is honoured there. Allow Edits does not grant it by itself.
  * @param policy The permission's level.
  * @param posture The run's posture.
  * @returns Returns true when it needs no prompt.

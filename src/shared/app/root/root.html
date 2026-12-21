@@ -1,15 +1,6 @@
-@if (hasTabs()) {
-  <app-title-strip-container class="title-strip" />
-  @if (activeChrome().ribbon) {
-    <app-ribbon-strip-container class="ribbon-strip" />
-  }
-  <main class="content">
-    <app-content-host />
-  </main>
-  @if (activeChrome().status) {
-    <app-status-strip-container class="status-strip" />
-  }
-}
+<!-- The first window's frame: its title strip, ribbon, content and status strip. Every other window
+     shows the same frame for its own tabs (#1587). -->
+<app-window-shell />
 
 <!-- The setup wizard, mounted before the welcome screen because it precedes it: on a first launch and
      after every version change it is what the user meets, and the welcome screen stands aside until
@@ -53,7 +44,4 @@
 <!-- The backdrop dims and blocks the main window while a modal window is open over it. -->
 <app-modal-backdrop />
 
-<!-- Toast notifications overlay the content cell's bottom-right corner, above the status strip.
-     Main window only by design: pop-out windows share the renderer, so their actions raise
-     through the same store and surface here. -->
-<app-toast-host class="toast-host" />
+<!-- Toast notifications are drawn by the frame of the window the user is in (see app-window-shell). -->

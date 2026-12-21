@@ -43,6 +43,14 @@ export interface OpenOptions {
    * attention without their say-so. Omitted, or false, for what the user opened themselves.
    */
   readonly background?: boolean;
+
+  /**
+   * Gets whether to open a file as a preview: in the one tab a workspace keeps for looking at files
+   * without opening them, which the next preview takes over. Only what opens in a document well can
+   * be previewed; a file that would need a tab of its own is not opened at all. Omitted, or false, to
+   * open the file properly — which keeps it, when it is the one being previewed.
+   */
+  readonly preview?: boolean;
 }
 
 /**
@@ -82,12 +90,24 @@ export interface Tab {
   readonly dirty?: boolean;
 
   /**
+   * Gets a value indicating whether the tab's file is gone from disk (deleted, or moved away outside
+   * Studio). Surfaced as a "deleted" mark on the tab; defaults to false.
+   */
+  readonly deleted?: boolean;
+
+  /**
    * Gets a value indicating whether the tab needs the user's attention — an agent of its own waiting
    * on an answer, or a document that changed on disk and needs a keep/reload decision. Surfaced as a
    * warning-coloured dot on the tab, which on a document tab replaces the dirty dot rather than
    * sitting beside it (see {@link AttentionReason} for why the sources are tracked apart).
    */
   readonly attention?: boolean;
+
+  /**
+   * Gets a value indicating whether the tab is hidden from the title strip. A hidden tab stays open,
+   * and is reached, shown again or closed from the tab menu beside Mission Control; defaults to false.
+   */
+  readonly hidden?: boolean;
 
   /**
    * Gets the identity of the resource the tab represents (for example a directory path, repository

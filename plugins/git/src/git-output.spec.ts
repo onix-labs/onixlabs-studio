@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { VcsCommit, VcsFileChange, VcsRefs, VcsRemote, VcsStatus } from './protocol';
+import { VcsCommit, VcsFileChange, VcsRefs, VcsRemote, VcsStatus, VcsWorktree } from './protocol';
 import {
   mergeRemoteUrls,
   parseCommitFiles,
@@ -8,6 +8,7 @@ import {
   parseRemoteUrls,
   parseStashes,
   parseStatus,
+  parseWorktrees,
 } from './git-output';
 
 const US: string = '\x1f';
@@ -359,6 +360,73 @@ describe('git-output', () => {
       expect(files[1].status).toBe('added');
       expect(files[2].status).toBe('renamed');
       expect(files[2].previousPath).toBe('old.ts');
+    });
+  });
+
+  describe('parseWorktrees (#1677)', () => {
+    it('readsEachWorktree_theMainOneFirst_withItsBranchHeadAndState', () => {
+      const worktrees: VcsWorktree[] = parseWorktrees(
+        [
+          'worktree /repo',
+          'HEAD 1111111111111111111111111111111111111111',
+          'branch refs/heads/main',
+          '',
+          'worktree /work/feature',
+          'HEAD 2222222222222222222222222222222222222222',
+          'branch refs/heads/feat/x',
+          'locked reason here',
+          '',
+          'worktree /work/detached',
+          'HEAD 3333333333333333333333333333333333333333',
+          'detached',
+          'prunable gitdir file points to non-existent location',
+          '',
+        ].join('\n'),
+      );
+
+      expect(worktrees).toEqual([
+        {
+          path: '/repo',
+          branch: 'main',
+          head: '1111111111111111111111111111111111111111',
+          main: true,
+          locked: false,
+          prunable: false,
+        },
+        {
+          path: '/work/feature',
+          branch: 'feat/x',
+          head: '2222222222222222222222222222222222222222',
+          main: false,
+          locked: true,
+          prunable: false,
+        },
+        {
+          path: '/work/detached',
+          branch: null,
+          head: '3333333333333333333333333333333333333333',
+          main: false,
+          locked: false,
+          prunable: true,
+        },
+      ]);
+    });
+
+    it('leavesOutABareMainRepository_markingNoOtherAsMain', () => {
+      const worktrees: VcsWorktree[] = parseWorktrees(
+        'worktree /repo.git\nbare\n\nworktree /work/a\nHEAD 4444\nbranch refs/heads/a\n',
+      );
+
+      expect(worktrees.map((worktree: VcsWorktree): string => worktree.path)).toEqual(['/work/a']);
+      expect(worktrees[0]?.main).toBe(false);
+    });
+
+    it('readsAnUnbornHead_asNoCommit', () => {
+      expect(
+        parseWorktrees(
+          'worktree /repo\nHEAD 0000000000000000000000000000000000000000\nbranch refs/heads/main\r\n',
+        )[0]?.head,
+      ).toBeNull();
     });
   });
 });

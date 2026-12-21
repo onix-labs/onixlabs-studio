@@ -244,6 +244,11 @@ const SLOT_STEPS: Readonly<Record<PluginSlot, { icon: Icon; title: string; summa
     summary:
       'What serves a static site from the explorers, reloading the page in your browser on save.',
   },
+  grammar: {
+    icon: Icon.SETUP_GRAMMARS,
+    title: $localize`:Setup wizard step title for syntax-highlighting grammar plugins:Syntax grammars`,
+    summary: $localize`:Setup wizard step summary for syntax-highlighting grammar plugins:Grammars that colour code, replacing the editor's own for their languages.`,
+  },
 };
 
 /**

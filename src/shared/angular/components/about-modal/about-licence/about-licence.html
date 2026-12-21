@@ -1,0 +1,16 @@
+<div class="licence">
+  <p
+    class="licence__summary"
+    data-testid="about-licence-title"
+    i18n="
+      The About dialog's statement of Studio's licence; the placeholder is the licence's own name,
+      such as MIT License
+    "
+  >
+    ONIXLabs Studio is released under the {{ licence.title }}.
+  </p>
+  @for (line of licence.copyright; track line) {
+    <p class="licence__copyright" data-testid="about-licence-copyright">{{ line }}</p>
+  }
+  <pre class="licence__text" data-testid="about-licence-text">{{ licence.text }}</pre>
+</div>

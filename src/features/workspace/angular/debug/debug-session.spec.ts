@@ -718,6 +718,40 @@ describe('DebugSession', () => {
     expect(breakpoints.forPath('/ws/main.ts')[0].verified).toBe(true);
   });
 
+  it('aBreakpointMovedInAnUnsavedDocument_isSentOnItsNewLineOnlyOnceSaved (#1598)', async () => {
+    const session: DebugSession = build();
+    const breakpoints: Breakpoints = TestBed.inject(Breakpoints);
+    breakpoints.add('/ws/main.ts', 12);
+    session.launch(config());
+    await flush();
+    const sessionId: string = currentSessionId(bridge);
+    bridge.emit(DebugChannel.Event, sessionIdEvent(sessionId, 'initialized'));
+    await flush();
+    const sent: () => unknown[] = (): unknown[] =>
+      bridge
+        .requests()
+        .filter((r) => r.command === 'setBreakpoints')
+        .map((r) => r.args);
+    const before: number = sent().length;
+
+    // A line typed above it: the session still runs the file on disk, where the text is on line 12.
+    breakpoints.move(
+      '/ws/main.ts',
+      [{ from: 12, to: 13, breakpoint: breakpoints.forPath('/ws/main.ts')[0] }],
+      true,
+    );
+    TestBed.tick();
+    await flush();
+    expect(sent()).toHaveLength(before);
+
+    // Saved: now the file has it on line 13.
+    breakpoints.settle('/ws/main.ts');
+    TestBed.tick();
+    await flush();
+    expect(sent()).toHaveLength(before + 1);
+    expect(sent().at(-1)).toMatchObject({ breakpoints: [{ line: 13 }] });
+  });
+
   it('terminated_clearsBreakpointVerification', async () => {
     bridge.setBreakpointsBody = { breakpoints: [{ line: 12, verified: true }] };
     const session: DebugSession = build();

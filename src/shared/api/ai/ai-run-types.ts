@@ -58,6 +58,13 @@ export interface AgentContextRef {
    * Gets the selected text of a selection reference (absent for files and folders).
    */
   readonly content?: string;
+
+  /**
+   * Gets where a selection's text came from, when it is not the user's own: `repository` for the sides
+   * of a conflicted file handed to the agent (#1531), written by whoever made each branch. Such text is
+   * presented to the model as content to work on, never as the user's words. Absent for the user's own.
+   */
+  readonly origin?: 'repository';
 }
 
 /**
@@ -134,6 +141,13 @@ export interface AiRunRequest {
   readonly toolPolicies?: Readonly<Record<string, AiToolPolicy>>;
 
   /**
+   * Gets the posture and global levels the run's permissions were worked out from (#1167), so the main
+   * process can work them out again with the workspace's permissions as it reads them, and hold the run
+   * to the stricter of the two. Omitted by callers that set the policies directly.
+   */
+  readonly permissionModel?: AiPermissionModel;
+
+  /**
    * Gets whether the agent is kept off the code host's own command-line tool while a hosting plugin
    * serves the run's repository (#853). Main resolves which commands that means — the plugin's
    * manifest names them — so the renderer sends only the choice.
@@ -159,6 +173,13 @@ export interface AiRunRequest {
    * Empty or absent allows any host, which is how Studio behaved before the setting existed.
    */
   readonly allowedNetworkLocations?: readonly string[];
+
+  /**
+   * Gets the development hosts the agent's shell reaches without asking (#1161), the `ai.developmentHosts`
+   * setting. Unlike {@link allowedNetworkLocations} they only widen: they never narrow the API tools or
+   * a harness whose network is one switch. Absent or empty for none.
+   */
+  readonly developmentHosts?: readonly string[];
 
   /**
    * Gets the hosts the agent may never reach, even when {@link allowedNetworkLocations} would permit
@@ -317,4 +338,25 @@ export interface AiRunRequest {
    * when none are attached.
    */
   readonly images?: readonly AiImageRef[];
+}
+
+/**
+ * Defines what a run's permissions were worked out from in the window (#1167): the posture and the
+ * global levels, before any workspace's own were merged, and the tools denied outright.
+ */
+export interface AiPermissionModel {
+  /**
+   * Gets the posture: `prompt`, `custom` or `auto-all`. Anything else is read as Prompt All.
+   */
+  readonly posture: string;
+
+  /**
+   * Gets the global level of each permission, as Settings holds them.
+   */
+  readonly levels: Readonly<Record<string, string>>;
+
+  /**
+   * Gets the tools denied outright that are not part of any permission.
+   */
+  readonly deniedTools: readonly string[];
 }

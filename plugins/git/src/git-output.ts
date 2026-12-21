@@ -11,6 +11,7 @@ import {
   VcsStash,
   VcsStatus,
   VcsTag,
+  VcsWorktree,
 } from './protocol';
 
 // Parsers for git's machine-readable output, turning it into the version-control protocol's types
@@ -389,6 +390,48 @@ export function parseStashes(output: string): VcsStash[] {
         files: [],
       };
     });
+}
+
+/**
+ * Parses `git worktree list --porcelain` output into the repository's worktrees (#1677): a block of
+ * `key value` lines per worktree, blocks apart by a blank line, the main worktree first. A bare main
+ * repository has no working tree of its own, and is left out.
+ * @param output The raw command output.
+ * @returns Returns the worktrees, the main one first.
+ */
+export function parseWorktrees(output: string): VcsWorktree[] {
+  const worktrees: VcsWorktree[] = [];
+  const blocks: readonly string[] = output
+    .replace(/\r\n/g, '\n')
+    .split(/\n\n+/)
+    .filter((block: string): boolean => block.trim().length > 0);
+  blocks.forEach((block: string, index: number): void => {
+    const lines: readonly string[] = block
+      .split('\n')
+      .filter((line: string): boolean => line.length > 0);
+    const valueOf: (key: string) => string | undefined = (key: string): string | undefined => {
+      const line: string | undefined = lines.find(
+        (candidate: string): boolean => candidate === key || candidate.startsWith(`${key} `),
+      );
+      return line === undefined ? undefined : line.slice(key.length).trim();
+    };
+    const directory: string | undefined = valueOf('worktree');
+    if (directory === undefined || directory.length === 0 || valueOf('bare') !== undefined) {
+      return;
+    }
+    const branch: string | undefined = valueOf('branch');
+    const head: string | undefined = valueOf('HEAD');
+    worktrees.push({
+      path: directory,
+      branch:
+        branch === undefined || branch.length === 0 ? null : branch.replace(/^refs\/heads\//, ''),
+      head: head === undefined || /^0+$/.test(head) ? null : head,
+      main: index === 0,
+      locked: valueOf('locked') !== undefined,
+      prunable: valueOf('prunable') !== undefined,
+    });
+  });
+  return worktrees;
 }
 
 /**

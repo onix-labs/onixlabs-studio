@@ -1,7 +1,8 @@
 /**
  * Specifies how a dock looks: `full` is the workspace's, with rounded groups set apart on its texture;
  * `simple` is square and flat, its groups filling the view. The two are the same structure, styled
- * differently (#1569), but that a tool group of the simple one shows no tabs while it shows one panel.
+ * differently (#1569), but that a tool group of the simple one shows no tabs while it shows one panel,
+ * unless it is locked (#1689).
  */
 export type DockAppearance = 'full' | 'simple';
 

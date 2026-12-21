@@ -63,17 +63,6 @@
         (valueChange)="setAccount($event)"
       />
     }
-    @if (draft.repository() !== null && draft.repository() !== 'none') {
-      <app-dropdown
-        class="step__choice"
-        ariaLabel="Repository layout"
-        placeholder="Layout…"
-        [options]="layoutOptions"
-        [value]="draft.layout() ?? ''"
-        [fullWidth]="true"
-        (valueChange)="setLayout($event)"
-      />
-    }
   </div>
 
   <!-- What a new repository starts with, as a code host asks when making one. -->

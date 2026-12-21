@@ -1,0 +1,36 @@
+:host {
+  display: block;
+}
+
+.licence {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.licence__summary,
+.licence__copyright {
+  margin: 0;
+  font-size: 0.85rem;
+  line-height: 1.5;
+}
+
+.licence__copyright {
+  font-weight: 600;
+}
+
+// The licence as its authors wrote it: their line breaks and spacing, wrapped only where the pane is
+// narrower than a line.
+.licence__text {
+  margin: 0.5rem 0 0;
+  padding: 0.75rem 1rem;
+  border: 0.0625rem solid var(--settings-border-color);
+  border-radius: calc(0.5rem * var(--border-radius-multiplier));
+  background: var(--settings-nav-background-color);
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}

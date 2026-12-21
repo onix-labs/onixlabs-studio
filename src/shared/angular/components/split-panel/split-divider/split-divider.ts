@@ -39,7 +39,8 @@ interface SplitNeighbours {
  * elements, so no change detection runs per frame — and settles on release.
  *
  * Between two panes sized by share, the drag moves room from one's share to the other's. A pane sized in
- * pixels changes size instead, and gives to or takes from the panes sized by share.
+ * pixels changes size instead, and gives to or takes from the panes sized by share. In a split that
+ * scrolls, the drag sizes the pane before the divider alone, in pixels.
  */
 @Component({
   selector: 'app-split-divider',
@@ -141,6 +142,10 @@ export class SplitDivider implements OnDestroy {
       return horizontal ? rect.width : rect.height;
     };
     const start: number = horizontal ? event.clientX : event.clientY;
+    if (this.split.scrolls()) {
+      this.sizeBefore(before, after, lengthOf(before.element), start, horizontal);
+      return;
+    }
 
     // Two panes sized by share trade room in shares: the split's room, less what panes sized in pixels
     // take of it. Otherwise the pair is measured as it stands.
@@ -242,6 +247,71 @@ export class SplitDivider implements OnDestroy {
     this.abandon = (): void => {
       before.clearPreview();
       after.clearPreview();
+      finish();
+    };
+    handle.classList.add('split-divider--dragging');
+    this.split.resizeStart.emit();
+    this.document.addEventListener('mousemove', onMove);
+    this.document.addEventListener('mouseup', onRelease);
+  }
+
+  /**
+   * Drags a divider of a split that scrolls (#1689), which sizes the pane before it alone: the panes after
+   * it move along, and the split scrolls when they no longer fit. The pane keeps the size it is released
+   * at, in pixels.
+   * @param before The pane before the divider.
+   * @param after The pane after it, which must still be there on release.
+   * @param startPx The size of the pane before the divider as the drag starts.
+   * @param start The pointer's position along the split as the drag starts.
+   * @param horizontal Whether the split lays its panes out side by side.
+   */
+  private sizeBefore(
+    before: SplitPane,
+    after: SplitPane,
+    startPx: number,
+    start: number,
+    horizontal: boolean,
+  ): void {
+    const handle: HTMLElement = this.hostElement.nativeElement;
+    const panes: number = this.split.panes().length;
+    const low: number = Math.min(Math.max(MINIMUM_PANE_SIZE, before.minSize()), startPx);
+    const high: number = Math.max(before.limit(), startPx);
+    let beforePx: number = startPx;
+
+    const onMove: (move: MouseEvent) => void = (move: MouseEvent): void => {
+      const delta: number = (horizontal ? move.clientX : move.clientY) - start;
+      beforePx = Math.max(low, Math.min(startPx + delta, high));
+      before.previewSize(beforePx);
+    };
+
+    const finish: () => void = (): void => {
+      this.abandon = null;
+      this.document.removeEventListener('mousemove', onMove);
+      this.document.removeEventListener('mouseup', onRelease);
+      handle.classList.remove('split-divider--dragging');
+      this.split.resizeEnd.emit();
+    };
+
+    const onRelease: () => void = (): void => {
+      const current: SplitNeighbours | null = this.neighbours();
+      if (
+        this.split.panes().length !== panes ||
+        current?.before !== before ||
+        current.after !== after
+      ) {
+        this.abandon?.();
+        return;
+      }
+      finish();
+      if (beforePx === startPx) {
+        before.clearPreview();
+        return;
+      }
+      before.commitSize(beforePx);
+    };
+
+    this.abandon = (): void => {
+      before.clearPreview();
       finish();
     };
     handle.classList.add('split-divider--dragging');

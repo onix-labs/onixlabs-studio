@@ -2,6 +2,7 @@ import {
   computed,
   DestroyRef,
   inject,
+  Injector,
   Service,
   signal,
   Signal,
@@ -35,8 +36,10 @@ import type {
   AiTaskStartedEvent,
   AiTaskUpdatedEvent,
   AiTurnStartedEvent,
+  RunPermissions,
 } from '@shared/api/ai-types';
-import { API_KEY_AUTH } from '@shared/api/ai-types';
+import { API_KEY_AUTH, runPermissions, workspaceLevels } from '@shared/api/ai-types';
+import { isAlwaysDeniedHost, readRequestedHost } from '@shared/api/network-locations';
 import { AiRuntime } from '../ai-runtime/ai-runtime';
 import { AgentEngine } from '../agent-engine/agent-engine';
 import { defaultEffort } from './default-effort';
@@ -50,6 +53,7 @@ import { CoreNotificationType } from '@shared/angular/services/notifications/cor
 import { AgentTasks } from '@shared/angular/services/agent-tasks/agent-tasks';
 import { Persona } from '@shared/angular/services/persona/persona';
 import { Settings } from '@shared/angular/services/settings/settings';
+import { WorkspacePermissions } from '@shared/angular/services/workspace-permissions/workspace-permissions';
 import { Tab } from '@shared/angular/services/tabs/tab';
 import { Tabs } from '@shared/angular/services/tabs/tabs';
 import { Workspace } from '@shared/angular/services/workspace/workspace';
@@ -342,9 +346,10 @@ export interface AgentItem {
 
   /**
    * Gets how a grant can be remembered (#979): for any use of the tool, for the exact command shown,
-   * or for the session only. Undefined means any use of the tool.
+   * for the session only, or for the one network host shown (#1161). Undefined means any use of the
+   * tool.
    */
-  readonly permissionRemembers?: 'tool' | 'command' | 'session' | 'session-command';
+  readonly permissionRemembers?: 'tool' | 'command' | 'session' | 'session-command' | 'host';
 
   /**
    * Gets how long the broker remembers the grant (granted permission items only; undefined for a
@@ -707,6 +712,13 @@ export class Agent {
   private readonly settings: Settings = inject(Settings);
 
   /**
+   * Holds the injector each workspace's own agent permissions (#1167) are found through when a run
+   * is made. Why: found then rather than at construction, so an agent built where no workspace is
+   * (a test, a document's own agent) never starts the `.studio` reader those permissions follow.
+   */
+  private readonly injector: Injector = inject(Injector);
+
+  /**
    * Holds the user's persona, whose core is resolved against each run's surface and language (#1514).
    */
   private readonly persona: Persona = inject(Persona);
@@ -912,6 +924,18 @@ export class Agent {
    * conversation identity changes (New chat, restore, fork), and closed when the host is destroyed.
    */
   private agentSessionId: string = crypto.randomUUID();
+
+  /**
+   * Holds {@link agentSessionId} as a signal, so a surface following the session sees it change.
+   */
+  private readonly agentSessionState: WritableSignal<string> = signal<string>(this.agentSessionId);
+
+  /**
+   * Gets the identifier of this conversation's live agent session, which changes with the conversation
+   * (New chat, restore, fork). The agent work board matches it to the session that reported a card
+   * (#1680), to offer that conversation while it is open.
+   */
+  public readonly agentSession: Signal<string> = this.agentSessionState.asReadonly();
 
   /**
    * Tracks the counter that makes queued-message identifiers unique.
@@ -1550,6 +1574,24 @@ export class Agent {
   }
 
   /**
+   * Works out the posture and per-tool policies a turn carries from the posture and the permission
+   * levels (#1168), with the run's workspace's own levels merged over the global ones (#1167): a level
+   * the workspace narrows always wins, and one it widens only once accepted on this computer. The main
+   * process narrows the run by the workspace's file again, so a workspace not read yet loses nothing.
+   * @returns Returns the run's posture and policies.
+   */
+  private runPermissions(): RunPermissions {
+    return runPermissions(
+      this.settings.aiPermissionPosture(),
+      workspaceLevels(
+        this.settings.aiPermissionLevels(),
+        this.injector.get(WorkspacePermissions).layer(this.runWorkspaceRoot()),
+      ),
+      this.settings.aiDeniedTools(),
+    );
+  }
+
+  /**
    * Resolves the working directory a run should act within: a host-provided root (e.g. the repository
    * tab's bound repository) when present, otherwise the open folder workspace, or null for neither.
    * @returns Returns the workspace root path, or null.
@@ -1610,12 +1652,19 @@ export class Agent {
         .join('\n\n'),
       workspaceRoot: this.runWorkspaceRoot(),
       model: this.model(),
-      permissionPosture: this.settings.aiPermissionPosture(),
-      toolPolicies: this.settings.aiToolPolicies(),
+      ...this.runPermissions(),
+      // What they were worked out from, so the main process works them out again with the workspace
+      // as it reads it, and a stale view of the workspace here cannot widen the run (#1167).
+      permissionModel: {
+        posture: this.settings.aiPermissionPosture(),
+        levels: this.settings.aiPermissionLevels(),
+        deniedTools: this.settings.aiDeniedTools(),
+      },
       blockHostCommandLine: this.settings.aiBlockHostCommandLine(),
       allowedWritePaths: this.settings.aiAllowedWritePaths(),
       deniedWritePaths: this.settings.aiDeniedWritePaths(),
       allowedNetworkLocations: this.settings.aiAllowedNetworkLocations(),
+      developmentHosts: this.settings.aiDevelopmentHosts(),
       deniedNetworkLocations: this.settings.aiDeniedNetworkLocations(),
       excludedCommands: this.settings.aiExcludedCommands(),
       tokenCap: this.settings.aiTokenCap(),
@@ -1894,6 +1943,7 @@ export class Agent {
     );
     this.runtime.closeSession(this.agentSessionId);
     this.agentSessionId = crypto.randomUUID();
+    this.agentSessionState.set(this.agentSessionId);
     this.sessionRequestId = null;
     // A fresh session carries no compaction seed of its own; drop any that a prior compaction left
     // unconsumed so it never leaks into an unrelated conversation (New chat, restore, fork).
@@ -2049,12 +2099,33 @@ export class Agent {
       return;
     }
     const scope: AiPermissionRemember | undefined = granted ? remember : undefined;
+    if (scope === 'always' && item.permissionRemembers === 'host') {
+      this.allowHostEverywhere(item.permissionDetail ?? '');
+    }
     this.runtime.respondPermission(item.permissionId, granted, scope);
     this.update(item.id, (existing: AgentItem): AgentItem => ({
       ...existing,
       permissionState: granted ? 'allowed' : 'denied',
       ...(scope === undefined ? {} : { permissionRemember: scope }),
     }));
+  }
+
+  /**
+   * Adds a host the user allowed always, everywhere, to the trusted hosts (#1161), the list that only
+   * widens. Not to the allowed network locations: a host there narrows the API tools and turns Codex's
+   * network off, which a click on a card must never do. The user sees it in Settings and can take it
+   * off there. A host the list cannot hold is left off: main refused it before it was ever shown, so
+   * this is the backstop.
+   * @param detail The host the card named.
+   */
+  private allowHostEverywhere(detail: string): void {
+    const host: string | null = readRequestedHost(detail);
+    const current: readonly string[] = this.settings.aiDevelopmentHosts();
+    if (host === null || isAlwaysDeniedHost(host) || current.includes(host)) {
+      return;
+    }
+    this.logger.info('Agent', 'Host allowed always', host);
+    this.settings.setAiDevelopmentHosts([...current, host]);
   }
 
   /**
@@ -2951,8 +3022,8 @@ export class Agent {
   }
 
   /**
-   * Gets whether the conversation is on screen: its owning tab is active, or Mission Control (which
-   * mirrors every live conversation) is.
+   * Gets whether the conversation is on screen: its owning tab is active, or the Mission Control of
+   * its window (which mirrors that window's conversations, #1587) is.
    * @param tabId The owning tab's identifier, when known.
    * @returns Returns whether the conversation is visible.
    */
@@ -2961,7 +3032,13 @@ export class Agent {
     if (active === undefined) {
       return false;
     }
-    return active.id === tabId || active.type === 'mission-control';
+    if (active.id === tabId) {
+      return true;
+    }
+    return (
+      active.type === 'mission-control' &&
+      (tabId === undefined || this.tabs.windowOf(tabId) === this.tabs.windowOf(active.id))
+    );
   }
 
   /**
@@ -3182,7 +3259,7 @@ export class Agent {
     // renderer — felt as input lag everywhere in the application. Ordering is preserved: any other
     // transcript mutation flushes the buffer first.
     const pending: typeof this.pendingStream = this.pendingStream;
-    if (pending !== null && pending.kind === kind && pending.parentToolId === parentToolId) {
+    if (pending?.kind === kind && pending.parentToolId === parentToolId) {
       pending.text += delta;
       if (messageUuid !== undefined) {
         pending.messageUuid = messageUuid;

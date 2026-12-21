@@ -12,7 +12,6 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { history, undoDepth } from '@milkdown/kit/prose/history';
 import { Schema } from '@milkdown/kit/prose/model';
 import { EditorState, TextSelection } from '@milkdown/kit/prose/state';
-import type { Selection } from '@milkdown/kit/prose/state';
 import type { EditorView } from '@milkdown/kit/prose/view';
 import type { MockInstance } from 'vitest';
 
@@ -61,7 +60,7 @@ class StubMarkdownDocument {
   public readonly isActive: InputSignal<boolean> = input<boolean>(false);
   public readonly ready: OutputEmitterRef<void> = output<void>();
   public readonly contentChange: OutputEmitterRef<void> = output<void>();
-  public readonly selectionChange: OutputEmitterRef<Selection> = output<Selection>();
+  public readonly stateChange: OutputEmitterRef<EditorState> = output<EditorState>();
   public readonly scroller: HTMLElement = document.createElement('div');
   public readonly state: EditorState = EditorState.create({
     doc: schema.node('doc', null, [
@@ -83,6 +82,13 @@ class StubMarkdownDocument {
 
 describe('MarkdownView, around its document', () => {
   let fixture: ComponentFixture<MarkdownView>;
+
+  /**
+   * Selects a range of the stub document.
+   */
+  function selection(from: number, to: number): TextSelection {
+    return TextSelection.create(core().state.doc, from, to);
+  }
 
   beforeEach(() => localStorage.clear());
 
@@ -262,22 +268,42 @@ describe('MarkdownView, around its document', () => {
     it('selection_publishesTheSelectedText', async () => {
       await render();
 
-      core().selectionChange.emit(TextSelection.create(core().state.doc, 1, 4));
+      core().stateChange.emit(core().state.apply(core().state.tr.setSelection(selection(1, 4))));
 
       expect(published()).toMatchObject({ selectedText: 'one' });
     });
 
+    it('stateChange_publishesTheHistoryOfTheStateItBrings_notTheViewsOlderOne', async () => {
+      await render();
+      const edited: EditorState = core().state.apply(core().state.tr.insertText('edit ', 1));
+
+      core().stateChange.emit(edited);
+
+      expect(TestBed.inject(MarkdownCommands).canUndo()).toBe(true);
+    });
+
+    it('stateChange_publishesTheFormatAtTheSelection', async () => {
+      await render();
+
+      core().stateChange.emit(core().state.apply(core().state.tr.setSelection(selection(1, 4))));
+
+      expect(TestBed.inject(MarkdownCommands).activeFormat()).toMatchObject({
+        blockType: 'paragraph',
+        bold: false,
+      });
+    });
+
     it('selection_whileInactive_stillCounts_butLeavesTheRibbonAlone', async () => {
       await render(false);
-      const setBlock: MockInstance<MarkdownCommands['setActiveBlockType']> = vi.spyOn(
+      const setFormat: MockInstance<MarkdownCommands['setActiveFormat']> = vi.spyOn(
         TestBed.inject(MarkdownCommands),
-        'setActiveBlockType',
+        'setActiveFormat',
       );
 
-      core().selectionChange.emit(TextSelection.create(core().state.doc, 1, 4));
+      core().stateChange.emit(core().state.apply(core().state.tr.setSelection(selection(1, 4))));
 
       expect(published()).toMatchObject({ selectedText: 'one' });
-      expect(setBlock).not.toHaveBeenCalled();
+      expect(setFormat).not.toHaveBeenCalled();
     });
 
     it('withoutAnEditorDocument_fallsBackToTheSource', async () => {

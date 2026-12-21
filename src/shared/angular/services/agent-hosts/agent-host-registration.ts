@@ -1,3 +1,4 @@
+import { Board } from '@shared/angular/services/agent-board/agent-board';
 import { computed, DestroyRef, inject, Signal } from '@angular/core';
 import { ConversationContext } from '@shared/api/agent-conversation-channels';
 import type { AgentSurface } from '@shared/api/ai-types';
@@ -7,7 +8,7 @@ import { AgentConversation } from '@shared/angular/services/agent-conversation/a
 import { AgentHosts, HostRunLauncher } from '@shared/angular/services/agent-hosts/agent-hosts';
 import { AgentRequests } from '@shared/angular/services/agent-requests/agent-requests';
 import { Tab } from '@shared/angular/services/tabs/tab';
-import { Tabs } from '@shared/angular/services/tabs/tabs';
+import { SHELL_WINDOW, Tabs } from '@shared/angular/services/tabs/tabs';
 
 /**
  * A deferred agent-host registration created in an injection context but completed once the owning
@@ -72,12 +73,24 @@ export function createAgentHostRegistrar(options: {
     readonly run: () => void;
     readonly stop: () => void;
   };
+  /**
+   * Resolves the agent work board of the repository the view's project is in (#1684), or undefined for
+   * a host with no project behind it. Read lazily, as {@link branch} is.
+   */
+  readonly board?: () => Board | null;
+  /**
+   * Keeps the board current while a surface attached to it is shown — given whether it is — returning a
+   * function to stop; undefined for a host with no board. Called lazily, as {@link branch} is read.
+   */
+  readonly attachBoard?: (shown: Signal<boolean>) => () => void;
 }): AgentHostRegistrar {
   const agent: Agent = inject(Agent);
   const conversation: AgentConversation = inject(AgentConversation);
   const hosts: AgentHosts = inject(AgentHosts);
   const requests: AgentRequests = inject(AgentRequests);
   const tabs: Tabs = inject(Tabs);
+  // The window the view is shown in, which its host is registered under (#1587).
+  const windowId: string = inject(SHELL_WINDOW);
   const destroyRef: DestroyRef = inject(DestroyRef);
   const resolveBranch: (() => string | null) | undefined = options.branch;
   const runOptions:
@@ -90,6 +103,8 @@ export function createAgentHostRegistrar(options: {
       }
     | undefined = options.run;
 
+  const resolveBoard: (() => Board | null) | undefined = options.board;
+  const attachBoard: ((shown: Signal<boolean>) => () => void) | undefined = options.attachBoard;
   const resolveContext: (() => ConversationContext | undefined) | undefined = options.context;
   const resolveLanguage: (() => string | undefined) | undefined = options.language;
 
@@ -108,6 +123,8 @@ export function createAgentHostRegistrar(options: {
       );
       const branch: Signal<string | null> | undefined =
         resolveBranch === undefined ? undefined : computed((): string | null => resolveBranch());
+      const board: Signal<Board | null> | undefined =
+        resolveBoard === undefined ? undefined : computed((): Board | null => resolveBoard());
       const run: HostRunLauncher | undefined =
         runOptions === undefined
           ? undefined
@@ -130,9 +147,12 @@ export function createAgentHostRegistrar(options: {
       destroyRef.onDestroy(
         hosts.register({
           tabId,
+          windowId,
           label,
           branch,
           run,
+          board,
+          ...(attachBoard === undefined ? {} : { attachBoard }),
           surface: options.surface,
           agent,
           conversation,

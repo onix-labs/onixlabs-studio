@@ -4,9 +4,17 @@ import { Icon } from '@shared/angular/icons/icon';
 import { SettingsStore } from '@shared/angular/services/settings-store/settings-store';
 import { DOCK_BLUEPRINT, DockBlueprint } from './dock-blueprint';
 import { DockPanel } from './dock-panel';
-import { DockNode, isSplitNode, isStackNode, mkSplit, mkStack, StackNode } from './dock-node';
+import {
+  DockNode,
+  isSplitNode,
+  isStackNode,
+  mkLanes,
+  mkSplit,
+  mkStack,
+  StackNode,
+} from './dock-node';
 import { DockState } from './dock-state';
-import { findStackOfPanel, firstStackOfRole } from './dock-tree';
+import { findLanes, findStackOfPanel, firstStackOfRole } from './dock-tree';
 
 /**
  * An in-memory {@link SettingsStore} stand-in, so persistence tests are hermetic (no localStorage) and
@@ -559,5 +567,78 @@ describe('DockState persistence', () => {
     TestBed.inject(ApplicationRef).tick();
 
     expect(store.get<DockNode | null>(PERSIST_LAYOUT_KEY, null)).toBe(state.layout());
+  });
+});
+
+describe('DockState lanes (#1689)', () => {
+  let state: DockState;
+
+  /**
+   * The lane each panel is in, in order, by their panels.
+   * @returns Returns each lane's panels.
+   */
+  function lanes(): readonly (readonly string[])[] {
+    return (findLanes(state.layout())?.children ?? []).map((child: DockNode): readonly string[] =>
+      isStackNode(child) ? child.panels : [],
+    );
+  }
+
+  beforeEach(() => {
+    TestBed.configureTestingModule({
+      providers: [
+        {
+          provide: DOCK_BLUEPRINT,
+          useValue: {
+            createLayout: (): DockNode =>
+              mkSplit('row', [mkStack('tool', ['agents', 'other']), mkLanes('row')]),
+            panels: [],
+          } satisfies DockBlueprint,
+        },
+      ],
+    });
+    state = TestBed.inject(DockState);
+    state.setLanes([{ panels: ['a', 'a-board'] }, { panels: ['b'] }]);
+  });
+
+  it('setLanes_fillsTheRow_withoutAnUndoStep', () => {
+    expect(lanes()).toEqual([['a', 'a-board'], ['b']]);
+    expect(state.canUndo()).toBe(false);
+  });
+
+  it('requestClose_onALanesPanel_keepsIt', async () => {
+    expect(await state.requestClose('a')).toBe(false);
+
+    expect(lanes()).toEqual([['a', 'a-board'], ['b']]);
+  });
+
+  it('movePanel_outOfALane_isIgnored', () => {
+    state.movePanel('a-board', stackOf(state.layout(), 'agents').id, 0);
+
+    expect(lanes()).toEqual([['a', 'a-board'], ['b']]);
+  });
+
+  it('movePanel_intoALane_isIgnored', () => {
+    state.movePanel('other', stackOf(state.layout(), 'b').id, 0);
+
+    expect(lanes()).toEqual([['a', 'a-board'], ['b']]);
+    expect(stackOf(state.layout(), 'other').panels).toEqual(['agents', 'other']);
+  });
+
+  it('movePanel_withinALane_reordersIt', () => {
+    state.movePanel('a-board', stackOf(state.layout(), 'a').id, 0);
+
+    expect(lanes()).toEqual([['a-board', 'a'], ['b']]);
+  });
+
+  it('splitPanelOut_ofALane_isIgnored', () => {
+    state.splitPanelOut('a-board', 'right');
+
+    expect(lanes()).toEqual([['a', 'a-board'], ['b']]);
+  });
+
+  it('setCollapsed_onALane_isIgnored', () => {
+    state.setCollapsed(stackOf(state.layout(), 'b').id, true);
+
+    expect(stackOf(state.layout(), 'b').collapsed).toBeUndefined();
   });
 });

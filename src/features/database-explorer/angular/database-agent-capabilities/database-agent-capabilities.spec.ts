@@ -300,6 +300,8 @@ describe('DatabaseAgentCapabilities', () => {
   });
 
   it('constructor_registersEveryDatabaseCapabilityOnce', () => {
+    // An exact allow-list, so no tool can slip in unnoticed — in particular none that previews or
+    // applies cell edits, which are the user's alone (#1100).
     expect([...runtime.capabilities.keys()].sort()).toEqual(
       [
         LIST_DATABASE_CONNECTIONS,

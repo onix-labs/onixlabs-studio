@@ -9,12 +9,15 @@ import {
   NgZone,
   OnDestroy,
   OnInit,
-  signal,
+  Provider,
   Signal,
+  signal,
   untracked,
   viewChild,
   WritableSignal,
 } from '@angular/core';
+import { StudioWindows } from '@shared/angular/services/studio-windows/studio-windows';
+import { Tabs } from '@shared/angular/services/tabs/tabs';
 import { Agent } from '@shared/angular/services/agent/agent';
 import { AgentConversation } from '@shared/angular/services/agent-conversation/agent-conversation';
 import {
@@ -23,10 +26,11 @@ import {
 } from '@shared/angular/services/agent-hosts/agent-host-registration';
 import { AGENT_CONVERSATION_KIND } from '@shared/angular/services/agent-conversations/agent-conversation-context';
 import type { Node as ProseMirrorNode } from '@milkdown/kit/prose/model';
-import type { Selection } from '@milkdown/kit/prose/state';
+import type { EditorState, Selection } from '@milkdown/kit/prose/state';
 import type { EditorView } from '@milkdown/kit/prose/view';
 import { redoDepth, undoDepth } from '@milkdown/kit/prose/history';
-import { applyBlockType, blockTypeAt } from '@shared/angular/milkdown/markdown-block-type';
+import { applyBlockType } from '@shared/angular/milkdown/markdown-block-type';
+import { formatStateAt } from '@shared/angular/milkdown/markdown-format-state';
 import { MarkdownEditor } from '@shared/angular/components/markdown-editor/markdown-editor';
 import { AgentConversationPanel } from '@shared/angular/components/panels/agent-conversation-panel/agent-conversation-panel';
 import { DockContainer } from '@shared/angular/components/dock-layout/dock-container/dock-container';
@@ -72,6 +76,22 @@ import { ReadAlongHighlighter } from './read-along-highlighter';
 import { ReviewReveal } from './review-reveal';
 import { OutlineScrollSpy } from './outline-scroll-spy';
 import { buildMarkdownCommandHandler } from './build-command-handler';
+import {
+  provideTabScoped,
+  TabScopedProviders,
+} from '@shared/angular/services/tab-scopes/tab-scopes';
+
+/**
+ * A markdown tab's docked agent conversation, which a move to another window keeps. (#1587)
+ */
+export const MARKDOWN_TAB_SCOPE: TabScopedProviders = {
+  tokens: [Agent, AgentConversation, AGENT_CONVERSATION_KIND],
+  providers: (): Provider[] => [
+    Agent,
+    AgentConversation,
+    { provide: AGENT_CONVERSATION_KIND, useValue: 'code' },
+  ],
+};
 
 /**
  * Represents the markdown editor view: the shared {@link MarkdownEditor} pane bound to the owning
@@ -97,9 +117,7 @@ import { buildMarkdownCommandHandler } from './build-command-handler';
   // panel only while it shows, and the conversation (and an in-flight run) must outlive it — and register
   // with Mission Control whether or not the panel was opened.
   providers: [
-    Agent,
-    AgentConversation,
-    { provide: AGENT_CONVERSATION_KIND, useValue: 'code' },
+    ...provideTabScoped(MARKDOWN_TAB_SCOPE),
     ...dockProviders(MARKDOWN_DOCK_BLUEPRINT),
     // One per markdown tab: the status strip reads this view's own content through its injector.
     MarkdownStatus,
@@ -238,7 +256,7 @@ export class MarkdownView implements OnInit, OnDestroy {
     (): MarkdownEditor | undefined => this.pane(),
     this.commands,
     this.zone,
-    (): boolean => this.isActive(),
+    (): boolean => this.isCurrent(),
     (): number => this.settings.get('markdownEditor.outlineDepth'),
   );
 
@@ -297,6 +315,33 @@ export class MarkdownView implements OnInit, OnDestroy {
    * so their editor state is preserved, but they do not own the ribbon command handler.
    */
   public readonly isActive: InputSignal<boolean> = input<boolean>(false);
+
+  /**
+   * Holds the Studio windows, whose moves re-create this view in another window (#1587).
+   */
+  private readonly studioWindows: StudioWindows = inject(StudioWindows);
+
+  /**
+   * Gets whether this tab is moving to another window, when its document lives on for the view that
+   * replaces this one there.
+   */
+  protected readonly moving: Signal<boolean> = computed((): boolean =>
+    this.studioWindows.moving().has(this.tabId()),
+  );
+
+  /**
+   * Holds whether this view's tab is the one the user is working in.
+   */
+  private readonly currentTab: Signal<boolean> = inject(Tabs).isCurrent((): string => this.tabId());
+
+  /**
+   * Gets whether this is showing in the tab the user is working in — the active tab of the window in
+   * front — which is when it may claim what the app has one of: the ribbon's commands, the shortcuts,
+   * the active document (#1587). Showing alone ({@link isActive}) is enough for what only draws.
+   */
+  protected readonly isCurrent: Signal<boolean> = computed(
+    (): boolean => this.isActive() && this.currentTab(),
+  );
 
   /**
    * Publishes this view's injector so the shell's status strip can mount the markdown status
@@ -360,7 +405,7 @@ export class MarkdownView implements OnInit, OnDestroy {
     });
 
     effect((): void => {
-      const active: boolean = this.isActive();
+      const active: boolean = this.isCurrent();
       if (!this.paneReady()) {
         return;
       }
@@ -369,7 +414,7 @@ export class MarkdownView implements OnInit, OnDestroy {
         this.registerCommandHandler();
         this.reviewReveal.register();
         this.readAlong.register();
-        this.refreshActiveBlockType();
+        this.refreshActiveFormat();
         this.panels.setActiveDocument(this.tabId());
       } else {
         if (this.commandHandler !== null) {
@@ -438,10 +483,10 @@ export class MarkdownView implements OnInit, OnDestroy {
 
     const wasReady: boolean = this.paneReady();
     this.paneReady.set(true);
-    // First creation is handled by the activation effect (triggered by paneReady). A recreate leaves
-    // paneReady already true, so refresh the derived state for the new document here.
-    if (wasReady && this.isActive()) {
-      this.refreshActiveBlockType();
+    // First creation is handled by the activation effect (triggered by paneReady). A reload or rebuild
+    // leaves paneReady already true, so refresh the derived state for the new document here.
+    if (wasReady && this.isCurrent()) {
+      this.refreshActiveFormat();
       this.review.notifySourceChanged();
       this.readAlong.publishModel();
     }
@@ -452,7 +497,7 @@ export class MarkdownView implements OnInit, OnDestroy {
    * content while this view is active. The document core has already recorded the edit.
    */
   protected onContentChange(): void {
-    if (this.isActive()) {
+    if (this.isCurrent()) {
       this.publishHistoryState();
       this.outline.refresh();
       this.review.notifySourceChanged();
@@ -461,19 +506,20 @@ export class MarkdownView implements OnInit, OnDestroy {
   }
 
   /**
-   * Reflects a selection change in the ribbon's active block type and history state, while active.
-   * @param selection The editor's current selection.
+   * Reflects a change to the editor's selection, stored marks or document in the ribbon's pressed
+   * formats and history state, while active. The state is the one the view has just taken, so the
+   * history read from it is current, not a step behind.
+   * @param state The editor's new state.
    */
-  protected onSelectionChange(selection: Selection): void {
+  protected onStateChange(state: EditorState): void {
     // The status strip's counts follow the selection ("12 of 340 words") and the edit it came from.
     const document: CodeDocument | undefined = this.documents.get(this.tabId());
-    this.publishStatus(document?.filePath() ?? null, document?.content() ?? '', selection);
-    if (!this.isActive()) {
+    this.publishStatus(document?.filePath() ?? null, document?.content() ?? '', state.selection);
+    if (!this.isCurrent()) {
       return;
     }
-    const blockType: MarkdownBlockType = blockTypeAt(selection);
-    this.commands.setActiveBlockType(blockType);
-    this.publishHistoryState();
+    this.commands.setActiveFormat(formatStateAt(state));
+    this.publishHistoryState(state);
   }
 
   /**
@@ -528,10 +574,10 @@ export class MarkdownView implements OnInit, OnDestroy {
   }
 
   /**
-   * Registers the markdown editor's keyboard accelerators for the active tab. Only save-as is bound
-   * here: Cmd/Ctrl+S is owned by the {@link MarkdownEditor} pane itself (it raises `saveRequested`,
-   * which the document core handles), so binding it again would save twice. The pane's own formatting
-   * accelerators (bold, italic, and the rest) are likewise left to compose.
+   * Registers the markdown editor's keyboard accelerators for the active tab. Save is not bound here:
+   * the {@link MarkdownEditor} pane answers `markdown.save` itself (it raises `saveRequested`, which
+   * the document core handles), so binding it again would save twice. Bold, Italic and Link are the
+   * menu's shortcuts, and the pane's own formatting keys are left to compose.
    */
   private registerKeybindings(): void {
     this.keybindings.register(this.tabId(), [
@@ -548,19 +594,19 @@ export class MarkdownView implements OnInit, OnDestroy {
   }
 
   /**
-   * Reads the current selection and publishes its block type to the command registry, so the ribbon
-   * reflects the cursor even when no selection-change event has fired (for example on activation).
+   * Reads the current state and publishes what applies at its selection to the command registry, so
+   * the ribbon reflects the cursor even when no state change has fired (for example on activation).
    */
-  private refreshActiveBlockType(): void {
+  private refreshActiveFormat(): void {
     const view: EditorView | null = this.pane()?.getEditorView() ?? null;
-    if (view === null || !this.isActive()) {
+    if (view === null || !this.isCurrent()) {
       return;
     }
-    const blockType: MarkdownBlockType = blockTypeAt(view.state.selection);
+    const state: EditorState = view.state;
     this.zone.run((): void => {
-      this.commands.setActiveBlockType(blockType);
+      this.commands.setActiveFormat(formatStateAt(state));
     });
-    this.publishHistoryState();
+    this.publishHistoryState(state);
     // Refresh the outline from the rendered DOM (deferred), so activating a tab whose content has not
     // changed still populates the Outline panel.
     this.outline.refresh();
@@ -569,10 +615,11 @@ export class MarkdownView implements OnInit, OnDestroy {
   /**
    * Publishes whether the editor currently has undoable and redoable edits to the command registry, so
    * the ribbon can enable or disable its Undo and Redo controls.
+   * @param state The state to read, when a state change brought it; otherwise read from the view.
    */
-  private publishHistoryState(): void {
-    const view: EditorView | null = this.pane()?.getEditorView() ?? null;
-    if (view === null) {
+  private publishHistoryState(state?: EditorState): void {
+    const current: EditorState | undefined = state ?? this.pane()?.getEditorView()?.state;
+    if (current === undefined) {
       return;
     }
     let canUndo: boolean = false;
@@ -581,8 +628,8 @@ export class MarkdownView implements OnInit, OnDestroy {
       // These read the history plugin's state, which is not yet available while the initial content
       // load transaction is applying; reading it then throws into the transaction and corrupts the
       // editor, so guard it and skip until the plugin is ready.
-      canUndo = undoDepth(view.state) > 0;
-      canRedo = redoDepth(view.state) > 0;
+      canUndo = undoDepth(current) > 0;
+      canRedo = redoDepth(current) > 0;
     } catch {
       return;
     }

@@ -47,6 +47,7 @@ import {
   type HostMessage,
   PROTOCOL_VERSION,
   type Request,
+  NETWORK_CARD_PROTOCOL,
   speaksAtLeast,
   TURN_STARTED_PROTOCOL,
 } from './protocol';
@@ -185,6 +186,9 @@ const host: Host = {
   // Read when asked rather than at start-up: the handshake that says it comes after this is built.
   get announcesTurns(): boolean {
     return speaksAtLeast(hostProtocol, TURN_STARTED_PROTOCOL);
+  },
+  get drawsNetworkCard(): boolean {
+    return speaksAtLeast(hostProtocol, NETWORK_CARD_PROTOCOL);
   },
 };
 

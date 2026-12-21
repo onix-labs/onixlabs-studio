@@ -1,4 +1,5 @@
 import { MainContribution } from './main-contribution';
+import { agentBoardContribution } from './agent-board/agent-board.contribution';
 import { apiClientContribution } from './api-client/api-client.contribution';
 import { containersContribution } from './containers/containers.contribution';
 import { databaseContribution } from './database/database.contribution';
@@ -17,6 +18,7 @@ import { systemMonitorContribution } from './system-monitor/system-monitor.contr
  * manifest *plus* the discovered contributions — the same type, an extra source.
  */
 export const mainContributions: readonly MainContribution[] = [
+  agentBoardContribution,
   apiClientContribution,
   containersContribution,
   databaseContribution,

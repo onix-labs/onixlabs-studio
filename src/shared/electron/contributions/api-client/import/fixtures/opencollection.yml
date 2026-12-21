@@ -1,0 +1,148 @@
+# A hand-written bundled OpenCollection file for the import specs.
+opencollection: 1.0.0
+bundled: true
+info:
+  name: Notes Service
+  version: 1.0.0
+config:
+  environments:
+    - name: Base
+      variables:
+        - name: host
+          value: https://notes.example.com
+        - name: apiKey
+          secret: true
+    - name: Local
+      extends: Base
+      variables:
+        - name: host
+          value: http://localhost:4000
+        - name: mode
+          value:
+            type: string
+            data: debug
+request:
+  headers:
+    - name: X-Client
+      value: studio-tests
+  auth:
+    type: apikey
+    key: X-Api-Key
+    value: '{{apiKey}}'
+    placement: header
+  variables:
+    - name: pageSize
+      value: '25'
+  scripts:
+    - type: before-request
+      code: vars.set('started', Date.now());
+items:
+  - info:
+      name: Notes
+      type: folder
+      seq: 1
+    request:
+      headers:
+        - name: X-Area
+          value: notes
+    items:
+      - info:
+          name: List notes
+          type: http
+          seq: 2
+        http:
+          method: GET
+          url: '{{host}}/notes'
+          params:
+            - name: limit
+              value: '{{pageSize}}'
+              type: query
+            - name: archived
+              value: 'true'
+              type: query
+              disabled: true
+        settings:
+          timeout: 2500
+          followRedirects: false
+          maxRedirects: 3
+        runtime:
+          assertions:
+            - expression: res.status
+              operator: eq
+              value: '200'
+      - info:
+          name: Get note
+          type: http
+          seq: 1
+        http:
+          method: GET
+          url: '{{host}}/notes/:noteId'
+          params:
+            - name: noteId
+              value: n-1
+              type: path
+          auth:
+            type: bearer
+            token: '{{token}}'
+        docs: Fetches one note.
+  - info:
+      name: Create note
+      type: http
+      seq: 2
+    http:
+      method: POST
+      url: '{{host}}/notes'
+      body:
+        - title: Short
+          selected: true
+          body:
+            type: json
+            data: |-
+              {"text": "Hello"}
+        - title: Long
+          body:
+            type: json
+            data: '{"text": "Hello there"}'
+      auth: inherit
+    runtime:
+      scripts:
+        - type: tests
+          code: test('created', () => expect(res.status).to.equal(201));
+    examples:
+      - name: Created
+        response:
+          status: 201
+  - info:
+      name: Attach file
+      type: http
+      seq: 3
+    http:
+      method: POST
+      url: '{{host}}/attachments'
+      body:
+        type: multipart-form
+        data:
+          - name: caption
+            type: text
+            value: Receipt
+          - name: file
+            type: file
+            value: [./receipt.png]
+      auth:
+        type: awsv4
+        region: eu-west-2
+  - info:
+      name: Search
+      type: graphql
+      seq: 4
+    graphql:
+      url: '{{host}}/graphql'
+      body:
+        query: '{ notes { id } }'
+        variables: '{"first": 2}'
+  - info:
+      name: Live
+      type: websocket
+      seq: 5
+    websocket:
+      url: wss://notes.example.com/live

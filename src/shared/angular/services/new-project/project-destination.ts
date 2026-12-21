@@ -17,11 +17,6 @@ import { SourceControl } from '@shared/angular/services/source-control/source-co
 export type ProjectRepository = 'none' | 'local' | 'public' | 'private';
 
 /**
- * How a new project's repository is laid out on disk: as a plain checkout, or as a worktree container.
- */
-export type ProjectLayout = 'flat' | 'worktree';
-
-/**
  * Describes an account a hosted repository can be made under.
  */
 export interface ProjectAccount {
@@ -51,14 +46,6 @@ export interface ProjectAccount {
  * or "..". The same rule as a clone's folder.
  */
 const FOLDER_NAME: RegExp = /^(?!\.{1,2}$)[\w.-]+$/;
-
-/**
- * The layout choices, the same as cloning's.
- */
-export const PROJECT_LAYOUT_OPTIONS: readonly DropdownOption[] = [
-  { value: 'flat', label: 'Flat Repository' },
-  { value: 'worktree', label: 'Worktree Repository' },
-];
 
 /**
  * The key the hosting account last used is remembered under.
@@ -104,7 +91,7 @@ export class ProjectDestination {
   private readonly newProject: NewProject = inject(NewProject);
 
   /**
-   * Holds the settings: whether to ask where a project goes, and its repository's layout.
+   * Holds the settings: whether to ask where a project goes.
    */
   private readonly settings: Settings = inject(Settings);
 
@@ -143,13 +130,6 @@ export class ProjectDestination {
    */
   public readonly repository: WritableSignal<ProjectRepository | null> =
     signal<ProjectRepository | null>(null);
-
-  /**
-   * Holds the repository's layout, or null before one is picked.
-   */
-  public readonly layout: WritableSignal<ProjectLayout | null> = signal<ProjectLayout | null>(
-    this.defaultLayout(),
-  );
 
   /**
    * Gets whether the user is asked where the project goes. With Ask Where to Create Each Time off it
@@ -217,15 +197,11 @@ export class ProjectDestination {
 
   /**
    * Gets what is wrong with the answers so far, or null when nothing is: a name that cannot be a
-   * folder's, a repository without its layout, a hosted one without its account.
+   * folder's, or a hosted repository without its account.
    */
   public readonly problem: Signal<string | null> = computed((): string | null => {
     if (!this.nameValid()) {
       return 'The name can use letters, digits, dots, hyphens and underscores only.';
-    }
-    const repository: ProjectRepository | null = this.repository();
-    if (repository !== null && repository !== 'none' && this.layout() === null) {
-      return 'Choose how the repository is laid out.';
     }
     if (this.hosted() && this.account() === null) {
       return 'Choose the account the repository is made under.';
@@ -327,17 +303,7 @@ export class ProjectDestination {
   public reset(): void {
     this.name.set('');
     this.repository.set(null);
-    this.layout.set(this.defaultLayout());
     this.account.set(null);
-  }
-
-  /**
-   * Gets the layout a new repository starts with: Default Clone Layout's, or none yet when it says Ask.
-   * @returns Returns the layout.
-   */
-  private defaultLayout(): ProjectLayout | null {
-    const layout: 'ask' | ProjectLayout = this.settings.get('versionControl.cloneLayout');
-    return layout === 'ask' ? null : layout;
   }
 
   /**
@@ -346,15 +312,11 @@ export class ProjectDestination {
    */
   public repositoryRequest(): NewProjectRepository | null {
     const choice: ProjectRepository | null = this.repository();
-    const layout: ProjectLayout | null = this.layout();
     if (choice === null || choice === 'none') {
       return { kind: 'none' };
     }
-    if (layout === null) {
-      return null;
-    }
     if (choice === 'local') {
-      return { kind: 'local', layout };
+      return { kind: 'local' };
     }
     const account: ProjectAccount | undefined = this.accounts().find(
       (candidate: ProjectAccount): boolean => candidate.id === this.account(),
@@ -366,7 +328,6 @@ export class ProjectDestination {
           host: account.host,
           account: account.login,
           private: choice === 'private',
-          layout,
         };
   }
 

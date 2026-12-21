@@ -1,7 +1,12 @@
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { AgentAuditLog, type AuditEntry, tailWholeLines } from './agent-audit-log';
+import {
+  AgentAuditLog,
+  type AuditEntry,
+  auditGrantSourceOf,
+  tailWholeLines,
+} from './agent-audit-log';
 
 /**
  * Builds an audit entry with sensible defaults, overridable per test.
@@ -102,5 +107,17 @@ describe('agent-audit-log', () => {
       // the following whole line survives.
       expect(tailWholeLines('aa\nbb\ncc\n', 5)).toBe('cc\n');
     });
+  });
+});
+
+describe('auditGrantSourceOf', () => {
+  it('keepsASourceThisBuildKnows_includingAnActionTakenWithoutAsking', () => {
+    expect(auditGrantSourceOf('posture')).toBe('posture');
+    expect(auditGrantSourceOf('not-asked')).toBe('not-asked');
+  });
+
+  it('claimsNothingForASourceItDoesNotKnow', () => {
+    expect(auditGrantSourceOf('trust-me')).toBe('gated-or-auto');
+    expect(auditGrantSourceOf(42)).toBe('gated-or-auto');
   });
 });

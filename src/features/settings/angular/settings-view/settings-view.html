@@ -64,6 +64,9 @@
         @case ('printing') {
           <app-settings-section sectionId="printing" />
         }
+        @case ('browser') {
+          <app-browser-choice />
+        }
         @case ('workspaces') {
           <app-settings-section sectionId="workspaces" />
         }
@@ -94,6 +97,7 @@
         }
         @case ('code-appearance') {
           <app-settings-section sectionId="code-appearance" />
+          <app-syntax-colour-overrides />
         }
         @case ('code-highlighting') {
           <app-settings-section sectionId="code-highlighting" />
@@ -155,7 +159,7 @@
           <app-source-control-settings view="cloning" />
         }
         @case ('keyboard') {
-          <app-keyboard-settings [view]="null" />
+          <app-keyboard-settings [views]="null" />
         }
         @case ('ai') {
           <app-ai-settings view="general" />
@@ -173,6 +177,13 @@
         }
         @case ('api-explorer') {
           <app-settings-section sectionId="api-explorer" />
+        }
+        @case ('api-explorer-proxy') {
+          <app-settings-section sectionId="api-explorer-proxy" />
+          <app-api-proxy-password />
+        }
+        @case ('api-explorer-certificates') {
+          <app-api-certificates />
         }
         @case ('ai-manager') {
           <app-settings-section sectionId="ai-manager" />
@@ -240,8 +251,12 @@
           @if (selectedProvider(); as providerId) {
             <app-ai-settings view="provider" [providerId]="providerId" />
           }
-          @if (selectedKeyboardView(); as view) {
-            <app-keyboard-settings [view]="view" />
+          <!-- The hosting plugins' pages are an open set too (#1320): one per installed plugin. -->
+          @if (selectedHostingProvider(); as pluginId) {
+            <app-source-control-settings view="hosting-provider" [hostingPluginId]="pluginId" />
+          }
+          @if (selectedKeyboardViews(); as views) {
+            <app-keyboard-settings [views]="views" />
           }
         }
       }

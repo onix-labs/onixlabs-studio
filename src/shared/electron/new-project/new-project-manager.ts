@@ -4,7 +4,6 @@ import * as path from 'node:path';
 import type { CloneOutcome } from '@shared/api/clone-channels';
 import type { ForgeResult } from '@shared/api/forge-types';
 import type { HostedRepository } from '@shared/api/hosting-protocol';
-import type { CloneLayout } from '@shared/api/clone-channels';
 import {
   NewProjectChannel,
   NewProjectOutcome,
@@ -18,15 +17,7 @@ import {
   RepositoryFile,
   repositoryFiles,
 } from '@shared/api/repository-files';
-import { STUDIO_DIR } from '@shared/api/studio';
 import type { VersionControlResponse } from '@shared/api/version-control-protocol';
-import {
-  checkoutIdForBranch,
-  defaultWorktreeConfig,
-  serializeWorktreeConfig,
-  parseWorktreeConfig,
-  WORKTREE_CONFIG_FILE,
-} from '@shared/api/worktree';
 import type { CloneManager } from '../clone/clone-manager';
 import { showOpenDialog } from '../dialog-parent';
 import type { HostingManager } from '../hosting/hosting-manager';
@@ -65,10 +56,9 @@ export interface RepositoryTrustRecorder {
  *
  * A project is made where clones go — the parent folder the user chose in this process's own dialog —
  * so the renderer names the project but never where it is, exactly as with a clone. With no repository
- * the folder is simply made. With a local one the version-control plugin makes it — in the folder, or
- * as a worktree container's first checkout, with no origin. With a hosted one the code host makes the repository first and the
- * project is a clone of it, in the layout the user picked, so a new project and a cloned one are laid
- * out alike. Either way the folder is trusted: the user asked for it, so it opens like one they opened,
+ * the folder is simply made. With a local one the version-control plugin makes it in the folder, with
+ * no origin. With a hosted one the code host makes the repository first and the project is a clone of
+ * it, so a new project and a cloned one are alike. Either way the folder is trusted: the user asked for it, so it opens like one they opened,
  * and what is in it is Studio's own template, so the user's trust is recorded for it too (#1504) — its
  * first commit, and its restore, run as in any folder they trusted.
  */
@@ -210,7 +200,7 @@ export class NewProjectManager {
       parsed.repository.kind === 'hosted'
         ? await this.createHosted(parsed, parsed.repository, parent)
         : parsed.repository.kind === 'local'
-          ? await this.createLocal(destination, parsed.repository.layout, parsed.defaultBranch)
+          ? await this.createLocal(destination, parsed.defaultBranch)
           : this.createFolder(destination);
     if (outcome.ok) {
       logger.info('NewProjectManager', `Created ${outcome.path}`);
@@ -249,16 +239,13 @@ export class NewProjectManager {
   }
 
   /**
-   * Has the version-control plugin make a repository on this machine: in the project's folder, or as
-   * the first checkout of a worktree container there, which then has no origin. A failure removes the
-   * folder it made, so a retry finds the name free.
+   * Has the version-control plugin make a repository on this machine, in the project's folder, with no
+   * origin. A failure removes the folder it made, so a retry finds the name free.
    * @param destination The folder to make.
-   * @param layout How the repository is laid out.
    * @returns Returns the outcome.
    */
   private async createLocal(
     destination: string,
-    layout: CloneLayout,
     defaultBranch: string | undefined,
   ): Promise<NewProjectOutcome> {
     const plugin: VersionControlDescriptor | null = this.versionControl.preferredPlugin();
@@ -268,8 +255,7 @@ export class NewProjectManager {
         error: 'No version-control plugin is installed. Install Git from the Plugin Manager.',
       };
     }
-    const id: string = checkoutIdForBranch(defaultBranch, []);
-    const repository: string = layout === 'worktree' ? path.join(destination, id) : destination;
+    const repository: string = destination;
     try {
       fs.mkdirSync(repository, { recursive: true });
     } catch (error: unknown) {
@@ -284,22 +270,6 @@ export class NewProjectManager {
     if (!made.ok) {
       fs.rmSync(destination, { recursive: true, force: true });
       return { ok: false, error: made.error };
-    }
-    if (layout === 'worktree') {
-      try {
-        const studio: string = path.join(destination, STUDIO_DIR);
-        fs.mkdirSync(studio, { recursive: true });
-        fs.writeFileSync(
-          path.join(studio, WORKTREE_CONFIG_FILE),
-          serializeWorktreeConfig(defaultWorktreeConfig(null, [{ id }])),
-          'utf8',
-        );
-      } catch (error: unknown) {
-        return {
-          ok: false,
-          error: `The repository was made, but the container could not be set up: ${message(error)}`,
-        };
-      }
     }
     this.trusted.remember(destination);
     return { ok: true, path: destination };
@@ -333,7 +303,6 @@ export class NewProjectManager {
       {
         url: made.value.cloneUrl,
         name: request.name,
-        layout: repository.layout,
       },
       parent,
     );
@@ -360,7 +329,7 @@ export class NewProjectManager {
     choices: InitialRepositoryFiles,
     hosted: boolean,
   ): Promise<void> {
-    const folder: string = workingFolder(project);
+    const folder: string = project;
     const written: string[] = [];
     for (const file of repositoryFiles(choices, name, new Date().getFullYear())) {
       if (writeRepositoryFile(folder, file)) {
@@ -429,22 +398,8 @@ function saveParent(file: string, parent: string): void {
 }
 
 /**
- * Finds where a new project's agent works: the folder itself, or, for a worktree container, its first
- * checkout.
- * @param project The project's folder.
- * @returns Returns the folder.
- */
-function workingFolder(project: string): string {
-  const config: string = path.join(project, STUDIO_DIR, WORKTREE_CONFIG_FILE);
-  const first: string | undefined = fs.existsSync(config)
-    ? parseWorktreeConfig(JSON.parse(fs.readFileSync(config, 'utf8')) as unknown).checkouts[0]?.id
-    : undefined;
-  return first === undefined ? project : path.join(project, first);
-}
-
-/**
  * Validates a project request from the renderer, which is treated as hostile: the name must be one
- * plain folder name, a repository must name its layout, and a hosted one its host and account too.
+ * plain folder name, and a hosted repository must name its host and account.
  * @param value The untrusted request.
  * @returns Returns the request, or why it is refused.
  */
@@ -482,24 +437,18 @@ export function parseProjectRequest(value: unknown): NewProjectRequest | string 
     return { name, repository: { kind: 'none' }, ...withHandoff };
   }
   if (fields['kind'] === 'local') {
-    const layout: unknown = fields['layout'];
-    return layout === 'flat' || layout === 'worktree'
-      ? { name, repository: { kind: 'local', layout }, ...withHandoff }
-      : 'Choose a flat repository or a worktree.';
+    return { name, repository: { kind: 'local' }, ...withHandoff };
   }
   if (fields['kind'] !== 'hosted') {
     return 'Choose a repository, or none.';
   }
-  const { host, account, layout } = fields;
+  const { host, account } = fields;
   if (typeof host !== 'string' || host.length === 0 || typeof account !== 'string') {
     return 'Choose the account the repository is made under.';
   }
-  if (layout !== 'flat' && layout !== 'worktree') {
-    return 'Choose a flat repository or a worktree.';
-  }
   return {
     name,
-    repository: { kind: 'hosted', host, account, private: fields['private'] === true, layout },
+    repository: { kind: 'hosted', host, account, private: fields['private'] === true },
     ...withHandoff,
   };
 }
@@ -515,15 +464,14 @@ const MAX_HANDOFF_LENGTH: number = 256 * 1024;
 export const HANDOFF_FILE: string = 'handoff.md';
 
 /**
- * Writes a handoff into a new project, where its agent works: the folder itself, or, for a worktree
- * container, its first checkout. Best-effort: the project is made either way, and a handoff that could
+ * Writes a handoff into a new project's folder, where its agent works. Best-effort: the project is made either way, and a handoff that could
  * not be written is logged rather than undoing it.
  * @param project The project's folder.
  * @param handoff The handoff's text.
  */
 export function writeHandoff(project: string, handoff: string): void {
   try {
-    const folder: string = workingFolder(project);
+    const folder: string = project;
     fs.writeFileSync(path.join(folder, HANDOFF_FILE), handoff, { encoding: 'utf8', flag: 'wx' });
     logger.info('NewProjectManager', `Wrote the handoff into ${folder}`);
   } catch (error: unknown) {

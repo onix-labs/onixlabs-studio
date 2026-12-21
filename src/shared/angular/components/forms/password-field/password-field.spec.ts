@@ -55,4 +55,33 @@ describe('PasswordField', () => {
     expect(element.querySelector('label')).toBeNull();
     expect(element.classList.contains('password-field--floating')).toBe(false);
   });
+
+  it('revealable_offersAButtonThatShowsAndHidesWhatWasTyped', () => {
+    const element: HTMLElement = fixture.nativeElement as HTMLElement;
+    expect(element.querySelector('app-button')).toBeNull();
+
+    fixture.componentRef.setInput('revealable', true);
+    fixture.detectChanges();
+    const toggle: HTMLButtonElement = element.querySelector('app-button button')!;
+    toggle.click();
+    fixture.detectChanges();
+
+    expect(element.querySelector('input')?.type).toBe('text');
+
+    toggle.click();
+    fixture.detectChanges();
+
+    expect(element.querySelector('input')?.type).toBe('password');
+  });
+
+  it('enter_isRaised_unlessAModifierIsHeld', () => {
+    let committed: number = 0;
+    component.enter.subscribe((): void => void (committed += 1));
+    const input: HTMLInputElement = (fixture.nativeElement as HTMLElement).querySelector('input')!;
+
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true }));
+
+    expect(committed).toBe(1);
+  });
 });

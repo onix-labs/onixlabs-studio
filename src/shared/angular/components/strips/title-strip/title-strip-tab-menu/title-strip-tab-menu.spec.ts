@@ -57,6 +57,19 @@ describe('TitleStripTabMenu', () => {
     expect(listed).toBe(types.length);
   });
 
+  it('groups_listOnlyItsOwnWindowsTabs (#1587)', () => {
+    const tabs: Tabs = TestBed.inject(Tabs);
+    tabs.open('code');
+    tabs.open('terminal', undefined, { windowId: 'w2' });
+    fixture.detectChanges();
+
+    const listed: readonly string[] = groups().flatMap(
+      (group: { readonly tabs: readonly Tab[] }): string[] =>
+        group.tabs.map((tab: Tab): string => tab.type),
+    );
+    expect(listed).toEqual(['code']);
+  });
+
   it('groups_gatherTheSingletonToolViewsUnderOneToolsHeading', () => {
     const tabs: Tabs = TestBed.inject(Tabs);
     const tools: readonly TabType[] = [
@@ -80,6 +93,54 @@ describe('TitleStripTabMenu', () => {
     expect(
       groups().find((group: { readonly label: string }): boolean => group.label === 'Tools')?.tabs,
     ).toHaveLength(tools.length);
+  });
+
+  it('toggle_hidesATabFromTheStrip_andShowsItAgain_leavingTheMenuOpen', async () => {
+    const tabs: Tabs = TestBed.inject(Tabs);
+    const code: Tab = tabs.open('code');
+    tabs.open('terminal');
+    fixture.detectChanges();
+    (fixture.nativeElement as HTMLElement)
+      .querySelector<HTMLButtonElement>('.title-strip-tab-menu__trigger')
+      ?.click();
+    await fixture.whenStable();
+
+    /**
+     * Finds the open menu's show/hide button for the tab.
+     * @returns Returns the button, or null when the menu is not open.
+     */
+    function toggle(): HTMLButtonElement | null {
+      return document.querySelector<HTMLButtonElement>(
+        `[data-testid="tab-menu-toggle-${code.id}"]`,
+      );
+    }
+
+    expect(toggle()?.getAttribute('aria-pressed')).toBe('false');
+    toggle()?.click();
+    await fixture.whenStable();
+    expect(tabs.get(code.id)?.hidden).toBe(true);
+    expect(toggle()?.getAttribute('aria-pressed')).toBe('true');
+
+    toggle()?.click();
+    await fixture.whenStable();
+    expect(tabs.get(code.id)?.hidden).toBe(false);
+  });
+
+  it('toggle_isDisabledOnTheLastTabTheStripKeeps', async () => {
+    const tabs: Tabs = TestBed.inject(Tabs);
+    const code: Tab = tabs.open('code');
+    const terminal: Tab = tabs.open('terminal');
+    tabs.setHidden(code.id, true);
+    fixture.detectChanges();
+    (fixture.nativeElement as HTMLElement)
+      .querySelector<HTMLButtonElement>('.title-strip-tab-menu__trigger')
+      ?.click();
+    await fixture.whenStable();
+
+    const toggle: HTMLButtonElement | null = document.querySelector<HTMLButtonElement>(
+      `[data-testid="tab-menu-toggle-${terminal.id}"]`,
+    );
+    expect(toggle?.disabled).toBe(true);
   });
 
   it('trigger_isAlwaysThePlainTabListChevron', () => {

@@ -7,9 +7,10 @@
   <app-markdown-document
     [documentId]="tabId()"
     [isActive]="isActive()"
+    [removeOnDestroy]="!moving()"
     (ready)="onReady()"
     (contentChange)="onContentChange()"
-    (selectionChange)="onSelectionChange($event)"
+    (stateChange)="onStateChange($event)"
   />
 </ng-template>
 

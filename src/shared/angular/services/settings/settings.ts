@@ -8,12 +8,16 @@ import {
   Signal,
   WritableSignal,
 } from '@angular/core';
+import { AGENT_PERMISSIONS, mergePermissionLevels, readPosture } from '@shared/api/ai-types';
 import type {
+  AgentPermission,
+  AgentPermissionId,
+  AgentPosture,
   AiConnection,
-  AiPermissionPosture,
   AiRemoteControlPosture,
-  AiToolPolicy,
   ClaudeExecutableMode,
+  PermissionLevel,
+  PermissionLevels,
   CodexExecutableMode,
 } from '@shared/api/ai-types';
 import {
@@ -801,9 +805,9 @@ export interface AiSettings {
   readonly connectionModels: AiConnectionModels;
 
   /**
-   * Gets how much the agent may do without asking the user first.
+   * Gets the posture every agent answers to: Prompt All, Custom or Allow All.
    */
-  readonly permissionPosture: AiPermissionPosture;
+  readonly permissionPosture: AgentPosture;
 
   /**
    * Gets the per-request token budget, or 0 for the provider default (no cap).
@@ -1248,10 +1252,23 @@ export class Settings {
   );
 
   /**
-   * Gets the agent permission posture.
+   * Gets the posture every agent answers to: Prompt All, Custom or Allow All. A stored value that is
+   * none of them reads as Prompt All, the strictest.
    */
-  public readonly aiPermissionPosture: Signal<AiPermissionPosture> =
-    this.value('ai.permissionPosture');
+  public readonly aiPermissionPosture: Signal<AgentPosture> = computed((): AgentPosture =>
+    readPosture(this.read('ai.permissionPosture')),
+  );
+
+  /**
+   * Gets the tools denied by an earlier version that no permission covers (#1168), kept so that no
+   * Deny is lost in the migration.
+   */
+  public readonly aiDeniedTools: Signal<readonly string[]> = computed((): readonly string[] => {
+    const stored: unknown = this.read('ai.deniedTools');
+    return Array.isArray(stored)
+      ? stored.filter((tool: unknown): tool is string => typeof tool === 'string' && tool !== '')
+      : [];
+  });
 
   /**
    * Gets how much a remote peer may do on an agent exposed via Remote Control. An agent's own control
@@ -1261,11 +1278,12 @@ export class Settings {
     this.value('ai.remoteControlPosture');
 
   /**
-   * Gets the user's default allow/ask/deny decision per gateable tool, keyed by tool display name.
-   * A missing entry means "ask" (the posture decides).
+   * Gets the global level of every agent permission (#1168), each permission the user never set at
+   * its default. A workspace's own levels are merged over these where the run is made.
    */
-  public readonly aiToolPolicies: Signal<Readonly<Record<string, AiToolPolicy>>> =
-    this.value('ai.toolPolicies');
+  public readonly aiPermissionLevels: Signal<PermissionLevels> = computed((): PermissionLevels =>
+    mergePermissionLevels(this.read('ai.permissionLevels')),
+  );
 
   /**
    * Gets whether agents are kept off the code host's own command-line tool while a hosting plugin
@@ -1285,11 +1303,16 @@ export class Settings {
   public readonly aiDeniedWritePaths: Signal<readonly string[]> = this.value('ai.deniedWritePaths');
 
   /**
-   * Gets the hosts the agent may reach; empty allows any.
+   * Gets the hosts the agent's shell reaches without asking (#1161).
    */
   public readonly aiAllowedNetworkLocations: Signal<readonly string[]> = this.value(
     'ai.allowedNetworkLocations',
   );
+
+  /**
+   * Gets the development hosts the agent's shell reaches without asking, which only widen (#1161).
+   */
+  public readonly aiDevelopmentHosts: Signal<readonly string[]> = this.value('ai.developmentHosts');
 
   /**
    * Gets the commands excluded from the agent's sandbox in every workspace (#1163).
@@ -1729,10 +1752,10 @@ export class Settings {
   }
 
   /**
-   * Sets the agent permission posture.
-   * @param posture The permission posture.
+   * Sets the posture every agent answers to.
+   * @param posture The posture.
    */
-  public setAiPermissionPosture(posture: AiPermissionPosture): void {
+  public setAiPermissionPosture(posture: AgentPosture): void {
     this.set('ai.permissionPosture', posture);
     this.log.info('Settings', `Agent permission posture set to '${posture}'`);
   }
@@ -1747,19 +1770,35 @@ export class Settings {
   }
 
   /**
-   * Sets the user's default policy for a single tool, keyed by its display name. Setting a tool back
-   * to `ask` drops it from the map (ask is the default, so the map stays sparse).
-   * @param tool The tool's display name.
-   * @param policy The default policy for the tool.
+   * Replaces the tools denied outright that no permission covers (#1168); Settings lets the user remove
+   * them one by one.
+   * @param tools The tools.
    */
-  public setAiToolPolicy(tool: string, policy: AiToolPolicy): void {
-    const next: Record<string, AiToolPolicy> = { ...this.aiToolPolicies() };
-    if (policy === 'ask') {
-      delete next[tool];
+  public setAiDeniedTools(tools: readonly string[]): void {
+    this.set('ai.deniedTools', [...tools]);
+    this.log.info('Settings', `Agent denied tools set to ${tools.length}`);
+  }
+
+  /**
+   * Sets the global level of one agent permission. Setting it back to its default drops it from the
+   * stored map, so a later change to the default reaches everyone who never chose.
+   * @param permission The permission.
+   * @param level The level.
+   */
+  public setAiPermissionLevel(permission: AgentPermissionId, level: PermissionLevel): void {
+    const next: Partial<Record<AgentPermissionId, PermissionLevel>> = {
+      ...this.read('ai.permissionLevels'),
+    };
+    const fallback: PermissionLevel | undefined = AGENT_PERMISSIONS.find(
+      (candidate: AgentPermission): boolean => candidate.id === permission,
+    )?.defaultLevel;
+    if (level === fallback) {
+      delete next[permission];
     } else {
-      next[tool] = policy;
+      next[permission] = level;
     }
-    this.set('ai.toolPolicies', next);
+    this.set('ai.permissionLevels', next);
+    this.log.info('Settings', `Agent permission '${permission}' set to '${level}'`);
   }
 
   /**
@@ -1779,7 +1818,7 @@ export class Settings {
   }
 
   /**
-   * Replaces the hosts the agent may reach. Empty allows any host.
+   * Replaces the hosts the agent's shell reaches without asking (#1161).
    * @param locations The allowed hosts.
    */
   public setAiAllowedNetworkLocations(locations: readonly string[]): void {
@@ -1800,6 +1839,14 @@ export class Settings {
    */
   public setAiDeniedNetworkLocations(locations: readonly string[]): void {
     this.set('ai.deniedNetworkLocations', [...locations]);
+  }
+
+  /**
+   * Replaces the development hosts the agent's shell reaches without asking (#1161).
+   * @param hosts The hosts.
+   */
+  public setAiDevelopmentHosts(hosts: readonly string[]): void {
+    this.set('ai.developmentHosts', [...hosts]);
   }
 
   /**

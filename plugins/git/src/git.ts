@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import * as path from 'node:path';
 import {
   VERSION_CONTROL_CAPABILITIES,
@@ -19,6 +19,7 @@ import {
   VersionControlResponse,
   VcsParams,
   VcsSshHost,
+  VcsWorktree,
 } from './protocol';
 import {
   classifySshFailure,
@@ -39,6 +40,7 @@ import {
   parseRemoteUrls,
   parseStashes,
   parseStatus,
+  parseWorktrees,
   REFS_FORMAT,
   STASH_FORMAT,
 } from './git-output';
@@ -195,6 +197,16 @@ const DONE: Readonly<Record<string, never>> = {};
  */
 export function isSafeOperand(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0 && !value.startsWith('-');
+}
+
+/**
+ * Validates a directory passed to git: a safe operand that is an absolute path, so it names one place
+ * whatever the repository's own directory.
+ * @param value The value to validate.
+ * @returns Returns true when the value is a safe, absolute directory.
+ */
+export function isAbsoluteOperand(value: unknown): value is string {
+  return isSafeOperand(value) && path.isAbsolute(value);
 }
 
 /**
@@ -593,6 +605,14 @@ export class GitVersionControl {
         return this.stashCommand(root, 'pop', params['index']);
       case 'stashDrop':
         return this.stashCommand(root, 'drop', params['index']);
+      case 'listWorktrees':
+        return this.listWorktrees(root);
+      case 'addWorktree':
+        return this.addWorktree(root, params);
+      case 'removeWorktree':
+        return this.removeWorktree(root, params['path'], params['force'] === true);
+      case 'pruneWorktrees':
+        return this.mutate(root, ['worktree', 'prune']);
       case 'checkout':
         return isSafeOperand(params['branch'])
           ? this.mutate(root, ['checkout', params['branch']])
@@ -1180,6 +1200,148 @@ export class GitVersionControl {
       return Promise.resolve(fail('Invalid branch name'));
     }
     return this.mutate(root, checkout === false ? ['branch', name] : ['checkout', '-b', name]);
+  }
+
+  /**
+   * Lists the repository's worktrees (#1677), each linked one with the directory git keeps its own state
+   * in, read from the `gitdir:` line of its `.git` file.
+   * @param root The repository root.
+   * @returns Returns the outcome.
+   */
+  private async listWorktrees(root: string): Promise<Outcome> {
+    const run: GitRun = await this.git(root, ['worktree', 'list', '--porcelain']);
+    if (!run.success) {
+      return fail(run.error ?? 'git worktree list failed');
+    }
+    const worktrees: readonly VcsWorktree[] = await Promise.all(
+      parseWorktrees(run.stdout).map(async (worktree: VcsWorktree): Promise<VcsWorktree> => {
+        if (worktree.main || worktree.prunable) {
+          return worktree;
+        }
+        try {
+          const pointer: string = await readFile(path.join(worktree.path, '.git'), 'utf8');
+          const named: RegExpExecArray | null = /^gitdir:\s*(.+?)\s*$/m.exec(pointer);
+          return named === null
+            ? worktree
+            : { ...worktree, gitDir: path.resolve(worktree.path, named[1]) };
+        } catch {
+          return worktree;
+        }
+      }),
+    );
+    return ok(worktrees);
+  }
+
+  /**
+   * Adds a worktree at a new directory (#1677), on a branch made for it when `create` is set — from
+   * `base`, or the current head — else on one that exists. Git allows a branch in one worktree at a
+   * time, and its refusal is coded so Studio can say so plainly.
+   * @param root The repository root.
+   * @param params The worktree's directory, its branch, whether to make the branch, and what from.
+   * @returns Returns the outcome.
+   */
+  private async addWorktree(root: string, params: Record<string, unknown>): Promise<Outcome> {
+    const directory: unknown = params['path'];
+    const branch: unknown = params['branch'];
+    const base: unknown = params['base'];
+    if (!isAbsoluteOperand(directory)) {
+      return fail('The worktree needs an absolute directory.');
+    }
+    if (!isSafeOperand(branch)) {
+      return fail('Invalid branch name');
+    }
+    if (base !== undefined && !isSafeOperand(base)) {
+      return fail('Invalid base');
+    }
+    if (params['exclude'] !== undefined) {
+      const excluded: Outcome = await this.excludeLocally(root, params['exclude']);
+      if (!excluded.ok) {
+        return excluded;
+      }
+    }
+    const args: readonly string[] =
+      params['create'] === true
+        ? ['worktree', 'add', '-b', branch, directory, ...(base === undefined ? [] : [base])]
+        : ['worktree', 'add', directory, branch];
+    const run: GitRun = await this.git(root, args);
+    if (run.success) {
+      return ok(DONE);
+    }
+    const said: string = `${run.stderr}\n${run.error ?? ''}`;
+    const elsewhere: RegExpExecArray | null =
+      /is already (?:checked out|used by worktree) at '([^']+)'/.exec(said);
+    return elsewhere === null
+      ? fail(run.error ?? 'git worktree add failed')
+      : fail(
+          `The branch ${branch} is already checked out in another worktree, at ${elsewhere[1]}. Git allows a branch in only one worktree at a time.`,
+          'branch-in-use',
+        );
+  }
+
+  /**
+   * Keeps a folder out of this clone's version control without touching a committed file (#1677): a
+   * rule in git's own `info/exclude`, added unless it is there already. Git finds the file for a linked
+   * worktree too, in the repository's common directory.
+   * @param root The repository root.
+   * @param folder The folder, relative to the root with forward slashes.
+   * @returns Returns the outcome.
+   */
+  private async excludeLocally(root: string, folder: unknown): Promise<Outcome> {
+    // Each part a plain name, so nothing can add a second rule (a line break) or a pattern (a glob), or
+    // leave the repository.
+    if (
+      typeof folder !== 'string' ||
+      folder
+        .split('/')
+        .some(
+          (part: string): boolean =>
+            part === '.' ||
+            part === '..' ||
+            part.startsWith('-') ||
+            !/^[A-Za-z0-9._-]+$/.test(part),
+        )
+    ) {
+      return fail('Invalid folder to exclude');
+    }
+    const located: GitRun = await this.git(root, ['rev-parse', '--git-path', 'info/exclude']);
+    if (!located.success || located.stdout.trim().length === 0) {
+      return fail(located.error ?? 'Could not find the exclude file');
+    }
+    const file: string = path.resolve(root, located.stdout.trim());
+    const rule: string = `/${folder}/`;
+    let existing: string = '';
+    try {
+      existing = await readFile(file, 'utf8');
+    } catch {
+      // No exclude file yet: this creates one.
+    }
+    if (existing.split(/\r?\n/).some((line: string): boolean => line.trim() === rule)) {
+      return ok(DONE);
+    }
+    const separator: string = existing.length === 0 || existing.endsWith('\n') ? '' : '\n';
+    try {
+      await mkdir(path.dirname(file), { recursive: true });
+      await writeFile(file, `${existing}${separator}${rule}\n`, 'utf8');
+    } catch (error: unknown) {
+      note('GitVersionControl', 'Failed to write the exclude file', error);
+      return fail(`Failed to write ${file}: ${String(error)}`);
+    }
+    return ok(DONE);
+  }
+
+  /**
+   * Removes a worktree and its directory (#1677). Git refuses while it has changes or untracked files,
+   * unless forced.
+   * @param root The repository root.
+   * @param directory The worktree's directory.
+   * @param force Whether to remove it whatever it holds.
+   * @returns Returns the outcome.
+   */
+  private removeWorktree(root: string, directory: unknown, force: boolean): Promise<Outcome> {
+    if (!isAbsoluteOperand(directory)) {
+      return Promise.resolve(fail('The worktree needs an absolute directory.'));
+    }
+    return this.mutate(root, ['worktree', 'remove', ...(force ? ['--force'] : []), directory]);
   }
 
   /**

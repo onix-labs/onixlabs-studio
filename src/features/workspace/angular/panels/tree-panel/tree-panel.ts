@@ -39,7 +39,7 @@ import { LiveServerSession } from '@features/workspace/angular/live-server/live-
 import { OPEN_WITH_LIVE_SERVER } from '@features/workspace/angular/live-server/live-server-labels';
 import { OPEN_IN_FILE_SYSTEM_LABEL } from '@shared/angular/services/shell/shell-labels';
 import { Icon } from '@shared/angular/icons/icon';
-import { fileIconFor } from '@shared/angular/icons/file-icon';
+import { FileIcons } from '@shared/angular/services/file-icons/file-icons';
 import {
   ExplorerFilterState,
   ExplorerToolbar,
@@ -68,6 +68,11 @@ import {
   EXCLUDED_ROW_FIELDS,
   ExplorerExclusions,
 } from '@shared/angular/services/explorer-filter/explorer-exclusions';
+import {
+  DELETE_CHORD,
+  OPEN_CHORD,
+  RENAME_CHORD,
+} from '@shared/angular/services/keybindings/row-chords';
 
 /**
  * Identifies the row context-menu actions the panel offers.
@@ -249,6 +254,11 @@ export class TreePanel {
    * Holds the notification service used to report a write that did not go as its confirmation said.
    */
   private readonly notifications: Notifications = inject(Notifications);
+
+  /**
+   * Holds the icon service every file and folder row is drawn from.
+   */
+  private readonly fileIcons: FileIcons = inject(FileIcons);
 
   /**
    * Holds the naming operation in progress, or null when no row is being named.
@@ -525,7 +535,10 @@ export class TreePanel {
     const name: string = node?.name ?? selected.split(/[\\/]/).pop() ?? selected;
     return {
       text: name,
-      icon: node?.type === 'directory' ? Icon.DIRECTORY : fileIconFor(name),
+      icon:
+        node?.type === 'directory'
+          ? this.fileIcons.folderIcon(selected, { expanded: false, root: false })
+          : this.fileIcons.fileIcon(name),
     };
   });
 
@@ -666,16 +679,23 @@ export class TreePanel {
   }
 
   /**
-   * Handles a plain click on a tree row: toggles a directory. Selecting is {@link onRowSelect}'s, and a
-   * file is only selected — clicking around the tree to look opens nothing (#1047).
+   * Handles a plain click on a tree row: toggles a directory, and shows a file in the preview tab
+   * while Show File Preview is on. With it off, a click opens a file only when Open Files With says
+   * so; otherwise the file is only selected (#1047). Selecting is {@link onRowSelect}'s.
    * @param row The tree row that was clicked.
    */
   public onRowClick(row: TreeRow): void {
     const node: WorkspaceTreeNode = this.nodeOf(row);
-    const opensOnClick: boolean = this.settings.get('workspaces.openFilesWith') === 'single';
+    const previews: boolean = this.settings.get('workspaces.showFilePreview');
+    const opensOnClick: boolean =
+      !previews && this.settings.get('workspaces.openFilesWith') === 'single';
     if (node.type === 'directory') {
       this.log.debug('workspace.tree', 'Toggle directory', node.path);
       void this.workspace.toggleDirectory(node.path);
+    } else if (previews) {
+      // Its chevron is what toggles a file with others nested beneath it (see onRowToggle).
+      this.log.debug('workspace.tree', 'Preview file from tree', node.path);
+      void this.fileOpener.openPath(node.path, { preview: true });
     } else if (opensOnClick) {
       this.onRowOpen(row);
     } else if (row.expandable) {
@@ -796,7 +816,7 @@ export class TreePanel {
     const items: MenuItem[] = [];
 
     if (node.type === 'file') {
-      items.push({ id: ACTION_OPEN, label: 'Open', icon: Icon.FILE });
+      items.push({ id: ACTION_OPEN, label: 'Open', icon: Icon.FILE, chord: OPEN_CHORD });
       if (node.path.toLowerCase().endsWith('.svg')) {
         items.push({ id: ACTION_OPEN_AS_CODE, label: 'Open as Code', icon: Icon.CODE });
       }
@@ -820,8 +840,8 @@ export class TreePanel {
       ...this.versionControlItems([node]),
       ...this.exclusionItems([node]),
       { id: 'tree-menu.sep-writes', label: '', separator: true },
-      { id: ACTION_RENAME, label: 'Rename', icon: Icon.PENCIL },
-      { id: ACTION_DELETE, label: 'Delete', icon: Icon.TRASH },
+      { id: ACTION_RENAME, label: 'Rename', icon: Icon.PENCIL, chord: RENAME_CHORD },
+      { id: ACTION_DELETE, label: 'Delete', icon: Icon.TRASH, chord: DELETE_CHORD },
     );
     return items;
   };
@@ -837,6 +857,7 @@ export class TreePanel {
     const items: MenuItem[] = [];
     if (targets.every((node: WorkspaceTreeNode): boolean => node.type === 'file')) {
       items.push(
+        // No Enter hint: Enter opens the row it is pressed on, where this opens them all.
         { id: ACTION_OPEN, label: 'Open', icon: Icon.FILE },
         { id: 'tree-menu.sep-paths', label: '', separator: true },
       );
@@ -847,7 +868,7 @@ export class TreePanel {
       ...this.versionControlItems(targets),
       ...this.exclusionItems(targets),
       { id: 'tree-menu.sep-writes', label: '', separator: true },
-      { id: ACTION_DELETE, label: 'Delete', icon: Icon.TRASH },
+      { id: ACTION_DELETE, label: 'Delete', icon: Icon.TRASH, chord: DELETE_CHORD },
     );
     return items;
   }
@@ -1311,15 +1332,15 @@ export class TreePanel {
   }
 
   /**
-   * Resolves the icon for a node, by directory state or file extension.
+   * Resolves the icon for a node from the shared icon service: a folder by whether it is open, a file
+   * by its name.
    * @param node The node to resolve an icon for.
    * @returns Returns the node's icon.
    */
   public iconFor(node: WorkspaceTreeNode): Icon {
-    if (node.type === 'directory') {
-      return node.expanded ? Icon.FOLDER_OPEN : Icon.DIRECTORY;
-    }
-    return fileIconFor(node.name);
+    return node.type === 'directory'
+      ? this.fileIcons.folderIcon(node.path, { expanded: node.expanded, root: false })
+      : this.fileIcons.fileIcon(node.name);
   }
 }
 

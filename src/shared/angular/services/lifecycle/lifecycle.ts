@@ -1,4 +1,4 @@
-import { inject, Service } from '@angular/core';
+import { inject, Injector, Service } from '@angular/core';
 import { AppChannel } from '@shared/api/app-channels';
 import type { Bridge } from '@shared/api/bridge';
 import type { SaveDialogChoice } from '@shared/api/file-channels';
@@ -11,6 +11,7 @@ import { Tabs } from '@shared/angular/services/tabs/tabs';
 import { RunningWork } from '@shared/angular/services/running-work/running-work';
 import { Settings } from '@shared/angular/services/settings/settings';
 import { FileSystem } from '@shared/angular/services/file-system/file-system';
+import { StudioWindows } from '@shared/angular/services/studio-windows/studio-windows';
 import { Log } from '@shared/angular/services/log/log';
 import { UnsavedWorkRegistry } from '@shared/angular/services/unsaved-work/unsaved-work-registry';
 
@@ -83,6 +84,11 @@ export class Lifecycle {
   private readonly dormancy: Dormancy = inject(Dormancy);
 
   /**
+   * Holds the injector, which reaches the windows once Studio is quitting (#1587).
+   */
+  private readonly injector: Injector = inject(Injector);
+
+  /**
    * Initializes a new instance of the {@link Lifecycle} class, subscribing to close, park and wake
    * requests.
    */
@@ -144,6 +150,8 @@ export class Lifecycle {
       (await this.confirmQuit('quit')) && (await this.confirmUnsavedChanges());
     if (proceed) {
       await this.conversations.savePending();
+      // Everything has been asked about: Studio's other windows close with it without asking again.
+      this.injector.get(StudioWindows).releaseAll();
     }
     this.log.info('Lifecycle', `Window close ${proceed ? 'confirmed' : 'cancelled'}`);
     this.bridge?.send(AppChannel.ConfirmClose, proceed);

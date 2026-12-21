@@ -1,9 +1,11 @@
 import { inject, Service, signal, Signal, WritableSignal } from '@angular/core';
 import { PLUGIN_API_VERSION } from '@shared/api/plugin-manifest';
 import { HostVersions } from '@shared/api/host';
+import { BuildAssets } from '@shared/angular/services/build-assets/build-assets';
 import { Log } from '@shared/angular/services/log/log';
 import { Plugins } from '@shared/angular/services/plugins/plugins';
 import { Shell } from '@shared/angular/services/shell/shell';
+import { BuildInfo, DEVELOPMENT_BUILD, parseBuildInfo } from './build-info';
 
 /**
  * Where the Help menu sends a user who wants more than the application itself can tell them. Kept
@@ -22,6 +24,11 @@ const RELEASES_URL: string = 'https://github.com/onix-labs/onixlabs-studio/relea
  * facts the About dialog shows, rather than depending on the reporter to transcribe them.
  */
 const ISSUE_FORM_URL: string = 'https://github.com/onix-labs/onixlabs-studio/issues/new';
+
+/**
+ * The file the build records its date and commit in, beside the renderer.
+ */
+const BUILD_INFO_FILE: string = 'build-info.json';
 
 /**
  * The platform labels the bug form's Operating system dropdown offers. A prefill only takes when it
@@ -69,6 +76,21 @@ export interface AboutFacts {
   readonly node: string;
 
   /**
+   * Gets the V8 version.
+   */
+  readonly v8: string;
+
+  /**
+   * Gets when the build ran, as an ISO 8601 timestamp, or null for a development build.
+   */
+  readonly buildDate: string | null;
+
+  /**
+   * Gets the full hash of the commit built, or null when the build could not say.
+   */
+  readonly commit: string | null;
+
+  /**
    * Gets the platform and architecture, as `darwin arm64`.
    */
   readonly platform: string;
@@ -100,6 +122,11 @@ export class Help {
   private readonly log: Log = inject(Log);
 
   /**
+   * Holds the reader of the build's own files, for the build's date and commit.
+   */
+  private readonly assets: BuildAssets = inject(BuildAssets);
+
+  /**
    * Holds whether the About dialog is open.
    */
   private readonly aboutVisible: WritableSignal<boolean> = signal<boolean>(false);
@@ -109,6 +136,13 @@ export class Help {
    * opens.
    */
   private readonly revision: WritableSignal<number | null> = signal<number | null>(null);
+
+  /**
+   * Holds the build's date and commit once read, or undefined before.
+   */
+  private readonly build: WritableSignal<BuildInfo | undefined> = signal<BuildInfo | undefined>(
+    undefined,
+  );
 
   /**
    * Gets whether the About dialog is open.
@@ -121,6 +155,7 @@ export class Help {
    */
   public facts(): AboutFacts {
     const versions: HostVersions | undefined = window.host?.versions;
+    const build: BuildInfo = this.build() ?? DEVELOPMENT_BUILD;
     return {
       studio: versions?.studio ?? '',
       pluginApi: PLUGIN_API_VERSION,
@@ -128,19 +163,20 @@ export class Help {
       electron: versions?.electron ?? '',
       chromium: versions?.chromium ?? '',
       node: versions?.node ?? '',
+      v8: versions?.v8 ?? '',
+      buildDate: build.date,
+      commit: build.commit,
       platform: this.platform(),
     };
   }
 
   /**
-   * Opens the About dialog, reading the catalogue revision first so the dialog opens complete rather
-   * than filling in a moment later.
+   * Opens the About dialog, reading the catalogue revision and the build's date and commit first so
+   * the dialog opens complete rather than filling in a moment later.
    * @returns Returns a promise that resolves once the dialog has been opened.
    */
   public async showAbout(): Promise<void> {
-    if (this.revision() === null) {
-      this.revision.set(await this.plugins.catalogueRevision());
-    }
+    await Promise.all([this.readRevision(), this.readBuild()]);
     this.aboutVisible.set(true);
   }
 
@@ -158,11 +194,17 @@ export class Help {
   public summary(): string {
     const facts: AboutFacts = this.facts();
     const revision: string = facts.catalogueRevision === null ? '—' : `${facts.catalogueRevision}`;
+    // A bug report is read in English, so the summary stays untranslated, as the issue form does.
+    const build: string =
+      facts.buildDate === null
+        ? 'Development build'
+        : `Built ${facts.buildDate} from ${facts.commit ?? 'an unknown commit'}`;
     return [
       `ONIXLabs Studio ${facts.studio}`,
+      build,
       `Plugin API ${facts.pluginApi}`,
       `Catalogue revision ${revision}`,
-      `Electron ${facts.electron} · Chromium ${facts.chromium} · Node ${facts.node}`,
+      `Electron ${facts.electron} · Chromium ${facts.chromium} · Node ${facts.node} · V8 ${facts.v8}`,
       facts.platform,
     ].join('\n');
   }
@@ -211,6 +253,26 @@ export class Help {
       query.set('os', os);
     }
     void this.shell.openExternal(`${ISSUE_FORM_URL}?${query.toString()}`, 'studio');
+  }
+
+  /**
+   * Reads the catalogue revision, once: it is fixed for the life of the process.
+   * @returns Returns a promise that resolves once it is known.
+   */
+  private async readRevision(): Promise<void> {
+    if (this.revision() === null) {
+      this.revision.set(await this.plugins.catalogueRevision());
+    }
+  }
+
+  /**
+   * Reads the build's date and commit, once: they are fixed for the life of the process.
+   * @returns Returns a promise that resolves once they are known.
+   */
+  private async readBuild(): Promise<void> {
+    if (this.build() === undefined) {
+      this.build.set(parseBuildInfo(await this.assets.read(BUILD_INFO_FILE)));
+    }
   }
 
   /**

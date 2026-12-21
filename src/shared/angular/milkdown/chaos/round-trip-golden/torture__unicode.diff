@@ -1,0 +1,9 @@
+Index: torture/unicode
+===================================================================
+--- torture/unicode	as written
++++ torture/unicode	as saved
+@@ -1,3 +1,3 @@
+ # Ünïcödé — “quotes” ‘single’
+ 
+-Emoji 👩‍👩‍👧 :smile: and RTL עברית and combining é.
++Emoji 👩‍👩‍👧 😄 and RTL עברית and combining é.

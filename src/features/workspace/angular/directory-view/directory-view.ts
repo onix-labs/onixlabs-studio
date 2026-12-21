@@ -1,3 +1,7 @@
+import { WorkspaceBoard } from '../workspace-board/workspace-board';
+import { WorkspaceBoardProject } from '../workspace-board/workspace-board-project';
+import { WorkspaceBoardSettings } from '../workspace-board/workspace-board-settings';
+import { Board } from '@shared/angular/services/agent-board/agent-board';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -9,11 +13,11 @@ import {
   InputSignal,
   OnDestroy,
   OnInit,
-  output,
-  OutputEmitterRef,
+  Provider,
   Signal,
   untracked,
 } from '@angular/core';
+import { Tabs } from '@shared/angular/services/tabs/tabs';
 import { ConversationContext } from '@shared/api/agent-conversation-channels';
 import { Log } from '@shared/angular/services/log/log';
 import { ExplorerExclusions } from '@shared/angular/services/explorer-filter/explorer-exclusions';
@@ -52,7 +56,16 @@ import { DockFloating, FloatWindow } from '@shared/angular/services/dock-layout/
 import { DockFocus } from '@shared/angular/services/dock-layout/dock-focus';
 import { StackNode } from '@shared/angular/services/dock-layout/dock-node';
 import { DockBlueprint } from '@shared/angular/services/dock-layout/dock-blueprint';
-import { dockProviders } from '@shared/angular/services/dock-layout/dock-providers';
+import {
+  dockScopeProviders,
+  dockViewProviders,
+} from '@shared/angular/services/dock-layout/dock-providers';
+import {
+  provideTabScoped,
+  tabScopedProviders,
+  TabScopedProviders,
+} from '@shared/angular/services/tab-scopes/tab-scopes';
+import { StudioWindows } from '@shared/angular/services/studio-windows/studio-windows';
 import { DockNode } from '@shared/angular/services/dock-layout/dock-node';
 import { DockPanel } from '@shared/angular/services/dock-layout/dock-panel';
 import { restoreLayout } from '@shared/angular/services/dock-layout/dock-persistence';
@@ -161,6 +174,7 @@ import { WorkspaceAgentStart, Workspaces } from '@shared/angular/services/worksp
 import { CommitDetail } from '@shared/angular/components/panels/commit-detail/commit-detail';
 import { DockContainer } from '@shared/angular/components/dock-layout/dock-container/dock-container';
 import { WORKSPACE_DOCK_BLUEPRINT } from './workspace-dock-blueprint';
+import { WorkspaceViewMemory } from './workspace-view-memory';
 import { LAYOUT_TEMPLATES, SOURCE_CONTROL_TEMPLATE_ID } from './layout-templates';
 import { AutoAddedPanels } from './auto-added-panels';
 import { REPOSITORY_DOCK_BLUEPRINT } from '@shared/angular/components/panels/repository-dock-blueprint';
@@ -168,13 +182,14 @@ import {
   SourceControlCommandHandler,
   SourceControlCommands,
 } from '@shared/angular/services/source-control-commands/source-control-commands';
-import { WorktreeSession } from '@features/workspace/angular/worktree/worktree-session';
 import { WorktreeRepository } from '@features/workspace/angular/worktree/worktree-repository';
 import { WorktreeDialogs } from '@features/workspace/angular/worktree/worktree-dialogs/worktree-dialogs';
 import { REPOSITORY_WORKTREES } from '@shared/angular/services/repository-worktrees/repository-worktrees';
 import { CONFLICT_CONTEXT } from '@shared/angular/services/repository/conflict-context';
 import { MergeTools } from '@shared/angular/services/merge-tool/merge-tools';
 import { MergeToolOpener } from '@shared/angular/services/merge-tool/merge-tool-opener';
+import { MergeAgent } from '@shared/angular/services/merge-tool/merge-agent';
+import { MERGE_AGENT } from '@shared/angular/services/merge-tool/merge-tools';
 import { OpenOptions } from '@shared/angular/services/tabs/tab';
 import { TERMINAL_PATH_LINKS } from '@shared/angular/services/terminal-path-links/terminal-path-links';
 import { WorkspaceTerminalPathLinks } from '@shared/angular/services/terminal-path-links/workspace-terminal-path-links';
@@ -232,6 +247,7 @@ const PANEL_ANCHORS: Readonly<Record<string, readonly string[]>> = {
   hierarchy: ['references', 'errors', 'terminal'],
   debug: ['errors', 'terminal'],
   history: ['errors', 'terminal'],
+  board: ['errors', 'terminal'],
 };
 
 /**
@@ -241,19 +257,14 @@ const PANEL_ANCHORS: Readonly<Record<string, readonly string[]>> = {
 const AGENT_OPEN: OpenOptions = { background: true };
 
 /**
- * Hosts one workspace as a top-level directory tab: a complete IDE instance with its own dock,
- * explorer, document well, and panels. The workspace's state services are provided here so each
- * directory tab is independent of the others; the dock and everything inside it resolve this tab's
- * instances. On init the tab seeds its workspace from any folder stashed for it (when opened from
- * the welcome screen); a tab opened blank shows the explorer's "open a folder" prompt instead.
+ * Makes the services one workspace view keeps for as long as its tab is open, whichever window shows
+ * it (#1587): its folder, documents, language servers, repository, terminals, agent and dock.
+ * @returns Returns the providers.
  */
-@Component({
-  selector: 'app-directory-view',
-  imports: [DockContainer, WorktreeDialogs],
-  templateUrl: './directory-view.html',
-  styleUrl: './directory-view.scss',
-  changeDetection: ChangeDetectionStrategy.OnPush,
-  providers: [
+function workspaceViewProviders(): Provider[] {
+  return [
+    // What this workspace's views have acted on, so a view made after a move does not act again.
+    WorkspaceViewMemory,
     Workspace,
     EntryRename,
     TypeRename,
@@ -270,8 +281,6 @@ const AGENT_OPEN: OpenOptions = { background: true };
     },
     DebugSession,
     LspClient,
-    // Go to Symbol in Workspace (#1146) searches this workspace's language servers.
-    WorkspaceSymbolPalette,
     SolutionModel,
     PackageModel,
     PackageExplorer,
@@ -285,8 +294,8 @@ const AGENT_OPEN: OpenOptions = { background: true };
     // The files and folders the explorers, Expand All and Find leave out (#1252).
     ExplorerExclusions,
     Repository,
-    // The Repository panel's worktrees, per view beside its Repository: "the current worktree" is
-    // the checkout this view shows, which a container keeps one view alive for each of.
+    // The Repository panel's git worktrees, per view beside its Repository: "the current worktree"
+    // is the one this view shows.
     WorktreeRepository,
     { provide: REPOSITORY_WORKTREES, useExisting: WorktreeRepository },
     // The file paths this tab's terminals print, linked to this tab's files and opened in its well
@@ -297,12 +306,21 @@ const AGENT_OPEN: OpenOptions = { background: true };
     // Repository: a dock panel is destroyed when another tool in its stack activates, so state owned
     // by the panel would be re-fetched on every tool switch against a rate-limited API.
     ForgeRepository,
+    // The agent work board of this tab's repository (#1683), beside the forge it reads, for the Board
+    // panel and this workspace's Board tab in Mission Control.
+    WorkspaceBoard,
+    WorkspaceBoardSettings,
+    // The GitHub project the board is kept in step with (#1681), followed while the view is open.
+    WorkspaceBoardProject,
     Diffs,
     DiffOpener,
     // The merge tool (#1321), beside the diff pair and for the same reason: its opener tabs it into
     // this tab's well, and the panel edits this tab's documents.
     MergeTools,
     MergeToolOpener,
+    // Resolve with Agent (#1531), beside the merge tool it opens and the agent it hands to.
+    MergeAgent,
+    { provide: MERGE_AGENT, useExisting: MergeAgent },
     // The find requests on their way to this tab's Search panel (#1007), per view as the panel is.
     SearchPanelRequests,
     // The list this tab's References panel shows (#1014), per view so it outlives the panel.
@@ -329,13 +347,15 @@ const AGENT_OPEN: OpenOptions = { background: true };
     // destroy an inactive panel when another activates, and sessions scoped to the panel would tear
     // every PTY down on a tool-tab switch. Here they live as long as the tab.
     TerminalSessions,
-    // The dock framework, instantiated per dock-hosting view.
+    // The dock framework, kept with the rest of the tab's state so its layout, floating panels and
+    // auto-hidden sides outlive a move to another window (#1587). What is tied to the page the dock is
+    // drawn in (dragging, pop-outs) the view provides itself.
     //
     // The dock seeds from the root's ACTIVE LAYOUT rather than a persisted tree: the blueprint
     // carries no key (session rearrangements are ephemeral by ruling — every construction and
     // reset re-applies the layout's saved definition), and createLayout reads the layout store at
     // call time so DockState.reset() is exactly "apply the active layout".
-    ...dockProviders((): DockBlueprint => {
+    ...dockScopeProviders((): DockBlueprint => {
       const layouts: Layouts = inject(Layouts);
       const context: DockTabContext = inject(DockTabContext);
       // Templates are registered and seeded HERE, not in the component's constructor, because of
@@ -403,6 +423,36 @@ const AGENT_OPEN: OpenOptions = { background: true };
         };
       },
     },
+  ];
+}
+
+/**
+ * A workspace view's services, which a move to another window keeps (#1587), kept inside the tab's
+ * {@link import('../directory-host/directory-host-state').WORKSPACE_TAB_SCOPE}.
+ */
+export const WORKSPACE_VIEW_SCOPE: TabScopedProviders = tabScopedProviders(workspaceViewProviders);
+
+/**
+ * Hosts one workspace as a top-level directory tab: a complete IDE instance with its own dock,
+ * explorer, document well, and panels. The workspace's state services are kept in the view's scope
+ * ({@link WORKSPACE_VIEW_SCOPE}) so each directory tab is independent of the others and keeps them
+ * when it moves to another window; the dock and everything inside it resolve this tab's instances. On init the tab seeds its workspace from any folder stashed for it (when opened from
+ * the welcome screen); a tab opened blank shows the explorer's "open a folder" prompt instead.
+ */
+@Component({
+  selector: 'app-directory-view',
+  imports: [DockContainer, WorktreeDialogs],
+  templateUrl: './directory-view.html',
+  styleUrl: './directory-view.scss',
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  providers: [
+    ...provideTabScoped(WORKSPACE_VIEW_SCOPE),
+    // Go to Symbol in Workspace (#1146) searches this workspace's language servers. Its palette is
+    // drawn over this view's page.
+    WorkspaceSymbolPalette,
+    // What ties the dock to the page it is drawn in: dragging listens on the page, and a pop-out
+    // window opens from it.
+    ...dockViewProviders(),
   ],
 })
 export class DirectoryView implements OnInit, OnDestroy {
@@ -412,10 +462,42 @@ export class DirectoryView implements OnInit, OnDestroy {
   public readonly tabId: InputSignal<string> = input.required<string>();
 
   /**
-   * Gets a value indicating whether the view belongs to the active tab (and, for a worktree
-   * checkout's sub-view, the active checkout).
+   * Gets a value indicating whether the view belongs to the active tab.
    */
   public readonly isActive: InputSignal<boolean> = input<boolean>(false);
+
+  /**
+   * Holds whether this view's tab is the one the user is working in.
+   */
+  private readonly currentTab: Signal<boolean> = inject(Tabs).isCurrent((): string => this.tabId());
+
+  /**
+   * Holds the windows, which say whether this view's tab is moving to another (#1587).
+   */
+  private readonly studioWindows: StudioWindows = inject(StudioWindows);
+
+  /**
+   * Holds what this workspace's views have already acted on, kept with the tab (#1587).
+   */
+  private readonly memory: WorkspaceViewMemory = inject(WorkspaceViewMemory);
+
+  /**
+   * Gets whether this view's tab is moving to another window, when the view going is not the
+   * workspace going: the view made there carries on with the same folder, documents and terminals.
+   * @returns Returns true while the tab moves.
+   */
+  private moving(): boolean {
+    return this.studioWindows.moving().has(this.tabId());
+  }
+
+  /**
+   * Gets whether this is showing in the tab the user is working in — the active tab of the window in
+   * front — which is when it may claim what the app has one of: the ribbon's commands, the shortcuts,
+   * the active document (#1587). Showing alone ({@link isActive}) is enough for what only draws.
+   */
+  protected readonly isCurrent: Signal<boolean> = computed(
+    (): boolean => this.isActive() && this.currentTab(),
+  );
 
   /**
    * Gets the root listing the host resolved for this view, or null to consume the tab's stashed
@@ -432,58 +514,10 @@ export class DirectoryView implements OnInit, OnDestroy {
   private lastRevealedPath: string | null = null;
 
   /**
-   * Gets the worktree checkout this view is scoped to, or null for an ordinary workspace view.
-   * Distinguishes the sub-views sharing one tab: keybinding scopes, pop-out dispatch, and status
-   * ownership key on the combined view scope rather than the raw tab id.
+   * Gets this view's scope id, which scope-keyed registries (keybindings, the well, status) key on: its
+   * tab's id.
    */
-  public readonly checkoutId: InputSignal<string | null> = input<string | null>(null);
-
-  /**
-   * Gets the path layout presets are keyed on, or null to key on this view's own root. A checkout's
-   * sub-view keys on its CONTAINER path, so all checkouts of one container share one preset pick.
-   */
-  public readonly layoutRoot: InputSignal<string | null> = input<string | null>(null);
-
-  /**
-   * Gets the host's promote action, or null when promotion is unavailable (the view is already a
-   * checkout inside a container, or the tab is not hosted). It is handed the id of the agent
-   * conversation open here, so the view the host rebuilds around the first worktree can take it over.
-   */
-  public readonly promoteHandler: InputSignal<((conversationId: string | null) => void) | null> =
-    input<((conversationId: string | null) => void) | null>(null);
-
-  /**
-   * Gets the id of an agent conversation this view takes over when it opens — the one a repository
-   * was converted to worktrees in the middle of — or null for none.
-   */
-  public readonly adoptConversation: InputSignal<string | null> = input<string | null>(null);
-
-  /**
-   * Emits this view's workspace root whenever it changes, so the host can re-resolve what the tab
-   * is (a folder opened in-view may turn out to be a worktree container).
-   */
-  public readonly rootChanged: OutputEmitterRef<string | null> = output<string | null>();
-
-  /**
-   * Gets this view's unique scope id: the tab id alone for an ordinary workspace, or the tab id
-   * qualified by the checkout for a container's sub-view — so sub-views sharing a tab never collide
-   * on scope-keyed registries.
-   */
-  private readonly viewScope: Signal<string> = computed((): string => {
-    const checkout: string | null = this.checkoutId();
-    return checkout === null ? this.tabId() : `${this.tabId()}:${checkout}`;
-  });
-
-  /**
-   * Holds the tab-level worktree session (host-provided): container state, the active-checkout
-   * selection, and host root-ownership claims.
-   */
-  private readonly worktreeSession: WorktreeSession = inject(WorktreeSession);
-
-  /**
-   * Holds this view's worktrees as the Repository panel reads them.
-   */
-  private readonly worktreeRepository: WorktreeRepository = inject(WorktreeRepository);
+  private readonly viewScope: Signal<string> = computed((): string => this.tabId());
 
   /**
    * Holds the notifications a refused promotion is reported through.
@@ -502,9 +536,8 @@ export class DirectoryView implements OnInit, OnDestroy {
 
   /**
    * Publishes this view's injector, while it is active, so the shell's status strip can mount the
-   * workspace status component inside it. A container tab's sub-views share the tab id, so the
-   * selected checkout's registration is the one the strip reads. Finalised in {@link ngOnInit} once
-   * the tab id is readable.
+   * workspace status component inside it. Finalised in {@link ngOnInit} once the tab id is
+   * readable.
    */
   private readonly statusHost: ViewInjectorRegistrar = createViewInjectorRegistrar({
     isActive: this.isActive,
@@ -535,6 +568,10 @@ export class DirectoryView implements OnInit, OnDestroy {
       run: (): void => void this.runDefaultConfiguration(),
       stop: (): void => this.stopDefaultConfiguration(),
     },
+    // Mission Control's Board tab beside this workspace's agent (#1684), read through a closure for the
+    // same field-initializer reason.
+    board: (): Board | null => this.workspaceBoard.board(),
+    attachBoard: (shown: Signal<boolean>): (() => void) => this.workspaceBoard.attach(shown),
   });
 
   /**
@@ -636,6 +673,11 @@ export class DirectoryView implements OnInit, OnDestroy {
    * change decorations stay current.
    */
   private readonly workspaceGit: WorkspaceGit = inject(WorkspaceGit);
+
+  /**
+   * Holds the agent work board of this tab's repository (#1683).
+   */
+  private readonly workspaceBoard: WorkspaceBoard = inject(WorkspaceBoard);
 
   /**
    * Holds the (root) docked run-terminal store, swept alongside the documents it shadows.
@@ -769,6 +811,12 @@ export class DirectoryView implements OnInit, OnDestroy {
    * starts (peeking its stack when collapsed).
    */
   private readonly dockReveal: DockReveal = inject(DockReveal);
+
+  /**
+   * Holds this tab's hand-off of conflicted files to its agent, which takes the agent's proposed
+   * resolution back into the merge tool (#1531).
+   */
+  private readonly mergeAgent: MergeAgent = inject(MergeAgent);
 
   /**
    * Holds this tab's multiplexed log surface. Watched so the demoted Logs panel joins the dock (in
@@ -1067,19 +1115,6 @@ export class DirectoryView implements OnInit, OnDestroy {
   private returnWhenCommitted: boolean = false;
 
   /**
-   * Holds the root the active layout preset was last applied for, so the root announcement re-seeds
-   * the dock exactly once per root (the dock constructed before the root was known, on the
-   * default preset).
-   */
-  private appliedPresetRoot: string | null = null;
-
-  /**
-   * Holds the last root emitted through {@link rootChanged}, so the announcement fires only on a
-   * real change (the announcing effect also re-runs on activation).
-   */
-  private announcedRoot: string | null | undefined = undefined;
-
-  /**
    * Holds the disposer of the registered layout preset session, or null while inactive.
    */
   private disposeLayoutSession: (() => void) | null = null;
@@ -1251,73 +1286,13 @@ export class DirectoryView implements OnInit, OnDestroy {
   private readonly repositoryCommandHandler: SourceControlCommandHandler = {
     fetch: (): void => void this.repository.fetch(),
     stash: (): void => void this.repository.stash(),
-    // Promotion is the host's structural act (the tab is rebuilt as a container around this view),
-    // so the view only relays it; a checkout's sub-view gets no handler and cannot promote.
-    // Offered only when the serving plugin can make parallel checkouts (#818): a worktree container is
-    // nothing but several of them.
-    canPromoteToWorktree: computed(
-      (): boolean =>
-        this.promoteHandler() !== null && this.repository.supports('parallelCheckouts'),
-    ),
-    // Promotion moves every file in the folder. An agent at work in it would be writing to paths that
-    // are about to move, so promotion waits for it to finish.
-    promoteBlocker: computed((): string | null =>
-      this.agent.isRunning()
-        ? 'The agent is working in this folder — wait or stop it first.'
-        : null,
-    ),
-    promoteToWorktree: (): void => void this.promote(),
   };
-
-  /**
-   * Promotes this view's repository to worktrees, carrying the agent conversation across: it is saved
-   * now and handed to the host, whose new view for the first worktree takes it over. Re-checks the
-   * agent at the last moment, since a run can start between the confirmation and the click.
-   * @returns Returns a promise that resolves once the promotion has been handed to the host.
-   */
-  private async promote(): Promise<void> {
-    const handler: ((conversationId: string | null) => void) | null = this.promoteHandler();
-    const blocker: string | null = this.repositoryCommandHandler.promoteBlocker();
-    if (handler === null) {
-      return;
-    }
-    if (blocker !== null) {
-      this.log.warn('workspace', 'Promotion refused', blocker);
-      this.notifications.notify({
-        severity: 'warning',
-        title: 'Could not convert to worktrees',
-        detail: blocker,
-      });
-      return;
-    }
-    const conversationId: string | null = await this.agentConversation.flush();
-    this.log.info('workspace', 'Promoting to worktrees', conversationId ?? '(no conversation)');
-    handler(conversationId);
-  }
-
-  /**
-   * Resolves the worktree container's display name (its directory basename), or null when this view
-   * is not part of a container.
-   * @returns Returns the container name, or null.
-   */
-  private containerName(): string | null {
-    const root: string | null = this.worktreeSession.root();
-    if (root === null) {
-      return null;
-    }
-    return (
-      root
-        .split(/[\\/]/)
-        .filter((part: string): boolean => part.length > 0)
-        .pop() ?? null
-    );
-  }
 
   /**
    * Initializes a new instance of the {@link DirectoryView} class, wiring the document cleanup that
    * releases a well document once its dock panel has actually been closed (a panel that is merely
-   * split or moved stays in the layout, so its document is kept). A removed document's docked
-   * run-terminal state is swept too, so it does not linger in the root store.
+   * split or moved stays in the layout, so its document is kept). A removed document's dock panel
+   * registration and docked run-terminal state are swept too, so neither lingers.
    */
   public constructor() {
     // ⛔ A document with unsaved changes is never dropped. One that leaves the layout without having
@@ -1349,6 +1324,12 @@ export class DirectoryView implements OnInit, OnDestroy {
           return;
         }
         for (const id of this.documents.removeMissing(present)) {
+          // Its panel goes with it: the registration's dirty marker reads the document, so a panel
+          // left registered kept every closed document's text alive (#1747).
+          const panel: DockPanel | undefined = this.registry.get(id);
+          if (panel !== undefined) {
+            this.registry.unregister(panel);
+          }
           this.editorTerminals.remove(id);
           // Tell the language server the document is gone (a re-parent keeps it; only a real removal
           // reaches here), so its diagnostics are dropped and it is no longer analysed.
@@ -1358,7 +1339,7 @@ export class DirectoryView implements OnInit, OnDestroy {
     });
 
     effect((): void => {
-      if (this.isActive()) {
+      if (this.isCurrent()) {
         this.builds.register(this.buildRunner);
         this.debugger.register(this.debugSession);
         this.workspaceCapabilities.register(this.solutionModel.model);
@@ -1381,7 +1362,7 @@ export class DirectoryView implements OnInit, OnDestroy {
     // Register this tab's layout session while active, so the ribbon's VIEW group commands (select,
     // save as, reset…) act on this dock.
     effect((): void => {
-      if (this.isActive()) {
+      if (this.isCurrent()) {
         this.disposeLayoutSession = this.layoutStore.register(this.layoutSession);
       } else {
         this.disposeLayoutSession?.();
@@ -1394,10 +1375,10 @@ export class DirectoryView implements OnInit, OnDestroy {
     // common case never resets a freshly-built dock.
     effect((): void => {
       const root: string | null = this.dockTabContext.presetRoot();
-      if (root === null || root === this.appliedPresetRoot) {
+      if (root === null || root === this.dockTabContext.appliedPresetRoot) {
         return;
       }
-      this.appliedPresetRoot = root;
+      this.dockTabContext.appliedPresetRoot = root;
       untracked((): void => {
         if (this.layoutStore.activeFor(root) !== this.layoutStore.activeFor(null)) {
           this.layoutSession.apply();
@@ -1431,7 +1412,7 @@ export class DirectoryView implements OnInit, OnDestroy {
     // in source control, commit, push, pull) and the repository command facade behind the ribbon's
     // Repository/Sync/Changes/Branch groups, both reaching this tab's repository.
     effect((): void => {
-      if (this.isActive()) {
+      if (this.isCurrent()) {
         this.workspaceSourceControl.register(this.sourceControlHandler);
         this.repositoryCommands.register(this.repositoryCommandHandler);
       } else {
@@ -1473,22 +1454,14 @@ export class DirectoryView implements OnInit, OnDestroy {
 
     effect((): void => {
       const root: string | null = this.workspace.root()?.path ?? null;
-      // Only the visible view publishes the tab's root: a container tab hosts several sub-views
-      // under one tab id, and the hidden ones must not overwrite the active checkout's root.
       if (this.isActive()) {
         this.activeWorkspace.setRoot(this.tabId(), root);
       }
       this.dockTabContext.setRoot(root);
-      this.dockTabContext.setPresetRoot(this.layoutRoot());
       this.terminalSessions.setRoot(root);
-      if (root !== this.announcedRoot) {
-        this.announcedRoot = root;
-        this.rootChanged.emit(root);
-      }
     });
 
-    // The view's display label — "Baz (main)": the container name for a checkout (its directory is
-    // a GUID, never shown), else the folder name, plus the live branch. Surfaces titled per view
+    // The view's display label — "Baz (main)": the folder name, plus the live branch. Surfaces titled per view
     // (the solution explorer root, pop-out windows) read it from the dock context.
     effect((): void => {
       const root: string | null = this.workspace.root()?.path ?? null;
@@ -1497,12 +1470,10 @@ export class DirectoryView implements OnInit, OnDestroy {
         return;
       }
       const base: string =
-        this.containerName() ??
         root
           .split(/[\\/]/)
           .filter((part: string): boolean => part.length > 0)
-          .pop() ??
-        root;
+          .pop() ?? root;
       const branch: string | null = this.workspaceGit.branch();
       const suffix: string =
         branch !== null ? ` (${branch})` : this.workspaceGit.isRepository() ? ' (detached)' : '';
@@ -1554,7 +1525,13 @@ export class DirectoryView implements OnInit, OnDestroy {
     // Bring the Logs panel forward when the user asks to see a channel (a notification's "Show log",
     // #1134) — in the workspace they are looking at, never a background tab.
     effect((): void => {
-      if (this.outputService.showRequests() > 0 && untracked((): boolean => this.isActive())) {
+      const requests: number = this.outputService.showRequests();
+      // A request this workspace already answered, read again by a view made after a move, is not new.
+      if (requests <= this.memory.showRequests) {
+        return;
+      }
+      this.memory.showRequests = requests;
+      if (untracked((): boolean => this.isCurrent())) {
         untracked((): void => this.ensureLogsPanel(true));
       }
     });
@@ -1562,9 +1539,8 @@ export class DirectoryView implements OnInit, OnDestroy {
     // Start the structure-aware language server as soon as a recognised project model opens, rather
     // than on the first file, so it begins loading the workspace up front: Roslyn for a .NET
     // solution, the TypeScript server for a Node/npm workspace, jdtls for a Gradle/Maven JVM build.
-    // Only for the VISIBLE view: this component is kept alive per tab and per worktree checkout, and
-    // prestarting for every hidden instance would run one multi-gigabyte server per checkout at
-    // once. A hidden view prestarts when it becomes active (this effect re-runs on activation).
+    // Only for the VISIBLE view: this component is kept alive per tab, and prestarting for every
+    // hidden instance would run one multi-gigabyte server per tab at once. A hidden view prestarts when it becomes active (this effect re-runs on activation).
     effect((): void => {
       const model: ProjectModel | null = this.solutionModel.model();
       const language: string | null =
@@ -1598,12 +1574,13 @@ export class DirectoryView implements OnInit, OnDestroy {
       const root: string | null = untracked(
         (): string | null => this.workspace.root()?.path ?? null,
       );
-      if (change?.decision !== 'trusted' || root === null) {
+      if (change?.decision !== 'trusted' || root === null || change === this.memory.trustChange) {
         return;
       }
       if (!foldersOverlap(root, change.folder)) {
         return;
       }
+      this.memory.trustChange = change;
       untracked((): void => {
         this.solutionModel.refreshFromDisk();
         this.lspClient.retryTrusted(change.folder);
@@ -1625,23 +1602,28 @@ export class DirectoryView implements OnInit, OnDestroy {
       const root: string | null = untracked(
         (): string | null => this.workspace.root()?.path ?? null,
       );
-      if (request === null || root === null || request.folder !== root) {
+      if (
+        request === null ||
+        root === null ||
+        request.folder !== root ||
+        request === this.memory.scan
+      ) {
         return;
       }
+      this.memory.scan = request;
       untracked((): void => this.startTrustScan());
     });
 
-    // Release a long-hidden view's language servers, and bring them back on activation. A worktree
-    // container keeps every visited checkout's view alive with its own LSP client; without a reap,
-    // each visited checkout would hold its own live server (Roslyn on a big solution is easily
-    // multi-gigabyte) for the life of the tab. Mirrors the agent sessions' idle-reap idea.
+    // Release a long-hidden view's language servers, and bring them back on activation. Every open
+    // tab keeps its view alive with its own LSP client; without a reap, each background tab would
+    // hold its own live server (Roslyn on a big solution is easily multi-gigabyte) for its life. Mirrors the agent sessions' idle-reap idea.
     effect((onCleanup: (fn: () => void) => void): void => {
       if (this.isActive()) {
         untracked((): void => this.lspClient.resume());
         return;
       }
       // How long a view stays hidden before its servers go: Stop Idle Language Servers After — long
-      // enough that tab flipping never churns servers, short enough that a parked checkout stops
+      // enough that tab flipping never churns servers, short enough that a parked tab stops
       // holding a multi-gigabyte server. Never keeps them for as long as the view lives.
       const idleMs: number | null = idleStopMs(this.settings.value('lsp.idleStopMinutes')());
       if (idleMs === null) {
@@ -1684,7 +1666,7 @@ export class DirectoryView implements OnInit, OnDestroy {
     // Register the workspace find accelerator while active, so Cmd/Ctrl+Shift+F reveals the Search
     // panel in this tab's dock. Bound only while active, so background tabs do not intercept the chord.
     effect((): void => {
-      if (this.isActive()) {
+      if (this.isCurrent()) {
         this.keybindings.register(this.viewScope(), [
           {
             id: 'workspace.findInFiles',
@@ -1718,15 +1700,6 @@ export class DirectoryView implements OnInit, OnDestroy {
     // being alive says nothing about anyone looking at it.
     effect((): void => {
       this.forgeRepository.setActive(this.isActive());
-    });
-
-    // The Repository panel reads its worktrees through this view: which checkout it is, and whether
-    // its flat repository can become worktrees (the ribbon's Promote, through the same handler).
-    this.worktreeRepository.bind({
-      checkoutId: this.checkoutId,
-      canConvert: this.repositoryCommandHandler.canPromoteToWorktree,
-      convertBlocker: this.repositoryCommandHandler.promoteBlocker,
-      convert: (): void => this.repositoryCommandHandler.promoteToWorktree(),
     });
   }
 
@@ -2257,6 +2230,8 @@ export class DirectoryView implements OnInit, OnDestroy {
     openDiff: (path: string): Promise<string | null> => this.openDiffForAgent(path),
     documents: (): readonly WellDocument[] => this.wellDocumentsForAgent(),
     sourceControl: (): WellSourceControl | null => this.sourceControlForAgent(),
+    proposeMergeResolution: (path: string, content: string): Promise<string | null> =>
+      this.mergeAgent.receive(path, content),
     openTerminal: (): WellTerminal => this.openTerminalForAgent(),
     terminals: (): readonly WellTerminal[] => this.terminalsForAgent(),
     createFile: (path: string, content: string | null): Promise<string | null> =>
@@ -2282,27 +2257,30 @@ export class DirectoryView implements OnInit, OnDestroy {
     this.documents.setOwningTab(this.tabId());
     // Publish this workspace's document well, so something outside the tab's injector — the agent's
     // workbench tools — can open a file into it. The opener is provided per workspace tab, so this
-    // published closure is the only way to reach it from the root. Keyed by the VIEW scope: a
-    // worktree container's sub-views share a tab, and each must keep its own well — its agent runs
-    // with this scope as its owner and must reach this well, not a sibling checkout's.
+    // published closure is the only way to reach it from the root. Keyed by the VIEW scope, which the
+    // view's agent runs with as its owner.
     this.activeWorkspace.setWell(this.viewScope(), this.tabId(), this.wellHandlers);
-    // Surface this workspace's well documents to the app-wide close flows for the tab's lifetime.
-    this.destroyRef.onDestroy(this.unsavedWork.register(this.documents));
-    // The dock context carries the VIEW scope, not the raw tab id: it feeds pop-out keybinding
-    // dispatch and other per-view registries, which must not collide across a container's sub-views.
+    // Surface this workspace's well documents to the app-wide close flows for the tab's lifetime. The
+    // documents are the tab's, not this view's: a move to another window keeps them registered.
+    const releaseUnsavedWork: () => void = this.unsavedWork.register(this.documents);
+    this.destroyRef.onDestroy((): void => {
+      if (!this.moving()) {
+        releaseUnsavedWork();
+      }
+    });
+    // The dock context carries the VIEW scope: it feeds pop-out keybinding dispatch and other
+    // per-view registries.
     this.dockTabContext.setTabId(this.viewScope());
+    // A view made again after its tab moved to another window finds the folder already open, and
+    // whatever was to start here already started.
+    if (this.workspace.root() !== null) {
+      return;
+    }
     const initial: DirectoryListing | null =
       this.listing() ?? this.workspaces.takeInitial(this.tabId()) ?? null;
     if (initial !== null) {
       this.log.info('workspace', 'Workspace folder opened', initial.path);
       this.workspace.openListing(initial);
-    }
-    // The conversation of a repository converted to worktrees carries on here, in the first
-    // worktree's view. Taken over only once the folder is open: adopting saves it under this view's
-    // root, which is how it moves into this worktree's history.
-    const adopted: string | null = this.adoptConversation();
-    if (adopted !== null) {
-      void this.agentConversation.adopt(adopted);
     }
     const start: WorkspaceAgentStart | undefined = this.workspaces.takeAgentStart(this.tabId());
     if (start !== undefined) {
@@ -2345,26 +2323,29 @@ export class DirectoryView implements OnInit, OnDestroy {
   }
 
   /**
-   * Closes the workspace folder when the tab is torn down, releasing its root in the main process.
+   * Closes the workspace folder when the tab is torn down, releasing its root in the main process. A
+   * move to another window closes nothing.
    */
   public ngOnDestroy(): void {
     this.runStartingHold.dispose();
-    this.builds.unregister(this.buildRunner);
-    this.debugger.unregister(this.debugSession);
+    // This view's own handlers go with it; each registry checks it is still the one it holds.
     this.workspaceSourceControl.unregister(this.sourceControlHandler);
-    this.keybindings.forget(this.viewScope());
     this.workspaceFind.unregister(this.revealSearchHandler);
     this.workspaceReferences.unregister(this.revealReferencesHandler);
     this.hierarchyRouter.unregister(this.revealHierarchyHandler);
     this.workspaceDocuments.unregister(this.documentHandler);
     this.dockPanelCommands.unregister(this.dockPanelHandler);
-    this.forgeRepository.dispose();
-    // A sub-view destroyed while its tab stays open (a removed checkout, the promotion transition)
-    // must not clear the tab's published root — the successor view republishes it, but only the
-    // whole tab closing should drop the entry.
-    if (this.checkoutId() === null) {
-      this.activeWorkspace.clearRoot(this.tabId());
+    // A move to another window is not the workspace going (#1587): its build runner, debug session
+    // and shortcuts are taken up by the view made there, which may already have registered them, and
+    // its folder, repository and forge stay open.
+    if (this.moving()) {
+      return;
     }
+    this.builds.unregister(this.buildRunner);
+    this.debugger.unregister(this.debugSession);
+    this.keybindings.forget(this.viewScope());
+    this.forgeRepository.dispose();
+    this.activeWorkspace.clearRoot(this.tabId());
     // The well is keyed by this view's own scope, so every view clears its own — identity-checked,
     // so a successor that already republished under the same scope keeps its well.
     this.activeWorkspace.clearWell(this.viewScope(), this.wellHandlers);
@@ -2372,14 +2353,7 @@ export class DirectoryView implements OnInit, OnDestroy {
     if (this.repository.isBound()) {
       void this.repository.close();
     }
-    // A host-claimed root (the container itself, or a checkout the host registered) outlives this
-    // view: release the local state and watcher, but leave the main-process root open.
-    const root: string | null = this.workspace.root()?.path ?? null;
-    if (root !== null && this.worktreeSession.isClaimed(root)) {
-      this.workspace.releaseFolder();
-    } else {
-      void this.workspace.closeFolder();
-    }
+    void this.workspace.closeFolder();
   }
 
   /**

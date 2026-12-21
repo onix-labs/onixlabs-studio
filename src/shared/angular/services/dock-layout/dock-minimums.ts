@@ -91,7 +91,8 @@ const NOTHING: DockMinimum = { inline: 0, block: 0 };
  * panel's, not the active one's, so switching tabs never makes a group jump in size. A **split**
  * needs, along its axis, the sum of its children's minimums and the dividers between them; across
  * it, the largest child's. So a column's minimum includes every group stacked in it, and widening the
- * group beside it stops when the column is as narrow as its contents allow.
+ * group beside it stops when the column is as narrow as its contents allow. A **row of lanes** scrolls,
+ * and needs only its largest lane's along its axis.
  *
  * The divider clamps a drag to these, the panes carry them as CSS so a window resize cannot crush
  * them either, and the window's own minimum size follows the root's.
@@ -304,9 +305,17 @@ export class DockMinimums {
       split.dir === 'row' ? minimum.inline : minimum.block;
     const across: (minimum: DockMinimum) => number = (minimum: DockMinimum): number =>
       split.dir === 'row' ? minimum.block : minimum.inline;
+    // A row of lanes scrolls (#1689), so it needs room for one lane only, never for all of them.
     const sum: number =
-      minimums.reduce((total: number, minimum: DockMinimum): number => total + along(minimum), 0) +
-      dividers;
+      split.lanes === true
+        ? minimums.reduce(
+            (most: number, minimum: DockMinimum): number => Math.max(most, along(minimum)),
+            0,
+          )
+        : minimums.reduce(
+            (total: number, minimum: DockMinimum): number => total + along(minimum),
+            0,
+          ) + dividers;
     const widest: number = minimums.reduce(
       (most: number, minimum: DockMinimum): number => Math.max(most, across(minimum)),
       0,

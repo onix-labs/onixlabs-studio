@@ -110,7 +110,9 @@ export type StudioOwnedReason =
   /** A language server's installer or its runtime probe, run from Studio's own folders. */
   | 'server-provisioning'
   /** A terminal the user opened outside every workspace, such as in their home folder. */
-  | 'user-terminal';
+  | 'user-terminal'
+  /** The browser the user chose, handed a web address; or the registry read that finds browsers. */
+  | 'browser';
 
 /**
  * Starts programs, through one door or the other.

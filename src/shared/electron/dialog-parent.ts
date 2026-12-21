@@ -24,10 +24,11 @@ import { logger } from './logger';
  * from the MAIN window — which at a cold start is hidden, with the welcome window standing in for it.
  * Trusting the requester therefore shows the blank main window every time.
  *
- * The requesting window is preferred while it is visible, because it is the most specific answer and
- * is correct for every ordinary window. Otherwise the focused window is used: when the request comes
- * from a hidden renderer on behalf of a child window, the focused window IS that child window — the
- * one the user clicked in. A visible main window is the last resort.
+ * The same is true while the main window is visible: a Studio window of its own (#1587) has its pages
+ * in the main window's renderer too, so a save prompt for a tab in Window 2 arrives from the main
+ * window. So the focused window is preferred when it is on screen — it is the one the user clicked
+ * in, whichever window's renderer asks. Otherwise the requesting window is used while it is visible,
+ * and a visible main window is the last resort.
  * @param sender The web contents that requested the dialog.
  * @param fallback Returns the main application window, used when nothing better is on screen.
  * @returns Returns the window to parent the dialog to, or null when no window is on screen.
@@ -36,13 +37,13 @@ export function resolveDialogParent(
   sender: WebContents,
   fallback: () => BrowserWindow | null = (): null => null,
 ): BrowserWindow | null {
-  const requester: BrowserWindow | null = BrowserWindow.fromWebContents(sender);
-  if (onScreen(requester)) {
-    return requester;
-  }
   const focused: BrowserWindow | null = BrowserWindow.getFocusedWindow();
   if (onScreen(focused)) {
     return focused;
+  }
+  const requester: BrowserWindow | null = BrowserWindow.fromWebContents(sender);
+  if (onScreen(requester)) {
+    return requester;
   }
   const main: BrowserWindow | null = fallback();
   return onScreen(main) ? main : null;

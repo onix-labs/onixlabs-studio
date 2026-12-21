@@ -78,6 +78,23 @@ export class Studio {
   }
 
   /**
+   * Asks which window a modal window was placed over instead of the window that raised it: the
+   * welcome screen standing in for a hidden main window, or the Studio window the user is in. The
+   * main process decides where a modal goes; this is how its opener finds out.
+   * @param view The modal window.
+   * @returns Returns a promise resolving the name of the window it sits over; null when it sits over
+   * the window that raised it, or when it cannot be asked (outside Electron, or a window that cannot
+   * be addressed).
+   */
+  public async modalStandIn(view: Window): Promise<string | null> {
+    if (this.bridge === undefined || !CHILD_WINDOW_NAME_PATTERN.test(view.name)) {
+      return null;
+    }
+    const name: unknown = await this.bridge.invoke<unknown>(WindowChannel.ModalStandIn, view.name);
+    return typeof name === 'string' ? name : null;
+  }
+
+  /**
    * Shows the application window. The main window starts hidden and is only shown once the shell
    * has something to show, so a cold start goes straight to the welcome window with no empty IDE
    * window behind it.

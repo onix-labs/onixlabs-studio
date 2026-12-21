@@ -208,6 +208,32 @@ describe('parsePluginManifest', () => {
       );
     });
 
+    it('aManifestSayingWhatItIsLicensedUnder_andWhereItsSourceAndHomeAre (#1612)', () => {
+      const result: ManifestResult = parsePluginManifest(
+        manifest({
+          licence: 'MIT OR Apache-2.0',
+          repository: 'https://github.com/rust-lang/rust-analyzer',
+          homepage: 'https://rust-analyzer.github.io/',
+        }),
+      );
+
+      expect(result.errors).toEqual([]);
+      expect(result.manifest).toMatchObject({
+        licence: 'MIT OR Apache-2.0',
+        repository: 'https://github.com/rust-lang/rust-analyzer',
+        homepage: 'https://rust-analyzer.github.io/',
+      });
+    });
+
+    it('aManifestSayingNothingOfItsLicence', () => {
+      const result: ManifestResult = parsePluginManifest(manifest());
+
+      expect(result.errors).toEqual([]);
+      expect(result.manifest?.licence).toBeUndefined();
+      expect(result.manifest?.repository).toBeUndefined();
+      expect(result.manifest?.homepage).toBeUndefined();
+    });
+
     it('aDebugAdapterWithATransport', () => {
       const result: ManifestResult = parsePluginManifest(
         manifest({
@@ -369,6 +395,26 @@ describe('parsePluginManifest', () => {
 
       expect(result.manifest).toBeNull();
       expect(paths(result)).toEqual(['detail']);
+    });
+
+    it.each<[string, Record<string, unknown>]>([
+      ['anEmptyLicence', { licence: '' }],
+      ['aLicenceThatIsNotText', { licence: 7 }],
+      ['npmsRepositoryObject', { repository: { type: 'git', url: 'https://github.com/a/b' } }],
+      ['aRepositoryThatIsNotHttps', { repository: 'git+https://github.com/a/b' }],
+      ['aHomepageOverHttp', { homepage: 'http://example.com' }],
+      ['aHomepageNamingNoHost', { homepage: 'https://' }],
+    ])('ignoresRatherThanRefuses_%s (#1612)', (_name: string, fields: Record<string, unknown>) => {
+      // Ignored before 1.32.0, so a manifest written earlier may carry them in its own shape, and
+      // must still load.
+      const result: ManifestResult = parsePluginManifest(manifest(fields));
+
+      expect(result.errors).toEqual([]);
+      expect(result.manifest).toMatchObject({
+        licence: undefined,
+        repository: undefined,
+        homepage: undefined,
+      });
     });
 
     it('aNonHttpsDownload', () => {
@@ -1502,6 +1548,85 @@ describe('language server settings (1.21.0, #1204)', () => {
     expect(server).not.toHaveProperty('initializationOptions');
   });
 
+  describe('a lens switch (1.33.0, #1537)', () => {
+    /**
+     * Parses one switch with the given lens fields, as a server serving YAML and JSON declares it.
+     * @param fields The fields to add to the setting.
+     * @returns Returns the parse result.
+     */
+    function lensSwitch(fields: Record<string, unknown>): ManifestResult {
+      return withServer({
+        languages: ['yaml', 'json'],
+        settings: [
+          {
+            section: 'yaml.codeLens.references',
+            label: 'Reference Counts',
+            description: 'd',
+            default: false,
+            ...fields,
+          },
+        ],
+      });
+    }
+
+    it('keepsItsKind_andTheLanguageItIsFor', () => {
+      const result: ManifestResult = lensSwitch({ lensKind: 'references', lensLanguage: 'json' });
+
+      expect(result.errors).toEqual([]);
+      expect(result.manifest?.contributes.languageServers?.[0]?.settings?.[0]).toMatchObject({
+        lensKind: 'references',
+        lensLanguage: 'json',
+      });
+    });
+
+    it('keepsAChoicesValuesForOnAndOff', () => {
+      const result: ManifestResult = lensSwitch({
+        lensKind: 'implementations',
+        default: 'none',
+        options: [
+          { value: 'none', label: 'Off' },
+          { value: 'all', label: 'All' },
+        ],
+        lensValues: { on: 'all', off: 'none' },
+      });
+
+      expect(result.errors).toEqual([]);
+      expect(result.manifest?.contributes.languageServers?.[0]?.settings?.[0]).toMatchObject({
+        lensKind: 'implementations',
+        lensValues: { on: 'all', off: 'none' },
+      });
+    });
+
+    it('ignoresWhatItDoesNotDescribe_ratherThanRefusingIt', () => {
+      // Ignored before 1.33.0, so a manifest may carry the fields in a shape of its own.
+      const setting: (fields: Record<string, unknown>) => unknown = (
+        fields: Record<string, unknown>,
+      ): unknown => {
+        const result: ManifestResult = lensSwitch(fields);
+        expect(result.errors).toEqual([]);
+        return result.manifest?.contributes.languageServers?.[0]?.settings?.[0];
+      };
+
+      expect(setting({ lensKind: 'runs' })).not.toHaveProperty('lensKind');
+      expect(setting({ lensKind: 'tests', default: 'on' })).not.toHaveProperty('lensKind');
+      expect(
+        setting({ lensKind: 'tests', options: [{ value: true, label: 'On' }] }),
+      ).not.toHaveProperty('lensKind');
+      expect(setting({ lensLanguage: 'json' })).not.toHaveProperty('lensLanguage');
+      expect(
+        setting({
+          lensKind: 'implementations',
+          default: 'none',
+          options: [{ value: 'none', label: 'Off' }],
+          lensValues: { on: 'all', off: 'none' },
+        }),
+      ).not.toHaveProperty('lensKind');
+      const elsewhere: unknown = setting({ lensKind: 'tests', lensLanguage: 'toml' });
+      expect(elsewhere).toMatchObject({ lensKind: 'tests' });
+      expect(elsewhere).not.toHaveProperty('lensLanguage');
+    });
+  });
+
   it('refusesAMalformedSetting_orDelivery', () => {
     const paths: (fields: Record<string, unknown>) => string[] = (
       fields: Record<string, unknown>,
@@ -1541,5 +1666,114 @@ describe('language server settings (1.21.0, #1204)', () => {
       'contributes.languageServers[0].settingsDelivery.pull',
       'contributes.languageServers[0].settingsDelivery.startup.section',
     ]);
+  });
+});
+
+describe('grammars (1.35.0, #765)', () => {
+  /**
+   * Builds a manifest that contributes only the given grammars.
+   * @param grammars The grammar entries.
+   * @returns Returns the parse result.
+   */
+  function withGrammars(...grammars: readonly Record<string, unknown>[]): ManifestResult {
+    return parsePluginManifest({
+      ...manifest(),
+      id: 'stylesheet-grammars',
+      contributes: { grammars },
+    });
+  }
+
+  it('acceptsAPluginThatContributesNothingButAGrammar', () => {
+    const result: ManifestResult = withGrammars(
+      { language: 'less', extensions: ['.less'], grammar: 'grammars/less.monarch.json' },
+      {
+        language: 'sass',
+        extensions: ['.sass'],
+        grammar: 'grammars/sass.json',
+        displayName: 'Sass',
+      },
+    );
+
+    expect(result.errors).toEqual([]);
+    expect(result.manifest?.contributes.grammars).toEqual([
+      { language: 'less', extensions: ['.less'], grammar: 'grammars/less.monarch.json' },
+      {
+        language: 'sass',
+        extensions: ['.sass'],
+        grammar: 'grammars/sass.json',
+        displayName: 'Sass',
+      },
+    ]);
+  });
+
+  it('takesNoEndings_asRecolouringALanguageStudioAlreadyOpens', () => {
+    expect(
+      withGrammars({ language: 'css', grammar: 'css.json' }).manifest?.contributes.grammars,
+    ).toEqual([{ language: 'css', extensions: [], grammar: 'css.json' }]);
+  });
+
+  it('leavesGrammarsOut_ofAManifestThatContributesNone', () => {
+    expect(parsePluginManifest(manifest()).manifest?.contributes).not.toHaveProperty('grammars');
+  });
+
+  it('refusesAnEntryThatIsNotWhatItDescribes_reportingEveryField', () => {
+    const result: ManifestResult = withGrammars({
+      language: 'Less!',
+      extensions: ['less', '.LESS'],
+      grammar: '../outside.json',
+      displayName: '',
+    });
+
+    expect(result.manifest).toBeNull();
+    expect(result.errors.map((error: ManifestError): string => error.path)).toEqual([
+      'contributes.grammars[0].language',
+      'contributes.grammars[0].extensions',
+      'contributes.grammars[0].grammar',
+      'contributes.grammars[0].displayName',
+      // Nothing valid is left to contribute.
+      'contributes',
+    ]);
+  });
+
+  it('refusesAnEntryNamingNoGrammarFile_orAnAbsoluteOne', () => {
+    expect(
+      withGrammars({ language: 'less' }, { language: 'css', grammar: '/etc/css.json' }).errors.map(
+        (error: ManifestError): string => error.path,
+      ),
+    ).toEqual([
+      'contributes.grammars[0].grammar',
+      'contributes.grammars[1].grammar',
+      'contributes',
+    ]);
+  });
+
+  it('refusesAGrammarForPlainText_whichStudioReserves', () => {
+    expect(withGrammars({ language: 'plaintext', grammar: 'a.json' }).errors[0]).toEqual({
+      path: 'contributes.grammars[0].language',
+      message: 'cannot be plaintext, which Studio reserves',
+    });
+  });
+
+  it('refusesTwoGrammarsForOneLanguage_inOnePlugin', () => {
+    const result: ManifestResult = withGrammars(
+      { language: 'less', grammar: 'a.json' },
+      { language: 'less', grammar: 'b.json' },
+    );
+
+    expect(result.errors).toEqual([
+      {
+        path: 'contributes.grammars[1].language',
+        message: "repeats 'less', which another grammar colours",
+      },
+    ]);
+  });
+
+  it('isRefusedByABuildThatPredatesIt', () => {
+    expect(
+      parsePluginManifest(
+        { ...manifest(), contributes: { grammars: [{ language: 'less', grammar: 'a.json' }] } },
+        '1.34.0',
+      ).manifest,
+    ).toBeNull();
   });
 });

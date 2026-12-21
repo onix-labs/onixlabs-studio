@@ -100,6 +100,22 @@ describe('Keybindings', () => {
     expect(calls).toEqual(['saveAs']);
   });
 
+  it('isBound_answersAsDispatchWould_withoutInvokingTheCommand (#1726)', (): void => {
+    const calls: string[] = [];
+    keybindings.register('tab-1', [
+      { id: 'code.save', command: (): void => void calls.push('save') },
+    ]);
+
+    expect(keybindings.isBound(modEvent('s'))).toBe(true);
+    expect(keybindings.isBound(modEvent('p'))).toBe(false);
+    expect(keybindings.isBound(new KeyboardEvent('keydown', { key: 'Control' }))).toBe(false);
+    keybindings.deactivate('tab-1');
+    expect(keybindings.isBound(modEvent('s'))).toBe(false);
+    // A preferred scope is honoured, as dispatch honours it for a pop-out window.
+    expect(keybindings.isBound(modEvent('s'), 'tab-1')).toBe(true);
+    expect(calls).toEqual([]);
+  });
+
   it('dispatch_whenChordDoesNotMatch_returnsFalse', (): void => {
     keybindings.register('tab-1', [{ id: 'code.save', command: (): void => void 0 }]);
 
@@ -319,6 +335,12 @@ describe('Keybindings', () => {
     expect(keybindings.conflictedIds()).toEqual(new Set(['api.save', 'api.saveAs']));
   });
 
+  it('formatChord_offMac_namesTheKeysAMacGivesSymbols', (): void => {
+    expect(keybindings.formatChord('Delete')).toBe('Delete');
+    expect(keybindings.formatChord('Mod+Backspace')).toBe('Ctrl+Backspace');
+    expect(keybindings.formatChord('Enter')).toBe('Enter');
+  });
+
   it('formatChord_offMac_usesCtrlStyle', (): void => {
     expect(keybindings.formatChord('Mod+Shift+S')).toBe('Ctrl+Shift+S');
   });
@@ -455,6 +477,12 @@ describe('Keybindings on macOS', () => {
     expect(goToLine?.overridden).toBe(false);
   });
 
+  it('formatChord_writesDeleteBackspaceAndEnter_asAMacsMenusDo', (): void => {
+    expect(keybindings.formatChord('Mod+Backspace')).toBe('⌘⌫');
+    expect(keybindings.formatChord('Delete')).toBe('⌦');
+    expect(keybindings.formatChord('Enter')).toBe('↩');
+  });
+
   it('keepsControl_apartFromCommand', (): void => {
     expect(keybindings.normalizeChord('shift+control+mod+h')).toBe('Mod+Control+Shift+H');
     expect(keybindings.formatChord('Control+Space')).toBe('⌃Space');
@@ -472,5 +500,73 @@ describe('Keybindings on macOS', () => {
         'editor.goToLine',
       ),
     ).toBe(false);
+  });
+});
+
+describe('Keybindings per platform (#1036)', () => {
+  /**
+   * The catalogue: a command with a Linux chord of its own, and a Mod+Shift-only command whose macOS
+   * default is a bare ⌘ chord, as the terminal's Find is.
+   */
+  const ENTRY: KeybindingCatalogueEntry = {
+    view: 'Terminal',
+    modShiftOnly: true,
+    bindings: [
+      {
+        id: 'terminal.format',
+        description: 'Format',
+        chord: 'Mod+Shift+F',
+        linuxChord: 'Mod+Shift+I',
+      },
+      { id: 'terminal.find', description: 'Find', chord: 'Mod+Shift+F', macChord: 'Mod+F' },
+    ],
+  };
+
+  /**
+   * Builds the registry on one platform.
+   * @param platform The host platform.
+   * @returns Returns the registry.
+   */
+  function build(platform: string): Keybindings {
+    TestBed.configureTestingModule({
+      providers: [{ provide: Studio, useValue: { platform } }, provideKeybindingCatalogue(ENTRY)],
+    });
+    return TestBed.inject(Keybindings);
+  }
+
+  afterEach((): void => {
+    window.localStorage.removeItem('settings');
+  });
+
+  it('takesTheLinuxChord_asTheDefaultOnLinuxOnly', (): void => {
+    expect(build('linux').chordFor('terminal.format')).toBe('Mod+Shift+I');
+    TestBed.resetTestingModule();
+    expect(build('win32').chordFor('terminal.format')).toBe('Mod+Shift+F');
+    TestBed.resetTestingModule();
+    expect(build('darwin').chordFor('terminal.format')).toBe('Mod+Shift+F');
+  });
+
+  it('validateOverride_acceptsACommandsOwnDefault_evenWhereItsViewWouldRefuseIt', (): void => {
+    const keybindings: Keybindings = build('darwin');
+
+    expect(keybindings.validateOverride('terminal.find', 'Mod+F')).toBeNull();
+    expect(keybindings.validateOverride('terminal.find', 'Mod+G')).not.toBeNull();
+    expect(keybindings.validateOverride('terminal.format', 'Mod+F')).not.toBeNull();
+  });
+
+  it('validateOverride_neverAcceptsAnEditingChord_evenAsACommandsOwnDefault', (): void => {
+    const keybindings: Keybindings = build('darwin');
+    keybindings.contribute({
+      view: 'Careless',
+      bindings: [{ id: 'careless.copy', description: 'Copy', chord: 'Mod+C' }],
+    });
+
+    expect(keybindings.validateOverride('careless.copy', 'Mod+C')).not.toBeNull();
+  });
+
+  it('validateOverride_offAMac_stillRefusesTheBareChord', (): void => {
+    const keybindings: Keybindings = build('win32');
+
+    expect(keybindings.validateOverride('terminal.find', 'Mod+F')).not.toBeNull();
   });
 });

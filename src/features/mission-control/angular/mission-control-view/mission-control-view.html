@@ -1,32 +1,60 @@
-<ng-template
-  [appDockPanel]="columnsPanel"
-  panelTitle="Mission Control"
-  [panelIcon]="Icon.AGENT"
-  panelRole="main"
->
-  <div class="mc-main">
-    @if (hosts().length === 0) {
-      <div class="mc-empty">
+<!-- One lane per agent shown (#1689): its conversation in the group, its header in the group's title bar,
+     and beside the conversation the board of its repository when it has one (#1684). The header is the
+     agent's, whichever tab is in front. -->
+@for (host of shownHosts(); track host.id) {
+  <ng-template
+    [appDockPanel]="panelIdOf(host)"
+    panelTitle="Conversation"
+    [panelIcon]="Icon.AGENT"
+    [panelHeader]="header"
+    [minInlineSize]="laneMinimum"
+  >
+    <ng-container
+      [ngComponentOutlet]="Tile"
+      [ngComponentOutletInjector]="injectorFor(host)"
+      [ngComponentOutletInputs]="tileInputs()"
+    />
+  </ng-template>
+  @if (boardOf(host); as board) {
+    <ng-template
+      [appDockPanel]="boardIdOf(host)"
+      panelTitle="Board"
+      [panelIcon]="Icon.BOARD"
+      [panelHeader]="header"
+      [minInlineSize]="laneMinimum"
+    >
+      <app-mission-control-board-tab [host]="host" [active]="isActive()" />
+    </ng-template>
+  }
+  <ng-template #header>
+    <ng-container [ngComponentOutlet]="Header" [ngComponentOutletInjector]="injectorFor(host)" />
+  </ng-template>
+}
+
+@if (shownHosts().length === 0) {
+  <ng-template
+    [appDockPanel]="emptyPanel"
+    panelTitle="Mission Control"
+    [panelIcon]="Icon.AGENT"
+    [minInlineSize]="laneMinimum"
+  >
+    <div class="mc-empty">
+      @if (hosts().length === 0) {
         <p class="mc-empty__title">No active agents</p>
         <p class="mc-empty__text">
           Open an agent tab, or the agent panel in any editor or terminal, and it will appear here
           as a live column.
         </p>
-      </div>
-    } @else {
-      <div class="mc-row" #row>
-        @for (host of hosts(); track host.id) {
-          <ng-container
-            [ngComponentOutlet]="Tile"
-            [ngComponentOutletInjector]="injectorFor(host)"
-            [ngComponentOutletInputs]="tileInputs()"
-          />
-        }
-        <div class="mc-row__spacer" #spacer aria-hidden="true"></div>
-      </div>
-    }
-  </div>
-</ng-template>
+      } @else {
+        <p class="mc-empty__title">Every agent is hidden</p>
+        <p class="mc-empty__text">
+          Show one from the Agents list, or turn off Hide Empty, Hide Idle or Hide Working in the
+          ribbon.
+        </p>
+      }
+    </div>
+  </ng-template>
+}
 
 <ng-template
   [appDockPanel]="agentsPanel"

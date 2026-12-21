@@ -5,12 +5,15 @@ import {
   DatabaseEngineInfo,
   DatabaseNode,
   DatabaseValue,
+  EditOutcome,
+  EditRequest,
   ExecuteRequest,
   ExplainOutcome,
   NamesScope,
   NodeActionOutcome,
   QueryMessage,
   ResultColumn,
+  ResultEditable,
   TransactionAction,
   TransactionOutcome,
   TreeOptions,
@@ -55,6 +58,12 @@ export interface EngineResultSet {
    * Gets the line the statement started on.
    */
   readonly line: number;
+
+  /**
+   * Gets where the rows can be changed, for an engine that declares `edit` and a result it can trace
+   * to one table's primary key.
+   */
+  readonly editable?: ResultEditable;
 }
 
 /**
@@ -137,6 +146,14 @@ export interface EngineSession {
    * @returns Returns a promise resolving the plans.
    */
   explain?(text: string, database?: string, analyze?: boolean): Promise<ExplainOutcome>;
+
+  /**
+   * Answers the statements an edit would run, or runs them in one transaction, for an engine that
+   * declares `edit` (protocol 1.6). A database error is part of the outcome; it never rejects for one.
+   * @param request The edit, already checked against the protocol.
+   * @returns Returns a promise resolving what it came to.
+   */
+  edit?(request: EditRequest): Promise<EditOutcome>;
 
   /**
    * Closes the connection.

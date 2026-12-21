@@ -1,7 +1,11 @@
 import { signal, WritableSignal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Agent } from '@shared/angular/services/agent/agent';
-import { AgentHost, AgentHosts } from '@shared/angular/services/agent-hosts/agent-hosts';
+import {
+  AgentHost,
+  AgentHosts,
+  WindowAgentHosts,
+} from '@shared/angular/services/agent-hosts/agent-hosts';
 import {
   AgentRequestEntry,
   AgentRequests,
@@ -54,7 +58,10 @@ describe('MissionControlStatusStrip (#882)', () => {
     entries = signal<readonly AgentRequestEntry[]>([]);
     TestBed.configureTestingModule({
       providers: [
-        { provide: AgentHosts, useValue: { hosts } },
+        {
+          provide: AgentHosts,
+          useValue: { inWindow: (): Partial<WindowAgentHosts> => ({ hosts }) },
+        },
         { provide: AgentRequests, useValue: { entries } },
       ],
     });

@@ -2,7 +2,7 @@
   <div class="network-locations__group">
     <app-setting-row
       label="Allowed Network Locations"
-      description="Hosts the agent may reach — api.example.com, or *.corp.example for a domain and its sub-domains. Leave empty to allow any host. Covers the agent's shell and web access through the OS sandbox, and requests it sends with the API tools. Cloud metadata addresses are always blocked. Codex has no per-host control, so a non-empty list turns its network access off entirely."
+      description="Hosts the agent's shell reaches without asking — api.example.com, or *.corp.example for a domain and its sub-domains. Any other host asks first. A non-empty list also limits the requests the agent sends with the API tools, which may otherwise reach any host. Cloud metadata addresses are always blocked. Codex has no per-host control, so a non-empty list turns its network access off entirely."
     >
       <span class="network-locations__entry">
         <app-text-field
@@ -31,6 +31,34 @@
               [icon]="Icon.CLOSE"
               [ariaLabel]="'Remove allowed host ' + host"
               (click)="remove('allow', $index)"
+            />
+          </li>
+        }
+      </ul>
+    }
+  </div>
+
+  <div class="network-locations__group">
+    <app-setting-row
+      label="Trusted Hosts"
+      description="Hosts the agent's shell reaches without asking that only widen: they never limit the API tools or Codex. It starts with the code host and package registries, so gh, git push and npm install run inside the sandbox, and a host you allow always, everywhere, is added here. github.com and api.github.com let a command use your gh or git credentials, for example to push or to create a gist."
+    >
+      @if (developmentChanged()) {
+        <app-button label="Restore the Defaults" (click)="restoreDevelopmentHosts()" />
+      }
+    </app-setting-row>
+
+    @if (development().length) {
+      <ul class="network-locations__list">
+        @for (host of development(); track $index) {
+          <li class="network-locations__item">
+            <span class="network-locations__host">{{ host }}</span>
+            <app-button
+              variant="none"
+              size="small"
+              [icon]="Icon.CLOSE"
+              [ariaLabel]="'Remove development host ' + host"
+              (click)="remove('development', $index)"
             />
           </li>
         }

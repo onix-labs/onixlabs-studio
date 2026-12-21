@@ -1,0 +1,8 @@
+.browser-choice {
+  display: flex;
+  flex-direction: column;
+
+  &__path {
+    margin: 0 0 12px;
+  }
+}

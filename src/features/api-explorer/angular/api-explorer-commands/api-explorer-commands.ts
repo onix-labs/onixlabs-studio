@@ -54,12 +54,28 @@ export interface ApiExplorerCommandHandler {
   newCollection(): void;
 
   /**
+   * Names and adds a folder inside a collection.
+   */
+  newFolder(): void;
+
+  /**
    * Names and adds an environment.
    */
   newEnvironment(): void;
 
   /**
-   * Cycles to the next environment, so the user can switch target without leaving the ribbon.
+   * Asks for a file from another API tool and imports it.
+   */
+  importFile(): void;
+
+  /**
+   * Opens the dialog that imports a cURL command as a new request.
+   */
+  importCurl(): void;
+
+  /**
+   * Activates the next environment, so the user can switch where requests go from the keyboard or the
+   * API menu without reaching for the tree.
    */
   cycleEnvironment(): void;
 }
@@ -159,10 +175,31 @@ export class ApiExplorerCommands {
   }
 
   /**
+   * Names and adds a folder.
+   */
+  public newFolder(): void {
+    this.handler()?.newFolder();
+  }
+
+  /**
    * Names and adds an environment.
    */
   public newEnvironment(): void {
     this.handler()?.newEnvironment();
+  }
+
+  /**
+   * Asks for a file from another API tool and imports it.
+   */
+  public importFile(): void {
+    this.handler()?.importFile();
+  }
+
+  /**
+   * Opens the dialog that imports a cURL command.
+   */
+  public importCurl(): void {
+    this.handler()?.importCurl();
   }
 
   /**

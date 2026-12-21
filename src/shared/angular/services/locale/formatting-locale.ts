@@ -11,6 +11,9 @@ import { spokenLanguageOf } from './spoken-language-of';
  * numbering system of its own. Studio's numbers are mostly line numbers, versions, ports and sizes,
  * which sit beside code written in Western digits; Arabic's default in most regions is Arabic-Indic
  * (`١٢٣`).
+ *
+ * The tag is put in its canonical form, so a system that still reports Hebrew by its legacy code
+ * (`iw-IL`) formats as `he-IL`, the locale Angular's data and the fonts' `:lang(he)` know.
  * @param language The language the interface is shown in.
  * @param preferred The operating system's preferred languages, most preferred first, as BCP 47 tags.
  * @returns Returns the locale, as a BCP 47 tag.
@@ -18,9 +21,10 @@ import { spokenLanguageOf } from './spoken-language-of';
 export function formattingLocale(language: SpokenLanguage, preferred: readonly string[]): string {
   // The test language formats as English does, so only its text looks odd.
   const spoken: SpokenLanguage = language === 'pseudo' ? 'en' : language;
-  const regional: string =
+  const regional: string = new Intl.Locale(
     preferred.find((tag: string): boolean => spokenLanguageOf(tag) === spoken) ??
-    (spoken === 'en' ? 'en-GB' : spoken);
+      (spoken === 'en' ? 'en-GB' : spoken),
+  ).toString();
   if (spoken !== 'ar') {
     return regional;
   }

@@ -4,8 +4,8 @@
  * {@link drainMilkdownTimers} in `afterAll`.
  *
  * Crepe's features observe layout through `ResizeObserver` and `IntersectionObserver`, neither of
- * which jsdom has, and its virtual-cursor plugin asks a `Range` for client rects whenever the selection
- * moves with focus. The observers become inert stubs and the rects come back empty; nothing here
+ * which jsdom has, and ProseMirror asks a `Range` for client rects as it places or scrolls to the
+ * selection. The observers become inert stubs and the rects come back empty; nothing here
  * performs layout, so nothing here can be asserted on.
  */
 export function stubCrepeEnvironment(): void {

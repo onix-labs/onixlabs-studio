@@ -384,15 +384,10 @@ describe('WelcomeSourceControl', () => {
     expect(host.querySelector('.source__notice')?.textContent).toContain('Install Git');
   });
 
-  it('clone_isDisabled_untilALayoutIsPicked_andTheFieldHoldsACloneUrl', async () => {
+  it('clone_isDisabled_untilTheFieldHoldsACloneUrl', async () => {
     await render();
     const clone: HTMLButtonElement = host.querySelector<HTMLButtonElement>('.source__clone')!;
     expect(clone.disabled).toBe(true);
-
-    // Studio has no default layout: a URL alone is not enough.
-    await type('Repository URL', 'https://github.com/owner/repo.git');
-    expect(clone.disabled).toBe(true);
-    await choose('Clone as', 'flat');
 
     await type('Repository URL', 'not a url');
     expect(clone.disabled).toBe(true);
@@ -407,21 +402,17 @@ describe('WelcomeSourceControl', () => {
     }
   });
 
-  it('startsOnTheDefaultCloneLayout_andSendsTheCloneOptions', async () => {
+  it('sendsTheCloneOptions', async () => {
     const settings: Settings = TestBed.inject(Settings);
-    settings.set('versionControl.cloneLayout', 'flat');
     settings.set('versionControl.cloneSubmodules', false);
     settings.set('versionControl.shallowClone', 'latest');
     await render();
 
-    // No layout to pick: the URL alone is enough.
     await type('Repository URL', 'https://github.com/owner/repo.git');
     host.querySelector<HTMLButtonElement>('.source__clone')!.click();
     await fixture.whenStable();
 
-    expect(clones).toEqual([
-      expect.objectContaining({ layout: 'flat', submodules: false, shallow: true }),
-    ]);
+    expect(clones).toEqual([expect.objectContaining({ submodules: false, shallow: true })]);
   });
 
   it('withoutAskWhereToClone_skipsTheDialog_unlessNoFolderIsChosenYet', async () => {
@@ -429,7 +420,6 @@ describe('WelcomeSourceControl', () => {
     picked = null;
     await render();
     await type('Repository URL', 'https://github.com/owner/repo.git');
-    await choose('Clone as', 'flat');
 
     host.querySelector<HTMLButtonElement>('.source__clone')!.click();
     await fixture.whenStable();
@@ -442,10 +432,9 @@ describe('WelcomeSourceControl', () => {
     expect(clones).toHaveLength(1);
   });
 
-  it('clones_inTheChosenLayout_thenOpensTheResultAndStepsAside', async () => {
+  it('clones_thenOpensTheResultAndStepsAside', async () => {
     await render();
     await type('Repository URL', 'https://github.com/owner/repo.git');
-    await choose('Clone as', 'worktree');
 
     host.querySelector<HTMLButtonElement>('.source__clone')!.click();
     await fixture.whenStable();
@@ -455,7 +444,6 @@ describe('WelcomeSourceControl', () => {
         url: 'https://github.com/owner/repo.git',
         // The folder is named after the repository.
         name: 'repo',
-        layout: 'worktree',
         // Include Submodules is on and Shallow Clone off by default.
         submodules: true,
         shallow: false,
@@ -471,7 +459,6 @@ describe('WelcomeSourceControl', () => {
     picked = null;
     await render();
     await type('Repository URL', 'https://github.com/owner/repo.git');
-    await choose('Clone as', 'flat');
 
     host.querySelector<HTMLButtonElement>('.source__clone')!.click();
     await fixture.whenStable();
@@ -488,7 +475,6 @@ describe('WelcomeSourceControl', () => {
     cloneOutcome = { ok: false, error: 'Authentication failed for the repository.' };
     await render();
     await type('Repository URL', 'https://github.com/owner/private.git');
-    await choose('Clone as', 'flat');
 
     host.querySelector<HTMLButtonElement>('.source__clone')!.click();
     await fixture.whenStable();
@@ -516,30 +502,6 @@ describe('WelcomeSourceControl', () => {
 
     await expand('Connected Accounts');
     expect(open()).toEqual([]);
-  });
-
-  it('layout_isChosenBeforeCloning_fromADropdown', async () => {
-    await render();
-    const select: HTMLSelectElement = host.querySelector<HTMLSelectElement>(
-      'select[aria-label="Clone as"]',
-    )!;
-    // "Clone As…" shows at rest, but is hidden from the list: it is not itself a choice.
-    expect(select.value).toBe('');
-    expect(
-      Array.from(select.options).map(
-        (option: HTMLOptionElement): string => `${option.value}:${option.hidden}`,
-      ),
-    ).toEqual([':true', 'flat:false', 'worktree:false']);
-    expect(select.options[0].textContent?.trim()).toBe('Clone As…');
-    expect(host.querySelector('.source__layout-choice .dropdown__label')?.textContent).toBe(
-      'Clone As…',
-    );
-
-    await choose('Clone as', 'flat');
-    expect(select.value).toBe('flat');
-    expect(host.querySelector('.source__layout-choice .dropdown__label')?.textContent).toBe(
-      'Flat Repository',
-    );
   });
 
   describe('browsing', () => {
@@ -641,13 +603,9 @@ describe('WelcomeSourceControl', () => {
       await fixture.whenStable();
       expect(host.querySelector('.source__detail-name')?.textContent).toContain('aero');
 
-      // As under Clone a Repository: nothing clones until a layout is chosen.
       const clone: HTMLButtonElement = host.querySelector<HTMLButtonElement>(
         '.source__detail .source__clone',
       )!;
-      expect(clone.disabled).toBe(true);
-
-      await choose('Clone details as', 'worktree');
       expect(clone.disabled).toBe(false);
       clone.click();
       await fixture.whenStable();
@@ -656,7 +614,6 @@ describe('WelcomeSourceControl', () => {
         {
           url: 'https://github.com/matthew/aero.git',
           name: 'aero',
-          layout: 'worktree',
           submodules: true,
           shallow: false,
         },
@@ -673,7 +630,6 @@ describe('WelcomeSourceControl', () => {
       await fixture.whenStable();
       host.querySelector<HTMLButtonElement>('.welcome__repository')!.click();
       await fixture.whenStable();
-      await choose('Clone details as', 'flat');
 
       host.querySelector<HTMLButtonElement>('.source__detail .source__clone')!.click();
       await fixture.whenStable();
@@ -687,7 +643,6 @@ describe('WelcomeSourceControl', () => {
       picked = null;
       host.querySelector<HTMLButtonElement>('.welcome__repository')!.click();
       await fixture.whenStable();
-      await choose('Clone details as', 'flat');
 
       host.querySelector<HTMLButtonElement>('.source__detail .source__clone')!.click();
       await fixture.whenStable();

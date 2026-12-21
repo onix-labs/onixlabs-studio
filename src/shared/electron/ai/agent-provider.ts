@@ -249,6 +249,13 @@ export interface AgentRunContext {
   readonly allowedNetworkLocations: readonly string[];
 
   /**
+   * Gets the hosts a sandboxed command reaches without asking on top of {@link allowedNetworkLocations}
+   * (#1161): the development hosts the user keeps on that list, and the hosts they allowed always for
+   * this workspace. Unlike the allowed list they never narrow anything. Absent or empty for none.
+   */
+  readonly trustedNetworkLocations?: readonly string[];
+
+  /**
    * Gets the hosts the agent may never reach, even when the allowed list would permit them.
    */
   readonly deniedNetworkLocations: readonly string[];

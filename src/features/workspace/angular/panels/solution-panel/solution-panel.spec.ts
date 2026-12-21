@@ -18,8 +18,18 @@ import { ProjectActionOptions } from '@shared/angular/services/tasks/builds';
 import { DiffOpener } from '@shared/angular/services/diffs/diff-opener';
 import { DockPanel } from '@shared/angular/services/dock-layout/dock-panel';
 import { FileOpener } from '@shared/angular/services/file-opener/file-opener';
-import { SolutionModel, SolutionRow } from '@features/workspace/angular/project/solution-model';
+import {
+  SearchCoverage,
+  SolutionModel,
+  SolutionRow,
+} from '@features/workspace/angular/project/solution-model';
 import { Icon } from '@shared/angular/icons/icon';
+import { FileIconSet } from '@shared/angular/services/file-icons/file-icon-set';
+import { FILE_ICON_THEME } from '@shared/angular/services/file-icons/file-icons';
+import {
+  THEME_ICON,
+  UniformFileIconSet,
+} from '@shared/angular/services/file-icons/file-icons.testing';
 import { MenuItem } from '@shared/angular/components/menu/menu';
 import { Notifications } from '@shared/angular/services/notifications/notifications';
 import { Shell } from '@shared/angular/services/shell/shell';
@@ -32,6 +42,7 @@ import { ExplorerVcsMenu } from '@features/workspace/angular/workspace-git/explo
 import { SolutionPanel } from './solution-panel';
 
 import { LiveServerSession } from '@features/workspace/angular/live-server/live-server-session';
+import { OpenOptions } from '@shared/angular/services/tabs/tab';
 
 /**
  * Stands in for this tab's live server: offered on HTML pages, recording what it was asked to open.
@@ -72,6 +83,9 @@ class FakeSolutionModel {
   public readonly showsGitStatus: WritableSignal<boolean> = signal<boolean>(true);
   public readonly collapsesEmptyFolders: WritableSignal<boolean> = signal<boolean>(false);
   public readonly nestsFiles: WritableSignal<boolean> = signal<boolean>(true);
+  public readonly searchCoverage: WritableSignal<SearchCoverage | null> =
+    signal<SearchCoverage | null>(null);
+  public readonly retried: SolutionRow[] = [];
   public readonly toggled: SolutionRow[] = [];
   public readonly queries: string[] = [];
   public expandAllCount: number = 0;
@@ -127,6 +141,53 @@ class FakeSolutionModel {
 
   public collapseAll(): void {
     this.collapseAllCount++;
+  }
+
+  public retry(row: SolutionRow): void {
+    this.retried.push(row);
+  }
+
+  public readonly createdFolders: string[] = [];
+  public readonly forgottenFolders: string[] = [];
+
+  /**
+   * As the real model answers for the rows these tests use: a project's and a file's directory, and a
+   * folder's own.
+   */
+  public creationDirectory(row: SolutionRow): string | null {
+    if (row.kind === 'item-folder') {
+      return row.path;
+    }
+    return (row.kind === 'project' || row.kind === 'file') && row.path !== null
+      ? row.path.slice(0, row.path.lastIndexOf('/'))
+      : null;
+  }
+
+  public readonly expanded: SolutionRow[] = [];
+  public readonly pruned: string[] = [];
+
+  public expand(row: SolutionRow): void {
+    this.expanded.push(row);
+  }
+
+  public pruneCreatedFolders(changed: ReadonlySet<string> | null): Promise<void> {
+    this.pruned.push(...(changed ?? []));
+    return Promise.resolve();
+  }
+
+  public noteCreatedFolder(path: string): void {
+    this.createdFolders.push(path);
+  }
+
+  public forgetCreatedFolder(path: string): void {
+    this.forgottenFolders.push(path);
+  }
+
+  public renameCreatedFolder(path: string, renamed: string | undefined): void {
+    this.forgottenFolders.push(path);
+    if (renamed !== undefined) {
+      this.createdFolders.push(renamed);
+    }
   }
 
   public renameSolutionFolder(row: SolutionRow, name: string): Promise<ProjectOperationResult> {
@@ -187,9 +248,10 @@ class FakeBuildRunner {
  */
 class FakeOpener {
   public readonly opened: string[] = [];
+  public readonly previewed: string[] = [];
 
-  public openPath(path: string): Promise<void> {
-    this.opened.push(path);
+  public openPath(path: string, options?: OpenOptions): Promise<void> {
+    (options?.preview === true ? this.previewed : this.opened).push(path);
     return Promise.resolve();
   }
 }
@@ -212,6 +274,7 @@ function makeRow(overrides: Partial<SolutionRow>): SolutionRow {
     path: null,
     scmPaths: overrides.path !== undefined && overrides.path !== null ? [overrides.path] : [],
     nestedPaths: [],
+    error: null,
     ...overrides,
   };
 }
@@ -226,6 +289,7 @@ describe('SolutionPanel', () => {
   let notifications: FakeNotifications;
   let copied: string[];
   let liveServer: FakeLiveServer;
+  let theme: WritableSignal<FileIconSet | undefined>;
 
   const panel: DockPanel = {
     id: 'solution',
@@ -269,6 +333,7 @@ describe('SolutionPanel', () => {
     notifications = new FakeNotifications();
     copied = [];
     liveServer = new FakeLiveServer();
+    theme = signal<FileIconSet | undefined>(undefined);
     Object.defineProperty(navigator, 'clipboard', {
       configurable: true,
       value: {
@@ -282,6 +347,7 @@ describe('SolutionPanel', () => {
       imports: [SolutionPanel],
       providers: [
         { provide: SolutionModel, useValue: solution },
+        { provide: FILE_ICON_THEME, useValue: theme },
         { provide: FileOpener, useValue: opener },
         { provide: Shell, useValue: shell },
         { provide: LiveServerSession, useValue: liveServer },
@@ -302,6 +368,8 @@ describe('SolutionPanel', () => {
         rootListing: WritableSignal<{ path: string; name: string; entries: [] } | null>;
       }
     ).rootListing.set({ path: '/root', name: 'root', entries: [] });
+    // Off, so a click's own behaviour is what these cases see; the preview has cases of its own.
+    TestBed.inject(Settings).set('workspaces.showFilePreview', false);
     fixture = TestBed.createComponent(SolutionPanel);
     component = fixture.componentInstance;
     fixture.componentRef.setInput('panel', panel);
@@ -354,6 +422,100 @@ describe('SolutionPanel', () => {
 
     expect(solution.toggled).toEqual([folder]);
     expect(opener.opened).toEqual([]);
+  });
+
+  it('search_whileProjectsAreStillLoading_saysTheResultsAreNotComplete (#1602)', () => {
+    solution.model.set(model);
+    fixture.detectChanges();
+    const note: () => HTMLElement | null = (): HTMLElement | null =>
+      (fixture.nativeElement as HTMLElement).querySelector(
+        '[data-testid="solution-search-partial"]',
+      );
+    expect(note()).toBeNull();
+
+    solution.searchCoverage.set({ pending: 3, total: 18 });
+    fixture.detectChanges();
+
+    expect(note()?.textContent).toContain('3 projects are still loading');
+  });
+
+  it('aProjectThatFailedToLoad_saysWhy_andOffersToTryAgain (#1602)', () => {
+    const failed: SolutionRow = makeRow({
+      key: 'p',
+      label: 'A',
+      kind: 'project',
+      expandable: true,
+      path: '/root/A/A.csproj',
+      error: 'Could not load',
+    });
+    solution.model.set(model);
+    solution.rows.set([failed]);
+    fixture.detectChanges();
+
+    const shown: readonly TreeRow[] = (
+      component as unknown as { rows: () => readonly TreeRow[] }
+    ).rows();
+    expect(shown[0]?.hint).toBe('Could not load');
+    expect(
+      (fixture.nativeElement as HTMLElement).querySelector('.solution-panel__failed'),
+    ).not.toBeNull();
+    expect(component.contextMenuFor(treeRow(failed))[0]?.id).toBe('retry-load');
+    expect(
+      component
+        .contextMenuFor(treeRow({ ...failed, error: null }))
+        .some((item: MenuItem): boolean => item.id === 'retry-load'),
+    ).toBe(false);
+
+    component.onContextAction({ itemId: 'retry-load', row: treeRow(failed) });
+
+    expect(solution.retried).toEqual([failed]);
+  });
+
+  it('showFilePreview_previewsAFileOnItsClick_andADoubleClickOpensIt', () => {
+    TestBed.inject(Settings).set('workspaces.showFilePreview', true);
+    const file: SolutionRow = makeRow({ key: 'g', kind: 'file', path: '/root/A/g.cs' });
+    const row: TreeRow = { id: 'g', depth: 0, expandable: false, expanded: false, data: file };
+
+    component.onRowClick(row);
+    expect(opener.previewed).toEqual(['/root/A/g.cs']);
+    expect(opener.opened).toEqual([]);
+
+    component.onRowOpen(row);
+    expect(opener.opened).toEqual(['/root/A/g.cs']);
+  });
+
+  it('showFilePreview_aFileWithOthersNestedBeneathIt_previewsOnItsClick_andItsChevronTogglesIt', () => {
+    TestBed.inject(Settings).set('workspaces.showFilePreview', true);
+    const parent: SolutionRow = makeRow({
+      key: 'e',
+      kind: 'file',
+      expandable: true,
+      path: '/root/Enumeration.cs',
+      nestedPaths: ['/root/Enumeration.Comparable.cs'],
+    });
+    const row: TreeRow = { id: 'e', depth: 0, expandable: true, expanded: false, data: parent };
+
+    component.onRowClick(row);
+    expect(opener.previewed).toEqual(['/root/Enumeration.cs']);
+    expect(solution.toggled).toEqual([]);
+
+    component.onRowToggle(row);
+    expect(solution.toggled).toEqual([parent]);
+  });
+
+  it('showFilePreview_leavesAProjectToggling', () => {
+    TestBed.inject(Settings).set('workspaces.showFilePreview', true);
+    const project: SolutionRow = makeRow({
+      key: 'a',
+      kind: 'project',
+      expandable: true,
+      path: '/root/A/A.csproj',
+    });
+
+    component.onRowClick({ id: 'a', depth: 0, expandable: true, expanded: false, data: project });
+
+    expect(solution.toggled).toEqual([project]);
+    expect(opener.previewed).toEqual([]);
   });
 
   it('onRowClick_aFileRow_selectsItWithoutOpeningIt_andDoubleClickOpensIt', () => {
@@ -638,6 +800,235 @@ describe('SolutionPanel', () => {
       expect(rename).toHaveBeenCalledWith('/root/A/g.cs', 'Renamed.cs');
     });
 
+    it('aFilesMenu_namesTheChordsOfOpenRenameAndDelete', () => {
+      // The chords the tree runs a row's commands by, and shows beside them. Outside Electron the
+      // platform is `browser`, where Delete is the Delete key.
+      const chords: Record<string, string | undefined> = Object.fromEntries(
+        component
+          .contextMenuFor(treeRow(makeRow({ kind: 'file', path: '/root/A/g.cs' })))
+          .filter((item: MenuItem): boolean => item.chord !== undefined)
+          .map((item: MenuItem): [string, string | undefined] => [item.id, item.chord]),
+      );
+
+      expect(chords).toEqual({ open: 'Enter', rename: 'F2', delete: 'Delete' });
+    });
+
+    it('aSolutionFoldersMenu_namesTheChordOfRename', () => {
+      solution.model.set(renameableModel());
+
+      expect(
+        component.contextMenuFor(treeRow(makeRow({ kind: 'folder', path: null })))[0],
+      ).toMatchObject({ id: 'rename-folder', chord: 'F2' });
+    });
+
+    describe('New File and New Folder', () => {
+      const project: SolutionRow = makeRow({
+        key: 'a',
+        label: 'A',
+        kind: 'project',
+        expandable: true,
+        expanded: true,
+        path: '/root/A/A.csproj',
+      });
+      const folder: SolutionRow = makeRow({
+        key: 'sub',
+        label: 'Sub',
+        kind: 'item-folder',
+        depth: 1,
+        expandable: true,
+        path: '/root/A/Sub',
+      });
+      const file: SolutionRow = makeRow({
+        key: 'g',
+        label: 'g.cs',
+        kind: 'file',
+        depth: 1,
+        path: '/root/A/g.cs',
+      });
+      const placeholder: string = '\u0000new-entry';
+
+      /**
+       * Gets the keys of the rows the tree is given, in order.
+       * @returns Returns the keys.
+       */
+      function shownKeys(): string[] {
+        return (component as unknown as { rows: () => readonly TreeRow[] })
+          .rows()
+          .map((row: TreeRow): string => row.id);
+      }
+
+      beforeEach(() => {
+        solution.model.set(model);
+        solution.rows.set([project, folder, file]);
+        fixture.detectChanges();
+      });
+
+      it('areOffered_onAProject_aFolderOnDisk_andAFile', () => {
+        for (const row of [project, folder, file]) {
+          expect(menuIds(row)).toEqual(expect.arrayContaining(['new-file', 'new-folder']));
+        }
+      });
+
+      it('areNotOffered_onARowThatStandsForNoDirectory_orOnASelection', () => {
+        const solutionFolder: SolutionRow = makeRow({ key: '/Core', kind: 'folder' });
+        const logical: SolutionRow = makeRow({ key: 'linked', kind: 'item-folder', path: null });
+
+        expect(menuIds(solutionFolder)).not.toContain('new-file');
+        expect(menuIds(logical)).not.toContain('new-file');
+
+        component.onRowSelect({ row: treeRow(folder), mode: 'replace' });
+        component.onRowSelect({ row: treeRow(file), mode: 'toggle' });
+        expect(menuIds(file)).not.toContain('new-file');
+      });
+
+      it('newFile_onAProject_showsAPlaceholderFirstBeneathIt_toBeNamed', () => {
+        component.onContextAction({ itemId: 'new-file', row: treeRow(project) });
+
+        expect(shownKeys()).toEqual(['a', placeholder, 'sub', 'g']);
+        expect((component as unknown as { editingKey: () => string | null }).editingKey()).toBe(
+          placeholder,
+        );
+      });
+
+      it('newFolder_onAClosedFolder_opensItFirst', () => {
+        component.onContextAction({ itemId: 'new-folder', row: treeRow(folder) });
+
+        expect(solution.expanded).toEqual([folder]);
+        expect(shownKeys()).toEqual(['a', 'sub', placeholder, 'g']);
+      });
+
+      it('newFile_onAFile_goesAlongsideIt_beneathWhatHoldsTheFile', async () => {
+        const create: MockInstance<Workspace['createFile']> = vi
+          .spyOn(TestBed.inject(Workspace), 'createFile')
+          .mockResolvedValue({ success: true, path: '/root/A/h.cs' });
+        component.onContextAction({ itemId: 'new-file', row: treeRow(file) });
+
+        expect(shownKeys()).toEqual(['a', placeholder, 'sub', 'g']);
+        await component.commitRename({
+          row: { ...treeRow(file), id: placeholder },
+          value: 'h.cs',
+        });
+
+        expect(create).toHaveBeenCalledWith('/root/A', 'h.cs');
+        expect(opener.opened).toEqual(['/root/A/h.cs']);
+        expect(component.creating()).toBeNull();
+        expect(shownKeys()).toEqual(['a', 'sub', 'g']);
+      });
+
+      it('newFolder_named_createsIt_andShowsItThoughItsProjectListsNothingInIt', async () => {
+        const create: MockInstance<Workspace['createFolder']> = vi
+          .spyOn(TestBed.inject(Workspace), 'createFolder')
+          .mockResolvedValue({ success: true, path: '/root/A/Sub/Models' });
+        component.onContextAction({ itemId: 'new-folder', row: treeRow(folder) });
+
+        await component.commitRename({
+          row: { ...treeRow(folder), id: placeholder },
+          value: 'Models',
+        });
+
+        expect(create).toHaveBeenCalledWith('/root/A/Sub', 'Models');
+        expect(solution.createdFolders).toEqual(['/root/A/Sub/Models']);
+        expect(opener.opened).toEqual([]);
+      });
+
+      it('aCreateThatFails_isReported', async () => {
+        vi.spyOn(TestBed.inject(Workspace), 'createFile').mockResolvedValue({
+          success: false,
+          error: 'A file named “g.cs” already exists.',
+        });
+        component.onContextAction({ itemId: 'new-file', row: treeRow(project) });
+
+        await component.commitRename({
+          row: { ...treeRow(project), id: placeholder },
+          value: 'g.cs',
+        });
+
+        expect(notifications.notified).toEqual([
+          expect.objectContaining({
+            title: 'Could not create file',
+            detail: 'A file named “g.cs” already exists.',
+          }),
+        ]);
+        expect(opener.opened).toEqual([]);
+      });
+
+      it('areNotOffered_onAFile_whoseHolderStandsForAnotherDirectory', () => {
+        // A linked file: it shows beneath the project, but lies somewhere else.
+        const linked: SolutionRow = makeRow({
+          key: 'linked',
+          label: 'Shared.cs',
+          kind: 'file',
+          depth: 1,
+          path: '/root/Shared/Shared.cs',
+        });
+        solution.rows.set([project, linked]);
+        fixture.detectChanges();
+
+        expect(menuIds(linked)).not.toContain('new-file');
+        expect(menuIds(linked)).not.toContain('new-folder');
+      });
+
+      it('aCreate_whoseHolderLeavesTheTree_isAbandoned', async () => {
+        component.onContextAction({ itemId: 'new-file', row: treeRow(folder) });
+        expect(component.creating()).not.toBeNull();
+
+        solution.rows.set([project, file]);
+        fixture.detectChanges();
+        await fixture.whenStable();
+
+        expect(component.creating()).toBeNull();
+      });
+
+      it('rename_begunWhileACreateIsOpen_takesItsPlace', () => {
+        component.onContextAction({ itemId: 'new-file', row: treeRow(project) });
+
+        component.onContextAction({ itemId: 'rename', row: treeRow(file) });
+
+        expect(component.creating()).toBeNull();
+        expect((component as unknown as { editingKey: () => string | null }).editingKey()).toBe(
+          'g',
+        );
+      });
+
+      it('aDeleteThatFails_checksWhetherACreatedFolderIsStillThere', async () => {
+        vi.spyOn(TestBed.inject(Workspace), 'delete').mockResolvedValue({
+          success: false,
+          error: 'No such file or directory.',
+        });
+        component.onContextAction({ itemId: 'delete', row: treeRow(folder) });
+
+        await component.confirmDelete();
+
+        expect(solution.pruned).toEqual(['/root/A/Sub']);
+        expect(solution.forgottenFolders).toEqual([]);
+      });
+
+      it('cancelling_removesThePlaceholder_andCreatesNothing', () => {
+        const create: MockInstance<Workspace['createFile']> = vi.spyOn(
+          TestBed.inject(Workspace),
+          'createFile',
+        );
+        component.onContextAction({ itemId: 'new-file', row: treeRow(project) });
+
+        component.cancelRename();
+
+        expect(shownKeys()).toEqual(['a', 'sub', 'g']);
+        expect(create).not.toHaveBeenCalled();
+      });
+
+      it('deletingAFolder_stopsShowingItAsCreated', async () => {
+        vi.spyOn(TestBed.inject(Workspace), 'delete').mockResolvedValue({
+          success: true,
+          trashed: true,
+        });
+        component.onContextAction({ itemId: 'delete', row: treeRow(folder) });
+
+        await component.confirmDelete();
+
+        expect(solution.forgottenFolders).toEqual(['/root/A/Sub']);
+      });
+    });
+
     it('delete_asksFirst_thenDeletesEverySelectedFileThroughTheWorkspace', async () => {
       const remove: MockInstance<Workspace['delete']> = vi
         .spyOn(TestBed.inject(Workspace), 'delete')
@@ -754,6 +1145,24 @@ describe('SolutionPanel', () => {
       expect(status()).toEqual(['root/A', '2 selections']);
     });
 
+    it('statusStrip_theSelectedFile_wearsItsFileIcon_andRedrawsWhenTheThemeChanges', () => {
+      const g: SolutionRow = makeRow({ key: 'g', label: 'g.ts', kind: 'file', path: '/root/g.ts' });
+      solution.model.set(model);
+      solution.rows.set([g]);
+      component.onRowSelect({ row: treeRow(g), mode: 'replace' });
+      const icon: () => string | undefined = (): string | undefined => {
+        fixture.detectChanges();
+        return (fixture.nativeElement as HTMLElement).querySelector<HTMLElement>(
+          'app-panel-status .panel-status__item--push i',
+        )?.className;
+      };
+      const before: string | undefined = icon();
+
+      theme.set(new UniformFileIconSet());
+
+      expect([before, icon()]).toEqual([Icon.FILE_TYPESCRIPT.classList, THEME_ICON.classList]);
+    });
+
     it('contextMenuFor_aSelectionOfFiles_offersWhatActsOnThemAll', () => {
       // #1048: two files selected; a solution folder (no path) in the selection leaves no menu.
       const g: SolutionRow = makeRow({ key: 'g', kind: 'file', path: '/root/A/g.cs' });
@@ -843,7 +1252,10 @@ describe('SolutionPanel', () => {
     it('contextMenuFor_aProject_offersEditProjectFileRatherThanOpen', () => {
       const ids: string[] = menuIds(makeRow({ kind: 'project', path: '/root/A/A.csproj' }));
       expect(ids).toEqual([
+        'new-file',
+        'new-folder',
         'edit-project',
+        'solution-menu.sep-paths',
         'copy-path',
         'copy-relative-path',
         'reveal',
@@ -906,6 +1318,9 @@ describe('SolutionPanel', () => {
       // there is no document to open, and clicking the row expands it.
       solution.model.set(model);
       expect(menuIds(makeRow({ kind: 'item-folder', path: '/root/A/Sub' }))).toEqual([
+        'new-file',
+        'new-folder',
+        'solution-menu.sep-paths',
         'copy-path',
         'copy-relative-path',
         'reveal',
@@ -1141,10 +1556,13 @@ describe('SolutionPanel', () => {
       builds.supported.add('test');
 
       expect(menuIds(makeRow({ kind: 'project', path: project.path }))).toEqual([
+        'new-file',
+        'new-folder',
         'edit-project',
         'project-action.sep',
         'project-action:build',
         'project-action:test',
+        'solution-menu.sep-paths',
         'copy-path',
         'copy-relative-path',
         'reveal',
@@ -1159,7 +1577,10 @@ describe('SolutionPanel', () => {
       solution.model.set(modelDeclaring('build'));
 
       expect(menuIds(makeRow({ kind: 'project', path: project.path }))).toEqual([
+        'new-file',
+        'new-folder',
         'edit-project',
+        'solution-menu.sep-paths',
         'copy-path',
         'copy-relative-path',
         'reveal',
@@ -1192,7 +1613,10 @@ describe('SolutionPanel', () => {
       builds.supported.add('build');
 
       expect(menuIds(makeRow({ kind: 'project', path: '/root/Gone/Gone.csproj' }))).toEqual([
+        'new-file',
+        'new-folder',
         'edit-project',
+        'solution-menu.sep-paths',
         'copy-path',
         'copy-relative-path',
         'reveal',
@@ -1214,10 +1638,10 @@ describe('SolutionPanel', () => {
 
       // One rule, standing on its own between Edit Project File and the verbs — a separator replaces
       // the item it is on rather than decorating it, so a flagged Build would be a rule and no Build.
-      // The second rule heads Exclude, at the end.
-      expect(separators).toHaveLength(2);
-      expect(items[1]).toBe(separators[0]);
-      expect(items[2].id).toBe('project-action:build');
+      // The second rule heads the path commands, and the third Exclude, at the end.
+      expect(separators).toHaveLength(3);
+      expect(items[3]).toBe(separators[0]);
+      expect(items[4].id).toBe('project-action:build');
     });
 
     it('contextMenuFor_aProjectWithNoOfferableVerbs_addsNoStrandedSeparator', () => {
@@ -1228,7 +1652,7 @@ describe('SolutionPanel', () => {
           .contextMenuFor(treeRow(makeRow({ kind: 'project', path: project.path })))
           .filter((item: MenuItem): boolean => item.separator === true)
           .map((item: MenuItem): string => item.id),
-      ).toEqual(['solution-menu.sep-exclude']);
+      ).toEqual(['solution-menu.sep-paths', 'solution-menu.sep-exclude']);
     });
 
     it('onContextAction_aVerb_runsItAgainstThatProjectAloneAndSelectsTheRow', () => {
@@ -1556,5 +1980,47 @@ describe('SolutionPanel', () => {
     expect(component.iconFor(makeRow({ kind: 'folder', expanded: false }))).toBe(Icon.DIRECTORY);
     expect(component.iconFor(makeRow({ kind: 'file', label: 'a.ts' }))).toBe(Icon.FILE_TYPESCRIPT);
     expect(component.iconFor(makeRow({ kind: 'file', label: 'a.cs' }))).toBe(Icon.FILE);
+  });
+
+  it('iconFor_whenAFolderIsOnDisk_resolvesByExpansion', () => {
+    expect(component.iconFor(makeRow({ kind: 'item-folder', expanded: true }))).toBe(
+      Icon.FOLDER_OPEN,
+    );
+    expect(component.iconFor(makeRow({ kind: 'item-folder', expanded: false }))).toBe(
+      Icon.DIRECTORY,
+    );
+  });
+
+  it('iconFor_whenAProjectFile_keepsItsProjectFileIcon', () => {
+    expect(component.iconFor(makeRow({ kind: 'file', label: 'App.csproj' }))).toBe(Icon.FILE_JSON);
+    expect(component.iconFor(makeRow({ kind: 'file', label: 'Build.props' }))).toBe(Icon.FILE_JSON);
+  });
+
+  it('iconFor_whenAFileTheFileExplorerKnows_drawsItTheSame', () => {
+    expect(component.iconFor(makeRow({ kind: 'file', label: 'site.css' }))).toBe(
+      Icon.FILE_STYLESHEET,
+    );
+    expect(component.iconFor(makeRow({ kind: 'file', label: '.editorconfig' }))).toBe(
+      Icon.FILE_HIDDEN,
+    );
+  });
+
+  it('iconFor_whenAThemeIsChosen_drawsFilesAndFoldersOnDiskFromIt', () => {
+    theme.set(new UniformFileIconSet());
+
+    expect([
+      component.iconFor(makeRow({ kind: 'file', label: 'a.ts' })),
+      component.iconFor(makeRow({ kind: 'item-folder' })),
+    ]).toEqual([THEME_ICON, THEME_ICON]);
+  });
+
+  it('iconFor_whenAThemeIsChosen_keepsStudiosIconsForWhatIsNotOnDisk', () => {
+    theme.set(new UniformFileIconSet());
+
+    expect([
+      component.iconFor(makeRow({ kind: 'solution' })),
+      component.iconFor(makeRow({ kind: 'project' })),
+      component.iconFor(makeRow({ kind: 'folder' })),
+    ]).toEqual([Icon.SOLUTION_EXPLORER, Icon.PROJECT, Icon.DIRECTORY]);
   });
 });

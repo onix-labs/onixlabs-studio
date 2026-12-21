@@ -1,4 +1,4 @@
-import { inject, Service } from '@angular/core';
+import { inject, Service, Signal, signal, WritableSignal } from '@angular/core';
 import { DatabaseQuery } from '@shared/api/database-document';
 import { Icon } from '@shared/angular/icons/icon';
 import { OpenOptions } from '@shared/angular/services/tabs/tab';
@@ -9,6 +9,35 @@ import { DockState } from '@shared/angular/services/dock-layout/dock-state';
 import { firstStackOfRole } from '@shared/angular/services/dock-layout/dock-tree';
 import { QueryPanel } from '../panels/query-panel/query-panel';
 import { DatabaseWorkspace } from '../database-workspace/database-workspace';
+import { ExportFormat } from '../database-export/result-export';
+
+/**
+ * What an open query panel offers the ribbon for its results: exporting the result set showing, and
+ * copying the grid's selected rows.
+ */
+export interface QueryResultActions {
+  /**
+   * Gets whether there is a result set to export: one is showing, and the query is not running.
+   */
+  readonly canExport: Signal<boolean>;
+
+  /**
+   * Gets whether there are selected rows to copy.
+   */
+  readonly canCopy: Signal<boolean>;
+
+  /**
+   * Exports the result set showing to a file the user chooses.
+   * @param format The file format.
+   */
+  exportResult(format: ExportFormat): void;
+
+  /**
+   * Copies the selected rows to the clipboard as tab-separated text.
+   * @param header Whether a header row of the column names comes first.
+   */
+  copyRows(header: boolean): void;
+}
 
 /**
  * Opens queries into the Database Explorer's well — the same shape as the API Explorer's request
@@ -100,6 +129,54 @@ export class DatabaseQueryOpener {
         this.explainers.delete(id);
       }
     };
+  }
+
+  /**
+   * Holds what each open query panel offers for its results; a signal, so the ribbon's buttons enable
+   * as a panel opens and closes.
+   */
+  private readonly resultActions: WritableSignal<ReadonlyMap<string, QueryResultActions>> = signal<
+    ReadonlyMap<string, QueryResultActions>
+  >(new Map<string, QueryResultActions>());
+
+  /**
+   * Records what an open query panel offers for its results, so the ribbon's Export and Copy act on
+   * the panel exactly as its own menus do.
+   * @param id The query's id.
+   * @param actions What the panel offers.
+   * @returns Returns a function that forgets it again.
+   */
+  public attachResults(id: string, actions: QueryResultActions): () => void {
+    this.resultActions.update(
+      (current: ReadonlyMap<string, QueryResultActions>): ReadonlyMap<string, QueryResultActions> =>
+        new Map<string, QueryResultActions>(current).set(id, actions),
+    );
+    return (): void => {
+      if (this.resultActions().get(id) !== actions) {
+        return;
+      }
+      this.resultActions.update(
+        (
+          current: ReadonlyMap<string, QueryResultActions>,
+        ): ReadonlyMap<string, QueryResultActions> => {
+          const next: Map<string, QueryResultActions> = new Map<string, QueryResultActions>(
+            current,
+          );
+          next.delete(id);
+          return next;
+        },
+      );
+    };
+  }
+
+  /**
+   * Gets what an open query panel offers for its results; read in a reactive context, it follows the
+   * panel opening and closing.
+   * @param id The query's id.
+   * @returns Returns the panel's actions, or undefined when the query has no panel open.
+   */
+  public results(id: string): QueryResultActions | undefined {
+    return this.resultActions().get(id);
   }
 
   /**

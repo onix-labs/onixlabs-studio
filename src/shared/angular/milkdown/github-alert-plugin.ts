@@ -61,6 +61,11 @@ const MARKER_TYPE_END: number = -1;
 const PARAGRAPH_TEXT_OFFSET: number = 2;
 
 /**
+ * The depth of the document node, where the walk up from the selection stops.
+ */
+const ROOT_DEPTH: number = 0;
+
+/**
  * Default text length used when a paragraph has no resolvable content.
  */
 const EMPTY_TEXT_LENGTH: number = 0;
@@ -92,6 +97,11 @@ const ALERT_ICONS: Record<AlertType, Icon> = {
 interface AlertBlockNode {
   type: 'alertBlock';
   alertType: AlertType;
+  /**
+   * Whether the body starts on the line straight after the marker (`> [!NOTE]` then `> body`),
+   * rather than after a blank quote line.
+   */
+  compact: boolean;
   children: RootContent[];
 }
 
@@ -128,22 +138,26 @@ export const remarkGithubAlert: $Remark<'remarkGithubAlert', undefined> = $remar
       visit(
         tree,
         'blockquote',
-        (node: Blockquote, index: number | undefined, parent: Parent | undefined): void => {
-          if (index === undefined || !parent) return;
+        (
+          node: Blockquote,
+          index: number | undefined,
+          parent: Parent | undefined,
+        ): number | undefined => {
+          if (index === undefined || !parent) return undefined;
 
           const children: RootContent[] = node.children;
-          if (!children || children.length === FIRST_INDEX) return;
+          if (!children || children.length === FIRST_INDEX) return undefined;
 
           // Check if first child is a paragraph
           const firstChild: RootContent = children[0];
-          if (!isParagraph(firstChild)) return;
+          if (!isParagraph(firstChild)) return undefined;
 
           const paragraphChildren: Paragraph['children'] = firstChild.children;
-          if (!paragraphChildren || paragraphChildren.length === FIRST_INDEX) return;
+          if (!paragraphChildren || paragraphChildren.length === FIRST_INDEX) return undefined;
 
           // Check if first element in paragraph is text starting with alert marker
           const firstTextNode: Paragraph['children'][number] = paragraphChildren[0];
-          if (!isText(firstTextNode)) return;
+          if (!isText(firstTextNode)) return undefined;
 
           const text: string = firstTextNode.value.trim();
 
@@ -153,7 +167,7 @@ export const remarkGithubAlert: $Remark<'remarkGithubAlert', undefined> = $remar
           const firstLine: string = lines[0].trim();
           const match: RegExpMatchArray | null = ALERT_PATTERN.exec(firstLine);
 
-          if (!match) return;
+          if (!match) return undefined;
 
           const alertType: AlertType = match[1].toLowerCase() as AlertType;
 
@@ -196,11 +210,15 @@ export const remarkGithubAlert: $Remark<'remarkGithubAlert', undefined> = $remar
           const alertNode: AlertBlockNode = {
             type: 'alertBlock',
             alertType,
+            compact: remainingText.length === FIRST_INDEX && bodyChildren.length > FIRST_INDEX,
             children: newContent,
           };
 
-          // Replace the blockquote with our alert node
+          // Replace the blockquote with our alert node, and walk on from it rather than from the
+          // blockquote it replaced: an alert's body is the alert's, and a marked quote inside it
+          // (an alert in a list in an alert) is converted too, not left with its marker as text.
           (parent.children as RootContent[])[index] = alertNode as unknown as RootContent;
+          return index;
         },
       );
 
@@ -217,6 +235,7 @@ export const alertBlockNode: $Node = $node('alert_block', (): NodeSchema => ({
   defining: true,
   attrs: {
     alertType: { default: 'note' },
+    compact: { default: false },
   },
   parseDOM: [
     {
@@ -253,7 +272,7 @@ export const alertBlockNode: $Node = $node('alert_block', (): NodeSchema => ({
     match: (node: MarkdownNode): boolean => node.type === 'alertBlock',
     runner: (state: ParserState, node: MarkdownNode, type: NodeType): void => {
       const alertNode: AlertBlockNode = node as unknown as AlertBlockNode;
-      state.openNode(type, { alertType: alertNode.alertType });
+      state.openNode(type, { alertType: alertNode.alertType, compact: alertNode.compact });
 
       // Process children
       if (alertNode.children && alertNode.children.length > FIRST_INDEX) {
@@ -277,16 +296,28 @@ export const alertBlockNode: $Node = $node('alert_block', (): NodeSchema => ({
       // Open a blockquote
       state.openNode('blockquote');
 
-      // Add the alert marker as the first paragraph. Emitted as a raw html node: a text node would
-      // have its bracket escaped by the stringifier (`\[!NOTE]`), which GitHub renders as literal
-      // text instead of an alert.
+      // The marker is emitted as a raw html node: a text node would have its bracket escaped by the
+      // stringifier (`\[!NOTE]`), which GitHub renders as literal text instead of an alert. An alert
+      // written with its body on the next line is written back that way, the marker sharing the
+      // first paragraph (#1608); otherwise the marker is a paragraph of its own.
+      const marker: string = `[!${alertType}]`;
+      const first: ProseMirrorNode | null = node.firstChild;
+      const compact: boolean =
+        node.attrs['compact'] === true &&
+        first?.type.name === 'paragraph' &&
+        first.content.size > FIRST_INDEX;
       state.openNode('paragraph');
-      state.addNode('html', undefined, `[!${alertType}]`);
+      state.addNode('html', undefined, compact ? `${marker}\n` : marker);
+      if (compact && first !== null) {
+        state.next(first.content);
+      }
       state.closeNode();
 
       // Add the content
-      node.content.forEach((child: ProseMirrorNode): void => {
-        state.next(child);
+      node.content.forEach((child: ProseMirrorNode, _offset: number, index: number): void => {
+        if (!compact || index > FIRST_INDEX) {
+          state.next(child);
+        }
       });
 
       state.closeNode();
@@ -308,6 +339,20 @@ function createWrapInAlertCommand(alertType: AlertType): Command {
     // Get the alert_block node type
     const alertBlockType: NodeType | undefined = schema.nodes['alert_block'];
     if (!alertBlockType) return false;
+
+    // Inside an alert already, the alert changes type. Wrapped in a second one instead, the inner
+    // alert would be a quote within a quote, which GitHub does not read as an alert: its marker
+    // would come back as text (#1660).
+    for (let depth: number = $from.depth; depth > ROOT_DEPTH; depth--) {
+      if ($from.node(depth).type === alertBlockType) {
+        if (dispatch) {
+          dispatch(
+            state.tr.setNodeAttribute($from.before(depth), 'alertType', alertType).scrollIntoView(),
+          );
+        }
+        return true;
+      }
+    }
 
     // Find the range of blocks to wrap
     const range: ReturnType<typeof $from.blockRange> = $from.blockRange($to);

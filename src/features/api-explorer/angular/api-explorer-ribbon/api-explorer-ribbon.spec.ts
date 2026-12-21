@@ -43,6 +43,7 @@ describe('ApiExplorerRibbon', () => {
       saveDocumentAs: (): void => void calls.push('saveAs'),
       newRequest: (): void => void calls.push('newRequest'),
       newCollection: (): void => void calls.push('newCollection'),
+      newFolder: (): void => void calls.push('newFolder'),
       newEnvironment: (): void => void calls.push('newEnvironment'),
       cycleEnvironment: (): void => void calls.push('cycleEnvironment'),
     };
@@ -69,9 +70,10 @@ describe('ApiExplorerRibbon', () => {
   it('buttons_whenPressed_addTheChosenKindOfDocument', () => {
     button('Request').click();
     button('Collection').click();
+    button('Folder').click();
     button('Environment').click();
 
-    expect(calls).toEqual(['newRequest', 'newCollection', 'newEnvironment']);
+    expect(calls).toEqual(['newRequest', 'newCollection', 'newFolder', 'newEnvironment']);
   });
 
   it('saveVariant_whenSaveAsIsChosen_promptsForADestination', () => {
@@ -92,8 +94,17 @@ describe('ApiExplorerRibbon', () => {
     menu.dispatch('api.save');
     menu.dispatch('api.newRequest');
     menu.dispatch('api.newCollection');
+    menu.dispatch('api.newFolder');
     menu.dispatch('api.newEnvironment');
+    menu.dispatch('api.cycleEnvironment');
 
-    expect(calls).toEqual(['save', 'newRequest', 'newCollection', 'newEnvironment']);
+    expect(calls).toEqual([
+      'save',
+      'newRequest',
+      'newCollection',
+      'newFolder',
+      'newEnvironment',
+      'cycleEnvironment',
+    ]);
   });
 });

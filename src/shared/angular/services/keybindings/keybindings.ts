@@ -111,6 +111,16 @@ const KEY_SYMBOLS: Readonly<Record<string, string>> = {
 };
 
 /**
+ * Maps the keys a Mac labels with a symbol, as its own menus show them. Other platforms print the
+ * key's name on the key, so they show the name.
+ */
+const MAC_KEY_SYMBOLS: Readonly<Record<string, string>> = {
+  Backspace: '⌫',
+  Delete: '⌦',
+  Enter: '↩',
+};
+
+/**
  * Names the override value that leaves a command with no shortcut at all (Clear in Settings).
  */
 const NO_CHORD: string = '';
@@ -206,6 +216,11 @@ export class Keybindings {
    * macOS; on every other platform it resolves to Ctrl.
    */
   private readonly isMac: boolean = this.studio.platform === 'darwin';
+
+  /**
+   * Gets a value indicating whether Studio runs on Linux, where a few of Monaco's defaults differ.
+   */
+  private readonly isLinux: boolean = this.studio.platform === 'linux';
 
   /**
    * Gets the user's persisted chord overrides, keyed by command id.
@@ -404,22 +419,49 @@ export class Keybindings {
    */
   public dispatch(event: KeyboardEvent, scope?: string): boolean {
     const chord: string | null = this.chordFromEvent(event);
-    if (chord === null) {
+    const registration: Keybinding | null =
+      chord === null ? null : this.registrationFor(chord, scope);
+    if (registration === null) {
       return false;
     }
+    this.log.info('Keybindings', `Dispatched '${registration.id}'`, chord);
+    registration.command();
+    return true;
+  }
+
+  /**
+   * Determines whether {@link dispatch} would run a command for a key event, without running it. For
+   * a control that keeps keys to itself (a text box inside another editor) but must still let the
+   * window's accelerators reach the router listening on the window.
+   * @param event The keyboard event to match.
+   * @param scope The scope to prefer over the active one, as for {@link dispatch}.
+   * @returns Returns true when a registered accelerator in the preferred (or active) scope or the
+   * global scope presses this chord; false otherwise.
+   */
+  public isBound(event: KeyboardEvent, scope?: string): boolean {
+    const chord: string | null = this.chordFromEvent(event);
+    return chord !== null && this.registrationFor(chord, scope) !== null;
+  }
+
+  /**
+   * Finds the registration a chord runs — the preferred (or active) scope's first, then the global
+   * scope's; within a scope the first registered binding whose effective chord matches wins.
+   * @param chord The normalized chord pressed.
+   * @param scope The scope to prefer over the active one.
+   * @returns Returns the matching registration, or null when no accelerator presses the chord.
+   */
+  private registrationFor(chord: string, scope?: string): Keybinding | null {
     for (const candidate of [scope ?? this.activeScope(), GLOBAL_SCOPE]) {
       if (candidate === null) {
         continue;
       }
       for (const registration of this.scopes.get(candidate) ?? []) {
         if (this.effectiveChord(registration.id) === chord) {
-          this.log.info('Keybindings', `Dispatched '${registration.id}'`, chord, candidate);
-          registration.command();
-          return true;
+          return registration;
         }
       }
     }
-    return false;
+    return null;
   }
 
   /**
@@ -541,6 +583,12 @@ export class Keybindings {
       return 'Unknown command.';
     }
     const normalized: string = this.normalizeChord(chord);
+    // A command's own default relaxes the Mod+Shift rule only, so setting it back by hand works: the
+    // terminal's Find is ⌘F on a Mac, where ⌘ never reaches the shell, though its other chords must
+    // hold Shift. It never relaxes the editing-chord ban, which is checked first.
+    const isDefault: boolean =
+      normalized !== NO_CHORD &&
+      normalized === this.normalizeChord(this.defaultChordOf(catalogued.binding));
     // Every chord of a sequence is held to the same rules as a single one.
     for (const step of normalized.length === 0 ? [''] : normalized.split(CHORD_STEP_SEPARATOR)) {
       const key: string = step.split('+').pop() ?? '';
@@ -551,6 +599,7 @@ export class Keybindings {
         return `${this.formatChord(step)} is kept for undo, redo, cut, copy, paste and select all in every text box.`;
       }
       if (
+        !isDefault &&
         catalogued.entry.modShiftOnly === true &&
         !(step.includes('Mod+') && step.includes('Shift+'))
       ) {
@@ -612,12 +661,16 @@ export class Keybindings {
   }
 
   /**
-   * Gets a binding's default chord on this platform: its macOS chord on a Mac when it has one.
+   * Gets a binding's default chord on this platform: its macOS chord on a Mac, or its Linux chord on
+   * Linux, when it has one.
    * @param binding The catalogued binding.
    * @returns Returns the default chord, as authored.
    */
   private defaultChordOf(binding: CatalogueBinding): string {
-    return this.isMac && binding.macChord !== undefined ? binding.macChord : binding.chord;
+    if (this.isMac && binding.macChord !== undefined) {
+      return binding.macChord;
+    }
+    return this.isLinux && binding.linuxChord !== undefined ? binding.linuxChord : binding.chord;
   }
 
   /**
@@ -639,7 +692,7 @@ export class Keybindings {
       if (part === 'Shift') {
         return this.isMac ? '⇧' : 'Shift';
       }
-      return KEY_SYMBOLS[part] ?? part;
+      return (this.isMac ? MAC_KEY_SYMBOLS[part] : undefined) ?? KEY_SYMBOLS[part] ?? part;
     });
   }
 

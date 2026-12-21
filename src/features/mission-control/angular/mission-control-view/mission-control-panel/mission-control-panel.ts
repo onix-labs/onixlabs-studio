@@ -1,6 +1,10 @@
 import { ChangeDetectionStrategy, Component, computed, inject, Signal } from '@angular/core';
 import type { Agent } from '@shared/angular/services/agent/agent';
-import { AgentHost, AgentHosts } from '@shared/angular/services/agent-hosts/agent-hosts';
+import {
+  AgentHost,
+  AgentHosts,
+  WindowAgentHosts,
+} from '@shared/angular/services/agent-hosts/agent-hosts';
 import {
   AgentRequestEntry,
   AgentRequests,
@@ -10,9 +14,12 @@ import { PulseDot } from '@shared/angular/components/pulse-dot/pulse-dot';
 import { Icon } from '@shared/angular/icons/icon';
 import { ListReorder, ListRow, ListView } from '@shared/angular/components/list-view/list-view';
 import { Button } from '@shared/angular/components/forms/button/button';
-import { Tabs } from '@shared/angular/services/tabs/tabs';
+import { SHELL_WINDOW, Tabs } from '@shared/angular/services/tabs/tabs';
 import { Log } from '@shared/angular/services/log/log';
-import { MissionControl } from '@features/mission-control/angular/mission-control/mission-control';
+import {
+  MissionControl,
+  MissionControlState,
+} from '@features/mission-control/angular/mission-control/mission-control';
 import { MissionControlTiles } from '../mission-control-tiles';
 
 /**
@@ -84,9 +91,14 @@ export class MissionControlPanel {
   protected readonly Icon: typeof Icon = Icon;
 
   /**
-   * Holds the app-wide live-hosts registry the rail lists.
+   * Holds the app-wide live-hosts registry, whose single order the rail's reordering changes.
    */
   private readonly agentHosts: AgentHosts = inject(AgentHosts);
+
+  /**
+   * Holds the live hosts of the window this rail is in, which it lists (#1587).
+   */
+  private readonly windowHosts: WindowAgentHosts = this.agentHosts.inWindow(inject(SHELL_WINDOW));
 
   /**
    * Holds the app-wide agent-requests registry, read only to mark the rows that are waiting.
@@ -106,7 +118,9 @@ export class MissionControlPanel {
   /**
    * Holds the shared Mission Control view state, backing the per-agent hide toggle.
    */
-  private readonly missionControl: MissionControl = inject(MissionControl);
+  private readonly missionControl: MissionControlState = inject(MissionControl).inWindow(
+    inject(SHELL_WINDOW),
+  );
 
   /**
    * Holds the structured logger.
@@ -139,7 +153,7 @@ export class MissionControlPanel {
    */
   protected readonly items: Signal<readonly RailItem[]> = computed((): readonly RailItem[] => {
     const waiting: ReadonlySet<Agent> = this.waitingAgents();
-    return this.agentHosts.hosts().map((host: AgentHost): RailItem => {
+    return this.windowHosts.hosts().map((host: AgentHost): RailItem => {
       const running: boolean = host.agent.isRunning();
       // Read the memoized `hasMessages` boolean, not `items().length`: the rail is always mounted (it
       // survives Mission Control being backgrounded), so depending on every host's transcript length

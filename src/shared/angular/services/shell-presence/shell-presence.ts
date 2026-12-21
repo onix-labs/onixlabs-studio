@@ -1,7 +1,7 @@
 import { effect, inject, Service } from '@angular/core';
 import { Log } from '@shared/angular/services/log/log';
 import { Studio } from '@shared/angular/services/studio/studio';
-import { Tabs } from '@shared/angular/services/tabs/tabs';
+import { MAIN_WINDOW_ID, Tabs } from '@shared/angular/services/tabs/tabs';
 
 /**
  * Governs whether the main window is on screen at all.
@@ -38,7 +38,9 @@ export class ShellPresence {
   public constructor() {
     this.log.trace('ShellPresence', 'Tracking main window presence against open tabs');
     effect((): void => {
-      if (this.tabs.tabs().length > 0) {
+      // The first window's own tabs, not every tab: with other Studio windows open (#1587), a first
+      // window left with none hides, and its renderer carries on running theirs.
+      if (this.tabs.tabsIn(MAIN_WINDOW_ID)().length > 0) {
         this.studio.showWindow();
       } else {
         this.studio.hideWindow();

@@ -1,0 +1,65 @@
+<!-- Chromeless, as the setup wizard is: the dialog draws its own title band, which is where it is
+     moved from, and the window's controls sit over that band. Dismissable, so the window's close
+     button and Escape close it. -->
+<app-modal
+  [open]="help.aboutOpen()"
+  [chromeless]="true"
+  [expandable]="true"
+  [width]="50"
+  [height]="37.5"
+  [minWidth]="40"
+  [minHeight]="30"
+  ariaLabel="About ONIXLabs Studio"
+  i18n-ariaLabel="The About dialog's accessible name and window title"
+  (dismiss)="close()"
+>
+  <ng-template appModalContent>
+    <section class="about" data-testid="about-dialog">
+      <div class="about__titlebar"></div>
+
+      <div class="about__columns">
+        <nav
+          class="about__rail"
+          aria-label="Sections"
+          i18n-aria-label="The About dialog's list of sections"
+        >
+          <app-category-list
+            [items]="sections"
+            [selectedId]="section()"
+            (selectedIdChange)="select($event)"
+          />
+        </nav>
+
+        <div class="about__pane">
+          <!-- The first section introduces the application, so it is a centred stack with nothing
+               above it; every other one heads itself top-left, as the setup wizard's steps do. -->
+          @if (section() !== AboutSection.Overview) {
+            <h2 class="about__heading">{{ heading() }}</h2>
+          }
+          <div class="about__body" [attr.data-testid]="'about-section-' + section()">
+            @switch (section()) {
+              @case (AboutSection.Overview) {
+                <app-about-overview />
+              }
+              @case (AboutSection.Licence) {
+                <app-about-licence />
+              }
+              @case (AboutSection.Components) {
+                <app-about-components />
+              }
+              @case (AboutSection.ThirdParty) {
+                <app-about-third-party />
+              }
+              @case (AboutSection.Artwork) {
+                <app-about-artwork />
+              }
+              @case (AboutSection.Plugins) {
+                <app-about-plugins />
+              }
+            }
+          </div>
+        </div>
+      </div>
+    </section>
+  </ng-template>
+</app-modal>

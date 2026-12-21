@@ -1,0 +1,26 @@
+Index: torture/code-variants
+===================================================================
+--- torture/code-variants	as written
++++ torture/code-variants	as saved
+@@ -1,4 +1,6 @@
+-    indented code
+-    second line
++~~~
++indented code
++second line
++~~~
+ 
+ ~~~python
+@@ -6,9 +8,9 @@
+ ~~~
+ 
+-````md
++~~~md
+ ```
+ nested fence
+ ```
+-````
++~~~
+ 
+-`` a ` b ``
++``a ` b``

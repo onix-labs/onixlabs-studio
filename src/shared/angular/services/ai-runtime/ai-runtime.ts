@@ -17,6 +17,7 @@ import type {
   AiProviderInfo,
   AiRemoteControlMode,
   AiToolPolicy,
+  AiPermissionModel,
   ClaudeExecutableChoice,
   CodexExecutableChoice,
   AiSignInProgress,
@@ -71,6 +72,13 @@ export interface AiRunOptions {
   readonly toolPolicies?: Readonly<Record<string, AiToolPolicy>>;
 
   /**
+   * Gets the posture and global levels the run's permissions were worked out from (#1167), so the main
+   * process can work them out again with the workspace's permissions as it reads them, and hold the run
+   * to the stricter of the two. Omitted by callers that set the policies directly.
+   */
+  readonly permissionModel?: AiPermissionModel;
+
+  /**
    * Gets whether the agent is kept off the code host's command-line tool while a hosting plugin serves
    * its repository (#853). Omitted means not.
    */
@@ -90,6 +98,11 @@ export interface AiRunOptions {
    * Gets the hosts the agent may reach; empty allows any.
    */
   readonly allowedNetworkLocations?: readonly string[];
+
+  /**
+   * Gets the development hosts the agent's shell reaches without asking, which only widen (#1161).
+   */
+  readonly developmentHosts?: readonly string[];
 
   /**
    * Gets the hosts the agent may never reach.
@@ -313,10 +326,16 @@ export class AiRuntime {
       workspaceRoot: options.workspaceRoot ?? null,
       permissionPosture: options.permissionPosture ?? 'prompt',
       toolPolicies: options.toolPolicies ?? {},
+      ...(options.permissionModel === undefined
+        ? {}
+        : { permissionModel: options.permissionModel }),
       blockHostCommandLine: options.blockHostCommandLine === true,
       allowedWritePaths: options.allowedWritePaths ?? [],
       deniedWritePaths: options.deniedWritePaths ?? [],
       allowedNetworkLocations: options.allowedNetworkLocations ?? [],
+      ...((options.developmentHosts ?? []).length === 0
+        ? {}
+        : { developmentHosts: options.developmentHosts }),
       deniedNetworkLocations: options.deniedNetworkLocations ?? [],
       ...((options.excludedCommands ?? []).length === 0
         ? {}

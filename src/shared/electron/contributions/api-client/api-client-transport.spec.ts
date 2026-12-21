@@ -1,19 +1,36 @@
+import { execFileSync } from 'node:child_process';
+import { rmSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { createServer as createHttpsServer, type Server as HttpsServer } from 'node:https';
 import type { AddressInfo, Socket } from 'node:net';
+import type { TLSSocket } from 'node:tls';
 import { gzipSync } from 'node:zlib';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { ApiProxy } from '@shared/api/api-client-types';
+import { readCertificateFile } from './api-client-tls';
+import { hasOpenssl, makeTestPki, pkiFile, RunOpenssl, TestPki } from './test-pki.testing';
 import {
   createApiTransport,
   isBypassed,
   isLocalHost,
-  proxyFor,
+  routesFor,
   redirected,
+  shouldVerify,
   type ApiTransport,
   type SystemProxyResolver,
   type TransportRequest,
   type TransportResponse,
 } from './api-client-transport';
+
+/**
+ * Runs `openssl` for the test certificates. Here, in the spec, because only specs and the launcher
+ * may start programs in the main process's source (#1504).
+ * @param args The arguments.
+ * @param folder The folder to run it in.
+ */
+const openssl: RunOpenssl = (args: readonly string[], folder: string): void => {
+  execFileSync('openssl', args, { cwd: folder, stdio: 'ignore' });
+};
 
 /**
  * Describes what a redirect carries over.
@@ -47,36 +64,65 @@ describe('isBypassed', () => {
   });
 });
 
-describe('proxyFor', () => {
+describe('routesFor', () => {
   const direct: () => Promise<string> = (): Promise<string> => Promise.resolve('DIRECT');
 
-  it('proxyFor_whenNone_goesDirect', async () => {
+  it('routesFor_whenNone_goesDirect', async () => {
     expect(
-      await proxyFor(
+      await routesFor(
         new URL('https://a.test'),
         { mode: 'none', address: 'p:1', bypass: '' },
         direct,
       ),
-    ).toBeNull();
+    ).toEqual([null]);
   });
 
-  it('proxyFor_whenCustom_usesItsAddressUnlessBypassed', async () => {
+  it('routesFor_whenCustom_usesItsAddressUnlessBypassed', async () => {
     const proxy: ApiProxy = { mode: 'custom', address: 'http://p:1', bypass: 'b.test' };
 
-    expect(await proxyFor(new URL('https://a.test'), proxy, direct)).toBe('p:1');
-    expect(await proxyFor(new URL('https://b.test'), proxy, direct)).toBeNull();
-    expect(await proxyFor(new URL('http://localhost:80'), proxy, direct)).toBeNull();
+    expect(await routesFor(new URL('https://a.test'), proxy, direct)).toEqual([
+      { endpoint: { scheme: 'http', host: 'p', port: 1 } },
+    ]);
+    expect(await routesFor(new URL('https://b.test'), proxy, direct)).toEqual([null]);
+    expect(await routesFor(new URL('http://localhost:80'), proxy, direct)).toEqual([null]);
   });
 
-  it('proxyFor_whenSystem_takesTheFirstAnswer', async () => {
-    const proxy: ApiProxy = { mode: 'system', address: '', bypass: '' };
+  it('routesFor_whenCustom_carriesItsUsername', async () => {
+    const proxy: ApiProxy = {
+      mode: 'custom',
+      address: 'socks5h://p:1080',
+      bypass: '',
+      username: 'ann',
+    };
+
+    expect(await routesFor(new URL('https://a.test'), proxy, direct)).toEqual([
+      { endpoint: { scheme: 'socks5h', host: 'p', port: 1080 }, username: 'ann' },
+    ]);
+  });
+
+  it('routesFor_whenCustomAddressIsNotOne_saysSo', async () => {
+    const proxy: ApiProxy = { mode: 'custom', address: 'http://ann:pw@p:1', bypass: '' };
+
+    const attempt: Promise<unknown> = routesFor(new URL('https://a.test'), proxy, direct);
+
+    await expect(attempt).rejects.toThrow("isn't one Studio can use");
+    // Never repeated: a password typed into the address must not reach the logs or the agent.
+    await expect(attempt).rejects.not.toThrow('pw');
+  });
+
+  it('routesFor_whenSystem_takesEveryAnswerInOrder_withoutTheCustomUsername', async () => {
+    const proxy: ApiProxy = { mode: 'system', address: '', bypass: '', username: 'ann' };
 
     expect(
-      await proxyFor(new URL('https://a.test'), proxy, (): Promise<string> =>
-        Promise.resolve('PROXY q:8080; DIRECT'),
+      await routesFor(new URL('https://a.test'), proxy, (): Promise<string> =>
+        Promise.resolve('PROXY q:8080; SOCKS5 s:1080; DIRECT'),
       ),
-    ).toBe('q:8080');
-    expect(await proxyFor(new URL('https://a.test'), proxy, direct)).toBeNull();
+    ).toEqual([
+      { endpoint: { scheme: 'http', host: 'q', port: 8080 } },
+      { endpoint: { scheme: 'socks5h', host: 's', port: 1080 } },
+      null,
+    ]);
+    expect(await routesFor(new URL('https://a.test'), proxy, direct)).toEqual([null]);
   });
 });
 
@@ -177,6 +223,35 @@ describe('createApiTransport against a local fixture', () => {
     });
   });
 
+  it('sameOriginRedirects_holdsARedirectToAnotherOrigin_butFollowsOneToItsOwn (#1667)', async () => {
+    handler = (request: IncomingMessage, response: ServerResponse): void => {
+      if (request.url === '/away') {
+        response.writeHead(307, { location: `http://localhost:${port}/landed` });
+        response.end();
+      } else if (request.url === '/home') {
+        response.writeHead(307, { location: '/landed' });
+        response.end();
+      } else {
+        response.end('landed');
+      }
+    };
+
+    const held: TransportResponse = await send({
+      url: `${origin}/away`,
+      sameOriginRedirects: true,
+    });
+    const followed: TransportResponse = await send({
+      url: `${origin}/home`,
+      sameOriginRedirects: true,
+    });
+
+    expect(held.status).toBe(307);
+    expect(held.heldRedirect).toBe(`http://localhost:${port}/landed`);
+    expect(held.redirected).toBe(false);
+    expect(followed.status).toBe(200);
+    expect(followed.heldRedirect).toBeUndefined();
+  });
+
   it('readsAResponse_withWhatTheServerStated', async () => {
     handler = (_request: IncomingMessage, response: ServerResponse): void => {
       response.setHeader('content-length', '5');
@@ -189,8 +264,10 @@ describe('createApiTransport against a local fixture', () => {
     expect(answer.status).toBe(200);
     expect(new TextDecoder().decode(answer.body)).toBe('hello');
     expect(answer.sizeBytes).toBe(5);
+    expect(answer.wireBytes).toBe(5);
     expect(answer.headers['set-cookie']).toBe('a=1, b=2');
     expect(answer.redirected).toBe(false);
+    expect(answer.unverified).toBe(false);
     expect(answer.truncated).toBe(false);
   });
 
@@ -231,6 +308,20 @@ describe('createApiTransport against a local fixture', () => {
     };
 
     expect(new TextDecoder().decode((await send()).body)).toBe('compressed');
+  });
+
+  it('aCompressedBody_isSizedDecoded_withItsSizeOnTheWireBeside', async () => {
+    const text: string = 'squeeze '.repeat(100);
+    const packed: Buffer = gzipSync(text);
+    handler = (_request: IncomingMessage, response: ServerResponse): void => {
+      response.setHeader('content-encoding', 'gzip');
+      response.setHeader('content-length', String(packed.byteLength));
+      response.end(packed);
+    };
+
+    const answer: TransportResponse = await send();
+
+    expect([answer.sizeBytes, answer.wireBytes]).toEqual([text.length, packed.byteLength]);
   });
 
   it('aBodyThatIsNotWhatItClaims_rejects', async () => {
@@ -274,6 +365,19 @@ describe('createApiTransport against a local fixture', () => {
 
     expect(answer.body).toHaveLength(100);
     expect(answer.truncated).toBe(true);
+  });
+
+  it('aBodyCutAtTheLimit_givesNoSizeOnTheWire_sinceOnlyPartOfItWasRead (#1664)', async () => {
+    const packed: Buffer = gzipSync('x'.repeat(5000));
+    handler = (_request: IncomingMessage, response: ServerResponse): void => {
+      response.setHeader('content-encoding', 'gzip');
+      response.setHeader('content-length', String(packed.byteLength));
+      response.end(packed);
+    };
+
+    const answer: TransportResponse = await send({ maxBodyBytes: 100 });
+
+    expect([answer.truncated, answer.sizeBytes, answer.wireBytes]).toEqual([true, 100, undefined]);
   });
 
   it('aBodyOfExactlyTheLimit_isNotCut', async () => {
@@ -356,6 +460,19 @@ describe('createApiTransport against a local fixture', () => {
 
       await expect(send()).rejects.toThrow('Stopped after 20 redirects');
       expect(hops).toBe(21);
+    });
+
+    it('stopsAtTheRequestsOwnLimit', async () => {
+      let hops: number = 0;
+      handler = (_request: IncomingMessage, response: ServerResponse): void => {
+        hops += 1;
+        response.statusCode = 302;
+        response.setHeader('location', '/again');
+        response.end();
+      };
+
+      await expect(send({ maxRedirects: 3 })).rejects.toThrow('Stopped after 3 redirects');
+      expect(hops).toBe(4);
     });
 
     it('refusesToLeaveHttp', async () => {
@@ -469,5 +586,131 @@ describe('createApiTransport against a local fixture', () => {
       );
       expect(connects).toEqual(['api.invalid:443']);
     });
+  });
+});
+
+describe('shouldVerify', () => {
+  const remote: URL = new URL('https://api.test/');
+  const local: URL = new URL('https://localhost/');
+
+  it('shouldVerify_withoutARequestsOwnSay_followsThePolicy', () => {
+    expect(shouldVerify({ acceptSelfSigned: 'never' }, local)).toBe(true);
+    expect(shouldVerify({ acceptSelfSigned: 'localhost' }, local)).toBe(false);
+    expect(shouldVerify({ acceptSelfSigned: 'localhost' }, remote)).toBe(true);
+    expect(shouldVerify({ acceptSelfSigned: 'always' }, remote)).toBe(false);
+  });
+
+  it('shouldVerify_aRequestsOwnSay_winsEitherWay', () => {
+    expect(shouldVerify({ acceptSelfSigned: 'always', verifyTls: true }, remote)).toBe(true);
+    expect(shouldVerify({ acceptSelfSigned: 'never', verifyTls: false }, remote)).toBe(false);
+  });
+});
+
+describe.skipIf(!hasOpenssl(openssl))('createApiTransport against a mutual TLS fixture', () => {
+  let pki: TestPki;
+  let server: HttpsServer;
+  let origin: string;
+  const transport: ApiTransport = createApiTransport(
+    (): Promise<string> => Promise.reject(new Error('The fixture never asks the system.')),
+    { read: readCertificateFile, passphrase: (): Promise<undefined> => Promise.resolve(undefined) },
+  );
+
+  /**
+   * Sends a GET to the fixture.
+   * @param overrides The fields to set.
+   * @returns Returns the response.
+   */
+  function send(overrides: Partial<TransportRequest> = {}): Promise<TransportResponse> {
+    return transport({
+      method: 'GET',
+      url: `${origin}/`,
+      headers: {},
+      body: null,
+      followRedirects: true,
+      maxBodyBytes: 1024,
+      acceptSelfSigned: 'never',
+      proxy: { mode: 'none', address: '', bypass: '' },
+      signal: new AbortController().signal,
+      ...overrides,
+    });
+  }
+
+  beforeAll(async () => {
+    pki = makeTestPki(openssl);
+    // The server asks for a certificate signed by the test authority, and refuses a connection without.
+    server = createHttpsServer(
+      {
+        cert: pkiFile(pki.serverCert),
+        key: pkiFile(pki.serverKey),
+        ca: pkiFile(pki.ca),
+        requestCert: true,
+        rejectUnauthorized: true,
+      },
+      (request: IncomingMessage, response: ServerResponse): void => {
+        const peer: string = String((request.socket as TLSSocket).getPeerCertificate().subject?.CN);
+        response.end(`hello ${peer}`);
+      },
+    );
+    await new Promise<void>((resolve: () => void): void => {
+      server.listen(0, '127.0.0.1', resolve);
+    });
+    origin = `https://localhost:${(server.address() as AddressInfo).port}`;
+  });
+
+  afterAll(async () => {
+    await new Promise<void>((resolve: () => void): void => {
+      server.close((): void => resolve());
+    });
+    rmSync(pki.folder, { recursive: true, force: true });
+  });
+
+  it('withTheCertificateAndTheAuthority_isAnswered', async () => {
+    const answer: TransportResponse = await send({
+      tls: {
+        clientCertificates: [
+          {
+            id: 'c',
+            host: 'localhost',
+            format: 'pem',
+            certPath: pki.clientCert,
+            keyPath: pki.clientKey,
+          },
+        ],
+        caPaths: [pki.ca],
+      },
+    });
+
+    expect(answer.status).toBe(200);
+    expect(answer.unverified).toBe(false);
+    expect(new TextDecoder().decode(answer.body)).toBe('hello Studio Test Client');
+  });
+
+  it('withoutTheAuthority_failsToVerifyTheServer', async () => {
+    await expect(send()).rejects.toThrow(/certificate/i);
+  });
+
+  it('withTheAuthorityButNoCertificate_isRefusedByTheServer', async () => {
+    await expect(send({ tls: { clientCertificates: [], caPaths: [pki.ca] } })).rejects.toThrow();
+  });
+
+  it('withVerificationOff_reachesTheServerWithoutTheAuthority', async () => {
+    const answer: TransportResponse = await send({
+      verifyTls: false,
+      tls: {
+        clientCertificates: [
+          {
+            id: 'c',
+            host: 'localhost',
+            format: 'pem',
+            certPath: pki.clientCert,
+            keyPath: pki.clientKey,
+          },
+        ],
+        caPaths: [],
+      },
+    });
+
+    expect(answer.status).toBe(200);
+    expect(answer.unverified).toBe(true);
   });
 });

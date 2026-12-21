@@ -16,12 +16,18 @@ import {
   HostingCredentialRequest,
   HostingDescription,
   HostedIssueEdit,
+  HostedProjectFieldValue,
+  HostedProjectRef,
   HostedPullRequestEdit,
 } from './protocol';
 
 /**
  * The capabilities this plugin offers. Agent tools are not among them yet: how GitHub's tools reach
  * agents is decided with #836.
+ *
+ * `projects` (#1681) is answered below but not yet offered: it is declared here, in plugin.json and in
+ * the curated index together, by the release that publishes it (0.9.0), so the published 0.8.0 and the
+ * index that pins it never claim it. The host offers only what both the manifest and this list name.
  */
 const CAPABILITIES: readonly HostingCapability[] = [
   'accounts',
@@ -37,6 +43,7 @@ const CAPABILITIES: readonly HostingCapability[] = [
   'subIssues',
   'editSubIssues',
   'editPullRequest',
+  'issueTypes',
   'ciRuns',
   'ciRerun',
   'ciCancel',
@@ -212,6 +219,8 @@ async function answer(op: string, params: unknown): Promise<Outcome<unknown>> {
       return github.listCiRuns(repository, listOptions(params));
     case 'listLabels':
       return github.listLabels(repository);
+    case 'listIssueTypes':
+      return github.listIssueTypes(repository);
     case 'rerunCiRun':
       return typeof runId === 'string'
         ? github.runCommand(repository, runId, 'rerun')
@@ -223,8 +232,11 @@ async function answer(op: string, params: unknown): Promise<Outcome<unknown>> {
     case 'createIssue': {
       const title: unknown = field(params, 'title');
       const body: unknown = field(params, 'body');
-      return typeof title === 'string' && (body === undefined || typeof body === 'string')
-        ? github.createIssue(repository, title, body)
+      const type: unknown = field(params, 'type');
+      return typeof title === 'string' &&
+        (body === undefined || typeof body === 'string') &&
+        (type === undefined || typeof type === 'string')
+        ? github.createIssue(repository, title, body, type)
         : malformed(op);
     }
     case 'commentOnIssue': {
@@ -290,8 +302,107 @@ async function answer(op: string, params: unknown): Promise<Outcome<unknown>> {
         : malformed(op);
     }
     default:
+      return answerProject(op, repository, params);
+  }
+}
+
+/**
+ * Answers one of the project requests (#1681).
+ * @param op The operation.
+ * @param repository The repository it names.
+ * @param params Its untrusted parameters.
+ * @returns Returns the outcome.
+ */
+function answerProject(
+  op: string,
+  repository: HostedRepositoryRef,
+  params: unknown,
+): Promise<Outcome<unknown>> | Outcome<unknown> {
+  const projectId: unknown = field(params, 'projectId');
+  switch (op) {
+    case 'listProjects':
+      return github.projects.list(repository);
+    case 'readProject': {
+      const project: HostedProjectRef | null = projectRefOf(field(params, 'project'));
+      return project === null ? malformed(op) : github.projects.read(repository, project);
+    }
+    case 'createProject': {
+      const title: unknown = field(params, 'title');
+      const statuses: readonly string[] | undefined | null = namesOf(params, 'statuses');
+      return typeof title === 'string' && Array.isArray(statuses)
+        ? github.projects.create(repository, title, statuses)
+        : malformed(op);
+    }
+    case 'addProjectFields': {
+      const names: readonly string[] | undefined | null = namesOf(params, 'names');
+      return typeof projectId === 'string' && Array.isArray(names)
+        ? github.projects.addFields(repository.host, projectId, names)
+        : malformed(op);
+    }
+    case 'addProjectItem': {
+      const issue: unknown = field(params, 'issue');
+      return typeof projectId === 'string' && typeof issue === 'number'
+        ? github.projects.addItem(repository, projectId, issue)
+        : malformed(op);
+    }
+    case 'setProjectItemFields': {
+      const item: unknown = field(params, 'item');
+      const values: readonly HostedProjectFieldValue[] | null = fieldValuesOf(
+        field(params, 'values'),
+      );
+      return typeof projectId === 'string' && typeof item === 'string' && values !== null
+        ? github.projects.setFields(repository.host, projectId, item, values)
+        : malformed(op);
+    }
+    default:
       return { ok: false, error: `GitHub does not answer ${op}.`, code: 'unsupported' };
   }
+}
+
+/**
+ * Reads a project's owner and number out of untrusted parameters.
+ * @param value The parameter.
+ * @returns Returns the project, or null when it is not one.
+ */
+function projectRefOf(value: unknown): HostedProjectRef | null {
+  const owner: unknown = field(value, 'owner');
+  const number: unknown = field(value, 'number');
+  return typeof owner === 'string' &&
+    owner.length > 0 &&
+    typeof number === 'number' &&
+    Number.isInteger(number) &&
+    number > 0
+    ? { owner, number }
+    : null;
+}
+
+/**
+ * Reads the values to set on a project item out of untrusted parameters: each a field with an option,
+ * or a field with a text or null.
+ * @param value The parameter.
+ * @returns Returns the values, or null when any is not one.
+ */
+function fieldValuesOf(value: unknown): readonly HostedProjectFieldValue[] | null {
+  if (!Array.isArray(value)) {
+    return null;
+  }
+  const values: HostedProjectFieldValue[] = [];
+  for (const entry of value as readonly unknown[]) {
+    const fieldId: unknown = field(entry, 'field');
+    const option: unknown = field(entry, 'option');
+    const text: unknown = field(entry, 'text');
+    if (typeof fieldId !== 'string') {
+      return null;
+    }
+    if (typeof option === 'string') {
+      values.push({ field: fieldId, option });
+    } else if (typeof text === 'string' || text === null) {
+      values.push({ field: fieldId, text });
+    } else {
+      return null;
+    }
+  }
+  return values;
 }
 
 /**
@@ -319,6 +430,7 @@ function issueEditOf(params: unknown): HostedIssueEdit | null {
   const title: unknown = field(params, 'title');
   const body: unknown = field(params, 'body');
   const milestone: unknown = field(params, 'milestone');
+  const type: unknown = field(params, 'type');
   const lists: Record<string, readonly string[] | undefined | null> = {
     addLabels: namesOf(params, 'addLabels'),
     removeLabels: namesOf(params, 'removeLabels'),
@@ -329,6 +441,7 @@ function issueEditOf(params: unknown): HostedIssueEdit | null {
     (title !== undefined && typeof title !== 'string') ||
     (body !== undefined && typeof body !== 'string') ||
     (milestone !== undefined && milestone !== null && typeof milestone !== 'string') ||
+    (type !== undefined && type !== null && typeof type !== 'string') ||
     Object.values(lists).some(
       (list: readonly string[] | undefined | null): boolean => list === null,
     )
@@ -339,6 +452,7 @@ function issueEditOf(params: unknown): HostedIssueEdit | null {
     ...(title === undefined ? {} : { title }),
     ...(body === undefined ? {} : { body }),
     ...(milestone === undefined ? {} : { milestone }),
+    ...(type === undefined ? {} : { type }),
   };
   for (const [key, list] of Object.entries(lists)) {
     if (list !== undefined) {

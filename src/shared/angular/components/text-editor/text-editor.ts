@@ -1,3 +1,4 @@
+import { RetainedModelSlot } from '@shared/angular/services/documents/retained-model';
 import {
   AfterViewInit,
   ChangeDetectionStrategy,
@@ -19,6 +20,7 @@ import {
 import type * as MonacoApi from 'monaco-editor';
 import { FoldingPlaceholderController } from './folding-placeholder-controller';
 import { Monaco } from '@shared/angular/services/monaco/monaco';
+import { reloadEdit, type ReloadEdit } from './reload-edit';
 import {
   AutoIndent,
   InlayHintsMode,
@@ -56,6 +58,7 @@ import { HoverCards } from '@shared/angular/services/hover/hover-cards';
 import { ColourPickers } from '@shared/angular/services/colour-picker/colour-pickers';
 import { Autocomplete } from '@shared/angular/services/autocomplete/autocomplete';
 import { pasteIntoEditor } from './editor-paste';
+import { ActivationFocus } from '@shared/angular/services/activation-focus/activation-focus';
 
 /**
  * Identifies the source label passed to Monaco when triggering editor actions on the caller's behalf.
@@ -309,6 +312,11 @@ export class TextEditor implements AfterViewInit, OnDestroy {
   public readonly isActive: InputSignal<boolean> = input<boolean>(false);
 
   /**
+   * Holds whether the pane takes the keyboard as it becomes active.
+   */
+  private readonly activationFocus: ActivationFocus = inject(ActivationFocus);
+
+  /**
    * Emits once the Monaco editor instance has been created and its listeners are wired.
    */
   public readonly ready: OutputEmitterRef<void> = output<void>();
@@ -317,6 +325,14 @@ export class TextEditor implements AfterViewInit, OnDestroy {
    * Emits the editor's text whenever the user edits it (not when {@link content} is set externally).
    */
   public readonly contentChange: OutputEmitterRef<string> = output<string>();
+
+  /**
+   * Emits after the editor's text was replaced from outside ({@link content} set to a text it did not
+   * hold: a reload from disk, a save that changed it). True when the change was wholesale and the view
+   * was put back by position, so marks on the lines did not ride the edit; false when only the span
+   * that differed was replaced, so they moved with their text.
+   */
+  public readonly contentReplace: OutputEmitterRef<boolean> = output<boolean>();
 
   /**
    * Emits the caret position whenever it moves, and once when the editor is created.
@@ -355,6 +371,16 @@ export class TextEditor implements AfterViewInit, OnDestroy {
    * Holds the string form of the editor's model URI, or null before creation and after disposal.
    */
   private modelUri: string | null = null;
+
+  /**
+   * Gets where the document shown keeps its model while it is open, or null for a model of this
+   * editor's own. With a slot, the editor takes up the model already in it — with its text, markers
+   * and undo history — or puts a new one there, and leaves it for the document's owner to dispose,
+   * so an editor made again (a move to another window, #1587, or to another group of the dock) carries
+   * on with undo where it was.
+   */
+  public readonly modelSlot: InputSignal<RetainedModelSlot | null> =
+    input<RetainedModelSlot | null>(null);
 
   /**
    * Holds the subscription that re-asserts the bracket-colouring setting whenever Monaco's shared
@@ -543,10 +569,11 @@ export class TextEditor implements AfterViewInit, OnDestroy {
       }
       if (!this.holdsContent(editor, content)) {
         this.ignoringChanges = true;
-        this.replaceContent(editor, content);
+        const wholesale: boolean = this.replaceContent(editor, content);
         this.ignoringChanges = false;
         this.largeFile.set(this.isLargeFile());
         this.applyIndentation();
+        this.contentReplace.emit(wholesale);
       }
       // The editor now holds this exact content, whichever branch ran; remembering it keeps the
       // echo-skip above truthful after an external update.
@@ -575,7 +602,10 @@ export class TextEditor implements AfterViewInit, OnDestroy {
         return;
       }
       editor.layout();
-      editor.focus();
+      // A document only being looked at leaves the keyboard where the user is working.
+      if (this.activationFocus.allowed()) {
+        editor.focus();
+      }
     });
   }
 
@@ -706,23 +736,34 @@ export class TextEditor implements AfterViewInit, OnDestroy {
 
   /**
    * Replaces the editor's text where it stands, so a save that changed it (or a reload) keeps the
-   * caret, the scroll position and the undo history that `setValue` would throw away.
+   * scroll position and the undo history that `setValue` would throw away. Only the span that differs
+   * is replaced, so the caret, breakpoints, folds and every other mark on the lines around it move with
+   * their text; and the edit is an undo step of its own, never merged with the user's typing either
+   * side of it. A change spanning most of the text (a formatter's rewrite) leaves nothing for the marks
+   * to ride, so the caret, scroll and folds are put back by position instead.
    * @param editor The editor.
    * @param content The new text.
+   * @returns Returns true when the change was wholesale and the view was put back by position.
    */
-  private replaceContent(editor: MonacoApi.editor.IStandaloneCodeEditor, content: string): void {
+  private replaceContent(editor: MonacoApi.editor.IStandaloneCodeEditor, content: string): boolean {
     const model: MonacoApi.editor.ITextModel | null = editor.getModel();
     const monaco: typeof MonacoApi | undefined = this.monaco.getMonaco();
     if (model === null || monaco === undefined) {
       editor.setValue(content);
-      return;
+      return true;
     }
-    const view: MonacoApi.editor.ICodeEditorViewState | null = editor.saveViewState();
-    model.pushEditOperations(
-      null,
-      [{ range: model.getFullModelRange(), text: content }],
-      (): null => null,
-    );
+    const edit: ReloadEdit | null = reloadEdit(model.getValue(), content);
+    const wholesale: boolean =
+      edit !== null &&
+      edit.range.endLineNumber - edit.range.startLineNumber + 1 > model.getLineCount() / 2;
+    const view: MonacoApi.editor.ICodeEditorViewState | null = wholesale
+      ? editor.saveViewState()
+      : null;
+    if (edit !== null) {
+      model.pushStackElement();
+      model.pushEditOperations(null, [{ range: edit.range, text: edit.text }], (): null => null);
+      model.pushStackElement();
+    }
     if (content.includes('\n')) {
       const eol: TextEditorEol = this.fixedEol() ?? (content.includes('\r\n') ? 'CRLF' : 'LF');
       model.setEOL(
@@ -732,6 +773,7 @@ export class TextEditor implements AfterViewInit, OnDestroy {
     if (view !== null) {
       editor.restoreViewState(view);
     }
+    return wholesale;
   }
 
   /**
@@ -1078,15 +1120,28 @@ export class TextEditor implements AfterViewInit, OnDestroy {
     }
 
     const language: string = this.language();
+    const slot: RetainedModelSlot | null = this.modelSlot();
+    const kept: MonacoApi.editor.ITextModel | null =
+      slot?.model !== null && slot?.model !== undefined && !slot.model.isDisposed()
+        ? (slot.model as MonacoApi.editor.ITextModel)
+        : null;
+    let given: MonacoApi.editor.ITextModel | null = kept;
+    if (slot !== null && given === null) {
+      given = monaco.editor.createModel(this.content(), language);
+      slot.model = given;
+    }
     this.editor = monaco.editor.create(this.host().nativeElement, {
       ...this.monaco.getEditorOptions(language),
       readOnly: this.readOnly(),
       // Merged before value/language so a composing view's pinned chrome wins, but cannot clobber the
       // seeded content or language.
       ...this.options(),
-      value: this.content(),
-      language,
+      // A model handed in stays its owner's: the editor's dispose leaves it, with its undo history.
+      ...(given !== null ? { model: given } : { value: this.content(), language }),
     });
+    if (kept !== null) {
+      monaco.editor.setModelLanguage(kept, language);
+    }
 
     const element: HTMLElement = this.host().nativeElement;
     this.detachInlayHintsHold = watchHeldModifier(
@@ -1098,7 +1153,8 @@ export class TextEditor implements AfterViewInit, OnDestroy {
     const model: MonacoApi.editor.ITextModel | null = this.editor.getModel();
     this.modelUri = model !== null ? model.uri.toString() : null;
     const eol: TextEditorEol | null = this.newDocumentEol();
-    if (model !== null && eol !== null && !/[\r\n]/.test(model.getValue())) {
+    // A model taken up again already has the line endings its document was given.
+    if (kept === null && model !== null && eol !== null && !/[\r\n]/.test(model.getValue())) {
       model.setEOL(
         eol === 'CRLF' ? monaco.editor.EndOfLineSequence.CRLF : monaco.editor.EndOfLineSequence.LF,
       );

@@ -87,10 +87,25 @@ describe('StudioStore', () => {
       expect(await invoke(StudioChannel.Load, candidate)).toBeNull();
       expect(await invoke(StudioChannel.SaveWorkspace, candidate, {})).toBe(false);
       expect(await invoke(StudioChannel.SaveUser, candidate, {})).toBe(false);
+      expect(await invoke(StudioChannel.LoadBoard, candidate)).toBeNull();
 
       expect(fs.readdirSync(root)).toEqual([]);
     },
   );
+
+  it('loadBoard_readsTheRootsBoardSettings_checked (#1680)', async () => {
+    expect(await invoke(StudioChannel.LoadBoard, root)).toEqual({ config: {} });
+
+    fs.mkdirSync(path.join(root, STUDIO_DIR));
+    fs.writeFileSync(studioFile('board.json'), '{ "maxAgents": 4 }');
+    expect(await invoke(StudioChannel.LoadBoard, root)).toEqual({ config: { maxAgents: 4 } });
+
+    fs.writeFileSync(studioFile('board.json'), '{ "maxAgents": 4, "extra": true }');
+    expect(await invoke(StudioChannel.LoadBoard, root)).toEqual({
+      config: {},
+      problem: 'It has an unknown setting "extra".',
+    });
+  });
 
   it('channels_refuseAFolderInsideARoot', async () => {
     const inner: string = path.join(root, 'inner');
@@ -111,6 +126,16 @@ describe('StudioStore', () => {
     fs.mkdirSync(path.join(root, STUDIO_DIR));
     fs.writeFileSync(studioFile(STUDIO_WORKSPACE_FILE), '{ not json');
     fs.writeFileSync(studioFile(STUDIO_USER_FILE), '[1, 2]');
+
+    const snapshot: StudioSnapshot = await invoke(StudioChannel.Load, root);
+
+    expect(snapshot.workspace.runConfigurations).toEqual([]);
+  });
+
+  it('load_ofAWorkspaceFileThatIsALink_answersTheDefaults (#1167)', async () => {
+    // A committed `.studio/workspace.json -> /dev/zero` must not be read into memory.
+    fs.mkdirSync(path.join(root, STUDIO_DIR));
+    fs.symlinkSync('/dev/zero', studioFile(STUDIO_WORKSPACE_FILE));
 
     const snapshot: StudioSnapshot = await invoke(StudioChannel.Load, root);
 
@@ -155,6 +180,16 @@ describe('StudioStore', () => {
     fs.writeFileSync(path.join(root, STUDIO_DIR), 'a file in the way');
 
     await expect(invoke(StudioChannel.SaveWorkspace, root, {})).resolves.toBe(false);
+  });
+
+  it('save_throughAStudioFolderThatIsALink_isRefused (#1167)', async () => {
+    // A repository could point `.studio` anywhere; a save must never land outside the workspace.
+    const elsewhere: string = path.join(sandbox, 'elsewhere');
+    fs.mkdirSync(elsewhere);
+    fs.symlinkSync(elsewhere, path.join(root, STUDIO_DIR));
+
+    await expect(invoke(StudioChannel.SaveWorkspace, root, {})).resolves.toBe(false);
+    expect(fs.readdirSync(elsewhere)).toEqual([]);
   });
 
   it('gitignore_isCreatedWithThePattern', async () => {
@@ -202,5 +237,24 @@ describe('StudioStore', () => {
     expect(await invoke(StudioChannel.SaveWorkspace, root, {})).toBe(true);
 
     expect(fs.existsSync(studioFile(STUDIO_WORKSPACE_FILE))).toBe(true);
+  });
+
+  it('gitignore_thatIsALinkOutside_isLeftAlone_andNothingOutsideIsWritten (#1167)', async () => {
+    // `.gitignore -> ~/.zshrc` would have had Studio append to a file outside the workspace.
+    const outside: string = path.join(sandbox, 'zshrc');
+    fs.writeFileSync(outside, 'export PATH\n');
+    fs.mkdirSync(root, { recursive: true });
+    fs.symlinkSync(outside, path.join(root, '.gitignore'));
+
+    expect(await invoke(StudioChannel.SaveWorkspace, root, {})).toBe(true);
+
+    expect(fs.readFileSync(outside, 'utf8')).toBe('export PATH\n');
+  });
+
+  it('gitignore_thatIsALinkToAnEndlessDevice_isNotRead (#1167)', async () => {
+    fs.mkdirSync(root, { recursive: true });
+    fs.symlinkSync('/dev/zero', path.join(root, '.gitignore'));
+
+    expect(await invoke(StudioChannel.SaveWorkspace, root, {})).toBe(true);
   });
 });

@@ -1,6 +1,7 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  computed,
   effect,
   inject,
   input,
@@ -12,7 +13,9 @@ import {
   Signal,
   viewChild,
 } from '@angular/core';
-import type { Selection } from '@milkdown/kit/prose/state';
+import { DockTabContext } from '@shared/angular/services/dock-layout/dock-tab-context';
+import { Tabs } from '@shared/angular/services/tabs/tabs';
+import type { EditorState } from '@milkdown/kit/prose/state';
 import { MarkdownEditor } from '@shared/angular/components/markdown-editor/markdown-editor';
 import { Documents } from '@shared/angular/services/documents/documents';
 import { Log } from '@shared/angular/services/log/log';
@@ -88,6 +91,27 @@ export class MarkdownDocument implements OnInit, OnDestroy {
   public readonly isActive: InputSignal<boolean> = input<boolean>(false);
 
   /**
+   * Holds whether the tab hosting this is the one the user is working in; with no dock around it,
+   * there is no tab to ask, and it behaves as it always has.
+   */
+  private readonly currentTab: Signal<boolean> = ((): Signal<boolean> => {
+    const context: DockTabContext | null = inject(DockTabContext, { optional: true });
+    const current: Signal<boolean> = inject(Tabs).isCurrent((): string | undefined =>
+      context?.tabId(),
+    );
+    return computed((): boolean => context === null || current());
+  })();
+
+  /**
+   * Gets whether this is showing in the tab the user is working in — the active tab of the window in
+   * front — which is when it may claim what the app has one of: the ribbon's commands, the shortcuts,
+   * the active document (#1587). Showing alone ({@link isActive}) is enough for what only draws.
+   */
+  protected readonly isCurrent: Signal<boolean> = computed(
+    (): boolean => this.isActive() && this.currentTab(),
+  );
+
+  /**
    * Emits once the pane's editor instance has been created (and again after it is recreated for
    * external content), so the owning leaf can wire its editor-dependent state.
    */
@@ -100,9 +124,10 @@ export class MarkdownDocument implements OnInit, OnDestroy {
   public readonly contentChange: OutputEmitterRef<string> = output<string>();
 
   /**
-   * Emits the editor's current selection whenever it changes, so the owning leaf can reflect it.
+   * Emits the editor's state whenever its selection, stored marks or document change, so the owning
+   * leaf can reflect it.
    */
-  public readonly selectionChange: OutputEmitterRef<Selection> = output<Selection>();
+  public readonly stateChange: OutputEmitterRef<EditorState> = output<EditorState>();
 
   /**
    * Holds the document id captured at initialisation, so teardown releases exactly the document that
@@ -111,12 +136,17 @@ export class MarkdownDocument implements OnInit, OnDestroy {
   private registeredDocumentId: string | null = null;
 
   /**
+   * Unregisters this editor's pending-edit hand-over, or null before it is registered.
+   */
+  private unregisterPendingEdits: (() => void) | null = null;
+
+  /**
    * Initialises the component, wiring the effect that focuses the documents service on this document
    * while the owning leaf is active.
    */
   public constructor() {
     effect((): void => {
-      if (this.isActive()) {
+      if (this.isCurrent()) {
         this.documents.setActiveDocument(this.documentId());
       }
     });
@@ -131,6 +161,10 @@ export class MarkdownDocument implements OnInit, OnDestroy {
     this.registeredDocumentId = this.documentId();
     this.documents.ensure(this.documentId(), NEW_MARKDOWN_DOCUMENT_NAME);
     this.documents.setLanguage(this.documentId(), MARKDOWN_LANGUAGE);
+    // The editor reports edits after a pause; a change on disk asks for them first (#1616).
+    this.unregisterPendingEdits = this.documents.registerPendingEdits(this.documentId(), (): void =>
+      this.editor()?.flushPendingEdit(),
+    );
     this.log.debug('markdown.document', 'Backing document registered', {
       documentId: this.documentId(),
     });
@@ -142,6 +176,7 @@ export class MarkdownDocument implements OnInit, OnDestroy {
    * was never initialised (it has no registered document to release).
    */
   public ngOnDestroy(): void {
+    this.unregisterPendingEdits?.();
     const id: string | null = this.registeredDocumentId;
     if (id === null) {
       return;
@@ -202,11 +237,11 @@ export class MarkdownDocument implements OnInit, OnDestroy {
   }
 
   /**
-   * Re-emits the pane's selection change to the owning leaf.
-   * @param selection The editor's current selection.
+   * Re-emits the pane's state change to the owning leaf.
+   * @param state The editor's new state.
    */
-  protected onSelectionChange(selection: Selection): void {
-    this.selectionChange.emit(selection);
+  protected onStateChange(state: EditorState): void {
+    this.stateChange.emit(state);
   }
 
   /**

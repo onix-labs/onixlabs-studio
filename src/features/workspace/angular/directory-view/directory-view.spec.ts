@@ -2,12 +2,8 @@ import { Component, input, InputSignal, signal, WritableSignal } from '@angular/
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Mock, MockInstance, vi } from 'vitest';
 import { Icon } from '@shared/angular/icons/icon';
-import { Agent } from '@shared/angular/services/agent/agent';
-import { AgentConversation } from '@shared/angular/services/agent-conversation/agent-conversation';
 import { LspClient } from '@shared/angular/services/lsp/lsp-client';
-import { Notifications } from '@shared/angular/services/notifications/notifications';
 import { Settings } from '@shared/angular/services/settings/settings';
-import { SourceControlCommands } from '@shared/angular/services/source-control-commands/source-control-commands';
 import { DockFocus } from '@shared/angular/services/dock-layout/dock-focus';
 import { DockPanel } from '@shared/angular/services/dock-layout/dock-panel';
 import { DockNode, StackNode } from '@shared/angular/services/dock-layout/dock-node';
@@ -24,7 +20,7 @@ import { Keybindings } from '@shared/angular/services/keybindings/keybindings';
 import { WorkspaceDocumentCommands } from '@features/workspace/angular/workspace-document-commands/workspace-document-commands';
 import { WORKSPACE_KEYBINDINGS } from '@features/workspace/angular/workspace-keybindings';
 import { DirectoryListing, FileOperationResult } from '@shared/api/workspace-channels';
-import { Documents } from '@shared/angular/services/documents/documents';
+import { CodeDocument, Documents } from '@shared/angular/services/documents/documents';
 import {
   ActiveWorkspace,
   WellDocument,
@@ -39,6 +35,8 @@ import { DiffOpener } from '@shared/angular/services/diffs/diff-opener';
 import { Diffs } from '@shared/angular/services/diffs/diffs';
 import { DockPanelRegistry } from '@shared/angular/services/dock-layout/dock-panel-registry';
 import { DockState } from '@shared/angular/services/dock-layout/dock-state';
+import { DockFloating } from '@shared/angular/services/dock-layout/dock-floating';
+import { PopoutPanels } from '@shared/angular/services/dock-layout/popout-panels';
 import { IssueOpener } from '@shared/angular/services/issues/issue-opener';
 import { IssueStore } from '@shared/angular/services/issues/issue-store';
 
@@ -897,6 +895,94 @@ describe('DirectoryView', () => {
     });
   });
 
+  describe('closing a well document (#1747)', () => {
+    let registry: DockPanelRegistry;
+    let dockState: DockState;
+    let documents: Documents;
+    let id: string;
+
+    /**
+     * Activates the view and opens a well document in it, registered as the file opener registers
+     * one: its dirty marker reads the document.
+     */
+    beforeEach(async (): Promise<void> => {
+      fixture.componentRef.setInput('isActive', true);
+      fixture.detectChanges();
+      registry = fixture.debugElement.injector.get(DockPanelRegistry);
+      dockState = fixture.debugElement.injector.get(DockState);
+      documents = fixture.debugElement.injector.get(Documents);
+      id = documents.createWellDocument({
+        path: '/ws/README.md',
+        name: 'README.md',
+        extension: '.md',
+        content: '# Read me',
+      });
+      const document: CodeDocument | undefined = documents.get(id);
+      if (document === undefined) {
+        throw new Error('The well document was not created');
+      }
+      registry.register({
+        id,
+        title: 'README.md',
+        icon: Icon.MARKDOWN,
+        role: 'document',
+        component: StubSelfSavingPanel,
+        dirty: document.dirty,
+      });
+      const well: StackNode | null = firstStackOfRole(dockState.layout(), 'document');
+      if (well === null) {
+        throw new Error('The view has no document well');
+      }
+      dockState.tabInto(well.id, id);
+      await fixture.whenStable();
+    });
+
+    it('close_releasesTheDocumentAndItsPanelRegistration', async (): Promise<void> => {
+      dockState.release(id);
+      await fixture.whenStable();
+
+      expect(documents.get(id)).toBeUndefined();
+      // Left registered, the panel's dirty marker would keep the closed document's text alive.
+      expect(registry.has(id)).toBe(false);
+    });
+
+    it('anEditedDocument_leavingTheLayoutUnclosed_staysRegistered_andIsPutBack', async (): Promise<void> => {
+      documents.setContent(id, '# Edited');
+
+      // Undone away, say: it leaves the layout without the user closing it.
+      dockState.removeFromLayout(id);
+      await fixture.whenStable();
+
+      expect(documents.get(id)).toBeDefined();
+      expect(registry.has(id)).toBe(true);
+      expect(collectPanelIds(dockState.layout())).toContain(id);
+    });
+
+    it('aFloatingDocument_keepsItsDocumentAndRegistration', async (): Promise<void> => {
+      fixture.debugElement.injector
+        .get(DockFloating)
+        .float(id, { left: 10, top: 10, width: 400, height: 300 });
+      await fixture.whenStable();
+
+      expect(collectPanelIds(dockState.layout())).not.toContain(id);
+      expect(documents.get(id)).toBeDefined();
+      expect(registry.has(id)).toBe(true);
+    });
+
+    it('aPoppedOutDocument_keepsItsDocumentAndRegistration', async (): Promise<void> => {
+      const popouts: PopoutPanels = fixture.debugElement.injector.get(PopoutPanels);
+      vi.spyOn(popouts, 'isPopped').mockImplementation(
+        (panelId: string): boolean => panelId === id,
+      );
+
+      dockState.removeFromLayout(id);
+      await fixture.whenStable();
+
+      expect(documents.get(id)).toBeDefined();
+      expect(registry.has(id)).toBe(true);
+    });
+  });
+
   // Anything that opens a document reaches for THIS tab's dock. A service left to the root injector
   // gets the root DockState, which no view renders — so the tab opens where nobody can see it, and
   // the click looks like it did nothing. The pairs below must be scoped here, together.
@@ -969,40 +1055,6 @@ describe('DirectoryView', () => {
       vi.advanceTimersByTime(24 * 60 * 60_000);
 
       expect(suspend).not.toHaveBeenCalled();
-    });
-  });
-
-  describe('promoting to worktrees', () => {
-    let promoted: Mock<(conversationId: string | null) => void>;
-
-    beforeEach(async () => {
-      promoted = vi.fn<(conversationId: string | null) => void>();
-      fixture.componentRef.setInput('promoteHandler', promoted);
-      fixture.componentRef.setInput('isActive', true);
-      await fixture.whenStable();
-    });
-
-    it('promote_whileTheAgentWorks_isRefusedWithTheReason', async () => {
-      fixture.debugElement.injector.get(Agent).send('working');
-
-      TestBed.inject(SourceControlCommands).promoteToWorktree();
-      await fixture.whenStable();
-
-      expect(promoted).not.toHaveBeenCalled();
-      expect(TestBed.inject(Notifications).toasts()[0].title).toBe(
-        'Could not convert to worktrees',
-      );
-    });
-
-    it('promote_whenIdle_handsTheConversationToTheHost', async () => {
-      vi.spyOn(fixture.debugElement.injector.get(AgentConversation), 'flush').mockResolvedValue(
-        'conversation-1',
-      );
-
-      TestBed.inject(SourceControlCommands).promoteToWorktree();
-      await fixture.whenStable();
-
-      expect(promoted).toHaveBeenCalledWith('conversation-1');
     });
   });
 

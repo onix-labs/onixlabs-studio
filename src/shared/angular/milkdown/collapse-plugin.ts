@@ -287,7 +287,7 @@ export const collapseNode: $Node = $node('collapse', (): NodeSchema => ({
     runner: (state: SerializerState, node: ProseMirrorNode): void => {
       const summary: ProseMirrorNode | null = node.maybeChild(0);
       const summaryText: string =
-        summary !== null && summary.type.name === 'collapse_summary' ? summary.textContent : '';
+        summary?.type.name === 'collapse_summary' ? summary.textContent : '';
       state.addNode(
         'html',
         undefined,

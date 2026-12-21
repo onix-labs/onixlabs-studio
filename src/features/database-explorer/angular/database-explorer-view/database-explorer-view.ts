@@ -8,6 +8,7 @@ import {
   InputSignal,
   OnDestroy,
   OnInit,
+  Provider,
   Signal,
   untracked,
 } from '@angular/core';
@@ -37,7 +38,17 @@ import {
   DatabaseFiles,
   OpenDatabaseDocument,
 } from '@shared/angular/services/database-files/database-files';
-import { dockProviders } from '@shared/angular/services/dock-layout/dock-providers';
+import {
+  dockScopeProviders,
+  dockViewProviders,
+} from '@shared/angular/services/dock-layout/dock-providers';
+import { StudioWindows } from '@shared/angular/services/studio-windows/studio-windows';
+import {
+  provideTabScoped,
+  tabScopedProviders,
+  TabScopedProviders,
+  TabScopeOnce,
+} from '@shared/angular/services/tab-scopes/tab-scopes';
 import {
   DockNode,
   DockSide,
@@ -95,8 +106,38 @@ import {
 } from '../database-explorer-commands/database-explorer-commands';
 import { ConnectionDialogTab, DatabasePrompts } from '../database-prompts/database-prompts';
 import { DatabaseQueryOpener } from '../database-query-opener/database-query-opener';
+import { ExportFormat } from '../database-export/result-export';
 import { DatabaseCompletions } from '../database-completions/database-completions';
 import { DatabaseSelection, DatabaseWorkspace } from '../database-workspace/database-workspace';
+
+/**
+ * A Database Explorer tab's services, its agent and its dock, which a move to another window keeps. (#1587)
+ */
+export const DATABASE_EXPLORER_TAB_SCOPE: TabScopedProviders = tabScopedProviders(
+  (): Provider[] => [
+    TabScopeOnce,
+    DatabaseClient,
+    DatabaseWorkspace,
+    DatabasePrompts,
+    DatabaseQueryOpener,
+    DatabaseCompletions,
+    // The agent's in-app tools, answering for this tab for as long as it is open.
+    DatabaseAgentCapabilities,
+    TerminalSessions,
+    // The dock framework, instantiated per dock-hosting view.
+    ...dockScopeProviders(DATABASE_EXPLORER_DOCK_BLUEPRINT),
+    // The agent conversation lives at the view's level, as in every dock-hosting view, so its
+    // transcript survives the agent panel being swapped out of its stack.
+    Agent,
+    AgentConversation,
+    { provide: AGENT_CONVERSATION_KIND, useValue: 'workspace' },
+    {
+      provide: AGENT_CONVERSATION_CONTEXT,
+      useFactory: (): ConversationContextResolver => (): ConversationContext =>
+        GLOBAL_CONVERSATION_CONTEXT,
+    },
+  ],
+);
 
 /**
  * The Database Explorer tab: a dock surface for browsing databases and running queries
@@ -128,30 +169,19 @@ import { DatabaseSelection, DatabaseWorkspace } from '../database-workspace/data
   templateUrl: './database-explorer-view.html',
   styleUrl: './database-explorer-view.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  providers: [
-    DatabaseClient,
-    DatabaseWorkspace,
-    DatabasePrompts,
-    DatabaseQueryOpener,
-    DatabaseCompletions,
-    // The agent's in-app tools, answering for this tab for as long as it is open.
-    DatabaseAgentCapabilities,
-    TerminalSessions,
-    // The dock framework, instantiated per dock-hosting view.
-    ...dockProviders(DATABASE_EXPLORER_DOCK_BLUEPRINT),
-    // The agent conversation lives at the view's level, as in every dock-hosting view, so its
-    // transcript survives the agent panel being swapped out of its stack.
-    Agent,
-    AgentConversation,
-    { provide: AGENT_CONVERSATION_KIND, useValue: 'workspace' },
-    {
-      provide: AGENT_CONVERSATION_CONTEXT,
-      useFactory: (): ConversationContextResolver => (): ConversationContext =>
-        GLOBAL_CONVERSATION_CONTEXT,
-    },
-  ],
+  providers: [...provideTabScoped(DATABASE_EXPLORER_TAB_SCOPE), ...dockViewProviders()],
 })
 export class DatabaseExplorerView implements OnInit, OnDestroy, DatabaseExplorerCommandHandler {
+  /**
+   * Holds what the tab has already done once, kept with the tab.
+   */
+  private readonly once: TabScopeOnce = inject(TabScopeOnce);
+
+  /**
+   * Holds the windows, which say whether the tab is moving to another (#1587).
+   */
+  private readonly studioWindows: StudioWindows = inject(StudioWindows);
+
   /**
    * Gets the owning tab's id.
    */
@@ -161,6 +191,20 @@ export class DatabaseExplorerView implements OnInit, OnDestroy, DatabaseExplorer
    * Gets whether the view belongs to the active tab.
    */
   public readonly isActive: InputSignal<boolean> = input<boolean>(false);
+
+  /**
+   * Holds whether this view's tab is the one the user is working in.
+   */
+  private readonly currentTab: Signal<boolean> = inject(Tabs).isCurrent((): string => this.tabId());
+
+  /**
+   * Gets whether this is showing in the tab the user is working in — the active tab of the window in
+   * front — which is when it may claim what the app has one of: the ribbon's commands, the shortcuts,
+   * the active document (#1587). Showing alone ({@link isActive}) is enough for what only draws.
+   */
+  protected readonly isCurrent: Signal<boolean> = computed(
+    (): boolean => this.isActive() && this.currentTab(),
+  );
 
   protected readonly Icon: typeof Icon = Icon;
   protected readonly workspace: DatabaseWorkspace = inject(DatabaseWorkspace);
@@ -245,6 +289,22 @@ export class DatabaseExplorerView implements OnInit, OnDestroy, DatabaseExplorer
       !this.workspace.running().has(id) &&
       !this.workspace.explaining().has(id)
     );
+  });
+
+  /**
+   * Gets whether the open query has a result set to export, as its panel reports it.
+   */
+  public readonly canExport: Signal<boolean> = computed((): boolean => {
+    const id: string | null = this.openQueryId();
+    return id !== null && (this.opener.results(id)?.canExport() ?? false);
+  });
+
+  /**
+   * Gets whether the open query's grid has selected rows to copy, as its panel reports it.
+   */
+  public readonly canCopy: Signal<boolean> = computed((): boolean => {
+    const id: string | null = this.openQueryId();
+    return id !== null && (this.opener.results(id)?.canCopy() ?? false);
   });
 
   /**
@@ -392,7 +452,7 @@ export class DatabaseExplorerView implements OnInit, OnDestroy, DatabaseExplorer
     });
     effect((): void => {
       const tabId: string = this.tabId();
-      if (this.isActive()) {
+      if (this.isCurrent()) {
         // The ribbon and the app menu act on the tab in front: every Database Explorer tab shares
         // the one command registry, so only the active tab may answer it.
         untracked((): void => this.commands.register(this));
@@ -424,7 +484,13 @@ export class DatabaseExplorerView implements OnInit, OnDestroy, DatabaseExplorer
     }
     this.releaseUnsavedWork = this.unsavedWork.register(this);
     const first: DatabaseQuery | undefined = this.workspace.queries()[0];
-    if (first !== undefined && this.settings.get('databaseExplorer.openFirstQuery')) {
+    // Once per tab, whether or not there is one: a view made again after a move to another window
+    // (#1587) must not bring the first query back to the front.
+    if (
+      this.once.first('open-first-query') &&
+      first !== undefined &&
+      this.settings.get('databaseExplorer.openFirstQuery')
+    ) {
       this.opener.open(first.id);
     }
     this.log.info('database.view', 'Database Explorer opened', { file: this.workspace.filePath() });
@@ -435,8 +501,13 @@ export class DatabaseExplorerView implements OnInit, OnDestroy, DatabaseExplorer
    */
   public ngOnDestroy(): void {
     this.commands.clear(this);
-    this.keybindings.forget(this.tabId());
     this.releaseUnsavedWork?.();
+    // A move to another window is not the tab going (#1587): the view made there takes the shortcuts
+    // up, and may already have, and the tab's connections stay open.
+    if (this.studioWindows.moving().has(this.tabId())) {
+      return;
+    }
+    this.keybindings.forget(this.tabId());
     void this.workspace.closeAll();
   }
 
@@ -492,6 +563,28 @@ export class DatabaseExplorerView implements OnInit, OnDestroy, DatabaseExplorer
     const id: string | null = this.openQueryId();
     if (id !== null) {
       this.opener.runStatement(id);
+    }
+  }
+
+  /**
+   * Exports the open query's result set showing, as its panel's menu would.
+   * @param format The file format.
+   */
+  public exportResult(format: ExportFormat): void {
+    const id: string | null = this.openQueryId();
+    if (id !== null) {
+      this.opener.results(id)?.exportResult(format);
+    }
+  }
+
+  /**
+   * Copies the open query's selected rows, as its panel's menu would.
+   * @param header Whether a header row of the column names comes first.
+   */
+  public copyRows(header: boolean): void {
+    const id: string | null = this.openQueryId();
+    if (id !== null) {
+      this.opener.results(id)?.copyRows(header);
     }
   }
 

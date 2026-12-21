@@ -1,4 +1,7 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { provideKeybindingCatalogue } from '@shared/angular/services/keybindings/keybinding-catalogue';
+import { Keybindings } from '@shared/angular/services/keybindings/keybindings';
+import { EDITOR_KEYBINDINGS } from '@shared/angular/services/monaco/monaco-keybindings';
 import {
   describeChange,
   DiffChangeReader,
@@ -88,7 +91,10 @@ describe('DiffChangeReader (#1026)', () => {
   let events: string[];
 
   beforeEach(async () => {
-    await TestBed.configureTestingModule({ imports: [DiffChangeReader] }).compileComponents();
+    await TestBed.configureTestingModule({
+      imports: [DiffChangeReader],
+      providers: [provideKeybindingCatalogue(EDITOR_KEYBINDINGS)],
+    }).compileComponents();
     fixture = TestBed.createComponent(DiffChangeReader);
     events = [];
     fixture.componentInstance.next.subscribe((): number => events.push('next'));
@@ -136,6 +142,25 @@ describe('DiffChangeReader (#1026)', () => {
     }
 
     expect(events).toEqual(['next', 'previous', 'closed']);
+  });
+
+  it('keys_aReboundChord_stepsInsteadOfF7 (#1036)', () => {
+    TestBed.inject(Keybindings).setOverride('diff.nextDifference', 'Alt+F9');
+
+    host().dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'F7' }));
+    host().dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'F9', altKey: true }));
+
+    expect(events).toEqual(['next']);
+  });
+
+  it('buttons_nameTheChordInEffect (#1036)', () => {
+    TestBed.inject(Keybindings).setOverride('diff.previousDifference', 'Alt+F9');
+    fixture.detectChanges();
+
+    const labels: (string | null)[] = Array.from(host().querySelectorAll('button')).map(
+      (button: HTMLButtonElement): string | null => button.getAttribute('aria-label'),
+    );
+    expect(labels.slice(0, 2)).toEqual(['Previous Change (Alt+F9)', 'Next Change (F7)']);
   });
 
   it('withNoChanges_saysSo_andDisablesStepping', () => {

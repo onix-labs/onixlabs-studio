@@ -1,0 +1,158 @@
+{
+  "info": {
+    "_postman_id": "0f2d3a54-1111-4c8e-9a51-6c1b2f7e9d01",
+    "name": "Orders API",
+    "description": "A hand-written collection for the import specs.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [{ "key": "token", "value": "{{token}}", "type": "string" }]
+  },
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": { "type": "text/javascript", "exec": ["pm.variables.set('now', Date.now());"] }
+    }
+  ],
+  "variable": [
+    { "key": "baseUrl", "value": "https://api.example.com" },
+    { "key": "token", "value": "" }
+  ],
+  "item": [
+    {
+      "name": "Orders",
+      "item": [
+        {
+          "name": "List orders",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Accept", "value": "application/json" },
+              { "key": "X-Request-Id", "value": "{{$guid}}" },
+              { "key": "X-Debug", "value": "1", "disabled": true }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/orders?status=open&limit=10",
+              "host": ["{{baseUrl}}"],
+              "path": ["orders"],
+              "query": [
+                { "key": "status", "value": "open" },
+                { "key": "limit", "value": "10" },
+                { "key": "page", "value": "2", "disabled": true }
+              ]
+            }
+          },
+          "response": [
+            {
+              "name": "Two orders",
+              "status": "OK",
+              "code": 200,
+              "body": "[{\"id\":1},{\"id\":2}]"
+            }
+          ]
+        },
+        {
+          "name": "Get order",
+          "event": [
+            {
+              "listen": "test",
+              "script": { "exec": ["pm.test('ok', () => pm.response.to.have.status(200));"] }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "url": {
+              "raw": "{{baseUrl}}/orders/:orderId",
+              "host": ["{{baseUrl}}"],
+              "path": ["orders", ":orderId"],
+              "variable": [{ "key": "orderId", "value": "42" }]
+            }
+          }
+        },
+        {
+          "name": "Create order",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"item\": \"book\",\n  \"quantity\": 1\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{baseUrl}}/orders",
+            "description": "Places an order."
+          }
+        }
+      ]
+    },
+    {
+      "name": "Admin",
+      "auth": {
+        "type": "apikey",
+        "apikey": [
+          { "key": "key", "value": "X-Api-Key" },
+          { "key": "value", "value": "{{adminKey}}" },
+          { "key": "in", "value": "header" }
+        ]
+      },
+      "item": [
+        {
+          "name": "Upload invoice",
+          "request": {
+            "method": "POST",
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                { "key": "orderId", "value": "42", "type": "text" },
+                { "key": "invoice", "type": "file", "src": "/tmp/invoice.pdf" }
+              ]
+            },
+            "url": "{{baseUrl}}/admin/invoices"
+          }
+        },
+        {
+          "name": "Sign in",
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "POST",
+            "body": {
+              "mode": "urlencoded",
+              "urlencoded": [
+                { "key": "user", "value": "admin" },
+                { "key": "remember", "value": "true", "disabled": true }
+              ]
+            },
+            "url": "{{baseUrl}}/admin/sign-in"
+          }
+        },
+        {
+          "name": "Refresh",
+          "request": {
+            "auth": {
+              "type": "oauth2",
+              "oauth2": [{ "key": "grant_type", "value": "client_credentials" }]
+            },
+            "method": "POST",
+            "url": "{{baseUrl}}/admin/refresh"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Search",
+      "request": {
+        "method": "POST",
+        "body": {
+          "mode": "graphql",
+          "graphql": { "query": "{ orders { id } }", "variables": "{\"first\": 5}" }
+        },
+        "url": "{{baseUrl}}/graphql"
+      }
+    },
+    {
+      "name": "Trace",
+      "request": { "method": "TRACE", "url": "{{baseUrl}}/" }
+    }
+  ]
+}

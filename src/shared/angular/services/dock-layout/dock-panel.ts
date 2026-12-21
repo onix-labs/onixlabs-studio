@@ -43,10 +43,41 @@ export interface DockPanel {
   readonly template?: TemplateRef<void>;
 
   /**
+   * Gets what the group's title bar shows while the panel is in front, in place of its title: a header
+   * of the view's own, beside the dock's buttons (#1689). Absent for a title bar that shows the title.
+   */
+  readonly header?: TemplateRef<void>;
+
+  /**
    * Gets whether the panel's document has unsaved changes, driving the tab's dirty marker. Present
    * only for panels backed by an editable document; absent for tool panels.
    */
   readonly dirty?: Signal<boolean>;
+
+  /**
+   * Gets whether the panel's file is gone from disk, driving the tab's "deleted" mark. Present only
+   * for panels backed by a file.
+   */
+  readonly deleted?: Signal<boolean>;
+
+  /**
+   * Gets whether the panel is a preview: a document shown for a look, which gives up its tab to the
+   * next one previewed. Its tab reads in italics until it is kept. Absent for a panel that is never
+   * one.
+   */
+  readonly preview?: Signal<boolean>;
+
+  /**
+   * Gets whether the panel's editor takes the keyboard as the panel becomes the active one. False for
+   * a document just shown as a preview, whose opener still has the keyboard; absent means it does.
+   */
+  readonly focusOnActivate?: Signal<boolean>;
+
+  /**
+   * Keeps a previewed document open as an ordinary tab, as a double click on its tab does. Absent for
+   * a panel that is never a preview.
+   */
+  keep?(): void;
 
   /**
    * Resolves unsaved changes before the panel closes: prompts to save / discard / cancel and returns

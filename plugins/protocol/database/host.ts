@@ -14,11 +14,14 @@ import {
   DATABASE_ENGINE_PROTOCOL,
   DatabaseEngineResponse,
   DatabaseValue,
+  EditOutcome,
+  EditRequest,
   ExecuteOutcome,
   ExecuteRequest,
   FetchRequest,
   NamesRequest,
   NamesScope,
+  parseEditRequest,
   ResultSet,
   ExplainOutcome,
   ExplainRequest,
@@ -115,6 +118,7 @@ export function serve(engine: DatabaseEngine): void {
       rows: result.rows.slice(0, pageRows),
       totalRows: result.rows.length,
       line: result.line,
+      ...(result.editable === undefined ? {} : { editable: result.editable }),
     };
   };
 
@@ -295,6 +299,25 @@ export function serve(engine: DatabaseEngine): void {
           );
         } catch (error: unknown) {
           return { plans: [], failed: true, message: describeError(error) };
+        }
+      }
+      case 'edit': {
+        const request: EditRequest | null = parseEditRequest(params);
+        if (request === null) {
+          throw new Error('edit needs a table and row updates the protocol allows.');
+        }
+        try {
+          const outcome: EditOutcome | undefined = await session(params).edit?.(request);
+          return (
+            outcome ?? {
+              statements: [],
+              applied: false,
+              failed: true,
+              message: 'This engine cannot edit rows.',
+            }
+          );
+        } catch (error: unknown) {
+          return { statements: [], applied: false, failed: true, message: describeError(error) };
         }
       }
       default:
