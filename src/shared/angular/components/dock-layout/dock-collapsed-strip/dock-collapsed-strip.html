@@ -26,6 +26,26 @@
     <div class="dock-collapsed-strip__flyout-title">
       <span class="dock-collapsed-strip__flyout-title-text">{{ activePanel()?.title }}</span>
       <span class="dock-collapsed-strip__flyout-title-buttons">
+        <!-- The same Undock menu as a docked group's title bar (#1816), ahead of Dock and Close. -->
+        @if (activePanel(); as active) {
+          @if (undockItems().length > 0) {
+            <app-button
+              variant="none"
+              size="small"
+              [icon]="Icon.CARET_DOWN"
+              ariaLabel="Undock"
+              tooltip="Undock"
+              [cdkMenuTriggerFor]="undockMenu.panel() ?? null"
+              [cdkMenuPosition]="undockMenu.position()"
+            />
+            <app-menu
+              #undockMenu
+              [items]="undockItems()"
+              placement="down-end"
+              (selected)="onUndock($event, active.id)"
+            />
+          }
+        }
         <!-- Always shown: however a group came to be hidden, it can be brought back. -->
         <app-button
           variant="none"
@@ -38,16 +58,6 @@
           (click)="dock()"
         />
         @if (activePanel(); as active) {
-          @if (shows('float')) {
-            <app-button
-              variant="none"
-              size="small"
-              [icon]="Icon.FLOAT"
-              ariaLabel="Float"
-              tooltip="Float"
-              (click)="float(active.id)"
-            />
-          }
           @if (shows('close') && active.closable !== false) {
             <app-button
               variant="none"

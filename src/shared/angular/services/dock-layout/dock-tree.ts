@@ -381,7 +381,11 @@ function pruneEmptyStack(tree: DockNode, stack: StackNode): DockNode {
     primary !== null && primary.id !== stack.id && primary.collapsed !== true;
 
   // A layout built around a row of lanes (#1689) opens no documents, and so needs no home for them.
-  if (!otherDocumentWell && !otherPrimary && findLanes(tree) === null) {
+  // Only a stack that IS the documents-home — a well, or the centre a tool occupies — is kept as one:
+  // a layout of tool groups alone, as a pop-out window's is, never had a home to keep, and an emptied
+  // group there prunes so its neighbour fills the space, rather than lingering as an empty well.
+  const isHome: boolean = stack.role === 'document' || stack.primary === true;
+  if (isHome && !otherDocumentWell && !otherPrimary && findLanes(tree) === null) {
     // The last documents-home: keep it. A tool-occupied primary centre reverts to an empty well.
     return stack.role === 'document'
       ? tree
@@ -877,6 +881,55 @@ export function sideOfMain(tree: DockNode, stackId: string): MainSide | null {
     node = node.children[main];
   }
   return null;
+}
+
+/**
+ * Where a node sits beside the node next to it.
+ */
+export interface Neighbour {
+  /**
+   * Gets the identifier of the node next to it: a group, or a split holding several.
+   */
+  readonly id: string;
+
+  /**
+   * Gets the side of that node it is on.
+   */
+  readonly side: DockSide;
+}
+
+/**
+ * Finds the node next to a node in its split, and which side of it the node is on: the one before it,
+ * or the one after when it comes first. Docking beside that neighbour on that side puts a node back
+ * where it was once it has left the layout (#1815). Lanes are not split beside, so a node in them has
+ * none.
+ * @param tree The root of the tree to search.
+ * @param nodeId The identifier of the node.
+ * @returns Returns the neighbour, or null when the node is not in the tree, is its root, or has no
+ * sibling.
+ */
+export function neighbourOf(tree: DockNode, nodeId: string): Neighbour | null {
+  if (!isSplitNode(tree)) {
+    return null;
+  }
+  const index: number = tree.children.findIndex((child: DockNode): boolean => child.id === nodeId);
+  if (index === -1) {
+    for (const child of tree.children) {
+      const found: Neighbour | null = neighbourOf(child, nodeId);
+      if (found !== null) {
+        return found;
+      }
+    }
+    return null;
+  }
+  if (tree.lanes === true || tree.children.length < 2) {
+    return null;
+  }
+  const after: boolean = index > 0;
+  return {
+    id: tree.children[after ? index - 1 : index + 1].id,
+    side: tree.dir === 'row' ? (after ? 'right' : 'left') : after ? 'bottom' : 'top',
+  };
 }
 
 /**

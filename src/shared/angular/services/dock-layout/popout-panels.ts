@@ -7,7 +7,8 @@ import { Service, signal, WritableSignal } from '@angular/core';
  * instead of touching the dock.
  *
  * Capability comes from ONE registered handler — the auxiliary-window pop-out that hosts any panel
- * component in a child window. Provided per view alongside the rest of the dock services.
+ * component in a child window — which registers a second action for a whole group. Provided per
+ * view alongside the rest of the dock services.
  */
 @Service()
 export class PopoutPanels {
@@ -26,6 +27,13 @@ export class PopoutPanels {
   >(null);
 
   /**
+   * Holds the handler popping a whole group out, or null when none is registered.
+   */
+  private readonly groupHandler: WritableSignal<((stackId: string) => void) | null> = signal<
+    ((stackId: string) => void) | null
+  >(null);
+
+  /**
    * Registers the pop-out handler covering every panel.
    * @param handler The action that pops a panel out, given its identifier.
    * @returns Returns a function that deregisters the handler (unless it was replaced since).
@@ -37,6 +45,37 @@ export class PopoutPanels {
         this.handler.set(null);
       }
     };
+  }
+
+  /**
+   * Registers the handler popping a whole group out, every panel it shows moving together (#1815).
+   * @param handler The action that pops a group out, given its stack's identifier.
+   * @returns Returns a function that deregisters the handler (unless it was replaced since).
+   */
+  public registerGroup(handler: (stackId: string) => void): () => void {
+    this.groupHandler.set(handler);
+    return (): void => {
+      if (this.groupHandler() === handler) {
+        this.groupHandler.set(null);
+      }
+    };
+  }
+
+  /**
+   * Determines whether groups can pop out (a group handler is registered). Reactive: reading it
+   * inside a computation tracks the handler registration.
+   * @returns Returns true when groups can pop out.
+   */
+  public canPopOutGroup(): boolean {
+    return this.groupHandler() !== null;
+  }
+
+  /**
+   * Pops a whole group out through the registered group handler. Ignored when none is registered.
+   * @param stackId The identifier of the group's stack.
+   */
+  public popOutGroup(stackId: string): void {
+    this.groupHandler()?.(stackId);
   }
 
   /**

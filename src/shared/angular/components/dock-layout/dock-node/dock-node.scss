@@ -36,6 +36,15 @@
   background: transparent;
 }
 
+// A layout of one group — a pop-out window holding a single group — has no pane around it: the group
+// is the root, rendered straight into this host. It takes the leaf pane's frame itself, so its tabs
+// sit on the same track they do inside a split. An empty well is left unpainted, as above.
+:host > app-dock-tab-group:not(.dock-tab-group--documents.dock-tab-group--empty) {
+  background: var(--dock-pane-background-color);
+  border-radius: var(--dock-panel-radius);
+  corner-shape: var(--app-corner-shape, squircle);
+}
+
 // A pane whose slot renders nothing — every panel it holds is unregistered, closed, or waiting on
 // something this workspace does not have — takes no room at all. It keeps its place (and its weight) in
 // the tree so the layout is unchanged and the slot fills out again the moment its panels can be shown.

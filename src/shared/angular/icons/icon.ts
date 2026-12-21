@@ -1482,6 +1482,12 @@ export class Icon {
   public static readonly POP_OUT: Icon = new Icon('ph-duotone ph-cards');
 
   /**
+   * Gets the group pop-out icon, shown in a dock group's title bar to move the whole group into its
+   * own OS window.
+   */
+  public static readonly POP_OUT_GROUP: Icon = new Icon('ph-duotone ph-browsers');
+
+  /**
    * Gets the filled pin icon, used to show an item is pinned.
    */
   public static readonly PIN_FILLED: Icon = new Icon('ph-fill ph-push-pin');

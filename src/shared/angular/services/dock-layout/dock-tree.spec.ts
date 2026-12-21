@@ -24,6 +24,7 @@ import {
   findStackOfPanel,
   firstStackOfRole,
   movePanel,
+  neighbourOf,
   occupyWell,
   occupyWellWithStack,
   pruneStack,
@@ -1373,6 +1374,97 @@ describe('dock-tree', () => {
       expect(
         isSplitNode(next) ? next.children.map((child: DockNode): string => child.kind) : [],
       ).toEqual(['split', 'stack']);
+    });
+  });
+
+  describe('neighbourOf (#1815)', () => {
+    it('aGroupAfterAnother_isOnItsRight', () => {
+      const left: StackNode = mkStack('tool', ['a']);
+      const right: StackNode = mkStack('tool', ['b']);
+      const tree: DockNode = mkSplit('row', [left, right]);
+
+      expect(neighbourOf(tree, right.id)).toEqual({ id: left.id, side: 'right' });
+    });
+
+    it('theFirstGroup_isOnTheLeftOfTheNext', () => {
+      const left: StackNode = mkStack('tool', ['a']);
+      const right: StackNode = mkStack('tool', ['b']);
+      const tree: DockNode = mkSplit('row', [left, right]);
+
+      expect(neighbourOf(tree, left.id)).toEqual({ id: right.id, side: 'left' });
+    });
+
+    it('inAColumn_isAboveOrBelow', () => {
+      const top: StackNode = mkStack('tool', ['a']);
+      const bottom: StackNode = mkStack('tool', ['b']);
+      const tree: DockNode = mkSplit('col', [top, bottom]);
+
+      expect(neighbourOf(tree, bottom.id)).toEqual({ id: top.id, side: 'bottom' });
+      expect(neighbourOf(tree, top.id)).toEqual({ id: bottom.id, side: 'top' });
+    });
+
+    it('aNestedGroup_findsItsNeighbourInItsOwnSplit_whichMayBeASplit', () => {
+      const inner: DockNode = mkSplit('col', [mkStack('tool', ['a']), mkStack('tool', ['b'])]);
+      const group: StackNode = mkStack('tool', ['c']);
+      const tree: DockNode = mkSplit('row', [
+        mkStack('tool', ['x']),
+        mkSplit('row', [inner, group]),
+      ]);
+
+      expect(neighbourOf(tree, group.id)).toEqual({ id: inner.id, side: 'right' });
+    });
+
+    it('theRoot_orAMissingNode_hasNone', () => {
+      const only: StackNode = mkStack('tool', ['a']);
+
+      expect(neighbourOf(only, only.id)).toBeNull();
+      expect(neighbourOf(mkSplit('row', [only, mkStack('tool', ['b'])]), 'nope')).toBeNull();
+    });
+
+    it('aLane_hasNone', () => {
+      const lane: DockNode = mkLane({ panels: ['a'] });
+      const tree: DockNode = {
+        ...mkLanes('row'),
+        children: [lane, mkLane({ panels: ['b'] })],
+        sizes: [1, 1],
+      };
+
+      expect(neighbourOf(tree, lane.id)).toBeNull();
+    });
+  });
+
+  describe('a layout of tool groups alone, as a pop-out window has', () => {
+    it('tabStackInto_mergingTheTwoGroups_leavesOneGroupFillingTheLayout', () => {
+      const agent: StackNode = mkStack('tool', ['agent']);
+      const board: StackNode = mkStack('tool', ['board']);
+      const tree: DockNode = mkSplit('row', [agent, board]);
+
+      const next: DockNode = tabStackInto(tree, agent.id, board.id);
+
+      expect(isStackNode(next)).toBe(true);
+      expect(collectPanelIds(next)).toEqual(['board', 'agent']);
+      expect(countStacks(next, 'document')).toBe(0);
+    });
+
+    it('removeFromLayout_theOnlyPanelOfAGroup_prunesIt_ratherThanLeavingAnEmptyWell', () => {
+      const agent: StackNode = mkStack('tool', ['agent']);
+      const board: StackNode = mkStack('tool', ['board']);
+
+      const next: DockNode = removeFromLayout(mkSplit('row', [agent, board]), 'agent');
+
+      expect(next).toEqual(board);
+    });
+
+    it('aToolOccupyingTheCentre_stillRevertsToAnEmptyWell_whenItLeaves', () => {
+      const centre: StackNode = mkStack('tool', ['agent'], true);
+      const files: StackNode = mkStack('tool', ['files']);
+
+      const next: DockNode = removeFromLayout(mkSplit('row', [files, centre]), 'agent');
+
+      expect(countStacks(next, 'document')).toBe(1);
+      expect(findNode(next, centre.id)).toEqual(
+        expect.objectContaining({ role: 'document', panels: [] }),
+      );
     });
   });
 });
