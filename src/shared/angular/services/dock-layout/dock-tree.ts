@@ -381,7 +381,11 @@ function pruneEmptyStack(tree: DockNode, stack: StackNode): DockNode {
     primary !== null && primary.id !== stack.id && primary.collapsed !== true;
 
   // A layout built around a row of lanes (#1689) opens no documents, and so needs no home for them.
-  if (!otherDocumentWell && !otherPrimary && findLanes(tree) === null) {
+  // Only a stack that IS the documents-home — a well, or the centre a tool occupies — is kept as one:
+  // a layout of tool groups alone, as a pop-out window's is, never had a home to keep, and an emptied
+  // group there prunes so its neighbour fills the space, rather than lingering as an empty well.
+  const isHome: boolean = stack.role === 'document' || stack.primary === true;
+  if (isHome && !otherDocumentWell && !otherPrimary && findLanes(tree) === null) {
     // The last documents-home: keep it. A tool-occupied primary centre reverts to an empty well.
     return stack.role === 'document'
       ? tree
