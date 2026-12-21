@@ -225,17 +225,27 @@ jobs:
             fi
             echo "verified $(basename "$2")"
           }
+          # unpack <zip> <dir>: unzip where the runner has it, as macOS does, which keeps the bundled
+          # scripts' execute bits. The Windows runner's Git Bash no longer ships unzip (beta.13's dry
+          # run), and Windows has no execute bits to keep, so Python's zipfile unpacks there.
+          unpack() {
+            if command -v unzip >/dev/null; then
+              unzip -q "$1" -d "$2"
+            else
+              python -m zipfile -e "$1" "$2"
+            fi
+          }
 
           maven="https://archive.apache.org/dist/maven/maven-3/$MAVEN_VERSION/binaries/apache-maven-$MAVEN_VERSION-bin.zip"
           fetch "$maven" "$tools/maven.zip"
           check 512 "$tools/maven.zip" "$(curl -fsSL --retry 5 "$maven.sha512" | cut -d' ' -f1)"
-          unzip -q "$tools/maven.zip" -d "$tools"
+          unpack "$tools/maven.zip" "$tools"
           echo "$tools/apache-maven-$MAVEN_VERSION/bin" >> "$GITHUB_PATH"
 
           gradle="https://services.gradle.org/distributions/gradle-$GRADLE_VERSION-bin.zip"
           fetch "$gradle" "$tools/gradle.zip"
           check 256 "$tools/gradle.zip" "$(curl -fsSL --retry 5 "$gradle.sha256")"
-          unzip -q "$tools/gradle.zip" -d "$tools"
+          unpack "$tools/gradle.zip" "$tools"
           echo "$tools/gradle-$GRADLE_VERSION/bin" >> "$GITHUB_PATH"
 
           base="https://github.com/Kitware/CMake/releases/download/v$CMAKE_VERSION"
@@ -251,7 +261,7 @@ jobs:
             tar -xzf "$tools/$cmake" -C "$tools"
             echo "$tools/cmake-$CMAKE_VERSION-macos-universal/CMake.app/Contents/bin" >> "$GITHUB_PATH"
           else
-            unzip -q "$tools/$cmake" -d "$tools"
+            unpack "$tools/$cmake" "$tools"
             echo "$tools/cmake-$CMAKE_VERSION-windows-x86_64/bin" >> "$GITHUB_PATH"
           fi
 
