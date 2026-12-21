@@ -20,7 +20,7 @@ import {
   POPOUT_DOCK_CONFIG,
   PopoutDockHost,
 } from '@shared/angular/components/popout-dock-host/popout-dock-host';
-import { DockDrag } from '@shared/angular/services/dock-layout/dock-drag';
+import { DockDrag, DragSubject, GhostShape } from '@shared/angular/services/dock-layout/dock-drag';
 import { DockTarget } from '@shared/angular/services/dock-layout/dock-legality';
 import { DockFloating } from '@shared/angular/services/dock-layout/dock-floating';
 import {
@@ -169,6 +169,21 @@ export function clientPointIn(
   const scaleX: number = view.outerWidth > 0 ? view.innerWidth / view.outerWidth : 1;
   const scaleY: number = view.outerHeight > 0 ? view.innerHeight / view.outerHeight : 1;
   return { x: (screenX - view.screenX) * scaleX, y: (screenY - view.screenY) * scaleY };
+}
+
+/**
+ * Determines whether a mouse event's point lies outside a window's viewport.
+ * @param view The window.
+ * @param event The mouse event, in that window's coordinates.
+ * @returns Returns true when it does.
+ */
+function isOutsideWindow(view: Window, event: MouseEvent): boolean {
+  return (
+    event.clientX < 0 ||
+    event.clientY < 0 ||
+    event.clientX > view.innerWidth ||
+    event.clientY > view.innerHeight
+  );
 }
 
 /**
@@ -341,9 +356,16 @@ export class PanelPopout implements OnDestroy {
       this.dockDrag.registerExternalDrop((panel: DockPanel, event: MouseEvent): boolean =>
         this.handleMainDrop(panel, event),
       ),
+      this.dockDrag.registerExternalGroupDrop((stackId: string, event: MouseEvent): boolean =>
+        this.handleMainGroupDrop(stackId, event),
+      ),
       this.dockDrag.registerExternalHover(
-        (panel: DockPanel | null, screenX: number, screenY: number): void =>
-          this.handleHover(null, panel, screenX, screenY),
+        (
+          subject: DragSubject | null,
+          screenX: number,
+          screenY: number,
+          ghost: GhostShape | null,
+        ): void => this.handleHover(null, subject, screenX, screenY, ghost),
       ),
     );
   }
@@ -381,8 +403,9 @@ export class PanelPopout implements OnDestroy {
    * holds the places of but does not show stay behind, keeping the group's place in the layout. A
    * group that shows nothing, a locked group, and a document well are ignored.
    * @param stackId The identifier of the group's stack.
+   * @param at The screen position to open the window at, or undefined for the persisted bounds.
    */
-  public popOutGroup(stackId: string): void {
+  public popOutGroup(stackId: string, at?: AuxiliaryWindowPosition): void {
     const group: GroupToMove | null = this.groupToMove(this.dockState.layout(), stackId);
     if (group === null) {
       return;
@@ -391,7 +414,7 @@ export class PanelPopout implements OnDestroy {
     const origins: readonly [string, PanelOrigin][] = group.panels.map(
       (id: string): [string, PanelOrigin] => [id, this.originOf(id)],
     );
-    const popout: PopoutWindow | null = this.openWindow(group.panels, group.active);
+    const popout: PopoutWindow | null = this.openWindow(group.panels, group.active, at);
     if (popout === null) {
       return;
     }
@@ -425,13 +448,18 @@ export class PanelPopout implements OnDestroy {
    * shows moving together. Each keeps the place it originally left in the main dock.
    * @param source The window the group is in.
    * @param stackId The identifier of the group's stack.
+   * @param at The screen position to open the window at, or undefined for the persisted bounds.
    */
-  private popOutGroupOfWindow(source: PopoutWindow, stackId: string): void {
+  private popOutGroupOfWindow(
+    source: PopoutWindow,
+    stackId: string,
+    at?: AuxiliaryWindowPosition,
+  ): void {
     const group: GroupToMove | null = this.groupToMove(source.state.layout(), stackId);
     if (group === null) {
       return;
     }
-    const created: PopoutWindow | null = this.openWindow(group.panels, group.active);
+    const created: PopoutWindow | null = this.openWindow(group.panels, group.active, at);
     if (created === null) {
       return;
     }
@@ -562,12 +590,21 @@ export class PanelPopout implements OnDestroy {
     const releaseDrop: () => void = popout.drag.registerExternalDrop(
       (panel: DockPanel, event: MouseEvent): boolean => this.handleWindowDrop(popout, panel, event),
     );
+    const releaseGroupDrop: () => void = popout.drag.registerExternalGroupDrop(
+      (stackId: string, event: MouseEvent): boolean =>
+        this.handleWindowGroupDrop(popout, stackId, event),
+    );
     const releaseHover: () => void = popout.drag.registerExternalHover(
-      (panel: DockPanel | null, screenX: number, screenY: number): void =>
-        this.handleHover(popout, panel, screenX, screenY),
+      (
+        subject: DragSubject | null,
+        screenX: number,
+        screenY: number,
+        ghost: GhostShape | null,
+      ): void => this.handleHover(popout, subject, screenX, screenY, ghost),
     );
     popout.releaseDrop = (): void => {
       releaseDrop();
+      releaseGroupDrop();
       releaseHover();
     };
 
@@ -612,27 +649,30 @@ export class PanelPopout implements OnDestroy {
   }
 
   /**
-   * Hears where a panel drag is while it is outside the window it started in (#1817), and has the
-   * Studio window under the pointer show where the panel would land there, converting the pointer into
-   * that window's own coordinates. The window that showed it before stops once the pointer leaves it.
+   * Hears where a drag is while it is outside the window it started in (#1817), and has the Studio
+   * window under the pointer show where the panel or group would land there, and its ghost, converting
+   * the pointer into that window's own coordinates. The window that showed it before stops once the
+   * pointer leaves it.
    * @param source The pop-out window the drag started in, or null for the main window.
-   * @param panel The dragged panel, or null once the drag is no longer outside its window.
+   * @param subject What is dragged, or null once the drag is no longer outside its window.
    * @param screenX The pointer's screen x coordinate.
    * @param screenY The pointer's screen y coordinate.
+   * @param ghost The ghost the drag draws, or null for none.
    */
   private handleHover(
     source: PopoutWindow | null,
-    panel: DockPanel | null,
+    subject: DragSubject | null,
     screenX: number,
     screenY: number,
+    ghost: GhostShape | null,
   ): void {
     const target: DropWindow | null =
-      panel === null ? null : this.dropWindowAt(source, screenX, screenY);
+      subject === null ? null : this.dropWindowAt(source, screenX, screenY);
     if (this.hovered !== null && this.hovered.drag !== target?.drag) {
       this.hovered.drag.endForeign();
       this.hovered = null;
     }
-    if (panel === null || target === null) {
+    if (subject === null || target === null) {
       return;
     }
     const point: { readonly x: number; readonly y: number } = clientPointIn(
@@ -640,7 +680,7 @@ export class PanelPopout implements OnDestroy {
       screenX,
       screenY,
     );
-    target.drag.hoverForeign(panel, point.x, point.y);
+    target.drag.hoverForeign(subject, point.x, point.y, ghost);
     this.hovered = target;
   }
 
@@ -813,6 +853,120 @@ export class PanelPopout implements OnDestroy {
     }
     this.trackPanel(created, panel.id);
     return true;
+  }
+
+  /**
+   * Handles a whole group released over none of the MAIN dock's targets, as {@link handleMainDrop}
+   * does a panel (#1817): onto an open pop-out window, where it lands as that window showed or else
+   * joins its first group; beyond the window, out into a new window at the drop point. Drops within the
+   * window are declined, and the group stays where it is.
+   * @param stackId The identifier of the group's stack.
+   * @param event The release event.
+   * @returns Returns true when the drop was consumed.
+   */
+  private handleMainGroupDrop(stackId: string, event: MouseEvent): boolean {
+    const group: GroupToMove | null = this.groupToMove(this.dockState.layout(), stackId);
+    if (group === null || !isOutsideWindow(window, event)) {
+      return false;
+    }
+    const target: PopoutWindow | null = this.windowAt(event.screenX, event.screenY);
+    if (target === null) {
+      this.popOutGroup(stackId, {
+        x: event.screenX - TEAR_OFFSET.x,
+        y: event.screenY - TEAR_OFFSET.y,
+      });
+      return true;
+    }
+    const landing: DockTarget | null = this.takeForeign(target.drag);
+    // Read every panel's place before any of them leaves, so each keeps its own tab index.
+    for (const panelId of group.panels) {
+      this.origins.set(panelId, this.originOf(panelId));
+    }
+    for (const panelId of group.panels) {
+      this.dockState.removeFromLayout(panelId);
+    }
+    this.dropGroupIntoWindow(target, group, landing);
+    return true;
+  }
+
+  /**
+   * Handles a whole group released over none of a POP-OUT window dock's targets, as
+   * {@link handleWindowDrop} does a panel (#1817): over the main window it lands where the main dock
+   * showed it would, or else returns to where its panels left; over another pop-out window it lands as
+   * that window showed, or else joins its first group; over neither it moves out into a new window at
+   * the drop point.
+   * @param source The window the drag came from.
+   * @param stackId The identifier of the group's stack.
+   * @param event The release event.
+   * @returns Returns true when the drop was consumed.
+   */
+  private handleWindowGroupDrop(source: PopoutWindow, stackId: string, event: MouseEvent): boolean {
+    const view: Window | null = source.document.defaultView;
+    const group: GroupToMove | null = this.groupToMove(source.state.layout(), stackId);
+    if (view === null || group === null || !isOutsideWindow(view, event)) {
+      return false;
+    }
+    const target: PopoutWindow | null = this.windowAt(event.screenX, event.screenY);
+    if (target === source) {
+      return false;
+    }
+    if (target !== null) {
+      const landing: DockTarget | null = this.takeForeign(target.drag);
+      for (const panelId of group.panels) {
+        source.state.removeFromLayout(panelId);
+      }
+      this.dropGroupIntoWindow(target, group, landing);
+      return true;
+    }
+    if (isOverMain(event.screenX, event.screenY)) {
+      const landing: DockTarget | null = this.takeForeign(this.dockDrag);
+      for (const panelId of group.panels) {
+        source.state.removeFromLayout(panelId);
+      }
+      if (landing === null) {
+        this.restorePanels(group.panels);
+      } else {
+        // Dropped on a guide: the group lands where the main dock showed it would.
+        for (const panelId of group.panels) {
+          this.origins.delete(panelId);
+          this.popouts.clear(panelId);
+        }
+        this.dockDrag.applyForeignGroup(group.panels, group.active, landing);
+      }
+      this.dockReveal.reveal(group.active);
+      return true;
+    }
+    this.popOutGroupOfWindow(source, stackId, {
+      x: event.screenX - TEAR_OFFSET.x,
+      y: event.screenY - TEAR_OFFSET.y,
+    });
+    return true;
+  }
+
+  /**
+   * Moves a group, already out of where it was, into a pop-out window: onto the target the window
+   * showed when there was one (#1817), or else tabbed into its first group.
+   * @param target The window.
+   * @param group The group's panels and the one in front.
+   * @param landing The target the window showed, or null.
+   */
+  private dropGroupIntoWindow(
+    target: PopoutWindow,
+    group: GroupToMove,
+    landing: DockTarget | null,
+  ): void {
+    if (landing === null) {
+      for (const panelId of group.panels) {
+        this.addToWindow(target, panelId);
+      }
+    } else {
+      target.drag.applyForeignGroup(group.panels, group.active, landing);
+      for (const panelId of group.panels) {
+        this.trackPanel(target, panelId);
+      }
+    }
+    target.reveal.reveal(group.active);
+    target.window.focus();
   }
 
   /**

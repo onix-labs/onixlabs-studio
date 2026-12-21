@@ -58,8 +58,9 @@ export interface CompassState {
  * What a drag moves. A `panel` drag lifts a single panel out of its group — the gesture a tool
  * group's title bar and a document well's grip start. A `group` drag moves a whole stack, tabs and
  * all, as one — the gesture the tab rail starts. Both resolve against the same compass; they differ
- * in what is committed on release, and in that a group has no meaningful void drop (there is no
- * floating layer for a whole group), so a group released over nothing simply stays where it is.
+ * in what is committed on release, and in that a group has no meaningful void drop within its window
+ * (there is no floating layer for a whole group), so a group released over nothing there stays where it
+ * is; outside the window, it can move into another window or a new one (#1817).
  */
 export type DragSubject =
   | {
@@ -145,17 +146,55 @@ const ALL_EDGES: Readonly<Record<DockSide, boolean>> = {
 export type ExternalDropHandler = (panel: DockPanel, event: MouseEvent) => boolean;
 
 /**
- * Hears where a panel drag is while the pointer is outside the dock's own window (#1817), so another
- * window under the pointer can show where the panel would land. Called with null once the pointer is
- * back inside the window, or the drag has ended.
- * @param panel The dragged panel, or null when the drag is no longer outside the window.
+ * Takes a whole group released over none of the dock's own targets, as {@link ExternalDropHandler}
+ * does a panel (#1817): into another window, or out into a new one. A drop it declines leaves the group
+ * where it is.
+ * @param stackId The identifier of the dragged group's stack.
+ * @param event The release event, carrying viewport and screen coordinates.
+ * @returns Returns true when the drop was consumed.
+ */
+export type ExternalGroupDropHandler = (stackId: string, event: MouseEvent) => boolean;
+
+/**
+ * The ghost a drag draws, as another window draws it too: its size, and where in it the pointer holds
+ * it (#1817).
+ */
+export interface GhostShape {
+  /**
+   * Gets the ghost's width.
+   */
+  readonly width: number;
+
+  /**
+   * Gets the ghost's height.
+   */
+  readonly height: number;
+
+  /**
+   * Gets the pointer's offset from the ghost's left edge.
+   */
+  readonly offsetX: number;
+
+  /**
+   * Gets the pointer's offset from the ghost's top edge.
+   */
+  readonly offsetY: number;
+}
+
+/**
+ * Hears where a drag is while the pointer is outside the dock's own window (#1817), so another window
+ * under the pointer can show where the panel or group would land, and draw its ghost. Called with null
+ * once the pointer is back inside the window, or the drag has ended.
+ * @param subject What is dragged, or null when the drag is no longer outside the window.
  * @param screenX The pointer's screen x coordinate.
  * @param screenY The pointer's screen y coordinate.
+ * @param ghost The ghost the drag draws, or null when it draws none.
  */
 export type ExternalHoverHandler = (
-  panel: DockPanel | null,
+  subject: DragSubject | null,
   screenX: number,
   screenY: number,
+  ghost: GhostShape | null,
 ) => void;
 
 /**
@@ -384,6 +423,11 @@ export class DockDrag {
   private externalDrop: ExternalDropHandler | null = null;
 
   /**
+   * Holds the external drop handler for whole groups, or null when none is registered.
+   */
+  private externalGroupDrop: ExternalGroupDropHandler | null = null;
+
+  /**
    * Holds the handler told where a panel drag is while it is outside this window, or null when none is
    * registered.
    */
@@ -499,6 +543,20 @@ export class DockDrag {
   }
 
   /**
+   * Registers the handler offered whole groups released over none of the dock's own targets.
+   * @param handler The external group drop handler.
+   * @returns Returns a function that deregisters the handler (unless it was replaced since).
+   */
+  public registerExternalGroupDrop(handler: ExternalGroupDropHandler): () => void {
+    this.externalGroupDrop = handler;
+    return (): void => {
+      if (this.externalGroupDrop === handler) {
+        this.externalGroupDrop = null;
+      }
+    };
+  }
+
+  /**
    * Registers the handler told where a panel drag is while it is outside this window.
    * @param handler The external hover handler.
    * @returns Returns a function that deregisters the handler (unless it was replaced since).
@@ -513,25 +571,37 @@ export class DockDrag {
   }
 
   /**
-   * Shows where a panel dragged in ANOTHER window would land here, the pointer being over this window
-   * (#1817): the compass over the group under it, the edge guides and the drop preview, exactly as a drag
-   * of this dock's own shows them, but with no ghost. Ignored while this dock has a drag of its own.
-   * @param panel The dragged panel.
+   * Shows where a panel or group dragged in ANOTHER window would land here, the pointer being over this
+   * window (#1817): the compass over the group under it, the edge guides, the drop preview and the
+   * drag's ghost, exactly as a drag of this dock's own shows them. Ignored while this dock has a drag of
+   * its own.
+   * @param subject What is dragged: a panel, or a group of the other window's dock.
    * @param x The pointer's x coordinate in this window.
    * @param y The pointer's y coordinate in this window.
+   * @param ghost The ghost the drag draws, or null for none.
    */
-  public hoverForeign(panel: DockPanel, x: number, y: number): void {
+  public hoverForeign(subject: DragSubject, x: number, y: number, ghost: GhostShape | null): void {
     if (this.armed !== null) {
       return;
     }
-    if (!this.foreign || this.draggedSubject()?.panel?.id !== panel.id) {
+    if (!this.foreign || !sameSubject(this.draggedSubject(), subject)) {
       this.foreign = true;
       this.groupSnapshot = this.geometry.snapshot();
       this.workspaceRect.set(this.geometry.workspaceRect());
-      this.draggedSubject.set({ kind: 'panel', panel });
+      this.draggedSubject.set(subject);
       this.guidesOfGroup.clear();
       this.legalEdgeSides.set(this.computeLegalEdges());
     }
+    this.ghostRect.set(
+      ghost === null
+        ? null
+        : {
+            left: x - ghost.offsetX,
+            top: y - ghost.offsetY,
+            width: ghost.width,
+            height: ghost.height,
+          },
+    );
     this.resolveAt(x, y);
   }
 
@@ -557,6 +627,31 @@ export class DockDrag {
    */
   public applyForeign(panel: DockPanel, target: DockTarget): void {
     this.applyDock(panel, target);
+  }
+
+  /**
+   * Docks a group dropped here from another window at the target its drag resolved to: its panels
+   * land together, in their order, with the same one in front.
+   * @param panelIds The identifiers of the group's panels, none of them in this dock's layout.
+   * @param active The identifier of the panel in front.
+   * @param target The target, from {@link endForeign}.
+   */
+  public applyForeignGroup(panelIds: readonly string[], active: string, target: DockTarget): void {
+    const [first, ...rest] = panelIds;
+    const panel: DockPanel | undefined = first === undefined ? undefined : this.registry.get(first);
+    if (panel === undefined) {
+      return;
+    }
+    this.applyDock(panel, target);
+    const stack: StackNode | null = findStackOfPanel(this.dockState.layout(), panel.id);
+    if (stack === null) {
+      return;
+    }
+    for (const panelId of rest) {
+      this.dockState.tabInto(stack.id, panelId);
+    }
+    this.dockState.setActive(stack.id, active);
+    this.dockFocus.focus(stack.id);
   }
 
   /**
@@ -739,18 +834,26 @@ export class DockDrag {
       this.ghostRect.set({ ...ghost, left: x - this.offset.x, top: y - this.offset.y });
     }
 
-    // Outside this window, a tool panel's drag is another window's to show, if one is under the
-    // pointer (#1817): this window shows no target of its own meanwhile. A dock with no one to hear
-    // it keeps resolving as it always has.
-    if (
-      this.externalHover !== null &&
-      subject.kind === 'panel' &&
-      subject.panel.role === 'tool' &&
-      this.isOutside(x, y)
-    ) {
+    // Outside this window, a tool panel's or tool group's drag is another window's to show, if one is
+    // under the pointer (#1817): this window shows no target of its own meanwhile. A dock with no one to
+    // hear it keeps resolving as it always has.
+    if (this.externalHover !== null && role === 'tool' && this.isOutside(x, y)) {
       this.clearTarget();
       this.hoveringOutside = true;
-      this.externalHover?.(subject.panel, point.screenX, point.screenY);
+      const shown: Rect | null = this.ghostRect();
+      this.externalHover?.(
+        subject,
+        point.screenX,
+        point.screenY,
+        shown === null
+          ? null
+          : {
+              width: shown.width,
+              height: shown.height,
+              offsetX: this.offset.x,
+              offsetY: this.offset.y,
+            },
+      );
       return;
     }
     this.leaveOutside();
@@ -774,7 +877,7 @@ export class DockDrag {
   private leaveOutside(): void {
     if (this.hoveringOutside) {
       this.hoveringOutside = false;
-      this.externalHover?.(null, 0, 0);
+      this.externalHover?.(null, 0, 0, null);
     }
   }
 
@@ -942,6 +1045,14 @@ export class DockDrag {
         [subject.panel.id],
       );
     }
+    // Another window's group is not in this layout: it would land as its panel in front does.
+    if (this.foreign) {
+      return subject.panel === null
+        ? true
+        : this.room.admits(layoutAfterDrop(layout, subject.panel.id, subject.role, target), [
+            subject.panel.id,
+          ]);
+    }
     const stack: DockNode | null = findNode(layout, subject.stackId);
     return this.room.admits(
       layoutAfterGroupDrop(layout, subject.stackId, target),
@@ -953,8 +1064,8 @@ export class DockDrag {
    * Ends the drag: commits the resolved target, offers a target-less panel release to the external
    * drop handler (a tear-out beyond the window, a drop onto another window), floats the panel when
    * dropped on in-window void, or does nothing when the press never became a drag. A group released
-   * over no target stays where it is — the floating layer and the pop-out windows both hold single
-   * panels, so neither can take a whole group. In a layout with a main group a panel stays where it is
+   * over no target is offered to the external group drop handler (another window, or a new one,
+   * #1817), and otherwise stays where it is: the floating layer holds single panels. In a layout with a main group a panel stays where it is
    * too: most of such a layout is the main content, where nothing docks, and letting go over it cancels
    * the drag. Floating is the title bar's button's to do there.
    * @param event The release event.
@@ -1004,6 +1115,8 @@ export class DockDrag {
     if (subject.kind === 'group') {
       if (target !== null) {
         this.applyGroupDock(subject.stackId, target);
+      } else if (this.externalGroupDrop?.(subject.stackId, event) === true) {
+        this.log.debug('DockDrag', `Group '${subject.stackId}' consumed by external drop handler`);
       }
       return;
     }
@@ -1102,6 +1215,22 @@ export class DockDrag {
     this.previewRect.set(null);
     this.workspaceRect.set(null);
   }
+}
+
+/**
+ * Determines whether two drag subjects are the same panel, or the same group.
+ * @param a The first subject, or null.
+ * @param b The second subject.
+ * @returns Returns true when they are.
+ */
+function sameSubject(a: DragSubject | null, b: DragSubject): boolean {
+  if (a?.kind === 'panel' && b.kind === 'panel') {
+    return a.panel.id === b.panel.id;
+  }
+  if (a?.kind === 'group' && b.kind === 'group') {
+    return a.stackId === b.stackId;
+  }
+  return false;
 }
 
 /**
