@@ -6,7 +6,7 @@
 // and carries what the plugin reports; these types are that report.
 
 import type { AiConnection } from './ai-connection-types';
-import type { ClaudeExecutableChoice } from './ai-provider-types';
+import type { ClaudeExecutableChoice, CodexExecutableChoice } from './ai-provider-types';
 
 /**
  * Asks about signing in to the provider that runs a connection.
@@ -24,6 +24,11 @@ export interface AiSignInRequest {
    * Carried as discovery carries it: an application setting with nowhere else to ride.
    */
   readonly claudeExecutable?: ClaudeExecutableChoice;
+
+  /**
+   * Gets which Codex a Codex connection signs in with, for the reason {@link claudeExecutable} is sent.
+   */
+  readonly codexExecutable?: CodexExecutableChoice;
 }
 
 /**

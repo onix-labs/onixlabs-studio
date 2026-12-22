@@ -19,9 +19,10 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { type AppServerProcess, spawnAppServer } from './app-server';
+import { accountServerFor, type AuthState, listModels, runAuth } from './codex-account';
 import { CodexClient } from './codex-client';
 import { resolveCodexExecutable } from './codex-executable';
-import { CodexModels, readCodexModels } from './codex-models';
+import type { CodexModels } from './codex-models';
 import { ApprovalLedger, type AuditFacts, userRulesMayApply } from './approval-ledger';
 import {
   auditSource,
@@ -101,6 +102,18 @@ let running: {
  * for its approval and the audit record written when it completes (#1169).
  */
 const ledger: ApprovalLedger = new ApprovalLedger();
+
+/**
+ * Holds the settings Studio sent at the handshake. A sign-in or a discovery reads its Codex choice
+ * here, as it carries no turn envelope.
+ */
+let settings: Readonly<Record<string, unknown>> = {};
+
+/**
+ * Stops the sign-in in flight, if there is one. Called when Studio closes the pipe, which is how it
+ * cancels a sign-in: Codex's login must not outlive the window that started it.
+ */
+let stopAuth: () => void = (): void => undefined;
 
 /**
  * Asks Studio a blocking question and resolves with its answer.
@@ -685,6 +698,7 @@ async function answerQuestions(body: Record<string, unknown>): Promise<unknown> 
 function receive(message: HostMessage): void {
   switch (message.type) {
     case 'initialize':
+      settings = message.settings ?? {};
       ledger.handshake(message.protocolVersion);
       send({
         type: 'ready',
@@ -693,9 +707,9 @@ function receive(message: HostMessage): void {
           // ⛔ Must match the manifest, or Studio refuses the harness. It has already decided to hold
           // this process open on the manifest's word.
           sessionModel: 'live-harness',
-          // Only `discover` (#866): the claude.ai bridge behind `remote-control` is Anthropic's, and
-          // nothing here backgrounds work for `task.stop` to name.
-          answers: ['discover'],
+          // `discover` (#866) and `auth` (#1080): the claude.ai bridge behind `remote-control` is
+          // Anthropic's, and nothing here backgrounds work for `task.stop` to name.
+          answers: ['discover', 'auth'],
           images: false,
           efforts: ['low', 'medium', 'high', 'xhigh'],
           resumable: true,
@@ -717,10 +731,20 @@ function receive(message: HostMessage): void {
       abortTurn();
       break;
     case 'discover':
-      void readCodexModels(codexHome()).then((found: CodexModels): void =>
-        send({ type: 'models', discoveryId: message.discoveryId, ...found }),
+      void listModels(accountServerFor(settings['codexExecutable'], note), codexHome()).then(
+        (found: CodexModels): void =>
+          send({ type: 'models', discoveryId: message.discoveryId, ...found }),
       );
       break;
+    case 'auth': {
+      const authId: string = message.authId;
+      stopAuth = runAuth(
+        message.action,
+        accountServerFor(settings['codexExecutable'], note),
+        (state: AuthState): void => send({ type: 'auth', authId, state }),
+      );
+      break;
+    }
     case 'steer':
     case 'remote-control':
       // Both declined at the handshake, so Studio has already handled them.
@@ -741,6 +765,7 @@ lines.on('line', (line: string): void => {
 });
 // End of input is Studio closing the pipe, which is how a harness is asked to stop.
 lines.on('close', (): void => {
+  stopAuth();
   codex.close();
   process.exit(0);
 });

@@ -43,7 +43,7 @@ const STUDIO_TOOL_TIMEOUT_SECONDS: number = 900;
 /**
  * How this harness names itself to Codex, which records it against each thread.
  */
-const ORIGINATOR: string = 'onixlabs_studio';
+export const ORIGINATOR: string = 'onixlabs_studio';
 
 /**
  * What a {@link CodexClient} is built from: how to start each of its parts, and who hears from Codex.

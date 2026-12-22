@@ -2581,6 +2581,10 @@ export class Agent {
         mode: this.settings.aiClaudeExecutable(),
         path: this.settings.aiClaudeExecutablePath(),
       },
+      codexExecutable: {
+        mode: this.settings.aiCodexExecutable(),
+        path: this.settings.aiCodexExecutablePath(),
+      },
     };
   }
 
