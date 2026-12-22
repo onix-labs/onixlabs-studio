@@ -7,11 +7,17 @@ import {
   type AccountServerEvents,
   type AuthState,
   browserCommand,
+  COMMAND_TIMEOUT_MS,
   listModels,
   type OpenAccountServer,
   readAccount,
   runAuth,
 } from './codex-account';
+
+/**
+ * An answer a scripted server never gives, for a Codex that hangs.
+ */
+const NEVER: unique symbol = Symbol('never');
 
 /**
  * A scripted app-server: answers each method from a table, records what it was asked, and lets a test
@@ -40,6 +46,12 @@ function fakeServer(answers: Record<string, unknown>): FakeServer {
         return Promise.reject(new Error(`unexpected ${method}`));
       }
       const answer: unknown = answers[method];
+      if (answer instanceof Error) {
+        return Promise.reject(answer);
+      }
+      if (answer === NEVER) {
+        return new Promise<unknown>((): void => undefined);
+      }
       return Promise.resolve(
         typeof answer === 'function' ? (answer as (p: unknown) => unknown)(params) : answer,
       );
@@ -87,6 +99,13 @@ describe('readAccount', () => {
     expect(readAccount(null)).toEqual({ phase: 'signed-out' });
     expect(readAccount({ account: 'yes' })).toEqual({ phase: 'signed-out' });
   });
+
+  it('readsAProviderThatNeedsNoOpenAiSignIn_asSignedIn', () => {
+    // Codex set up for Ollama or Azure has no account, and needs none.
+    expect(readAccount({ account: null, requiresOpenaiAuth: false })).toEqual({
+      phase: 'signed-in',
+    });
+  });
 });
 
 describe('browserCommand', () => {
@@ -109,6 +128,82 @@ describe('browserCommand', () => {
 });
 
 describe('runAuth', () => {
+  afterEach((): void => {
+    vi.useRealTimers();
+  });
+
+  it('readsAStatusCodexNeverAnswers_asSignedOut_inTime', async () => {
+    vi.useFakeTimers();
+    const server: FakeServer = fakeServer({ 'account/read': NEVER });
+    const states: AuthState[] = [];
+
+    runAuth('status', server.open, (state: AuthState): number => states.push(state));
+    await vi.advanceTimersByTimeAsync(COMMAND_TIMEOUT_MS);
+
+    expect(states).toEqual([{ phase: 'signed-out' }]);
+    expect(server.stop).toHaveBeenCalled();
+  });
+
+  it('saysWhyCodexRefusedToStartTheSignIn', async () => {
+    const server: FakeServer = fakeServer({
+      'account/login/start': new Error('ChatGPT login is disabled. Use API key login instead.'),
+    });
+    const states: AuthState[] = [];
+
+    runAuth(
+      'login',
+      server.open,
+      (state: AuthState): number => states.push(state),
+      vi.fn<(url: string) => void>(),
+    );
+    await settle();
+
+    expect(states.at(-1)).toEqual({
+      phase: 'signed-out',
+      detail: 'ChatGPT login is disabled. Use API key login instead.',
+    });
+  });
+
+  it('saysTheSignInCouldNotStart_whenCodexClosesWhileStarting', async () => {
+    const states: AuthState[] = [];
+
+    runAuth(
+      'login',
+      (events: AccountServerEvents): Promise<AccountServer> => {
+        // What a failed `initialize` does: the server closes, then the opener rejects.
+        events.onClose();
+        return Promise.reject(new Error('initialize failed'));
+      },
+      (state: AuthState): number => states.push(state),
+      vi.fn<(url: string) => void>(),
+    );
+    await settle();
+
+    expect(states.at(-1)).toEqual({
+      phase: 'signed-out',
+      detail: 'Could not start the Codex sign-in.',
+    });
+  });
+
+  it('opensNoBrowser_forASignInAlreadySettled', async () => {
+    let finish: (value: unknown) => void = (): void => undefined;
+    const server: FakeServer = fakeServer({
+      'account/login/start': (): unknown =>
+        new Promise<unknown>((resolve: (value: unknown) => void): void => {
+          finish = resolve;
+        }),
+    });
+    const browse: Mock<(url: string) => void> = vi.fn<(url: string) => void>();
+
+    runAuth('login', server.open, (): void => undefined, browse);
+    await settle();
+    server.notify('account/login/completed', { loginId: null, success: false, error: 'gone' });
+    finish({ type: 'chatgpt', loginId: 'login-1', authUrl: 'https://a.example' });
+    await settle();
+
+    expect(browse).not.toHaveBeenCalled();
+  });
+
   it('reportsWhoIsSignedIn_andStopsCodex', async () => {
     const server: FakeServer = fakeServer({ 'account/read': SIGNED_IN });
     const states: AuthState[] = [];
@@ -290,6 +385,21 @@ describe('listModels', () => {
       ],
     });
     expect(server.stop).toHaveBeenCalled();
+  });
+
+  it('fallsBackToTheCliCache_whenCodexDoesNotAnswerInTime', async () => {
+    home = mkdtempSync(join(tmpdir(), 'codex-home-'));
+    writeFileSync(
+      join(home, 'models_cache.json'),
+      JSON.stringify({
+        models: [{ slug: 'gpt-5.5', display_name: 'GPT-5.5', visibility: 'list' }],
+      }),
+    );
+    const server: FakeServer = fakeServer({ 'model/list': NEVER });
+
+    const found: Awaited<ReturnType<typeof listModels>> = await listModels(server.open, home, 20);
+
+    expect(found).toEqual({ models: [{ id: 'gpt-5.5', label: 'GPT-5.5' }] });
   });
 
   it('fallsBackToTheCliCache_whenCodexCannotBeAsked', async () => {

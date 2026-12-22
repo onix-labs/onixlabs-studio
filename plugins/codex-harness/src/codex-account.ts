@@ -84,6 +84,27 @@ const MAX_MODEL_PAGES: number = 20;
 const START_FAILED: string = 'Could not start the Codex sign-in.';
 
 /**
+ * How long Codex has to answer a status check or a sign-out, or to reach the browser step of a sign-in,
+ * before it counts as failed. The Claude harness allows its CLI the same.
+ */
+export const COMMAND_TIMEOUT_MS: number = 15_000;
+
+/**
+ * How long a discovery may take before the CLI's cache answers instead. Longer than a command, because
+ * a signed-in `model/list` fetches the account's list over the network.
+ */
+export const DISCOVERY_TIMEOUT_MS: number = 30_000;
+
+/**
+ * Reads the reason a request failed, as Codex gave it.
+ * @param error The rejection.
+ * @returns Returns the reason, or undefined when there is none worth showing.
+ */
+function reasonOf(error: unknown): string | undefined {
+  return error instanceof Error && error.message.length > 0 ? error.message : undefined;
+}
+
+/**
  * Reads a record out of an unknown value.
  * @param value The value.
  * @returns Returns the record, empty when the value is not one.
@@ -104,7 +125,11 @@ export function readAccount(result: unknown): AuthState {
       ? record(record(result)['account'])
       : null;
   if (account === null) {
-    return { phase: 'signed-out' };
+    // ⛔ A Codex set up for a provider that needs no OpenAI sign-in (Ollama, Azure) has no account and
+    // says so. Reading that as signed out would put the sign-in window up after every failed turn.
+    return record(result)['requiresOpenaiAuth'] === false
+      ? { phase: 'signed-in' }
+      : { phase: 'signed-out' };
   }
   const email: unknown = account['email'];
   return typeof email === 'string' && email.length > 0
@@ -179,11 +204,26 @@ export function runAuth(
   let server: AccountServer | null = null;
   let loginId: string | null = null;
   let settled: boolean = false;
+  // A sign-in waits on the user once the browser is open, so only reaching that step is timed.
+  let timer: ReturnType<typeof setTimeout> | null = setTimeout((): void => {
+    settle(
+      action === 'login'
+        ? { phase: 'signed-out', detail: 'Codex did not start the sign-in in time.' }
+        : { phase: 'signed-out' },
+    );
+  }, COMMAND_TIMEOUT_MS);
+  const stopTimer: () => void = (): void => {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  };
   const settle: (state: AuthState) => void = (state: AuthState): void => {
     if (settled) {
       return;
     }
     settled = true;
+    stopTimer();
     report(state);
     server?.stop();
   };
@@ -216,6 +256,11 @@ export function runAuth(
       });
     },
     onClose: (): void => {
+      // Before the server is ours, a close is a start that failed, which the opener's rejection says
+      // more precisely.
+      if (server === null) {
+        return;
+      }
       settle(
         action === 'login'
           ? { phase: 'signed-out', detail: 'Codex stopped before the sign-in completed.' }
@@ -242,19 +287,26 @@ export function runAuth(
         settle(await status(opened));
         return;
       }
-      const started: Record<string, unknown> = record(
-        await opened.request('account/login/start', { type: 'chatgpt' }),
-      );
+      let started: Record<string, unknown>;
+      try {
+        started = record(await opened.request('account/login/start', { type: 'chatgpt' }));
+      } catch (error: unknown) {
+        // Codex's own reason, such as a ChatGPT sign-in its configuration does not allow.
+        settle({ phase: 'signed-out', detail: reasonOf(error) ?? START_FAILED });
+        return;
+      }
       const url: unknown = started['authUrl'];
       loginId = typeof started['loginId'] === 'string' ? started['loginId'] : null;
       if (typeof url !== 'string' || url.length === 0) {
         settle({ phase: 'signed-out', detail: START_FAILED });
         return;
       }
-      browse(url);
-      if (!settled) {
-        report({ phase: 'browser', url });
+      if (settled) {
+        return;
       }
+      stopTimer();
+      browse(url);
+      report({ phase: 'browser', url });
     })
     .catch((): void =>
       settle(
@@ -268,6 +320,7 @@ export function runAuth(
       return;
     }
     settled = true;
+    stopTimer();
     // ⛔ Stopped at once, not after asking Codex to cancel: the harness exits straight after this, and
     // a Codex left running would keep its callback port, failing the next sign-in.
     server?.stop();
@@ -283,9 +336,41 @@ export function runAuth(
  * Studio shows as none rather than as a guess.
  * @param open Opens the app-server to ask.
  * @param codexHome The Codex home, where the cache is.
+ * @param timeoutMs How long Codex has to answer before the cache answers instead.
  * @returns Returns the models, or none with the reason.
  */
-export async function listModels(open: OpenAccountServer, codexHome: string): Promise<CodexModels> {
+export async function listModels(
+  open: OpenAccountServer,
+  codexHome: string,
+  timeoutMs: number = DISCOVERY_TIMEOUT_MS,
+): Promise<CodexModels> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late: Promise<null> = new Promise<null>((resolve: (value: null) => void): void => {
+    timer = setTimeout((): void => resolve(null), timeoutMs);
+  });
+  try {
+    // A Codex that does not answer leaves the settings dialog waiting otherwise; once it is late, the
+    // CLI's cache is the answer, and the server still stops when its own work ends.
+    const listed: readonly { id: string; label: string }[] | null = await Promise.race([
+      askForModels(open),
+      late,
+    ]);
+    return listed === null || listed.length === 0
+      ? await readCodexModels(codexHome)
+      : await withWindows(listed, codexHome);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Asks Codex for its list of models, every page of it.
+ * @param open Opens the app-server to ask.
+ * @returns Returns the listed models, or null when Codex could not be asked.
+ */
+async function askForModels(
+  open: OpenAccountServer,
+): Promise<readonly { id: string; label: string }[] | null> {
   let server: AccountServer | null = null;
   const listed: { id: string; label: string }[] = [];
   try {
@@ -312,13 +397,23 @@ export async function listModels(open: OpenAccountServer, codexHome: string): Pr
     }
   } catch {
     // An older Codex, or one that could not start: the cache is still the CLI's own list.
-    return readCodexModels(codexHome);
+    return null;
   } finally {
     server?.stop();
   }
-  if (listed.length === 0) {
-    return readCodexModels(codexHome);
-  }
+  return listed;
+}
+
+/**
+ * Gives listed models the context windows the CLI's cache states for them.
+ * @param listed The models Codex listed.
+ * @param codexHome The Codex home, where the cache is.
+ * @returns Returns the models.
+ */
+async function withWindows(
+  listed: readonly { id: string; label: string }[],
+  codexHome: string,
+): Promise<CodexModels> {
   const cached: CodexModels = await readCodexModels(codexHome);
   const windows: Map<string, number> = new Map<string, number>();
   for (const model of cached.models) {
