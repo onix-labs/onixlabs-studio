@@ -109,18 +109,8 @@ export function setMermaidAppearance(next: MermaidAppearance): void {
 }
 
 /**
- * CSS injected into mermaid diagrams.
- * The foreignObject element has a calculated size that can be slightly too small.
- * Setting overflow:visible allows the text to display fully.
- */
-const MERMAID_THEME_CSS: string = `
-  foreignObject { overflow: visible; }
-  .nodeLabel { overflow: visible; }
-`;
-
-/**
- * Base mermaid configuration with settings to prevent text clipping.
- * Key fix: themeCSS ensures consistent font sizing during both measurement and render.
+ * Base mermaid configuration. Mermaid 13 draws every label as SVG text, so the stylesheet that once
+ * kept HTML labels from clipping (`themeCSS`, which 13 removed) has nothing left to fix.
  *
  * @param isDark Whether to use the dark theme variant for the diagram.
  * @returns The mermaid initialization configuration object.
@@ -134,8 +124,6 @@ function getMermaidConfig(isDark: boolean): MermaidConfig {
     // `bindFunctions`, which nothing here calls (audit S5).
     securityLevel: 'strict',
     fontFamily: appearance.fontFamily ?? MERMAID_FONT,
-    // Inject CSS to ensure text sizing consistency
-    themeCSS: MERMAID_THEME_CSS,
     // Flowchart configuration
     flowchart: {
       useMaxWidth: true,
