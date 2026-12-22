@@ -2424,7 +2424,7 @@
       "description": "Runs OpenAI Codex as an app-server in its own process, over Studio's agent protocol.",
       "version": "0.11.0",
       "apiVersion": "1.12.0",
-      "detail": "Holds a Codex thread open across turns, so a conversation keeps its context. Streams replies, reasoning, shell commands, file changes and web searches into the transcript, and asks you through Studio's permission cards before a command runs or a file changes, under your posture and per-tool settings. Because Codex retries an approved command or file change outside its sandbox, each one is also decided under Run Outside the Sandbox. Its network is one switch, not a list of hosts. Signs you in to your ChatGPT account from Studio, through your browser, and lists the models your plan offers. Agent mode needs Studio 2026.1.0-beta.10 or later.",
+      "detail": "Holds a Codex thread open across turns, so a conversation keeps its context. Streams replies, reasoning, shell commands, file changes and web searches into the transcript, and asks you through Studio's permission cards before a command runs or a file changes, under your posture and per-tool settings. Because Codex retries an approved command or file change outside its sandbox, each one is also decided under Run Outside the Sandbox. Its network is one switch, not a list of hosts. Signs you in to your ChatGPT account from Studio, through your browser, and lists the models your plan offers. Signing in from Studio needs 2026.1.0-beta.9 or later, and agent mode needs beta.10 or later.",
       "licence": "MIT",
       "repository": "https://github.com/onix-labs/onixlabs-studio",
       "homepage": "https://github.com/onix-labs/onixlabs-studio/tree/main/plugins/codex-harness",
