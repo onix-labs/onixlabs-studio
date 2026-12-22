@@ -1,6 +1,6 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import type { EditorView } from '@milkdown/kit/prose/view';
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import type { MockInstance } from 'vitest';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Autocomplete } from '../../services/autocomplete/autocomplete';

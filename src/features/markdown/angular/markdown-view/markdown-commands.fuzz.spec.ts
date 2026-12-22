@@ -25,7 +25,7 @@ import { fakeCodeBlockDeps } from '@shared/angular/testing/fake-code-block-deps'
 import { fuzzBudgetOf } from '@shared/angular/testing/fuzz-budget-of';
 import { fuzzTimeoutOf } from '@shared/angular/testing/fuzz-timeout-of';
 import { stubCrepeEnvironment } from '@shared/angular/testing/stub-crepe-environment';
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import type { MockInstance } from 'vitest';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildMarkdownCommandHandler } from './build-command-handler';

@@ -3,7 +3,7 @@ import { editorViewCtx, parserCtx, remarkCtx, serializerCtx } from '@milkdown/ki
 import type { Node as ProseMirrorNode } from '@milkdown/kit/prose/model';
 import type { EditorView } from '@milkdown/kit/prose/view';
 import type { Parser, Serializer } from '@milkdown/transformer';
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import type {
   AlignType,
   BlockContent,
@@ -450,8 +450,8 @@ describe('markdown round trip, property-based (#1609)', () => {
 
   it(
     'proseDocument_survivesLoadAndSave_withItsTextAndAStableSerialisation',
-    () => {
-      fc.assert(
+    async (): Promise<void> => {
+      await fc.assert(
         fc.property(rootArbitrary(PROSE_CHARACTERS), (tree: Root): void => {
           const [written, opened, reopened]: readonly [string, string, string] = roundTripOf(tree);
 
@@ -469,8 +469,8 @@ describe('markdown round trip, property-based (#1609)', () => {
   // the text changes on reopening. The minimal cases are pinned in markdown-escape-regressions.spec.ts.
   it(
     'markdownCharacterDocument_loadsValid_andSavesStably (#1660 finding 1: escapes dropped on save)',
-    () => {
-      fc.assert(
+    async (): Promise<void> => {
+      await fc.assert(
         fc.property(rootArbitrary(MARKDOWN_CHARACTERS), (tree: Root): void => {
           roundTripOf(tree);
         }),
@@ -482,8 +482,8 @@ describe('markdown round trip, property-based (#1609)', () => {
 
   it(
     'anyMarkdownText_loadsWithoutThrowing_andSavesStably',
-    () => {
-      fc.assert(
+    async (): Promise<void> => {
+      await fc.assert(
         fc.property(
           fc.array(fc.constantFrom(...MARKDOWN_TOKENS), { maxLength: 40 }),
           (tokens: string[]): void => {
