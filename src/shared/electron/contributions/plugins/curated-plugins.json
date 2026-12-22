@@ -1,5 +1,5 @@
 {
-  "revision": 84,
+  "revision": 85,
   "plugins": [
     {
       "id": "pyright",
@@ -2422,16 +2422,16 @@
       "id": "onixlabs.codex-harness",
       "name": "Codex",
       "description": "Runs OpenAI Codex as an app-server in its own process, over Studio's agent protocol.",
-      "version": "0.10.0",
+      "version": "0.11.0",
       "apiVersion": "1.12.0",
-      "detail": "Holds a Codex thread open across turns, so a conversation keeps its context. Streams replies, reasoning, shell commands, file changes and web searches into the transcript, and asks you through Studio's permission cards before a command runs or a file changes, under your posture and per-tool settings. Because Codex retries an approved command or file change outside its sandbox, each one is also decided under Run Outside the Sandbox. Its network is one switch, not a list of hosts. Authenticates through your local Codex login, or through an API key configured against the connection. Agent mode needs Studio 2026.1.0-beta.10 or later.",
+      "detail": "Holds a Codex thread open across turns, so a conversation keeps its context. Streams replies, reasoning, shell commands, file changes and web searches into the transcript, and asks you through Studio's permission cards before a command runs or a file changes, under your posture and per-tool settings. Because Codex retries an approved command or file change outside its sandbox, each one is also decided under Run Outside the Sandbox. Its network is one switch, not a list of hosts. Signs you in to your ChatGPT account from Studio, through your browser, and lists the models your plan offers. Agent mode needs Studio 2026.1.0-beta.10 or later.",
       "licence": "MIT",
       "repository": "https://github.com/onix-labs/onixlabs-studio",
       "homepage": "https://github.com/onix-labs/onixlabs-studio/tree/main/plugins/codex-harness",
       "provision": {
         "kind": "npm",
-        "lockfileUrl": "https://raw.githubusercontent.com/onix-labs/onixlabs-studio/plugin-codex-harness-v0.10.0/src/shared/electron/contributions/plugins/lockfiles/onixlabs.codex-harness.lock.json",
-        "sha256": "4151727e594c919dfc896ecad49a1a6fdd057858ea501d25385b71850b2bb8c0",
+        "lockfileUrl": "https://raw.githubusercontent.com/onix-labs/onixlabs-studio/plugin-codex-harness-v0.11.0/src/shared/electron/contributions/plugins/lockfiles/onixlabs.codex-harness.lock.json",
+        "sha256": "e64b75cef26c5eb8283aff70f647b68186f985ccd31b04e0a8d2bb10e11f357f",
         "executablePath": "node_modules/@onixlabs/codex-harness/main.js"
       },
       "contributes": {
@@ -2450,16 +2450,36 @@
               {
                 "kind": "openai",
                 "company": "OpenAI",
-                "description": "Run OpenAI models through your Codex subscription (local login).",
+                "description": "Run OpenAI models through your ChatGPT plan, signing in from Studio.",
                 "authMethods": [
                   {
                     "auth": "codex-login",
                     "buttonLabel": "Subscription",
                     "defaultDisplayName": "Codex",
-                    "hint": "Uses your local Codex login (~/.codex) through the OpenAI Codex CLI."
+                    "hint": "Signs you in to your ChatGPT account through your browser, and uses that login (~/.codex) through the OpenAI Codex CLI."
                   }
                 ],
                 "models": [
+                  {
+                    "id": "gpt-6.1-sol",
+                    "label": "GPT-6.1-Sol"
+                  },
+                  {
+                    "id": "gpt-6-astra",
+                    "label": "GPT-6-Astra"
+                  },
+                  {
+                    "id": "gpt-6-sol",
+                    "label": "GPT-6-Sol"
+                  },
+                  {
+                    "id": "gpt-6-luna",
+                    "label": "GPT-6-Luna"
+                  },
+                  {
+                    "id": "gpt-5.6-sol",
+                    "label": "GPT-5.6-Sol"
+                  },
                   {
                     "id": "gpt-5.6-terra",
                     "label": "GPT-5.6-Terra"
@@ -2467,6 +2487,10 @@
                   {
                     "id": "gpt-5.6-luna",
                     "label": "GPT-5.6-Luna"
+                  },
+                  {
+                    "id": "gpt-5.5",
+                    "label": "GPT-5.5"
                   }
                 ]
               }
