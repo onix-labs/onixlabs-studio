@@ -87,7 +87,7 @@
     "@angular/forms": "^22.3.4",
     "@angular/localize": "^22.3.4",
     "@angular/platform-browser": "^22.3.2",
-    "@anthropic-ai/claude-agent-sdk": "0.3.310",
+    "@anthropic-ai/claude-agent-sdk": "0.3.355",
     "@electron/rebuild": "^4.2.1",
     "@eslint/js": "^10.0.1",
     "@milkdown/crepe": "7.25.0",

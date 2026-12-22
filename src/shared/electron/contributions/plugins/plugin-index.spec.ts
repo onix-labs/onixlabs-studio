@@ -822,7 +822,7 @@ describe('the bundled index', () => {
     });
   });
 
-  describe('Claude 0.23.0, which speaks agent protocol 1.20', () => {
+  describe('Claude since 0.23.0, which speaks agent protocol 1.20', () => {
     // A build refuses a harness on a newer agent minor at session start, not at install. beta.11 speaks
     // agent 1.19 and beta.12, plugin API 1.31, agent 1.20: so the entry needs 1.31, and beta.11 is
     // told at install that it needs a newer Studio rather than failing every session.
@@ -831,7 +831,7 @@ describe('the bundled index', () => {
     );
 
     it('isOfferedToABuildOnPluginApi1_31', () => {
-      expect(selectPluginRelease(claude, 0, '1.31.0').manifest?.version).toBe('0.23.0');
+      expect(selectPluginRelease(claude, 0, '1.31.0').manifest?.version).toBe('0.24.0');
     });
 
     it('isNotOfferedToABuildOnPluginApi1_30', () => {
