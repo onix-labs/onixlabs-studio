@@ -718,7 +718,11 @@ export class AiManager {
       (_event: IpcMainInvokeEvent, request: unknown): Promise<AiDiscoverModelsResult> => {
         logger.trace('AiManager.register', 'DiscoverModels invoked');
         return this.isDiscoverModelsRequest(request)
-          ? this.discoverModels(request.connection, request.claudeExecutable)
+          ? this.discoverModels(
+              request.connection,
+              request.claudeExecutable,
+              request.codexExecutable,
+            )
           : Promise.resolve({
               ok: false,
               models: [],
@@ -967,11 +971,14 @@ export class AiManager {
    * What remains behind it is not a vendor branch: an HTTP `/models` call is how *any* OpenAI-shaped
    * endpoint answers, and it is the only thing left to try for a connection with no harness at all.
    * @param connection The connection to discover models for.
+   * @param executable The Claude CLI choice, as the renderer sent it.
+   * @param codexExecutable The Codex choice, as the renderer sent it.
    * @returns Returns the discovery result.
    */
   private discoverModels(
     connection: AiConnection,
     executable: unknown,
+    codexExecutable?: unknown,
   ): Promise<AiDiscoverModelsResult> {
     logger.debug(
       'AiManager.discoverModels',
@@ -989,6 +996,7 @@ export class AiManager {
       // in, which is the whole reason `providerSettings` is opaque.
       return this.discoverThroughProvider(connection, provider, {
         claudeExecutable: sanitizeClaudeExecutable(executable),
+        codexExecutable: sanitizeCodexExecutable(codexExecutable),
       });
     }
     // ⛔ No fallback. Core used to discover models itself over HTTP for any connection no harness
@@ -1101,7 +1109,10 @@ export class AiManager {
     }
     return {
       provider,
-      settings: { claudeExecutable: sanitizeClaudeExecutable(request.claudeExecutable) },
+      settings: {
+        claudeExecutable: sanitizeClaudeExecutable(request.claudeExecutable),
+        codexExecutable: sanitizeCodexExecutable(request.codexExecutable),
+      },
     };
   }
 

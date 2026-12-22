@@ -2,7 +2,11 @@
 // the Angular front-end can import it.
 
 import type { AiConnection } from './ai-connection-types';
-import type { AiModelInfo, ClaudeExecutableChoice } from './ai-provider-types';
+import type {
+  AiModelInfo,
+  ClaudeExecutableChoice,
+  CodexExecutableChoice,
+} from './ai-provider-types';
 
 /**
  * Requests discovering the models a connection offers by querying its `/models` endpoint. The whole
@@ -20,6 +24,12 @@ export interface AiDiscoverModelsRequest {
    * must match what runs use, so the models discovered are the ones the run harness can actually run.
    */
   readonly claudeExecutable?: ClaudeExecutableChoice;
+
+  /**
+   * Gets which Codex to ask for a Codex connection's models, for the reason {@link claudeExecutable} is
+   * sent.
+   */
+  readonly codexExecutable?: CodexExecutableChoice;
 }
 
 /**

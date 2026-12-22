@@ -9,6 +9,8 @@
 // This is the same rule `plugins/protocol/listing.ts` follows for decoders, and the in-repo stand-in
 // for what would eventually be a published protocol package.
 
+import type { AuthAction, AuthState } from './codex-account';
+
 /**
  * The protocol version this harness speaks. Studio refuses a harness whose major differs, or whose
  * minor is newer than the build's.
@@ -121,13 +123,22 @@ export interface TurnRequest {
  * A message Studio sends this harness.
  */
 export type HostMessage =
-  | { readonly type: 'initialize'; readonly protocolVersion: string }
+  | {
+      readonly type: 'initialize';
+      readonly protocolVersion: string;
+      // Settings Studio holds on this plugin's behalf; `codexExecutable` is the one read here, for a
+      // sign-in or a discovery, which carry no turn envelope to bring it.
+      readonly settings?: Readonly<Record<string, unknown>>;
+    }
   | { readonly type: 'turn.start'; readonly turn: TurnRequest }
   | { readonly type: 'turn.abort'; readonly requestId: string }
   | { readonly type: 'steer'; readonly requestId: string; readonly text: string }
   | { readonly type: 'answer'; readonly callId: string; readonly answer: Answer }
   | { readonly type: 'remote-control'; readonly mode: 'off' | 'mirror' | 'control' }
-  | { readonly type: 'discover'; readonly discoveryId: string };
+  | { readonly type: 'discover'; readonly discoveryId: string }
+  // Sign in, check, or sign out (Studio 1.17.0, #1080). Answered with `auth` messages under the same
+  // id; the last one, `signed-in` or `signed-out`, settles it.
+  | { readonly type: 'auth'; readonly authId: string; readonly action: AuthAction };
 
 /**
  * The answer to a blocking question.
@@ -211,7 +222,8 @@ export type HarnessMessage =
       readonly discoveryId: string;
       readonly models: readonly HarnessModel[];
       readonly detail?: string;
-    };
+    }
+  | { readonly type: 'auth'; readonly authId: string; readonly state: AuthState };
 
 /**
  * A model this harness reports the account can run.
