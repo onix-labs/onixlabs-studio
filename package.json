@@ -105,7 +105,7 @@
     "angular-eslint": "^22.8.0",
     "concurrently": "^10.1.0",
     "cross-env": "^10.1.0",
-    "diff": "^9.0.0",
+    "diff": "^10.0.1",
     "disassembler": "^0.3.0-beta",
     "dompurify": "^3.5.1",
     "electron": "^42.11.18",
